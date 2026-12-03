@@ -5,8 +5,19 @@ edition = "2024"
 license = "Apache-2.0"
 description = "GPUI shell for OpenIDEA"
 
+[[bin]]
+name = "openidea-gpui"
+path = "src/main.rs"
+
 [dependencies]
+gpui-kit.workspace = true
 ide-core = { path = "../ide-core" }
 ide-vfs = { path = "../ide-vfs" }
 ide-workspace = { path = "../ide-workspace" }
 ide-host = { path = "../ide-host" }
+ide-language = { path = "../ide-language" }
+tokio.workspace = true
+
+[dev-dependencies]
+dunce.workspace = true
+tempfile.workspace = true

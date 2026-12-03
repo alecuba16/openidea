@@ -58,6 +58,9 @@ ide-jdwp = { path = "crates/ide-jdwp" }
 ide-heap = { path = "crates/ide-heap" }
 ide-streams = { path = "crates/ide-streams" }
 
+# UI
+gpui-kit = "0.12"
+
 # serialization & IPC typing
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
