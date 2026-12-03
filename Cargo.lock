@@ -6697,17 +6697,21 @@ dependencies = [
 name = "ide-gpui-shell"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "dunce",
  "gpui-kit",
  "ide-core",
  "ide-host",
  "ide-index",
  "ide-language",
+ "ide-lsp",
  "ide-search",
  "ide-terminal",
  "ide-vcs",
  "ide-vfs",
  "ide-workspace",
+ "lsp-types",
+ "ropey 1.6.1",
  "serde_json",
  "tempfile",
  "tokio",

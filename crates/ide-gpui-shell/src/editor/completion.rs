@@ -1,0 +1,320 @@
+//! LSP completion in the editor pane: typed trigger on an identifier tail,
+//! cmd+space at the caret, and the kit's completion popup fed from the host's
+//! `lsp_completion` op. Reference UI behavior: completion.ts (typed trigger on
+//! identifier break, filter as you type, enter/tab accepts, esc closes).
+//!
+//! Division of labor with the kit (gpui-base 0.12, `input/editor/lsp/`):
+//! - the kit calls our `CompletionProvider::completions` on typing (its
+//!   `handle_completion_trigger`, gated by our `is_completion_trigger`) and on
+//!   cmd+space (`show_completions`, INVOKED), latching the query so later
+//!   keystrokes refine the same list;
+//! - the kit paints and filters the popup (gpui-component's overlay layer
+//!   syncs `completion_menu_state` into `CompletionMenu`);
+//! - accepting a menu row is the kit's `insert_completion`
+//!   (`completion_menu.rs:286`), esc/blur close it (`dismiss_completion_overlay`);
+//! - we translate host items to `lsp_types::CompletionItem` and run the host
+//!   op on the host runtime, never on the GPUI executor thread.
+
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use gpui_kit::component::input::{CompletionProvider, EditorState, Rope, RopeExt};
+use gpui_kit::gpui::{App, Task, Window};
+use ide_core::{DocId, Pos, RequestId};
+use ide_host::ops::lsp::lsp_completion;
+use ide_lsp::types::{CompletionItem as HostItem, CompletionKind, CompletionList, Markup};
+use lsp_types::{
+    Command as LspCommand, CompletionContext, CompletionItem, CompletionItemKind, CompletionItemLabelDetails,
+    CompletionResponse, CompletionTextEdit, Documentation, InsertTextFormat, TextEdit as LspTextEdit,
+};
+
+/// Debounce for typed-trigger requests. completion.ts leans on CodeMirror's
+/// idle-time pacing; the kit's knob is `inline_completion_debounce`, so 250 ms
+/// goes there.
+const DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// Whether just-typed text should ask for completions, the gate behind
+/// completion.ts's `ctx.matchBefore(WORD_BEFORE)`: word characters and a
+/// member dot trigger, a bare digit start does not (its `/^\d/ guard).
+/// Pure, unit-tested below.
+pub fn is_identifier_tail_trigger(new_text: &str) -> bool {
+    let Some(first) = new_text.chars().next() else { return false };
+    if first.is_ascii_digit() {
+        return false;
+    }
+    first.is_alphanumeric() || first == '_' || first == '.'
+}
+
+/// One host-driven provider per open document. Holds its own Arc<Host> and
+/// runtime handle so the op runs with the host runtime's context, the same
+/// pattern as request_save in mod.rs.
+pub struct HostCompletionProvider {
+    host: Arc<ide_host::Host>,
+    runtime: tokio::runtime::Handle,
+    doc: DocId,
+}
+
+impl HostCompletionProvider {
+    pub fn new(host: Arc<ide_host::Host>, runtime: tokio::runtime::Handle, doc: DocId) -> Rc<Self> {
+        Rc::new(Self { host, runtime, doc })
+    }
+
+    /// Kit byte offset -> ide `Pos` (0-based, UTF-16), the coordinate
+    /// `lsp_completion` expects (crates/ide-host/src/ops/lsp.rs:65). `Rope` is
+    /// the kit's rope re-export; `RopeExt` supplies the conversion.
+    fn pos(text: &Rope, offset: usize) -> Pos {
+        let p = text.offset_to_position(offset);
+        Pos::new(p.line, p.character)
+    }
+}
+
+impl CompletionProvider for HostCompletionProvider {
+    fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
+        is_identifier_tail_trigger(new_text)
+    }
+
+    fn completions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _trigger: CompletionContext,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<CompletionResponse>> {
+        let host = self.host.clone();
+        let doc = self.doc;
+        let pos = Self::pos(text, offset);
+        let request = RequestId::next();
+        let runtime = self.runtime.clone();
+        // The op must run on the host runtime: host.blocking (tokio
+        // spawn_blocking) needs the host runtime's context, GPUI executor
+        // threads have none. Same pattern as request_save in mod.rs. The
+        // GPUI-side Task only awaits the join handle.
+        cx.spawn(async move |_| {
+            let list = runtime
+                .spawn(async move { lsp_completion(&host, crate::host::MAIN_WINDOW, request, doc, pos, None).await })
+                .await
+                .map_err(anyhow::Error::new)?
+                .map_err(anyhow::Error::new)?;
+            Ok(to_lsp_response(list))
+        })
+    }
+
+    fn inline_completion_debounce(&self) -> Duration {
+        DEBOUNCE
+    }
+}
+
+/// Host list -> lsp_types response the kit menu renders. An empty list stays
+/// empty: no server for the project means the op answers Ok(empty) and the
+/// popup stays closed (`present_completion_items` sets open=false on empty).
+fn to_lsp_response(list: CompletionList) -> CompletionResponse {
+    CompletionResponse::List(lsp_types::CompletionList {
+        is_incomplete: list.is_incomplete,
+        items: list.items.into_iter().map(to_lsp_item).collect(),
+    })
+}
+
+fn to_lsp_item(item: HostItem) -> CompletionItem {
+    let mut out = CompletionItem {
+        label: item.label,
+        label_details: None,
+        kind: item.kind.map(kind),
+        detail: item.detail,
+        documentation: item.documentation.map(|m| Documentation::MarkupContent(markup(m))),
+        deprecated: item.deprecated.then_some(true),
+        preselect: item.preselect.then_some(true),
+        sort_text: item.sort_text,
+        filter_text: item.filter_text,
+        insert_text: Some(item.insert_text),
+        insert_text_format: item.is_snippet.then_some(InsertTextFormat::SNIPPET),
+        insert_text_mode: None,
+        text_edit: None,
+        additional_text_edits: None,
+        command: None,
+        commit_characters: None,
+        data: item.data,
+        tags: None,
+    };
+    // IDEA-style type column: detail next to the label, description right.
+    if let Some(d) = item.label_detail {
+        out.label_details = Some(CompletionItemLabelDetails { detail: Some(d), description: item.label_description });
+    } else if let Some(d) = item.label_description {
+        out.label_details = Some(CompletionItemLabelDetails { detail: None, description: Some(d) });
+    }
+    // replace_range: what the item replaces on accept (word at cursor when
+    // None, the kit's fallback_range path).
+    if let Some(range) = item.replace_range {
+        out.text_edit = Some(CompletionTextEdit::Edit(LspTextEdit {
+            range: lsp_range(range),
+            new_text: out.insert_text.clone().unwrap_or_else(|| out.label.clone()),
+        }));
+    }
+    if !item.additional_edits.is_empty() {
+        out.additional_text_edits = Some(
+            item.additional_edits
+                .into_iter()
+                .map(|e| LspTextEdit { range: lsp_range(e.range), new_text: e.new_text })
+                .collect(),
+        );
+    }
+    if let Some(cmd) = item.command {
+        out.command = Some(LspCommand { title: cmd.title, command: cmd.command, arguments: Some(cmd.arguments) });
+    }
+    out
+}
+
+fn kind(k: CompletionKind) -> CompletionItemKind {
+    use CompletionKind as K;
+    match k {
+        K::Text => CompletionItemKind::TEXT,
+        K::Method => CompletionItemKind::METHOD,
+        K::Function => CompletionItemKind::FUNCTION,
+        K::Constructor => CompletionItemKind::CONSTRUCTOR,
+        K::Field => CompletionItemKind::FIELD,
+        K::Variable => CompletionItemKind::VARIABLE,
+        K::Class => CompletionItemKind::CLASS,
+        K::Interface => CompletionItemKind::INTERFACE,
+        K::Module => CompletionItemKind::MODULE,
+        K::Property => CompletionItemKind::PROPERTY,
+        K::Unit => CompletionItemKind::UNIT,
+        K::Value => CompletionItemKind::VALUE,
+        K::Enum => CompletionItemKind::ENUM,
+        K::Keyword => CompletionItemKind::KEYWORD,
+        K::Snippet => CompletionItemKind::SNIPPET,
+        K::Color => CompletionItemKind::COLOR,
+        K::File => CompletionItemKind::FILE,
+        K::Reference => CompletionItemKind::REFERENCE,
+        K::Folder => CompletionItemKind::FOLDER,
+        K::EnumMember => CompletionItemKind::ENUM_MEMBER,
+        K::Constant => CompletionItemKind::CONSTANT,
+        K::Struct => CompletionItemKind::STRUCT,
+        K::Event => CompletionItemKind::EVENT,
+        K::Operator => CompletionItemKind::OPERATOR,
+        K::TypeParameter => CompletionItemKind::TYPE_PARAMETER,
+    }
+}
+
+fn lsp_range(r: ide_core::Range) -> lsp_types::Range {
+    lsp_types::Range {
+        start: lsp_types::Position { line: r.start.line, character: r.start.col },
+        end: lsp_types::Position { line: r.end.line, character: r.end.col },
+    }
+}
+
+fn markup(m: Markup) -> lsp_types::MarkupContent {
+    lsp_types::MarkupContent {
+        kind: if m.kind == "plaintext" { lsp_types::MarkupKind::PlainText } else { lsp_types::MarkupKind::Markdown },
+        value: m.value,
+    }
+}
+
+/// Installs the provider on a ready editor. Called once from mod.rs `loaded`;
+/// the kit owns triggering, filtering, the popup and accept/esc from there.
+pub fn install(editor: &mut EditorState, provider: Rc<HostCompletionProvider>) {
+    editor.lsp_mut().completion_provider = Some(provider);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifier_tail_trigger_follows_the_completionts_word_gate() {
+        // word chars continue an identifier
+        assert!(is_identifier_tail_trigger("x"));
+        assert!(is_identifier_tail_trigger("_"));
+        assert!(is_identifier_tail_trigger("."));
+        // a digit start: completion.ts's /^\d/ guard
+        assert!(!is_identifier_tail_trigger("1"));
+        assert!(!is_identifier_tail_trigger("42"));
+        // punctuation or operators: no
+        assert!(!is_identifier_tail_trigger("+"));
+        assert!(!is_identifier_tail_trigger("("));
+        // empty edit: no
+        assert!(!is_identifier_tail_trigger(""));
+    }
+
+    #[test]
+    fn empty_host_list_stays_an_empty_response() {
+        // no server running: lsp_completion returns Ok(empty) and the popup
+        // stays closed, no fake items
+        let list = CompletionList { is_incomplete: false, items: Vec::new() };
+        let items = match to_lsp_response(list) {
+            CompletionResponse::List(l) => l.items,
+            CompletionResponse::Array(a) => a,
+        };
+        assert!(items.is_empty());
+    }
+
+    #[test]
+    fn host_items_translate_to_lsp_types() {
+        let list = CompletionList {
+            is_incomplete: false,
+            items: vec![HostItem {
+                label: "find_by_id".into(),
+                label_detail: Some("(id: u32)".into()),
+                label_description: Some("storage".into()),
+                detail: Some("fn(Storage) -> Result<User>".into()),
+                kind: Some(CompletionKind::Method),
+                documentation: Some(Markup { kind: "markdown".into(), value: "Loads one.".into() }),
+                sort_text: Some("0".into()),
+                filter_text: Some("fbid".into()),
+                preselect: true,
+                deprecated: false,
+                insert_text: "find_by_id".into(),
+                is_snippet: false,
+                replace_range: Some(ide_core::Range::new(Pos::new(0, 4), Pos::new(0, 8))),
+                replace_range_tab: None,
+                additional_edits: vec![ide_core::TextEdit {
+                    range: ide_core::Range::point(Pos::new(0, 0)),
+                    new_text: "use storage;".into(),
+                }],
+                commit_characters: Vec::new(),
+                command: None,
+                data: None,
+                server: ide_core::ServerId(1),
+            }],
+        };
+        let CompletionResponse::List(l) = to_lsp_response(list) else { panic!("list response") };
+        assert!(!l.is_incomplete);
+        let item = &l.items[0];
+        assert_eq!(item.label, "find_by_id");
+        assert_eq!(item.kind, Some(CompletionItemKind::METHOD));
+        assert!(item.preselect.unwrap_or(false));
+        assert!(matches!(item.text_edit, Some(CompletionTextEdit::Edit(_))));
+        assert_eq!(item.additional_text_edits.as_ref().unwrap().len(), 1);
+        let details = item.label_details.as_ref().unwrap();
+        assert_eq!(details.detail.as_deref(), Some("(id: u32)"));
+        assert_eq!(details.description.as_deref(), Some("storage"));
+    }
+
+    #[test]
+    fn snippet_items_keep_the_snippet_format() {
+        let item = HostItem {
+            label: "tmain".into(),
+            label_detail: None,
+            label_description: None,
+            detail: None,
+            kind: Some(CompletionKind::Snippet),
+            documentation: None,
+            sort_text: None,
+            filter_text: None,
+            preselect: false,
+            deprecated: false,
+            insert_text: "fn main() {\n\t$0\n}".into(),
+            is_snippet: true,
+            replace_range: None,
+            replace_range_tab: None,
+            additional_edits: Vec::new(),
+            commit_characters: Vec::new(),
+            command: None,
+            data: None,
+            server: ide_core::ServerId(1),
+        };
+        let out = to_lsp_item(item);
+        assert_eq!(out.insert_text_format, Some(InsertTextFormat::SNIPPET));
+    }
+}

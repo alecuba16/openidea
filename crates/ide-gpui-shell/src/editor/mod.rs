@@ -2,10 +2,14 @@
 //! kit code editor. Keeps the host document in sync with every edit batch,
 //! like the React frontend's live CM6 change forwarding.
 
+pub mod completion;
+pub mod goto_definition;
 pub mod goto_dialog;
+pub mod hover;
 
 use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
+use gpui_kit::Focusable;
 use gpui_kit::component::input::{
     Editor, EditorState, InputEdit, InputEditsEvent, InputEvent, Position, Rope, RopeExt,
 };
@@ -307,8 +311,22 @@ pub fn editor_pane(
 /// shortcut was pressed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorPaneEvent {
-    GotoRequested { line: u32, col: u32 },
+    GotoRequested {
+        line: u32,
+        col: u32,
+    },
     GotoLineRequested,
+    /// cmd+b landed on one definition; the shell opens another file through
+    /// its open_editor_at (same-file targets are already moved by the pane).
+    DefinitionGotoRequested {
+        path: PathBuf,
+        line: u32,
+        col: u32,
+    },
+    /// Several definitions: the shell opens the chooser overlay with these.
+    DefinitionChooserRequested {
+        targets: Vec<goto_definition::GotoTarget>,
+    },
 }
 
 impl gpui_kit::gpui::EventEmitter<EditorPaneEvent> for EditorPane {}
@@ -380,6 +398,8 @@ pub struct EditorPane {
     _load: Option<Task<()>>,
     /// Same for the in-flight save.
     _save: Option<Task<()>>,
+    /// Same for the in-flight lsp_goto.
+    _goto: Option<Task<()>>,
 }
 
 enum PaneState {
@@ -422,6 +442,7 @@ impl EditorPane {
             cursor: Position::new(0, 0),
             _load: Some(load),
             _save: None,
+            _goto: None,
         }
     }
 
@@ -432,8 +453,22 @@ impl EditorPane {
                 let read_only = doc.read_only;
                 let sync =
                     DocSync::start(self.host.clone(), self.runtime.clone(), doc.id, doc.base_version, doc.text.clone());
-                let editor =
-                    cx.new(|cx| EditorState::new(window, cx).language(language).default_value(doc.text.clone()));
+                let editor = cx.new(|cx| {
+                    let mut state = EditorState::new(window, cx)
+                        .language(language)
+                        .default_value(doc.text.clone());
+                    // hover.ts: the hover docs the kit popover asks for. With
+                    // no provider the kit skips the request entirely; the
+                    // provider only translates between the kit and the host op.
+                    state.lsp_mut().hover_provider =
+                        Some(hover::HostHoverProvider::new(self.host.clone(), self.runtime.clone(), doc.id));
+                    // completion.ts: typed-trigger + cmd+space completions.
+                    // The kit owns the trigger gate, the popup and accept/esc;
+                    // the provider only runs the host op and translates items.
+                    state.lsp_mut().completion_provider =
+                        Some(completion::HostCompletionProvider::new(self.host.clone(), self.runtime.clone(), doc.id));
+                    state
+                });
                 if read_only {
                     editor.update(cx, |state, cx| state.set_readonly(true, cx));
                 }
@@ -554,9 +589,53 @@ impl EditorPane {
         cx.emit(EditorPaneEvent::GotoLineRequested);
     }
 
-    /// cmd-s / ctrl-s; cmd+g / cmd+l announce the Goto Line dialog. Closing
-    /// (cmd-w) is deliberately not wired: removing the pane is the shell's
-    /// state (main.rs owns it), not the pane's.
+    /// cmd+b, navigation.ts goto: asks the host for the caret identifier's
+    /// definitions on the host runtime (same pattern as request_save) and
+    /// tells the workbench what to do with the answer. Zero targets stay a
+    /// quiet no-op, one navigates, several open the chooser.
+    fn request_goto_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ctx = match &self.state {
+            PaneState::Ready { doc, .. } => Some((doc.id, self.cursor)),
+            _ => None,
+        };
+        let Some((doc_id, cursor)) = ctx else { return };
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let goto = cx.spawn_in(window, async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    goto_definition::goto_definition_at(&host, doc_id, cursor.line, cursor.character).await
+                })
+                .await
+                .unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
+            let _ = this.update_in(cx, move |pane, _window, cx| {
+                // Ok(Empty) is the normal no-answer case, navigation.ts stays
+                // quiet on it; only a real error could ever surface later.
+                let Ok(locations) = result else { return };
+                let targets = goto_definition::choose_targets(locations, &pane.path);
+                match targets.len() {
+                    0 => {}
+                    1 => {
+                        let target = targets[0].clone();
+                        pane.goto_position(target.line, target.col, _window, cx);
+                        cx.emit(EditorPaneEvent::DefinitionGotoRequested {
+                            path: target.path,
+                            line: target.line,
+                            col: target.col,
+                        });
+                    }
+                    _ => cx.emit(EditorPaneEvent::DefinitionChooserRequested { targets }),
+                }
+            });
+        });
+        self._goto = Some(goto);
+    }
+
+    /// cmd-s / ctrl-s; cmd+g / cmd+l announce the Goto Line dialog; cmd+b,
+    /// navigation.ts goto; cmd+f / cmd+r open the kit's in-doc search
+    /// (docSearch.ts: find, replace). Closing (cmd-w) is deliberately not
+    /// wired: removing the pane is the shell's state (main.rs owns it), not
+    /// the pane's.
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let save_key = keystroke.modifiers.platform || keystroke.modifiers.control;
@@ -564,7 +643,36 @@ impl EditorPane {
             self.request_save(window, cx);
         } else if keystroke.modifiers.platform && (keystroke.key == "g" || keystroke.key == "l") {
             self.request_goto_line_dialog(cx);
+        } else if keystroke.modifiers.platform && keystroke.key == "b" {
+            // cmd+b, navigation.ts goto: the caret's identifier's definition.
+            self.request_goto_definition(window, cx);
+        } else if keystroke.key == "k" && keystroke.modifiers.platform {
+            // cmd+k, hover.ts quickDocumentation on the caret: the kit's own
+            // show_hover anchors the popover and drops stale answers (caret
+            // moved, buffer edited) on its own. No provider set (no host
+            // hover) stays a quiet no-op there.
+            self.show_hover_at_caret(window, cx);
+        } else if keystroke.modifiers.platform && keystroke.key == "space" {
+            // cmd+space: completion.ts's explicit request at the caret. The
+            // kit's show_completions takes the identifier prefix as the
+            // query and closes nothing when the host answers empty.
+            if let PaneState::Ready { editor, .. } = &self.state {
+                editor.update(cx, |state, cx| state.show_completions(window, cx));
+            }
         }
+    }
+
+    /// hover.ts quickDocumentation: ask the kit for the caret's hover docs.
+    /// The provider installed in `loaded` forwards to the host op; the kit
+    /// renders the popover (present_hover path) and clears it on Escape or
+    /// caret move.
+    fn show_hover_at_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        editor.update(cx, |state, cx| state.show_hover(window, cx));
+        cx.stop_propagation();
     }
 
     fn request_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {

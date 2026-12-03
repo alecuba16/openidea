@@ -1,0 +1,232 @@
+//! Go to Definition, the cmd+b port of `src/editor/lsp/navigation.ts` in the
+//! React reference. The host op does the real work (`lsp_goto` with the
+//! Definition kind); this slice only picks what to do with the answer:
+//! one target jumps, several open a chooser list, zero is an honest no-op
+//! (navigation.ts never toasts a normal "nothing found").
+
+use crate::host::MAIN_WINDOW;
+use crate::theme::IslandsTheme;
+use gpui_kit::component::label::Label;
+use gpui_kit::gpui::SharedString;
+use gpui_kit::gpui::accesskit::Role;
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render, Styled,
+    Window, div, px,
+};
+use ide_core::{DocId, IdeResult, Location, Pos};
+use ide_lsp::types::GotoKind;
+use std::path::{Path, PathBuf};
+
+/// What one lsp_goto answer reduces to for navigation and the chooser rows.
+/// Plain data: same-file targets keep the path out of the row label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GotoTarget {
+    pub path: PathBuf,
+    /// 0-based, UTF-16 col, `Pos` semantics, ready for goto_position.
+    pub line: u32,
+    pub col: u32,
+    /// `path:line` like navigation.ts chooserWhere (1-based line there).
+    where_label: String,
+}
+
+impl GotoTarget {
+    pub fn new(path: PathBuf, line: u32, col: u32) -> Self {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Self { where_label: format!("{name}:{}", line + 1), path, line, col }
+    }
+
+    pub fn from_location(loc: &Location) -> Self {
+        Self::new(PathBuf::from(loc.path.clone()), loc.range.start.line, loc.range.start.col)
+    }
+}
+
+/// navigation.ts goto: zero targets never navigates and never asks.
+pub fn choose_targets(locations: Vec<Location>, current: &Path) -> Vec<GotoTarget> {
+    if locations.is_empty() {
+        return Vec::new();
+    }
+    let mut targets: Vec<GotoTarget> = locations.iter().map(GotoTarget::from_location).collect();
+    // Same-file repeats collapse, the shared one first: nothing else can be
+    // distinguished in the row, and cmd+b at the declaration already stays.
+    targets.sort_by(|a, b| (a.path != current, &a.path, a.line).cmp(&(b.path != current, &b.path, b.line)));
+    targets.dedup_by(|a, b| a.path == b.path && a.line == b.line && a.col == b.col);
+    targets
+}
+
+/// The pure command the pane's cmd+b calls run on the host runtime. Rust 2024
+/// let chains keep it flat; the runtime is the host's (doc ops run through
+/// `host.blocking`, which the GPUI executor threads cannot host).
+pub async fn goto_definition_at(host: &ide_host::Host, doc: DocId, line: u32, col: u32) -> IdeResult<Vec<Location>> {
+    let pos = Pos::new(line, col);
+    ide_host::ops::lsp::lsp_goto(host, MAIN_WINDOW, doc, pos, GotoKind::Definition).await
+}
+
+/// What the chooser tells the workbench about; the shell closes the overlay
+/// on either variant and owns the actual navigation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DefinitionChooserEvent {
+    /// The chosen target: 0-based line/col plus the file to open.
+    Chosen {
+        path: PathBuf,
+        line: u32,
+        col: u32,
+    },
+    Closed,
+}
+
+impl EventEmitter<DefinitionChooserEvent> for DefinitionChooser {}
+
+/// Small picker for multiple definitions, navigation.ts's chooser popup:
+/// one row per target, Escape or the header button dismisses. Plain data in,
+/// list rendering out, no kit popup dependency.
+pub struct DefinitionChooser {
+    theme: IslandsTheme,
+    targets: Vec<GotoTarget>,
+    focus_handle: FocusHandle,
+}
+
+impl DefinitionChooser {
+    pub fn new(theme: IslandsTheme, targets: Vec<GotoTarget>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self { theme, targets, focus_handle: cx.focus_handle() }
+    }
+
+    pub fn target_count(&self) -> usize {
+        self.targets.len()
+    }
+
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+    }
+
+    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+}
+
+impl Render for DefinitionChooser {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let count = self.targets.len();
+        let mut list = div().id("definition-chooser-list").flex().flex_col().p(px(spacing.two)).gap(px(spacing.one));
+        for target in &self.targets {
+            let chosen = target.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("definition-row-{}", target.where_label)))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.two))
+                    .px(px(spacing.two))
+                    .py(px(spacing.one))
+                    .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                    .text_color(theme.ink().hsla())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(DefinitionChooserEvent::Chosen {
+                            path: chosen.path.clone(),
+                            line: chosen.line,
+                            col: chosen.col,
+                        });
+                    }))
+                    .child(
+                        Label::new(target.where_label.clone())
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            );
+        }
+        div()
+            .id("definition-chooser-overlay")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.emit(DefinitionChooserEvent::Closed);
+                }
+            }))
+            .size_full()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(spacing.four + spacing.two))
+            .bg(theme.frame().hsla().opacity(0.5))
+            .child(
+                div()
+                    .id("definition-chooser-panel")
+                    .w(px(340.0))
+                    .max_h(px(240.0))
+                    .flex()
+                    .flex_col()
+                    .bg(theme.island().hsla())
+                    .border_1()
+                    .border_color(theme.hairline().hsla())
+                    .rounded(px(IslandsTheme::RADIUS.island))
+                    .overflow_y_scroll()
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .id("definition-chooser-header")
+                            .px(px(spacing.two))
+                            .py(px(spacing.two))
+                            .border_b_1()
+                            .border_color(theme.hairline().hsla())
+                            .child(
+                                Label::new(format!("Choose Definition ({count} found)"))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_ui))
+                                    .text_color(theme.ink().hsla()),
+                            ),
+                    )
+                    .child(list),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ide_core::{Pos, Range};
+
+    fn loc(path: &str, line: u32, col: u32) -> Location {
+        Location::file(PathBuf::from(path), Range::new(Pos::new(line, col), Pos::new(line, col + 2)))
+    }
+
+    #[test]
+    fn empty_answer_stays_a_no_op() {
+        // navigation.ts: no targets, no jump, no toast.
+        assert!(choose_targets(vec![], Path::new("/p/a.rs")).is_empty());
+    }
+
+    #[test]
+    fn one_target_keeps_its_coordinates() {
+        let targets = choose_targets(vec![loc("/p/a.rs", 9, 4)], Path::new("/p/a.rs"));
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].path, PathBuf::from("/p/a.rs"));
+        assert_eq!((targets[0].line, targets[0].col), (9, 4));
+        assert_eq!(targets[0].where_label, "a.rs:10");
+    }
+
+    #[test]
+    fn same_file_targets_sort_first_and_dedup() {
+        // The current file's targets win the sort; exact repeats collapse.
+        let targets = choose_targets(
+            vec![loc("/p/b.rs", 3, 0), loc("/p/a.rs", 12, 2), loc("/p/a.rs", 12, 2)],
+            Path::new("/p/a.rs"),
+        );
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].path, PathBuf::from("/p/a.rs"));
+        assert_eq!(targets[1].path, PathBuf::from("/p/b.rs"));
+    }
+
+    #[test]
+    fn target_label_is_one_based_line() {
+        // chooserWhere prints 1-based lines, navigation.ts's `path:line`.
+        let target = GotoTarget::new(PathBuf::from("/p/long/path/mod.rs"), 41, 0);
+        assert_eq!(target.where_label, "mod.rs:42");
+    }
+}

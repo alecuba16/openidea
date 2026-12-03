@@ -7,6 +7,7 @@ use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, InteractiveElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, WindowOptions, div, px,
 };
+use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
@@ -35,6 +36,9 @@ struct Shell {
     /// Modal overlays stack here (goto line now, settings later); top-level
     /// so it renders above the workbench regardless of ShellState.
     goto_dialog: Option<Entity<GotoLineDialog>>,
+    /// The definitions chooser, cmd+b with several targets (navigation.ts's
+    /// chooser popup); overlay like goto_dialog so it renders above all.
+    definition_chooser: Option<Entity<DefinitionChooser>>,
     /// The settings overlay, opened with cmd+, ("file.settings"); independent
     /// of goto_dialog so both can be up at once.
     settings_window: Option<Entity<SettingsWindow>>,
@@ -103,6 +107,16 @@ impl Shell {
             EditorPaneEvent::GotoLineRequested => shell.open_goto_dialog(pane, window, cx),
             // goto_position already moved the pane; nothing else to do.
             EditorPaneEvent::GotoRequested { .. } => {}
+            // cmd+b on one definition: same file already moved by the pane,
+            // another file goes through the shell's own open path.
+            EditorPaneEvent::DefinitionGotoRequested { path, line, col } => {
+                let host = shell.host.clone();
+                shell.open_editor_at(&host, path.clone(), *line, *col, window, cx);
+            }
+            // Several definitions: the chooser overlay, navigation.ts's popup.
+            EditorPaneEvent::DefinitionChooserRequested { targets } => {
+                shell.open_definition_chooser(targets.clone(), window, cx);
+            }
         })
         .detach();
         // Caret readout for the status bar. No cursor-move event exists in
@@ -119,6 +133,33 @@ impl Shell {
             cx.notify();
         })
         .detach();
+    }
+
+    /// cmd+b with several definitions: the chooser at the workbench, Escape
+    /// or a pick closes it, a pick navigates like the single-target path.
+    fn open_definition_chooser(&mut self, targets: Vec<GotoTarget>, window: &mut Window, cx: &mut Context<Self>) {
+        if targets.is_empty() {
+            return;
+        }
+        let chooser = cx.new(|cx| DefinitionChooser::new(self.theme, targets, window, cx));
+        cx.subscribe_in(&chooser, window, |shell, _, event: &DefinitionChooserEvent, window, cx| match event {
+            DefinitionChooserEvent::Chosen { path, line, col } => {
+                let host = shell.host.clone();
+                shell.open_editor_at(&host, path.clone(), *line, *col, window, cx);
+                shell.definition_chooser = None;
+                shell.focus_tree_after_overlay(window, cx);
+                cx.notify();
+            }
+            DefinitionChooserEvent::Closed => {
+                shell.definition_chooser = None;
+                shell.focus_tree_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        chooser.update(cx, |chooser, cx| chooser.focus(window, cx));
+        self.definition_chooser = Some(chooser);
+        cx.notify();
     }
 
     /// Opens the goto-line dialog over the workbench, prefilled with the
@@ -600,6 +641,11 @@ impl Render for Shell {
                 self.search_everywhere
                     .clone()
                     .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
+                self.definition_chooser
+                    .clone()
+                    .map(|chooser| div().absolute().top_0().left_0().size_full().child(chooser)),
             );
         root
     }
@@ -754,6 +800,7 @@ fn main() {
                     state: ShellState::Opening,
                     host: shell_host.clone(),
                     goto_dialog: None,
+                    definition_chooser: None,
                     settings_window: None,
                     search_everywhere: None,
                     double_shift: DoubleShift::default(),
