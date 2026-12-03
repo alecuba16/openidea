@@ -6,6 +6,7 @@ pub mod host;
 pub mod problems;
 pub mod search_everywhere;
 pub mod settings;
+pub mod structure;
 pub mod tabs;
 pub mod terminal;
 pub mod theme;

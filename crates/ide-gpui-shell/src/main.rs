@@ -17,6 +17,7 @@ use ide_gpui_shell::host::MAIN_WINDOW;
 use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
 use ide_gpui_shell::search_everywhere::{DoubleShift, SeCategory, SearchEverywhereEvent, SearchEverywhereOverlay};
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
+use ide_gpui_shell::structure::{StructureToolWindow, StructureToolWindowEvent};
 use ide_gpui_shell::tabs::TabsList;
 use ide_gpui_shell::terminal::TerminalPane;
 use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
@@ -71,6 +72,7 @@ enum ShellState {
         vcs: Entity<VcsToolWindow>,
         problems: Entity<ProblemsToolWindow>,
         history: Entity<HistoryToolWindow>,
+        structure: Entity<StructureToolWindow>,
         terminal: Entity<TerminalPane>,
         editor: Option<Entity<EditorPane>>,
         /// Open files for the tab strip, tabs.ts's flat list minus
@@ -94,6 +96,9 @@ const VCS_HEIGHT: f32 = 300.0;
 /// Problems dock width, right side (IDEA's default toolwindow proportions).
 const PROBLEMS_WIDTH: f32 = 300.0;
 const HISTORY_WIDTH: f32 = 300.0;
+/// Structure dock height, left side under VCS (the reference anchors
+/// structure "left" secondary, layouts.test.ts:38).
+const STRUCTURE_HEIGHT: f32 = 260.0;
 
 impl Shell {
     /// Refocuses the project tree after an overlay closes. GPUI drops key
@@ -132,10 +137,22 @@ impl Shell {
         // cursor move notifies, and the bar re-reads the public accessor.
         cx.observe(pane, |shell, pane, cx| {
             let caret = pane.read(cx).cursor_position_for_dialog(cx).map(|(l, c)| (l as u32, c as u32));
-            if let ShellState::Ready { status, .. } = &mut shell.state {
+            if let ShellState::Ready { status, structure, .. } = &mut shell.state {
                 if status.caret != caret {
                     status.caret = caret;
                 }
+                // The outline follows the active doc and the caret row
+                // follows the caret (StructureView's autoscroll-from-source).
+                // Doc id lives under PaneState::Ready now; load_outline
+                // re-opens the path when the shell hands it none
+                // (doc_open is idempotent for open files).
+                let path = pane.read(cx).path().to_path_buf();
+                structure.update(cx, |structure, cx| {
+                    structure.set_document(Some(path.clone()), None, cx);
+                    if let Some((line, col)) = caret {
+                        structure.set_caret(line, col, cx);
+                    }
+                });
             }
             cx.notify();
         })
@@ -208,12 +225,15 @@ impl Shell {
         self.theme_mode = mode.clone();
         let resolved = self.resolve_theme_mode(&mode, cx);
         self.theme = IslandsTheme::new(resolved);
-        if let ShellState::Ready { tree, find, vcs, problems, history, terminal, editor, .. } = &self.state {
+        if let ShellState::Ready { tree, find, vcs, problems, history, structure, terminal, editor, .. } =
+            &self.state
+        {
             tree.update(cx, |tree, cx| tree.set_theme(self.theme, cx));
             find.update(cx, |find, cx| find.set_theme(self.theme, cx));
             vcs.update(cx, |vcs, cx| vcs.set_theme(self.theme, cx));
             problems.update(cx, |problems, cx| problems.set_theme(self.theme, cx));
             history.update(cx, |history, cx| history.set_theme(self.theme, cx));
+            structure.update(cx, |structure, cx| structure.set_theme(self.theme, cx));
             terminal.update(cx, |terminal, cx| terminal.set_theme(self.theme, cx));
             if let Some(pane) = editor {
                 pane.update(cx, |pane, cx| pane.set_theme(self.theme, cx));
@@ -519,11 +539,15 @@ impl Render for Shell {
             ShellState::Failed(message) => {
                 self.centered_note(format!("Cannot open project: {message}"), theme.danger().hsla()).into_any_element()
             }
-            ShellState::Ready { name, tree, find, vcs, problems, history, terminal, editor, tabs, status } => {
+            ShellState::Ready { name, tree, find, vcs, problems, history, structure, terminal, editor, tabs, status } => {
                 // Left column mirrors the reference dock: Project tree above,
                 // the Commit/changes window below (anchor "left", order 1).
                 let tree_island = self.island(Some(name.clone().into())).child(tree.clone());
                 let vcs_island = self.island(Some("Commit".into())).h(px(VCS_HEIGHT)).child(vcs.clone());
+                // Structure under VCS in the left dock, the reference's
+                // anchor "left" secondary slot (layouts.test.ts:38).
+                let structure_island =
+                    self.island(Some("Structure".into())).h(px(STRUCTURE_HEIGHT)).child(structure.clone());
                 let left_col = div()
                     .id("left-col")
                     .w(px(TREE_WIDTH))
@@ -532,7 +556,8 @@ impl Render for Shell {
                     .min_h_0()
                     .gap(px(spacing.one))
                     .child(tree_island)
-                    .child(vcs_island);
+                    .child(vcs_island)
+                    .child(structure_island);
                 // The reference hides the strip while the editor area is
                 // empty (EditorArea.tsx renders EmptyEditorArea instead), so
                 // the strip only appears with at least one open file.
@@ -677,6 +702,15 @@ impl Render for Shell {
                     }
                     cx.stop_propagation();
                 }
+                // Meta+7 activates the Structure tool window
+                // (intellij-macos "toolwindow.structure").
+                if k.modifiers.platform && k.key == "7" {
+                    if let ShellState::Ready { structure, .. } = &shell.state {
+                        let focus = structure.read(cx).focus_handle();
+                        window.focus(&focus, cx);
+                    }
+                    cx.stop_propagation();
+                }
                 // Meta+9 activates the History tool window, IDEA's Git log
                 // slot on mac ("toolwindow.git" is cmd+2 in the reference but
                 // the commit box owns 2 here; 9 is the free dock key).
@@ -794,6 +828,17 @@ fn main() {
                                 // routing to the shell yet (empty event enum).
                                 let history: Entity<HistoryToolWindow> =
                                     cx.new(|cx| HistoryToolWindow::new(host.clone(), shell.theme, window, cx));
+                                // Structure window, the outline tool: the shell
+                                // feeds it the active doc on editor changes,
+                                // rows route back through open_editor_at.
+                                let structure: Entity<StructureToolWindow> =
+                                    cx.new(|cx| StructureToolWindow::new(host.clone(), shell.theme, window, cx));
+                                let structure_host = host.clone();
+                                cx.subscribe_in(&structure, window, move |shell, _, event, window, cx| {
+                                    let StructureToolWindowEvent::GotoSymbol { path, line, col } = event;
+                                    shell.open_editor_at(&structure_host, path.clone(), *line, *col, window, cx);
+                                })
+                                .detach();
                                 // Terminal shares the bottom dock with Find
                                 // (bottom, order 10); it spawns its shell itself.
                                 let terminal: Entity<TerminalPane> =
@@ -872,6 +917,7 @@ fn main() {
                                     vcs,
                                     problems,
                                     history,
+                                    structure,
                                     terminal,
                                     editor: None,
                                     tabs: TabsList::new(),
