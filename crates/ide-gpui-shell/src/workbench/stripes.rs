@@ -12,8 +12,8 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-/// Spike stripe width (DESIGN.md: 58px with names; 48px narrow per the brief).
-pub const STRIPE_WIDTH: f32 = 48.0;
+/// Spike stripe width (DESIGN.md: 58px with names; 40px narrow per the brief).
+pub const STRIPE_WIDTH: f32 = 40.0;
 /// Stripe button height, .stripeNamed min-height rhythm.
 const BUTTON_HEIGHT: f32 = 44.0;
 
@@ -157,6 +157,6 @@ mod tests {
 
     #[test]
     fn stripe_width_is_narrow_per_brief() {
-        assert_eq!(STRIPE_WIDTH, 48.0);
+        assert_eq!(STRIPE_WIDTH, 40.0);
     }
 }

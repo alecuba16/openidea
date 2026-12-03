@@ -1,4 +1,4 @@
-//! Status bar strip (StatusBar.tsx): ~28px on the frame colour, no divider.
+//! Status bar strip (StatusBar.tsx): ~30px on the frame colour, no divider.
 //! Shows real host data only: project name left, git branch of the primary
 //! repository right when there is one. No invented widgets.
 
@@ -8,8 +8,8 @@ use gpui_kit::component::label::Label;
 use gpui_kit::gpui::IntoElement;
 use gpui_kit::{InteractiveElement, ParentElement, Styled, div, px};
 
-/// --h-statusbar (DESIGN.md status bar; 28px in the spike build).
-pub const STATUSBAR_HEIGHT: f32 = 28.0;
+/// --h-statusbar (DESIGN.md status bar; 30px measured in the reference).
+pub const STATUSBAR_HEIGHT: f32 = 30.0;
 
 /// What the bar renders. `None` means the widget is omitted, never faked.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn statusbar_height_matches_design() {
-        assert_eq!(STATUSBAR_HEIGHT, 28.0);
+        assert_eq!(STATUSBAR_HEIGHT, 30.0);
     }
 
     #[test]

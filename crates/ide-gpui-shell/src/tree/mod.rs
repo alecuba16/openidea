@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Row height: one text line plus comfortable click target, DESIGN.md row rhythm.
-const ROW_HEIGHT: f32 = 28.0;
+const ROW_HEIGHT: f32 = 24.0;
 
 /// Indent per nesting level, --space-2.
 const INDENT: f32 = 8.0;

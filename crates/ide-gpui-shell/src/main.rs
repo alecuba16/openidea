@@ -62,9 +62,11 @@ enum ShellState {
 
 /// Tool window column widths: the Project stripe is narrow, the editor takes
 /// the rest (IDEA default proportions).
-const TREE_WIDTH: f32 = 280.0;
+const TREE_WIDTH: f32 = 240.0;
 /// Bottom tool window height (IDEA's Find stripe dock default).
 const FIND_HEIGHT: f32 = 240.0;
+/// Terminal dock height, reference toolwindow rect is 280 tall.
+const TERMINAL_HEIGHT: f32 = 280.0;
 /// Left-column VCS changes height; the tree takes the rest (IDEA's
 /// project/commit split proportions).
 const VCS_HEIGHT: f32 = 300.0;
@@ -308,12 +310,17 @@ impl Render for Shell {
                     }))
                     .child(editor_island)
                     .child(stripes::right_stripe());
-                let find_island = self.island(None).h(px(FIND_HEIGHT)).child(find.clone());
+                let find_island = self.island(None).flex_none().h(px(FIND_HEIGHT)).child(find.clone());
                 // Terminal shares the bottom dock (anchor "bottom", order 10),
-                // Find first, terminal after: the reference's tool window order.
-                let terminal_island = self.island(None).h(px(FIND_HEIGHT)).child(terminal.clone());
-                let bottom_row =
-                    div().id("bottom-row").flex().gap(px(spacing.one)).child(find_island).child(terminal_island);
+                // full-width under find: the reference's tool window layout.
+                let terminal_island = self.island(None).flex_none().h(px(TERMINAL_HEIGHT)).child(terminal.clone());
+                let bottom_row = div()
+                    .id("bottom-row")
+                    .flex()
+                    .flex_col()
+                    .gap(px(spacing.one))
+                    .child(find_island)
+                    .child(terminal_island);
                 let workbench = div()
                     .id("workbench")
                     .size_full()
