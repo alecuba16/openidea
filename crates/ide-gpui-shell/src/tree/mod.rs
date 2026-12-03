@@ -71,6 +71,13 @@ impl TreeModel {
     }
 
     pub fn set_children(&mut self, dir: PathBuf, mut entries: Vec<FileEntry>) {
+        // `isVisible` default (model.ts): entries whose name matches the
+        // ignored-files list never render. Git-ignored but not name-matched
+        // entries stay visible; the reference has no dimming port yet.
+        let ignored = ide_core::ignored::IgnoredNames::new(
+            &ide_core::ignored::DEFAULT_IGNORED_NAMES.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        );
+        entries.retain(|e| !ignored.is_ignored_name(&e.name));
         Self::sort_entries(&mut entries);
         self.children.insert(dir, entries);
     }
@@ -220,6 +227,11 @@ impl ProjectTree {
         &self.focus_handle
     }
 
+    /// The selected row, if any; tests assert keyboard selection landed.
+    pub fn selected(&self) -> Option<&Path> {
+        self.selected.as_deref()
+    }
+
     /// Lists `dir` on the host runtime and folds the result into the model.
     /// Never blocks the render thread: the await hops through `Host::blocking`.
     fn fetch(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
@@ -344,6 +356,11 @@ impl ProjectTree {
         div()
             .id(("row", idx))
             .h(px(ROW_HEIGHT))
+            // flex_none: a flex column shrinks fixed-height children by
+            // default, compressing rows to island/rows when the project has
+            // more entries than fit; the scroll container must overflow
+            // instead (Tree.tsx rows keep line-height under overflow auto).
+            .flex_none()
             .pl(px(row.depth as f32 * INDENT))
             .pr(px(spacing.two))
             .flex()

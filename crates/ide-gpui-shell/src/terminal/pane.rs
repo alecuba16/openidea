@@ -160,7 +160,6 @@ impl TerminalPane {
                 self.state = TerminalSessionState::Running;
                 self.start_drain(window, cx);
                 self.watch_exit(window, cx);
-                self.focus_handle.focus(window, cx);
             }
             Err(message) => {
                 self.session = None;

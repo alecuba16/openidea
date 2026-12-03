@@ -1,6 +1,6 @@
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::{
-    AnyElement, FontWeight, Hsla, IntoElement, TitlebarOptions, WindowAppearance, WindowBounds, size,
+    AnyElement, FocusHandle, FontWeight, Hsla, IntoElement, TitlebarOptions, WindowAppearance, WindowBounds, size,
 };
 use gpui_kit::{
     App, AppContext, Bounds, Context, Div, Entity, InteractiveElement, ParentElement, Render, SharedString, Styled,
@@ -35,8 +35,15 @@ struct Shell {
     /// of goto_dialog so both can be up at once.
     settings_window: Option<Entity<SettingsWindow>>,
     /// Last committed theme mode ("light"/"dark"/"system"); the OS-appearance
-    /// observer re-resolves only while this is "system".
+    /// observer re-resolves only while this mode is "system".
     theme_mode: String,
+    /// The Project stripe button's own keyboard focus. It must not share the
+    /// tree's handle: GPUI keys dispatch nodes by focus id, so two elements
+    /// tracking one handle overwrite each other's node entry and the last one
+    /// painted steals the keystrokes (the stripe, whose node has no tree
+    /// listener). A separate handle keeps tab-reachability for the button
+    /// without rerouting the tree's keys.
+    stripe_focus: FocusHandle,
 }
 
 enum ShellState {
@@ -285,16 +292,18 @@ impl Render for Shell {
                     Some(pane) => self.island(None).child(pane.clone()),
                     None => self.island(None).child(editor_placeholder(self.theme)),
                 };
-                // Stripe click/key activation: focus the tree island.
+                // Stripe click/key activation: focus the tree island. The stripe
+                // button tracks the shell's own focus handle, not the tree's;
+                // one handle per element keeps keystroke dispatch on the tree.
                 let tree_focus = tree.read(cx).focus_handle().clone();
-                let tree_focus_for_stripe = tree_focus.clone();
+                let stripe_focus = self.stripe_focus.clone();
                 let editor_row = div()
                     .id("editor-row")
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .gap(px(spacing.one))
-                    .child(stripes::left_stripe(theme, &tree_focus_for_stripe, move |window, cx| {
+                    .child(stripes::left_stripe(theme, &stripe_focus, move |window, cx| {
                         window.focus(&tree_focus, cx);
                     }))
                     .child(editor_island)
@@ -521,6 +530,7 @@ fn main() {
                     goto_dialog: None,
                     settings_window: None,
                     theme_mode: "light".to_string(),
+                    stripe_focus: cx.focus_handle(),
                 };
                 // Live system-mode follow: registered once the shell entity
                 // exists (the observer callback only receives the App, so it
