@@ -1,16 +1,16 @@
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::{
-    AnyElement, FocusHandle, FontWeight, Hsla, IntoElement, TitlebarOptions, WindowAppearance, WindowBounds,
+    AnyElement, AsyncApp, FocusHandle, FontWeight, Hsla, IntoElement, TitlebarOptions, WindowAppearance, WindowBounds,
     prelude::FluentBuilder, size,
 };
 use gpui_kit::{
-    App, AppContext, Bounds, ClickEvent, Context, Div, Entity, InteractiveElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, WindowOptions, div, px,
+    App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, WindowOptions, div, px,
 };
+use ide_gpui_shell::diff::{DiffSource, DiffView};
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
-use ide_gpui_shell::diff::{DiffSource, DiffView};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::history::HistoryToolWindow;
 use ide_gpui_shell::host::HostHandle;
@@ -24,11 +24,12 @@ use ide_gpui_shell::tabs::{TabsList, close_x_visible};
 use ide_gpui_shell::terminal::TerminalPane;
 use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
 use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
+use ide_gpui_shell::uitest::{self, Action};
 use ide_gpui_shell::vcs::{VcsToolWindow, VcsToolWindowEvent};
 use ide_gpui_shell::workbench::statusbar::{self, StatusData};
 use ide_gpui_shell::workbench::{stripes, titlebar};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Window state: opening (project loading), ready (workbench), or failed
 /// to open (inline error, no panic). Mirrors the React workbench boot path.
@@ -44,10 +45,6 @@ struct Shell {
     /// The definitions chooser, cmd+b with several targets (navigation.ts's
     /// chooser popup); overlay like goto_dialog so it renders above all.
     definition_chooser: Option<Entity<DefinitionChooser>>,
-    /// The tab strip's hovered tab, Tabs.module.css `.tab:hover .close`:
-    /// the close X renders on the hovered tab (and always on the active
-    /// one). Shell-level so the row render reads it.
-    hovered_tab: Option<usize>,
     /// The settings overlay, opened with cmd+, ("file.settings"); independent
     /// of goto_dialog so both can be up at once.
     settings_window: Option<Entity<SettingsWindow>>,
@@ -71,6 +68,10 @@ struct Shell {
     /// listener). A separate handle keeps tab-reachability for the button
     /// without rerouting the tree's keys.
     stripe_focus: FocusHandle,
+    /// The tab strip's hovered tab, Tabs.module.css `.tab:hover .close`:
+    /// the close X renders on the hovered tab (and always on the active
+    /// one). usize = strip index.
+    hovered_tab: Option<usize>,
 }
 
 enum ShellState {
@@ -403,7 +404,7 @@ impl Shell {
     }
 
     /// The tab-strip close X's path, the same close semantics cmd+w already
-    /// has (removeTabs `left ?? right`) but for any tab, active or not: an
+    /// has (removeTabs left ?? right) but for any tab, active or not: an
     /// inactive close never moves the selection. The editor pane follows only
     /// when it showed the closed file.
     fn close_tab_at(&mut self, path: &PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -519,6 +520,175 @@ impl Shell {
             pane.update(cx, |pane, cx| pane.goto_position(line, col, window, cx));
         }
         cx.notify();
+    }
+
+    /// R8-17: whether the workbench finished booting and the uitest queue can
+    /// start dispatching. Opening/Failed states have nothing to drive.
+    fn is_uitest_ready(&self) -> bool {
+        matches!(self.state, ShellState::Ready { .. })
+    }
+
+    /// R8-17: run one parsed uitest action against the live shell. Every
+    /// branch goes through the same code a real user path takes (open,
+    /// tree selection, kit insert, GPUI dispatch), no shortcuts: the point
+    /// is evidence the shell reacts without window focus, which the
+    /// CGEventPostToPid spike proved impossible from outside.
+    fn uitest_action(
+        &mut self,
+        action: &Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        project_root: &std::path::Path,
+    ) -> Result<(), String> {
+        let host = self.host.clone();
+        match action {
+            Action::OpenFile(path) => {
+                let path = uitest::resolve_path(project_root, path);
+                self.open_editor(&host, path, window, cx);
+                Ok(())
+            }
+            Action::ClickTree(name) => {
+                let row = self
+                    .uitest_find_row(name, cx)
+                    .ok_or_else(|| format!("click_tree: no visible row named '{name}'"))?;
+                if let ShellState::Ready { tree, .. } = &self.state {
+                    let tree = tree.clone();
+                    let path = row.path.clone();
+                    tree.update(cx, |tree, cx| {
+                        tree.set_selected(path.clone(), cx);
+                        // A dir row toggles like activate_row would; a file
+                        // row opens through the shell's own path so the
+                        // subscription chain stays the only route.
+                        if row.is_dir {
+                            if tree.model_is_expanded(&path) {
+                                tree.uitest_collapse(&path, cx);
+                            } else {
+                                tree.uitest_expand(&path, cx);
+                            }
+                        } else {
+                            cx.emit(ProjectTreeEvent::OpenFile(path.clone()));
+                        }
+                    });
+                }
+                Ok(())
+            }
+            Action::ExpandTree(name) => {
+                let row = self
+                    .uitest_find_row(name, cx)
+                    .ok_or_else(|| format!("expand_tree: no visible row named '{name}'"))?;
+                if !row.is_dir {
+                    return Err(format!("expand_tree: '{name}' is not a directory"));
+                }
+                if let ShellState::Ready { tree, .. } = &self.state {
+                    let tree = tree.clone();
+                    tree.update(cx, |tree, cx| tree.uitest_expand(&row.path, cx));
+                }
+                Ok(())
+            }
+            Action::EditorType(text) => {
+                let Some(pane) = self.uitest_editor() else {
+                    return Err("editor_type: no editor open".into());
+                };
+                let mut typed = false;
+                pane.update(cx, |pane, cx| {
+                    if let Some(editor) = pane.kit_editor() {
+                        let focus = editor.read(cx).focus_handle(cx).clone();
+                        window.focus(&focus, cx);
+                        editor.update(cx, |state, cx| state.insert(text.clone(), window, cx));
+                        typed = true;
+                    }
+                });
+                if typed {
+                    Ok(())
+                } else {
+                    // Loading panes have no kit editor yet; the runner waits
+                    // for readiness before dispatching, so landing here means
+                    // the doc genuinely failed to load.
+                    Err("editor_type: editor never finished loading".into())
+                }
+            }
+            Action::Key(name) => self.uitest_key(name, window, cx),
+            Action::SeOpen => {
+                self.open_search_everywhere(window, cx);
+                Ok(())
+            }
+            Action::ExpectStatusBar(substr) => {
+                let text = self.uitest_status_text();
+                if text.contains(substr.as_str()) {
+                    Ok(())
+                } else {
+                    Err(format!("expect_status_bar: '{substr}' not in '{text}'"))
+                }
+            }
+            Action::ExpectStatusBarNot(substr) => {
+                let text = self.uitest_status_text();
+                if text.contains(substr.as_str()) {
+                    Err(format!("expect_status_bar_not: '{substr}' unexpectedly in '{text}'"))
+                } else {
+                    Ok(())
+                }
+            }
+            Action::DumpPng(name) => {
+                let dir = uitest::dump_dir(project_root);
+                std::fs::create_dir_all(&dir).map_err(|e| format!("dump_png: cannot create {}: {e}", dir.display()))?;
+                let path = dir.join(format!("{name}.png"));
+                let image = window.render_to_image().map_err(|e| format!("dump_png: render failed: {e}"))?;
+                image.save(&path).map_err(|e| format!("dump_png: save failed: {e}"))?;
+                Ok(())
+            }
+        }
+    }
+
+    /// First visible tree row whose name matches, the row a user would see
+    /// and click; hidden children never match.
+    fn uitest_find_row(&self, name: &str, cx: &Context<Self>) -> Option<ide_gpui_shell::tree::Row> {
+        if let ShellState::Ready { tree, .. } = &self.state {
+            tree.read(cx).visible_rows().into_iter().find(|r| r.name == name)
+        } else {
+            None
+        }
+    }
+
+    /// The open editor pane, if any.
+    fn uitest_editor(&self) -> Option<Entity<EditorPane>> {
+        if let ShellState::Ready { editor, .. } = &self.state { editor.clone() } else { None }
+    }
+
+    /// The status bar's rendered text, joined widget labels; the assert
+    /// actions search it so a check survives layout changes.
+    fn uitest_status_text(&self) -> String {
+        if let ShellState::Ready { status, .. } = &self.state {
+            let mut parts = vec![status.project.clone()];
+            if let Some(branch) = statusbar::branch_label(status) {
+                parts.push(branch);
+            }
+            if let Some(caret) = statusbar::caret_label(status) {
+                parts.push(caret);
+            }
+            parts.join(" ")
+        } else {
+            String::new()
+        }
+    }
+
+    /// Dispatch one named key through GPUI's real key path so bindings and
+    /// focus decide the outcome, exactly like a physical press. Named keys
+    /// map to keystrokes; a single char types itself through the IME path.
+    fn uitest_key(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let keystroke = gpui_kit::gpui::Keystroke::parse_with_os(name, gpui_kit::gpui::OperatingSystem::Mac)
+            .map_err(|e| format!("key {name}: {e}"))?;
+        let handled = window.dispatch_keystroke(keystroke, cx);
+        if handled { Ok(()) } else { Err(format!("key {name}: unhandled")) }
+    }
+
+    /// R8-17: whether the open editor finished loading (kit editor exists),
+    /// so editor_type can run; the runner polls this before dispatching.
+    fn uitest_editor_ready(&self, cx: &Context<Self>) -> bool {
+        if let ShellState::Ready { editor: Some(pane), .. } = &self.state {
+            pane.read_with(cx, |pane, _| pane.kit_editor().is_some())
+        } else {
+            false
+        }
     }
 
     fn centered_note(&self, text: impl Into<SharedString>, color: Hsla) -> Div {
@@ -675,7 +845,20 @@ impl Render for Shell {
             ShellState::Failed(message) => {
                 self.centered_note(format!("Cannot open project: {message}"), theme.danger().hsla()).into_any_element()
             }
-            ShellState::Ready { name, tree, find, vcs, problems, history, structure, run, terminal, editor, tabs, status } => {
+            ShellState::Ready {
+                name,
+                tree,
+                find,
+                vcs,
+                problems,
+                history,
+                structure,
+                run,
+                terminal,
+                editor,
+                tabs,
+                status,
+            } => {
                 // Left column mirrors the reference dock: Project tree above,
                 // the Commit/changes window below (anchor "left", order 1).
                 let tree_island = self.island(Some(name.clone().into())).child(tree.clone());
@@ -833,6 +1016,46 @@ impl Render for Shell {
                     shell.focus_tree_after_overlay(window, cx);
                     cx.stop_propagation();
                 }
+                // Meta+4 activates the Run tool window
+                // (intellij-macos "toolwindow.run", Meta+4 at
+                // keymaps/intellij-macos.ts:313): the dock is always
+                // present, so activation is a focus.
+                if k.modifiers.platform && k.key == "4" {
+                    if let ShellState::Ready { run, .. } = &shell.state {
+                        let focus = run.read(cx).focus_handle();
+                        window.focus(&focus, cx);
+                    }
+                    cx.stop_propagation();
+                }
+                // Meta+5 activates the Problems tool window
+                // (intellij-macos "toolwindow.problems"): the dock is
+                // always present, so activation is a focus.
+                if k.modifiers.platform && k.key == "5" {
+                    if let ShellState::Ready { problems, .. } = &shell.state {
+                        let focus = problems.read(cx).focus_handle();
+                        window.focus(&focus, cx);
+                    }
+                    cx.stop_propagation();
+                }
+                // Meta+7 activates the Structure tool window
+                // (intellij-macos "toolwindow.structure").
+                if k.modifiers.platform && k.key == "7" {
+                    if let ShellState::Ready { structure, .. } = &shell.state {
+                        let focus = structure.read(cx).focus_handle();
+                        window.focus(&focus, cx);
+                    }
+                    cx.stop_propagation();
+                }
+                // Meta+9 activates the History tool window, IDEA's Git log
+                // slot on mac ("toolwindow.git" is cmd+2 in the reference but
+                // the commit box owns 2 here; 9 is the free dock key).
+                if k.modifiers.platform && k.key == "9" {
+                    if let ShellState::Ready { history, .. } = &shell.state {
+                        let focus = history.read(cx).focus_handle();
+                        window.focus(&focus, cx);
+                    }
+                    cx.stop_propagation();
+                }
                 // Escape closes the diff surface back to the editor area
                 // (the reference's diff window/preview tab, DiffWindow.tsx:210
                 // onKey Escape closes). No diff = the key is not ours. Focus
@@ -868,46 +1091,6 @@ impl Render for Shell {
                 // editor open = nothing to close, a no-op.
                 if k.modifiers.platform && k.key == "w" {
                     shell.close_active_tab(window, cx);
-                    cx.stop_propagation();
-                }
-                // Meta+4 activates the Run tool window
-                // (intellij-macos "toolwindow.run", Meta+4 at
-                // keymaps/intellij-macos.ts:313): the dock is
-                // always present, so activation is a focus.
-                if k.modifiers.platform && k.key == "4" {
-                    if let ShellState::Ready { run, .. } = &shell.state {
-                        let focus = run.read(cx).focus_handle();
-                        window.focus(&focus, cx);
-                    }
-                    cx.stop_propagation();
-                }
-                // Meta+5 activates the Problems tool window
-                // (intellij-macos "toolwindow.problems"): the dock is
-                // always present, so activation is a focus.
-                if k.modifiers.platform && k.key == "5" {
-                    if let ShellState::Ready { problems, .. } = &shell.state {
-                        let focus = problems.read(cx).focus_handle();
-                        window.focus(&focus, cx);
-                    }
-                    cx.stop_propagation();
-                }
-                // Meta+7 activates the Structure tool window
-                // (intellij-macos "toolwindow.structure").
-                if k.modifiers.platform && k.key == "7" {
-                    if let ShellState::Ready { structure, .. } = &shell.state {
-                        let focus = structure.read(cx).focus_handle();
-                        window.focus(&focus, cx);
-                    }
-                    cx.stop_propagation();
-                }
-                // Meta+9 activates the History tool window, IDEA's Git log
-                // slot on mac ("toolwindow.git" is cmd+2 in the reference but
-                // the commit box owns 2 here; 9 is the free dock key).
-                if k.modifiers.platform && k.key == "9" {
-                    if let ShellState::Ready { history, .. } = &shell.state {
-                        let focus = history.read(cx).focus_handle();
-                        window.focus(&focus, cx);
-                    }
                     cx.stop_propagation();
                 }
                 // cmd+shift+O: Go to File, intellij-macos "navigate.gotoFile"
@@ -968,11 +1151,26 @@ impl Render for Shell {
 }
 
 fn main() {
-    // argv[1] or the cwd, like the spike brief.
-    let project = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().expect("cannot read the working directory"));
+    // argv parsing: `--uitest <script>` opts into the in-app action
+    // queue (R8-17); otherwise argv[1] is the project or the cwd, the
+    // spike brief's convention.
+    let mut argv = std::env::args().skip(1);
+    let first = argv.next();
+    let (project, uitest_script) = if first.as_deref() == Some("--uitest") {
+        let script = argv.next();
+        let project = argv
+            .next()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().expect("cannot read the working directory"));
+        (project, Some(script.expect("--uitest needs a script path")))
+    } else {
+        (
+            first
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::current_dir().expect("cannot read the working directory")),
+            None,
+        )
+    };
 
     gpui_kit::application().run(move |cx: &mut App| {
         gpui_kit::init(cx);
@@ -991,9 +1189,14 @@ fn main() {
         let host = Arc::new(HostHandle::new(&base).expect("cannot build the host"));
         // Shell keeps its own Arc clone; the spawn below moves a separate one.
         let shell_host = host.clone();
+        // The uitest runner (R8-17) needs the Shell entity itself; the kit's
+        // open_window returns the Root wrapper, so the build closure leaks
+        // the inner handle out through this slot.
+        let shell_slot: Arc<Mutex<Option<Entity<Shell>>>> = Arc::new(Mutex::new(None));
+        let slot_clone = shell_slot.clone();
 
         gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| {
+            let shell: Entity<Shell> = cx.new(|cx| {
                 // The open runs on the host runtime; the window shows a real
                 // loading state meanwhile, never a blocked render thread (D1).
                 let host = host.clone();
@@ -1051,6 +1254,10 @@ fn main() {
                                     shell.open_editor_at(&structure_host, path.clone(), *line, *col, window, cx);
                                 })
                                 .detach();
+                                // Terminal shares the bottom dock with Find
+                                // (bottom, order 10); it spawns its shell itself.
+                                let terminal: Entity<TerminalPane> =
+                                    cx.new(|cx| TerminalPane::new(host.clone(), shell.theme, window, cx));
                                 // Run console, bottom dock order 5 (reference
                                 // registerToolWindow anchor "bottom", order 5,
                                 // index.ts:561-570): the shell loads the
@@ -1074,10 +1281,6 @@ fn main() {
                                     });
                                 })
                                 .detach();
-                                // Terminal shares the bottom dock with Find
-                                // (bottom, order 10); it spawns its shell itself.
-                                let terminal: Entity<TerminalPane> =
-                                    cx.new(|cx| TerminalPane::new(host.clone(), shell.theme, window, cx));
                                 // A match row opens its file in the editor, the
                                 // same path a tree row takes.
                                 let find_host = host.clone();
@@ -1180,10 +1383,10 @@ fn main() {
                     settings_window: None,
                     search_everywhere: None,
                     diff_view: None,
-                    hovered_tab: None,
                     double_shift: DoubleShift::default(),
                     theme_mode: "light".to_string(),
                     stripe_focus: cx.focus_handle(),
+                    hovered_tab: None,
                 };
                 // Live system-mode follow: registered once the shell entity
                 // exists (the observer callback only receives the App, so it
@@ -1203,7 +1406,9 @@ fn main() {
                     })
                     .detach();
                 shell
-            })
+            });
+            *slot_clone.lock().unwrap() = Some(shell.clone());
+            shell
         })
         .expect("failed to open window");
         // Launch activates the app like every desktop IDE: without it the
@@ -1211,5 +1416,86 @@ fn main() {
         // and the display link stops, leaving the first Ready frame unserved
         // until user input.
         cx.activate(true);
+
+        // R8-17 in-app uitest queue: `--uitest <script>` drives the shell
+        // through GPUI's own dispatch (the CGEventPostToPid spike proved
+        // posted events never reach a non-frontmost app on macOS 26, so
+        // there is no external-input route). Parses now, aborts the run on
+        // parse errors; execution starts once the project reaches Ready.
+        if let Some(script_path) = uitest_script {
+            let script_text = std::fs::read_to_string(&script_path)
+                .unwrap_or_else(|e| panic!("cannot read uitest script {script_path}: {e}"));
+            let actions = ide_gpui_shell::uitest::parse(&script_text)
+                .unwrap_or_else(|e| panic!("uitest script {script_path}: {e}"));
+            let project_root = project.clone();
+            let shell = shell_slot.lock().unwrap().clone().expect("shell entity missing after open_window").downgrade();
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                // The shell only accepts actions once open_project finished
+                // and ShellState::Ready exists; poll cheaply until then.
+                let mut waited = 0u32;
+                let ready = loop {
+                    let ok = matches!(shell.update_in(cx, |shell, _window, _cx| shell.is_uitest_ready()), Ok(true));
+                    if ok {
+                        break true;
+                    }
+                    waited += 1;
+                    if waited > 600 {
+                        break false;
+                    }
+                    _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                };
+                if !ready {
+                    eprintln!("uitest: project never reached Ready, aborting");
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+                for action in actions {
+                    // Actions touching the editor need its doc loaded; the
+                    // doc open is async on the host runtime. Poll until the
+                    // kit editor exists, bounded so a failed load still ends
+                    // the run with a clear error.
+                    if matches!(action, Action::EditorType(_) | Action::Key(_) | Action::DumpPng(_)) {
+                        let mut waited = 0u32;
+                        let loaded = loop {
+                            let ok = matches!(
+                                shell.update_in(cx, |shell, _window, cx| shell.uitest_editor_ready(cx)),
+                                Ok(true)
+                            );
+                            if ok {
+                                break true;
+                            }
+                            waited += 1;
+                            if waited > 600 {
+                                break false;
+                            }
+                            _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                        };
+                        if !loaded {
+                            eprintln!("uitest: editor never finished loading before {}", action.name());
+                            cx.update(|cx| cx.quit());
+                            return;
+                        }
+                    }
+                    let result = shell
+                        .update_in(cx, |shell, window, cx| shell.uitest_action(&action, window, cx, &project_root));
+                    match result {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            eprintln!("uitest: {}", e);
+                            cx.update(|cx| cx.quit());
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("uitest: window gone: {e}");
+                            cx.update(|cx| cx.quit());
+                            return;
+                        }
+                    }
+                }
+                println!("uitest: all actions completed");
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
     });
 }

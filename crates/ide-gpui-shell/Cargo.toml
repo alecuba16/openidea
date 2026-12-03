@@ -10,7 +10,7 @@ name = "openidea-gpui"
 path = "src/main.rs"
 
 [dependencies]
-gpui-kit.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
 ide-core = { path = "../ide-core" }
 ide-index = { path = "../ide-index" }
 ide-lsp = { path = "../ide-lsp" }
@@ -29,9 +29,12 @@ vte = "0.15.0"
 unicode-width = "0.2"
 tokio.workspace = true
 serde_json.workspace = true
+# Only for uitest dump_png: Window::render_to_image hands back an
+# image::RgbaImage (gpui-pre pins image 0.25), png feature saves it.
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 dunce.workspace = true
 tempfile.workspace = true
 
-gpui-kit = { workspace = true, features = ["syntect", "test-support"] }
+gpui-kit = { workspace = true, features = ["syntect"] }

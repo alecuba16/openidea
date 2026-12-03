@@ -6711,6 +6711,7 @@ dependencies = [
  "ide-vcs",
  "ide-vfs",
  "ide-workspace",
+ "image",
  "lsp-types",
  "ropey 1.6.1",
  "serde_json",

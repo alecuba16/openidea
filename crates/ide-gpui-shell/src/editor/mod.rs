@@ -564,6 +564,16 @@ impl EditorPane {
         }
     }
 
+    /// The kit editor entity when the doc finished loading, so the uitest
+    /// runner can focus it and insert text through the kit's own insert.
+    /// Nothing before Ready: a Loading pane has no editor to drive.
+    pub fn kit_editor(&self) -> Option<&Entity<EditorState>> {
+        match &self.state {
+            PaneState::Ready { editor, .. } => Some(editor),
+            _ => None,
+        }
+    }
+
     fn apply_goto(&mut self, target: GotoTarget, window: &mut Window, cx: &mut Context<Self>) {
         if let PaneState::Ready { editor, .. } = &self.state {
             editor.update(cx, |state, cx| {

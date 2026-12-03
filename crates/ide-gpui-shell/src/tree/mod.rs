@@ -312,6 +312,40 @@ impl ProjectTree {
         self.selected.as_deref()
     }
 
+    /// Visible rows straight from the model, for the uitest runner's
+    /// click_tree/expand_tree: same data the renderer walks, no filters.
+    pub fn visible_rows(&self) -> Vec<Row> {
+        self.model.visible_rows()
+    }
+
+    /// Sets the selected row without activating it; the uitest runner uses
+    /// this so selection itself stays observable.
+    pub fn set_selected(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.selected = Some(path);
+        cx.notify();
+    }
+
+    /// Whether a dir row is expanded, for the uitest runner's toggle logic.
+    pub fn model_is_expanded(&self, dir: &Path) -> bool {
+        self.model.is_expanded(dir)
+    }
+
+    /// Expand a dir row (uitest): mirror activate_row's expand half,
+    /// including the child fetch a real expansion triggers.
+    pub fn uitest_expand(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        self.model.expand(dir.to_path_buf());
+        if !self.model.children_loaded(dir) && !self.loading.contains(dir) {
+            self.fetch(dir.to_path_buf(), cx);
+        }
+        cx.notify();
+    }
+
+    /// Collapse a dir row (uitest), activate_row's collapse half.
+    pub fn uitest_collapse(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        self.model.collapse(dir);
+        cx.notify();
+    }
+
     /// The live SpeedSearch state, for tests.
     pub fn speed_search(&self) -> &SpeedSearch {
         &self.speed
