@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 gpui-kit.workspace = true
 ide-core = { path = "../ide-core" }
+ide-index = { path = "../ide-index" }
 ide-vfs = { path = "../ide-vfs" }
 ide-workspace = { path = "../ide-workspace" }
 ide-host = { path = "../ide-host" }

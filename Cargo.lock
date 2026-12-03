@@ -6701,6 +6701,7 @@ dependencies = [
  "gpui-kit",
  "ide-core",
  "ide-host",
+ "ide-index",
  "ide-language",
  "ide-search",
  "ide-terminal",
