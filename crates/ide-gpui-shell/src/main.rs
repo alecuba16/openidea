@@ -560,5 +560,10 @@ fn main() {
             })
         })
         .expect("failed to open window");
+        // Launch activates the app like every desktop IDE: without it the
+        // window can open on a background Space, AppKit reports it occluded,
+        // and the display link stops, leaving the first Ready frame unserved
+        // until user input.
+        cx.activate(true);
     });
 }
