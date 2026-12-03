@@ -137,6 +137,9 @@ pub fn editor_placeholder() -> impl IntoElement {
 /// dirty flag from editor change events, syncs and saves on cmd-s/ctrl-s.
 pub struct EditorPane {
     host: Arc<ide_host::Host>,
+    /// Doc ops run through `host.blocking` (tokio `spawn_blocking`), which
+    /// needs the host runtime's context; GPUI's executor threads have none.
+    runtime: tokio::runtime::Handle,
     path: PathBuf,
     state: PaneState,
     dirty: bool,
@@ -161,18 +164,26 @@ enum PaneState {
 impl EditorPane {
     pub fn new(host: &HostHandle, path: PathBuf, window: &Window, cx: &mut Context<Self>) -> Self {
         // The spawn requires 'static, so it holds its own Arc<Host> clone,
-        // not the borrowed handle.
+        // not the borrowed handle. The runtime handle comes with it: doc ops
+        // need the host runtime's context, GPUI executor threads have none.
+        let runtime = host.runtime().clone();
         let host = host.host().clone();
         let load_host = host.clone();
+        let load_runtime = runtime.clone();
         let path_for_load = path.clone();
         let load = cx.spawn_in(window, async move |this, cx| {
-            let opened = doc_open(&load_host, MAIN_WINDOW, path_for_load).await.map(DocHandle::new);
+            let opened = load_runtime
+                .spawn(async move { doc_open(&load_host, MAIN_WINDOW, path_for_load).await })
+                .await
+                .unwrap_or_else(|e| Err(IdeError::internal(e.to_string())))
+                .map(DocHandle::new);
             // EditorState construction needs a window; update_in provides it
             // and skips cleanly when the pane was dropped meanwhile.
             let _ = this.update_in(cx, |pane, window, cx| pane.loaded(opened, window, cx));
         });
         Self {
             host,
+            runtime,
             path,
             state: PaneState::Loading,
             dirty: false,
@@ -234,9 +245,18 @@ impl EditorPane {
         cx.notify();
 
         let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let value_clone = value.clone();
         let save = cx.spawn_in(window, async move |this, cx| {
-            let result = sync_and_save(&host, doc_id, base_version, &base_text, &value).await;
-            let _ = this.update_in(cx, |pane, _window, cx| pane.save_finished(result, value, cx));
+            // The doc ops call `host.blocking` (tokio `spawn_blocking`), which
+            // needs the host's runtime context: GPUI's executor thread has
+            // none, so the save runs on the host runtime and only the UI
+            // update hops back.
+            let result = runtime
+                .spawn(async move { sync_and_save(&host, doc_id, base_version, &base_text, &value_clone).await })
+                .await
+                .unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
+            let _ = this.update_in(cx, move |pane, _window, cx| pane.save_finished(result, value, cx));
         });
         self._save = Some(save);
     }
