@@ -59,7 +59,7 @@ ide-heap = { path = "crates/ide-heap" }
 ide-streams = { path = "crates/ide-streams" }
 
 # UI
-gpui-kit = "0.12"
+gpui-kit = { version = "0.12", features = ["syntect"] }
 
 # serialization & IPC typing
 serde = { version = "1", features = ["derive"] }

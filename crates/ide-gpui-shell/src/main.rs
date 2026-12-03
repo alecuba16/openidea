@@ -1,13 +1,14 @@
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::{AnyElement, FontWeight, Hsla, IntoElement, TitlebarOptions, WindowBounds, size};
 use gpui_kit::{App, AppContext, Bounds, Context, Div, Entity, InteractiveElement, ParentElement, Render, SharedString, Styled, Window, WindowOptions, div, px};
+use ide_gpui_shell::editor::{editor_placeholder, editor_pane, EditorPane};
 use ide_gpui_shell::host::HostHandle;
 use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
-use ide_gpui_shell::tree::ProjectTree;
+use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Window state: opening (project loading), ready (workbench island), or failed
+/// Window state: opening (project loading), ready (workbench), or failed
 /// to open (inline error, no panic). Mirrors the React workbench boot path.
 struct Shell {
     theme: IslandsTheme,
@@ -16,11 +17,25 @@ struct Shell {
 
 enum ShellState {
     Opening,
-    Ready { name: String, tree: Entity<ProjectTree> },
+    Ready { name: String, tree: Entity<ProjectTree>, editor: Option<Entity<EditorPane>> },
     Failed(String),
 }
 
+/// Tool window column widths: the Project stripe is narrow, the editor takes
+/// the rest (IDEA default proportions).
+const TREE_WIDTH: f32 = 280.0;
+
 impl Shell {
+    /// Swaps the editor pane for `path`; building the pane entity needs a
+    /// window, so the open happens deferred in window context.
+    fn open_editor(&mut self, host: &HostHandle, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = editor_pane(&host, path, window, cx);
+        if let ShellState::Ready { editor, .. } = &mut self.state {
+            *editor = Some(pane);
+        }
+        cx.notify();
+    }
+
     fn centered_note(&self, text: impl Into<SharedString>, color: Hsla) -> Div {
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
@@ -38,56 +53,72 @@ impl Shell {
                     .text_color(color),
             )
     }
+
+    /// Island frame: island bg, hairline border, island radius, title strip.
+    fn island(&self, title: Option<SharedString>) -> Div {
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let mut island: Div = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .bg(self.theme.island().hsla())
+            .border_1()
+            .border_color(self.theme.hairline().hsla())
+            .rounded(px(IslandsTheme::RADIUS.island))
+            .overflow_hidden();
+        if let Some(title) = title {
+            island = island
+                .child(
+                    div()
+                        .id("island-title")
+                        .h(px(spacing.four + spacing.two))
+                        .flex()
+                        .items_center()
+                        .px(px(spacing.two))
+                        .border_b_1()
+                        .border_color(self.theme.hairline().hsla())
+                        .child(
+                            Label::new(title)
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_ui))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(self.theme.ink().hsla()),
+                        ),
+                );
+        }
+        island
+    }
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let spacing = IslandsTheme::SPACING;
-        let typography = IslandsTheme::TYPOGRAPHY;
 
         let shell: AnyElement = match &self.state {
             ShellState::Opening => self.centered_note("Opening project…", theme.ink_muted().hsla()).into_any_element(),
             ShellState::Failed(message) => self
                 .centered_note(format!("Cannot open project: {message}"), theme.danger().hsla())
                 .into_any_element(),
-            ShellState::Ready { name, tree } => {
-                // Tool window island: island bg, hairline border, island radius.
-                let title_strip = div()
-                    .id("project-title")
-                    .h(px(spacing.four + spacing.two))
-                    .flex()
-                    .items_center()
-                    .px(px(spacing.two))
-                    .border_b_1()
-                    .border_color(theme.hairline().hsla())
-                    .child(
-                        Label::new(name.clone())
-                            .font_family(typography.font_ui)
-                            .text_size(px(typography.fs_ui))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.ink().hsla()),
-                    );
-                let island = div()
-                    .id("project-island")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .my(px(spacing.four))
-                    .mx(px(spacing.four))
-                    .bg(theme.island().hsla())
-                    .border_1()
-                    .border_color(theme.hairline().hsla())
-                    .rounded(px(IslandsTheme::RADIUS.island))
-                    .overflow_hidden()
-                    .child(title_strip)
-                    .child(tree.clone());
-                div()
+            ShellState::Ready { name, tree, editor } => {
+                let tree_island = self.island(Some(name.clone().into())).child(tree.clone());
+                let editor_island = match editor {
+                    Some(pane) => self.island(None).child(pane.clone()),
+                    None => self
+                        .island(None)
+                        .child(editor_placeholder()),
+                };
+                let workbench = div()
                     .id("workbench")
                     .size_full()
+                    .flex()
+                    .gap(px(spacing.four))
+                    .p(px(spacing.four))
                     .bg(theme.frame().hsla())
-                    .child(island)
-                    .into_any_element()
+                    .child(div().id("tree-col").w(px(TREE_WIDTH)).flex().flex_col().child(tree_island))
+                    .child(div().id("editor-col").flex_1().flex().flex_col().child(editor_island));
+                workbench.into_any_element()
             }
         };
         shell
@@ -117,7 +148,7 @@ fn main() {
             .unwrap_or_else(|| std::env::temp_dir().join("openidea-gpui"));
         let host = Arc::new(HostHandle::new(&base).expect("cannot build the host"));
 
-        gpui_kit::open_window(options, cx, |_, cx| {
+        gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| {
                 // The open runs on the host runtime; the window shows a real
                 // loading state meanwhile, never a blocked render thread (D1).
@@ -125,13 +156,23 @@ fn main() {
                 let project = project.clone();
                 cx.spawn(async move |this, cx| {
                     let opened = host.open_project(project).await;
-                    this.update(cx, |shell: &mut Shell, cx: &mut Context<Shell>| {
+                    this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
                         match opened {
                             Ok(snapshot) => {
                                 let name = snapshot.name.clone();
                                 let tree: Entity<ProjectTree> =
                                     cx.new(|cx| ProjectTree::new(host.clone(), shell.theme, snapshot, cx));
-                                shell.state = ShellState::Ready { name, tree };
+                                // Opening a file row swaps the editor pane.
+                                // `EditorPane` needs a window at construction,
+                                // so the handler runs in window context.
+                                let host = host.clone();
+                                cx.subscribe_in(&tree, window, move |shell, _, event, window, cx| {
+                                    if let ProjectTreeEvent::OpenFile(path) = event {
+                                        shell.open_editor(&host, path.clone(), window, cx);
+                                    }
+                                })
+                                .detach();
+                                shell.state = ShellState::Ready { name, tree, editor: None };
                             }
                             Err(e) => shell.state = ShellState::Failed(e.to_string()),
                         }

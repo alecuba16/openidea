@@ -55,6 +55,24 @@ pub fn editor_pane(host: &HostHandle, path: PathBuf, window: &Window, cx: &mut A
     cx.new(|cx| EditorPane::new(host, path, window, cx))
 }
 
+/// The editor island before any file is open: an honest empty state, matching
+/// the React empty editor hint (emptyEditorHints), not a fake editor.
+pub fn editor_placeholder() -> impl IntoElement {
+    let theme = IslandsTheme::light();
+    let ty = &IslandsTheme::TYPOGRAPHY;
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            Label::new("Select a file in the project tree")
+                .font_family(ty.font_ui)
+                .text_size(px(ty.fs_ui))
+                .text_color(theme.ink_muted().hsla()),
+        )
+}
+
 /// One open document in a kit code editor: loads via `doc_open`, tracks a
 /// dirty flag from editor change events, shows the language id and path.
 pub struct EditorPane {

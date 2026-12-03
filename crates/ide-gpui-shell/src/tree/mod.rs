@@ -183,6 +183,14 @@ pub struct ProjectTree {
     focus_handle: FocusHandle,
 }
 
+/// What the tree tells the workbench about; the shell opens files in the editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProjectTreeEvent {
+    OpenFile(PathBuf),
+}
+
+impl gpui_kit::gpui::EventEmitter<ProjectTreeEvent> for ProjectTree {}
+
 impl ProjectTree {
     pub fn new(
         host: Arc<HostHandle>,
@@ -239,11 +247,13 @@ impl ProjectTree {
     }
 
     /// Click / Enter on a row: dirs toggle expansion (store.ts "single click on
-    /// a folder row expands / collapses"), files become the selection.
+    /// a folder row expands / collapses"), files become the selection and emit
+    /// `OpenFile` for the shell to open in the editor.
     fn activate_row(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.selected = Some(path.to_path_buf());
         let rows = self.model.visible_rows();
-        let is_dir = rows.iter().find(|r| r.path == path).is_some_and(|r| r.is_dir);
+        let row = rows.iter().find(|r| r.path == path);
+        let is_dir = row.is_some_and(|r| r.is_dir);
         if is_dir {
             if self.model.is_expanded(path) {
                 self.model.collapse(path);
@@ -253,6 +263,8 @@ impl ProjectTree {
                     self.fetch(path.to_path_buf(), cx);
                 }
             }
+        } else {
+            cx.emit(ProjectTreeEvent::OpenFile(path.to_path_buf()));
         }
         cx.notify();
     }
