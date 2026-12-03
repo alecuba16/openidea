@@ -15,6 +15,7 @@ use ide_gpui_shell::history::HistoryToolWindow;
 use ide_gpui_shell::host::HostHandle;
 use ide_gpui_shell::host::MAIN_WINDOW;
 use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
+use ide_gpui_shell::run::{RunPane, default_selection};
 use ide_gpui_shell::search_everywhere::{DoubleShift, SeCategory, SearchEverywhereEvent, SearchEverywhereOverlay};
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
 use ide_gpui_shell::structure::{StructureToolWindow, StructureToolWindowEvent};
@@ -77,6 +78,7 @@ enum ShellState {
         problems: Entity<ProblemsToolWindow>,
         history: Entity<HistoryToolWindow>,
         structure: Entity<StructureToolWindow>,
+        run: Entity<RunPane>,
         terminal: Entity<TerminalPane>,
         editor: Option<Entity<EditorPane>>,
         /// Open files for the tab strip, tabs.ts's flat list minus
@@ -94,6 +96,8 @@ const TREE_WIDTH: f32 = 240.0;
 const FIND_HEIGHT: f32 = 240.0;
 /// Terminal dock height, reference toolwindow rect is 280 tall.
 const TERMINAL_HEIGHT: f32 = 280.0;
+/// Run console dock height, between find (240) and terminal (280).
+const RUN_HEIGHT: f32 = 260.0;
 /// Left-column VCS changes height; the tree takes the rest (IDEA's
 /// project/commit split proportions).
 const VCS_HEIGHT: f32 = 300.0;
@@ -229,7 +233,7 @@ impl Shell {
         self.theme_mode = mode.clone();
         let resolved = self.resolve_theme_mode(&mode, cx);
         self.theme = IslandsTheme::new(resolved);
-        if let ShellState::Ready { tree, find, vcs, problems, history, structure, terminal, editor, .. } =
+        if let ShellState::Ready { tree, find, vcs, problems, history, structure, run, terminal, editor, .. } =
             &self.state
         {
             tree.update(cx, |tree, cx| tree.set_theme(self.theme, cx));
@@ -238,6 +242,7 @@ impl Shell {
             problems.update(cx, |problems, cx| problems.set_theme(self.theme, cx));
             history.update(cx, |history, cx| history.set_theme(self.theme, cx));
             structure.update(cx, |structure, cx| structure.set_theme(self.theme, cx));
+            run.update(cx, |run, cx| run.set_theme(self.theme, cx));
             terminal.update(cx, |terminal, cx| terminal.set_theme(self.theme, cx));
             if let Some(pane) = editor {
                 pane.update(cx, |pane, cx| pane.set_theme(self.theme, cx));
@@ -636,7 +641,7 @@ impl Render for Shell {
             ShellState::Failed(message) => {
                 self.centered_note(format!("Cannot open project: {message}"), theme.danger().hsla()).into_any_element()
             }
-            ShellState::Ready { name, tree, find, vcs, problems, history, structure, terminal, editor, tabs, status } => {
+            ShellState::Ready { name, tree, find, vcs, problems, history, structure, run, terminal, editor, tabs, status } => {
                 // Left column mirrors the reference dock: Project tree above,
                 // the Commit/changes window below (anchor "left", order 1).
                 let tree_island = self.island(Some(name.clone().into())).child(tree.clone());
@@ -701,12 +706,17 @@ impl Render for Shell {
                 // Terminal shares the bottom dock (anchor "bottom", order 10),
                 // full-width under find: the reference's tool window layout.
                 let terminal_island = self.island(None).flex_none().h(px(TERMINAL_HEIGHT)).child(terminal.clone());
+                // Run console above terminal in the same bottom dock:
+                // the reference registers Run with anchor "bottom",
+                // order 5 (index.ts:561-570), before terminal's order 10.
+                let run_island = self.island(Some("Run".into())).flex_none().h(px(RUN_HEIGHT)).child(run.clone());
                 let bottom_row = div()
                     .id("bottom-row")
                     .flex()
                     .flex_col()
                     .gap(px(spacing.one))
                     .child(find_island)
+                    .child(run_island)
                     .child(terminal_island);
                 let workbench = div()
                     .id("workbench")
@@ -787,6 +797,17 @@ impl Render for Shell {
                 // editor open = nothing to close, a no-op.
                 if k.modifiers.platform && k.key == "w" {
                     shell.close_active_tab(window, cx);
+                    cx.stop_propagation();
+                }
+                // Meta+4 activates the Run tool window
+                // (intellij-macos "toolwindow.run", Meta+4 at
+                // keymaps/intellij-macos.ts:313): the dock is
+                // always present, so activation is a focus.
+                if k.modifiers.platform && k.key == "4" {
+                    if let ShellState::Ready { run, .. } = &shell.state {
+                        let focus = run.read(cx).focus_handle();
+                        window.focus(&focus, cx);
+                    }
                     cx.stop_propagation();
                 }
                 // Meta+5 activates the Problems tool window
@@ -955,6 +976,29 @@ fn main() {
                                     shell.open_editor_at(&structure_host, path.clone(), *line, *col, window, cx);
                                 })
                                 .detach();
+                                // Run console, bottom dock order 5 (reference
+                                // registerToolWindow anchor "bottom", order 5,
+                                // index.ts:561-570): the shell loads the
+                                // project's detected configs off-thread and
+                                // hands the pane the defaultSelection pick
+                                // (store.ts:377); Start runs it, Stop stops it.
+                                // No config picker yet, honestly.
+                                let run: Entity<RunPane> = cx.new(|cx| RunPane::new(host.clone(), shell.theme, cx));
+                                let run_host = host.clone();
+                                let run_pane = run.clone();
+                                cx.spawn(async move |this, cx| {
+                                    let run_inner = run_host.clone();
+                                    let configs = run_host
+                                        .host()
+                                        .blocking(move || ide_host::ops::run::configs(run_inner.host(), MAIN_WINDOW))
+                                        .await
+                                        .ok()
+                                        .and_then(|configs| default_selection(&configs));
+                                    let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
+                                        run_pane.update(cx, |run, cx| run.set_default_config(configs, cx));
+                                    });
+                                })
+                                .detach();
                                 // Terminal shares the bottom dock with Find
                                 // (bottom, order 10); it spawns its shell itself.
                                 let terminal: Entity<TerminalPane> =
@@ -1034,6 +1078,7 @@ fn main() {
                                     problems,
                                     history,
                                     structure,
+                                    run,
                                     terminal,
                                     editor: None,
                                     tabs: TabsList::new(),

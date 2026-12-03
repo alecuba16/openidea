@@ -17,6 +17,7 @@ ide-lsp = { path = "../ide-lsp" }
 ide-vfs = { path = "../ide-vfs" }
 ide-workspace = { path = "../ide-workspace" }
 ide-host = { path = "../ide-host" }
+ide-run = { path = "../ide-run" }
 ide-language = { path = "../ide-language" }
 lsp-types.workspace = true
 ropey.workspace = true
