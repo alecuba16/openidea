@@ -310,13 +310,16 @@ impl TerminalPane {
         }
     }
 
-    /// The rendered cursor: reverse-video of the cell under it.
+    /// The rendered cursor: reverse-video block of the cell under it, but
+    /// only while the session runs. Exited sessions hide the cursor layer
+    /// entirely (Terminal.module.css `--terminal-cursor-visibility`), so the
+    /// dead PTY's last cell does not look like a live prompt.
     fn cursor_cell<'a>(&self, session: &'a TerminalSession, row_idx: usize, col_idx: usize, cell: &'a Cell) -> Cell {
         let (cx, cy) = session.grid.cursor();
         let screen_start = session.grid.scrollback_len();
-        let is_cursor = row_idx >= screen_start && row_idx - screen_start == cy && col_idx == cx;
+        let on_cursor = row_idx >= screen_start && row_idx - screen_start == cy && col_idx == cx;
         let mut cursor = *cell;
-        if is_cursor {
+        if on_cursor && cursor_visible(&self.state) {
             cursor.attrs.reverse = !cursor.attrs.reverse;
         }
         cursor
@@ -576,6 +579,38 @@ fn pane_exit_text(exit_code: Option<Option<i32>>) -> Option<String> {
     exit_code.flatten().map(|code| format!("Terminal exited with code {code}"))
 }
 
+/// Whether the cursor layer renders at all. While running the block cursor
+/// stays visible; spawning/failed/exited sessions show no cursor, matching
+/// the reference hiding the layer once the session exits.
+pub(crate) fn cursor_visible(state: &TerminalSessionState) -> bool {
+    matches!(state, TerminalSessionState::Running)
+}
+
+/// The 16 ANSI slots resolved against a palette, the same table `ansi`
+/// paints with. Split out so tests can check the mapping without a window
+/// (the pane itself needs one to construct).
+#[cfg(test)]
+pub(crate) fn ansi_slots_for_test(palette: &crate::theme::Palette) -> [crate::theme::Color; 16] {
+    [
+        palette.terminal_ansi_black,
+        palette.terminal_ansi_red,
+        palette.terminal_ansi_green,
+        palette.terminal_ansi_yellow,
+        palette.terminal_ansi_blue,
+        palette.terminal_ansi_magenta,
+        palette.terminal_ansi_cyan,
+        palette.terminal_ansi_white,
+        palette.terminal_ansi_bright_black,
+        palette.terminal_ansi_bright_red,
+        palette.terminal_ansi_bright_green,
+        palette.terminal_ansi_bright_yellow,
+        palette.terminal_ansi_bright_blue,
+        palette.terminal_ansi_bright_magenta,
+        palette.terminal_ansi_bright_cyan,
+        palette.terminal_ansi_bright_white,
+    ]
+}
+
 /// Enter or space activates a toolbar button, the stripe-button key rule.
 fn key_activates(event: &KeyDownEvent) -> bool {
     matches!(event.keystroke.key.as_str(), "enter" | "space")
@@ -668,7 +703,8 @@ impl Render for TerminalPane {
 #[cfg(test)]
 mod tests {
     use super::{
-        Geometry, HostHandle, TerminalSessionState, arrow, geometry_from_bounds, keystroke_to_bytes, pane_exit_text,
+        Geometry, HostHandle, TerminalSessionState, arrow, cursor_visible, geometry_from_bounds, keystroke_to_bytes,
+        pane_exit_text,
     };
     use crate::terminal::session::{OutputQueue, spawn_terminal, write_terminal};
     use gpui_kit::{Bounds, Keystroke, Modifiers, Pixels, Point, Size, px};
@@ -824,5 +860,34 @@ mod tests {
     fn geometry_struct_is_plain_data() {
         let geo: Geometry = Geometry { cols: 80, rows: 24, row_height: 22.0 };
         assert_eq!((geo.cols, geo.rows), (80, 24));
+    }
+
+    #[test]
+    fn terminal_ansi_slots_map_to_their_own_tokens() {
+        // tokens.css has a terminal palette distinct from the run console's
+        // --ansi-*; the pane must paint with the --terminal-ansi-* set.
+        // Black stays pure black in both sets (the reference does the same),
+        // every other slot carries its own light/dark value.
+        let light = crate::terminal::pane::ansi_slots_for_test(&crate::theme::Palette::LIGHT);
+        let dark = crate::terminal::pane::ansi_slots_for_test(&crate::theme::Palette::DARK);
+        assert_eq!(light[0], dark[0], "terminal black is black in both sets");
+        for (i, (l, d)) in light.iter().zip(dark.iter()).enumerate().skip(1) {
+            assert_ne!(l, d, "slot {i} carries its own light/dark value");
+        }
+        // And the terminal set is not the run-console set: the two tokens
+        // both palettes define separately.
+        let light = crate::theme::Palette::LIGHT;
+        assert_ne!(light.terminal_ansi_red, light.ansi_red);
+        assert_ne!(light.terminal_ansi_bright_blue, light.ansi_bright_blue);
+    }
+
+    #[test]
+    fn cursor_hides_when_the_session_is_not_running() {
+        // Terminal.module.css hides the cursor layer when the session exits;
+        // spawning and failed sessions are equally not live.
+        assert!(cursor_visible(&TerminalSessionState::Running));
+        assert!(!cursor_visible(&TerminalSessionState::Spawning));
+        assert!(!cursor_visible(&TerminalSessionState::Exited));
+        assert!(!cursor_visible(&TerminalSessionState::Failed("no pty".to_string())));
     }
 }
