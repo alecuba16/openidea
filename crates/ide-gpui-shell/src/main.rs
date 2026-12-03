@@ -10,6 +10,7 @@ use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::host::HostHandle;
+use ide_gpui_shell::search_everywhere::{DoubleShift, SearchEverywhereEvent, SearchEverywhereOverlay};
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
 use ide_gpui_shell::terminal::TerminalPane;
 use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
@@ -34,6 +35,12 @@ struct Shell {
     /// The settings overlay, opened with cmd+, ("file.settings"); independent
     /// of goto_dialog so both can be up at once.
     settings_window: Option<Entity<SettingsWindow>>,
+    /// Search Everywhere overlay (SearchEverywhere.tsx), opened with double
+    /// shift like the reference's "Shift Shift" binding.
+    search_everywhere: Option<Entity<SearchEverywhereOverlay>>,
+    /// Detects the double-shift that opens Search Everywhere; kept on Shell
+    /// because the root key handler sees every unclaimed key-down.
+    double_shift: DoubleShift,
     /// Last committed theme mode ("light"/"dark"/"system"); the OS-appearance
     /// observer re-resolves only while this mode is "system".
     theme_mode: String,
@@ -148,6 +155,9 @@ impl Shell {
         if let Some(dialog) = &self.goto_dialog {
             dialog.update(cx, |dialog, cx| dialog.set_theme(self.theme, cx));
         }
+        if let Some(overlay) = &self.search_everywhere {
+            overlay.update(cx, |overlay, cx| overlay.set_theme(self.theme, cx));
+        }
         cx.notify();
     }
 
@@ -166,6 +176,29 @@ impl Shell {
         .detach();
         settings.update(cx, |settings, cx| settings.focus_overlay(window, cx));
         self.settings_window = Some(settings);
+        cx.notify();
+    }
+
+    /// Opens the Search Everywhere overlay, SearchEverywhere.tsx's dialog.
+    fn open_search_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let overlay = cx.new(|cx| SearchEverywhereOverlay::new(self.host.clone(), self.theme, window, cx));
+        cx.subscribe_in(&overlay, window, |shell, _, event: &SearchEverywhereEvent, window, cx| match event {
+            SearchEverywhereEvent::Accepted { path, line, col } => {
+                let host = shell.host.clone();
+                shell.open_editor_at(&host, path.clone(), *line, *col, window, cx);
+                shell.search_everywhere = None;
+                shell.focus_tree_after_overlay(window, cx);
+                cx.notify();
+            }
+            SearchEverywhereEvent::Closed => {
+                shell.search_everywhere = None;
+                shell.focus_tree_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
+        self.search_everywhere = Some(overlay);
         cx.notify();
     }
 
@@ -361,11 +394,31 @@ impl Render for Shell {
         // a flex row would squeeze the workbench and the overlay side by side
         // instead of stacking them.
         let mut root = div().id("shell-root").relative().size_full().child(shell);
+        // Bare Shift never reaches on_key_down (GPUI delivers it as a
+        // ModifiersChanged event), so the double-shift detector hooks the
+        // modifiers stream; the gesture opens the overlay here.
+        if self.search_everywhere.is_none() {
+            root =
+                root.on_modifiers_changed(cx.listener(|shell, event: &gpui_kit::ModifiersChangedEvent, window, cx| {
+                    if shell.search_everywhere.is_none()
+                        && shell.double_shift.modifiers_changed(event.modifiers.shift, std::time::Instant::now())
+                    {
+                        shell.open_search_everywhere(window, cx);
+                    }
+                }));
+        }
         root = root
             .on_key_down(cx.listener(|shell, event: &gpui_kit::KeyDownEvent, window, cx| {
                 let k = &event.keystroke;
                 if k.modifiers.platform && k.key == "," {
                     shell.open_settings(window, cx);
+                }
+                // Double shift opens Search Everywhere, the reference's
+                // "Shift Shift" binding; no other key may sit between the
+                // two presses. Skipped while the overlay is already up.
+                if shell.search_everywhere.is_none() && shell.double_shift.key_down(&k.key, std::time::Instant::now()) {
+                    shell.open_search_everywhere(window, cx);
+                    cx.stop_propagation();
                 }
                 // Meta+1 activates the Project tool window (intellij-macos
                 // "toolwindow.project"): the tree is always docked here, so
@@ -382,6 +435,11 @@ impl Render for Shell {
                 self.settings_window
                     .clone()
                     .map(|settings| div().absolute().top_0().left_0().size_full().child(settings)),
+            )
+            .children(
+                self.search_everywhere
+                    .clone()
+                    .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             );
         root
     }
@@ -536,6 +594,8 @@ fn main() {
                     host: shell_host.clone(),
                     goto_dialog: None,
                     settings_window: None,
+                    search_everywhere: None,
+                    double_shift: DoubleShift::default(),
                     theme_mode: "light".to_string(),
                     stripe_focus: cx.focus_handle(),
                 };

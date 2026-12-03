@@ -2,6 +2,7 @@
 pub mod editor;
 pub mod find;
 pub mod host;
+pub mod search_everywhere;
 pub mod settings;
 pub mod terminal;
 pub mod theme;
