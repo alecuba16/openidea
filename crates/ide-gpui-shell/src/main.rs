@@ -105,6 +105,20 @@ impl Shell {
             EditorPaneEvent::GotoRequested { .. } => {}
         })
         .detach();
+        // Caret readout for the status bar. No cursor-move event exists in
+        // the kit (the pane's header readout refreshes on every Change,
+        // editor/mod.rs), so the shell observes the pane's own notify: every
+        // cursor move notifies, and the bar re-reads the public accessor.
+        cx.observe(pane, |shell, pane, cx| {
+            let caret = pane.read(cx).cursor_position_for_dialog(cx).map(|(l, c)| (l as u32, c as u32));
+            if let ShellState::Ready { status, .. } = &mut shell.state {
+                if status.caret != caret {
+                    status.caret = caret;
+                }
+            }
+            cx.notify();
+        })
+        .detach();
     }
 
     /// Opens the goto-line dialog over the workbench, prefilled with the
@@ -249,6 +263,16 @@ impl Shell {
                 *editor = Some(pane);
             }
         }
+        // The bar's caret follows the now-visible pane; a fresh pane has
+        // no notify yet on open, so seed it here (a doc still loading
+        // reports no position and the widget stays hidden, honestly).
+        if let ShellState::Ready { editor, status, .. } = &mut self.state {
+            let caret = editor
+                .as_ref()
+                .and_then(|p| p.read(cx).cursor_position_for_dialog(cx))
+                .map(|(l, c)| (l as u32, c as u32));
+            status.caret = caret;
+        }
         cx.notify();
     }
 
@@ -259,9 +283,13 @@ impl Shell {
     fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = match &mut self.state {
             ShellState::Ready { editor, tabs, .. } => match tabs.close_active() {
-                // last tab closed: drop the pane, the placeholder returns
+                // last tab closed: drop the pane, the placeholder returns;
+                // the caret widget goes with it (no editor = no Ln/Col).
                 None => {
                     *editor = None;
+                    if let ShellState::Ready { status, .. } = &mut self.state {
+                        status.caret = None;
+                    }
                     cx.notify();
                     return;
                 }
