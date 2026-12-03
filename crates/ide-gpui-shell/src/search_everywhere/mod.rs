@@ -18,7 +18,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeError, RequestId, SymbolKind};
-use ide_host::ops::nav::{find_files, find_symbols};
+use ide_host::ops::nav::{find_files, find_symbols, recent_files};
 use ide_host::ops::search::SearchEvent;
 use ide_index::{SymbolFilter, SymbolMatch};
 use std::path::PathBuf;
@@ -118,6 +118,14 @@ pub fn spawn_find_symbols(
     runtime.spawn(async move { find_symbols(&host, MAIN_WINDOW, query, SymbolFilter::All, SYMBOL_LIMIT).await })
 }
 
+/// Spawns `nav::recent_files` for the emptied query, the reference's `recent`
+/// section: the index already bounds the list, no limit asked.
+pub fn spawn_recent_files(host: &HostHandle) -> tokio::task::JoinHandle<ide_core::IdeResult<Vec<ide_core::IpcPath>>> {
+    let runtime = host.runtime().clone();
+    let host = host.host().clone();
+    runtime.spawn(async move { recent_files(&host, MAIN_WINDOW) })
+}
+
 pub struct SearchEverywhereOverlay {
     host: Arc<HostHandle>,
     theme: IslandsTheme,
@@ -135,6 +143,11 @@ pub struct SearchEverywhereOverlay {
     /// Honest states of the groups that stayed out of the list.
     notes: Vec<String>,
     selected: usize,
+    /// The in-flight recents lookup behind an emptied query.
+    recents_running: bool,
+    /// The field is empty, SearchEverywhere.tsx's empty-query state: only the
+    /// Files group renders, fed by nav::recent_files.
+    recents_mode: bool,
     /// The in-flight drain tasks, kept so they are not dropped.
     _drains: Vec<Task<()>>,
     focus_handle: FocusHandle,
@@ -226,6 +239,36 @@ pub fn build_flat_rows(
     out
 }
 
+/// The kind text a symbol row carries before its name: the reference renders
+/// a SymbolBadge icon (ui/symbolKind badgeKind), icons the port does not
+/// have, so the kind's short name goes in, badgeKind's mapping kept where it
+/// changes the word (typeAlias -> type and friends). Plain data, unit-testable.
+pub fn kind_label(kind: SymbolKind) -> &'static str {
+    match kind {
+        SymbolKind::File => "file",
+        SymbolKind::Module => "module",
+        SymbolKind::Namespace => "namespace",
+        SymbolKind::Package => "package",
+        SymbolKind::Class => "class",
+        SymbolKind::Interface => "interface",
+        SymbolKind::Struct => "struct",
+        SymbolKind::Enum => "enum",
+        SymbolKind::EnumMember => "constant",
+        SymbolKind::Trait => "trait",
+        SymbolKind::Function | SymbolKind::Macro | SymbolKind::Operator => "func",
+        SymbolKind::Method => "method",
+        SymbolKind::Constructor => "constructor",
+        SymbolKind::Field => "field",
+        SymbolKind::Property | SymbolKind::Event | SymbolKind::Key => "property",
+        SymbolKind::Variable => "variable",
+        SymbolKind::Constant => "constant",
+        // badgeKind's type bucket: typeAlias and typeParameter both read "type".
+        SymbolKind::TypeParameter | SymbolKind::TypeAlias => "type",
+        SymbolKind::Widget => "widget",
+        SymbolKind::Unknown => "text",
+    }
+}
+
 /// Folds nav::find_files results into rows; None means the fold is stale
 /// (a newer query ran since) and the caller keeps the current list.
 pub fn fold_file_matches(query: &str, live: &str, matches: Vec<ide_index::FileMatch>) -> Option<Vec<FileRow>> {
@@ -248,6 +291,27 @@ pub fn fold_symbol_matches(query: &str, live: &str, matches: Vec<SymbolMatch>) -
             })
             .collect()
     })
+}
+
+/// Folds nav::recent_files into rows for the emptied query: the index hands
+/// absolute paths, so rel_path is the tail after the last root-separator the
+/// project knows, virtual URIs kept whole. `root` is the project root, what
+/// nav::recent_files' caller gets from `host.project(window).root`.
+/// Plain data, unit-testable.
+pub fn fold_recent_files(root: &std::path::Path, paths: Vec<ide_core::IpcPath>) -> Vec<FileRow> {
+    paths
+        .into_iter()
+        .map(|p| {
+            let path = p.into_path_buf();
+            let rel_path = path
+                .to_str()
+                .filter(|s| ide_core::text::is_virtual_uri(s))
+                .map(str::to_owned)
+                .or_else(|| path.strip_prefix(root).ok().map(|r| r.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            FileRow { path, rel_path }
+        })
+        .collect()
 }
 
 /// Rebuilds the flat row list from folded results, keeping `results` as the
@@ -300,6 +364,8 @@ impl SearchEverywhereOverlay {
             rows: Vec::new(),
             notes: Vec::new(),
             selected: 0,
+            recents_running: false,
+            recents_mode: true,
             _drains: Vec::new(),
             focus_handle: cx.focus_handle(),
         }
@@ -310,24 +376,52 @@ impl SearchEverywhereOverlay {
     }
 
     /// Non-empty queries start a search, SearchEverywhere.tsx's live query
-    /// run; an emptied field clears everything honestly.
+    /// run; an emptied field flips to the reference's empty-query state: only
+    /// recent files listed under Files, everything else cleared.
     fn on_query_change(&mut self, cx: &mut Context<Self>) {
         let pattern = self.pattern(cx);
         if pattern.trim().is_empty() {
-            self.cancel_running();
-            self.results = SearchResults::default();
-            self.file_rows = Ok(Vec::new());
-            self.symbol_rows = Ok(Vec::new());
-            self.rebuild_rows();
-            cx.notify();
+            self.show_recents(cx);
             return;
         }
         self.run_search(&pattern, cx);
     }
 
+    /// The emptied query's state, SearchEverywhere.tsx's `recent` section:
+    /// nav::recent_files feeds the Files group, symbols and content stay out.
+    fn show_recents(&mut self, cx: &mut Context<Self>) {
+        self.cancel_running();
+        self.results = SearchResults::default();
+        self.symbol_rows = Ok(Vec::new());
+        self.live_query = String::new();
+        self.recents_mode = true;
+        self.recents_running = true;
+        self.rebuild_rows();
+        cx.notify();
+
+        let root = self.host.host().project(MAIN_WINDOW).map(|p| p.root.clone()).unwrap_or_default();
+        let spawn = spawn_recent_files(&self.host);
+        let drain = cx.spawn(async move |this, cx| {
+            let result = spawn.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
+            let _ = this.update(cx, move |this: &mut Self, cx| {
+                this.recents_running = false;
+                // A query arrived while the lookup ran: it owns the list now.
+                if !this.pattern(cx).trim().is_empty() {
+                    return;
+                }
+                this.file_rows = result.map(|paths| fold_recent_files(&root, paths)).map_err(|e| e.to_string());
+                this.rebuild_rows();
+                cx.notify();
+            });
+        });
+        self._drains.push(drain);
+    }
+
     fn run_search(&mut self, pattern: &str, cx: &mut Context<Self>) {
         self.cancel_running();
         self.results = SearchResults::default();
+        self.recents_running = false;
+        self.recents_mode = false;
         self.file_rows = Ok(Vec::new());
         self.symbol_rows = Ok(Vec::new());
         self.live_query = pattern.to_owned();
@@ -494,8 +588,13 @@ impl SearchEverywhereOverlay {
         }
     }
 
-    /// Focuses the input on open, SearchEverywhere.tsx's autofocus.
+    /// Focuses the input on open, SearchEverywhere.tsx's autofocus, and runs
+    /// the empty-query state: the reference lists recent files the moment the
+    /// dialog opens, no keystroke needed.
     pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pattern(cx).trim().is_empty() {
+            self.show_recents(cx);
+        }
         self.query_input.update(cx, |state, cx| state.focus(window, cx));
     }
 
@@ -507,6 +606,17 @@ impl SearchEverywhereOverlay {
     fn note(&self) -> Option<String> {
         if self.running.is_some() || self.nav_running > 0 {
             return Some("Searching…".to_owned());
+        }
+        if self.recents_running {
+            return Some("Loading…".to_owned());
+        }
+        if self.recents_mode {
+            // Empty query: no recents yet is the honest state, no fake rows.
+            return Some(if self.notes.is_empty() {
+                "No recent files".to_owned()
+            } else {
+                self.notes.join("  \u{b7}  ")
+            });
         }
         if !self.notes.is_empty() {
             return Some(self.notes.join("  \u{b7}  "));
@@ -557,6 +667,8 @@ impl SearchEverywhereOverlay {
                 row.path.clone(),
                 row.line,
                 vec![
+                    // kind_label: the reference's SymbolBadge rendered as text.
+                    (kind_label(row.kind).to_owned(), typography.font_ui, theme.ink_faint().hsla()),
                     (row.name.clone(), typography.font_mono, theme.ink().hsla()),
                     (row.rel_path.clone(), typography.font_ui, theme.ink_secondary().hsla()),
                 ],
@@ -721,7 +833,7 @@ impl Render for SearchEverywhereOverlay {
 mod tests {
     use super::{
         DoubleShift, FileRow, FlatRow, SearchRow, SymbolRow, build_flat_rows, collect_rows, fold_events,
-        fold_file_matches, fold_symbol_matches, search_query,
+        fold_file_matches, fold_recent_files, fold_symbol_matches, kind_label, search_query,
     };
     use crate::find::SearchOutcome;
     use crate::find::SearchResults;
@@ -955,6 +1067,60 @@ mod tests {
         assert_eq!(clamp_off_headers(0, 2), 1, "index 0 is the Files header, land on the file row");
         assert_eq!(clamp_off_headers(1, 2), 1, "an already-good index stays");
         assert_eq!(clamp_off_headers(9, 2), 1, "clamped index skips the header too");
+    }
+
+    #[test]
+    fn kind_label_matches_the_reference_badgekind_words() {
+        // ui/symbolKind badgeKind: the icon bucket's word, icons the port
+        // does not have. Function reads "func", EnumMember is a "constant".
+        assert_eq!(kind_label(ide_core::SymbolKind::Function), "func");
+        assert_eq!(kind_label(ide_core::SymbolKind::Macro), "func");
+        assert_eq!(kind_label(ide_core::SymbolKind::Struct), "struct");
+        assert_eq!(kind_label(ide_core::SymbolKind::EnumMember), "constant");
+        assert_eq!(kind_label(ide_core::SymbolKind::TypeAlias), "type");
+        assert_eq!(kind_label(ide_core::SymbolKind::TypeParameter), "type");
+        assert_eq!(kind_label(ide_core::SymbolKind::Event), "property");
+        assert_eq!(kind_label(ide_core::SymbolKind::Unknown), "text");
+    }
+
+    #[test]
+    fn recents_fold_into_file_rows_with_rel_paths() {
+        let root = PathBuf::from("/p");
+        let rows = fold_recent_files(
+            &root,
+            vec![
+                ide_core::IpcPath::from(PathBuf::from("/p/src/a.rs")),
+                ide_core::IpcPath::from(PathBuf::from("/q/outside.rs")),
+            ],
+        );
+        assert_eq!(rows[0].rel_path, "src/a.rs", "inside the root: rel path");
+        assert_eq!(rows[1].rel_path, "/q/outside.rs", "outside: absolute kept");
+    }
+
+    #[test]
+    fn empty_recents_list_stays_out_of_the_flat_list() {
+        // Empty query with no recents: no Files header, the placeholder note
+        // carries the state, no fake rows.
+        let mut notes = Vec::new();
+        let rows = build_flat_rows(&Ok(Vec::new()), &Ok(Vec::new()), &[], &mut notes);
+        assert!(rows.is_empty());
+        assert_eq!(notes, vec!["Files: no files".to_owned(), "Symbols: no symbols".to_owned()]);
+    }
+
+    #[test]
+    fn recents_render_as_the_files_group_only() {
+        // The empty-query list: recents under Files, symbols and content empty
+        // keep their groups out.
+        let files = Ok(vec![FileRow { path: PathBuf::from("/p/src/a.rs"), rel_path: "src/a.rs".into() }]);
+        let mut notes = Vec::new();
+        let rows = build_flat_rows(&files, &Ok(Vec::new()), &[], &mut notes);
+        assert_eq!(
+            rows,
+            vec![
+                FlatRow::Header("Files"),
+                FlatRow::File(FileRow { path: PathBuf::from("/p/src/a.rs"), rel_path: "src/a.rs".into() }),
+            ]
+        );
     }
 
     #[test]

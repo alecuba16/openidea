@@ -11,6 +11,7 @@ use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::host::HostHandle;
+use ide_gpui_shell::host::MAIN_WINDOW;
 use ide_gpui_shell::search_everywhere::{DoubleShift, SearchEverywhereEvent, SearchEverywhereOverlay};
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
 use ide_gpui_shell::tabs::TabsList;
@@ -190,6 +191,9 @@ impl Shell {
         cx.subscribe_in(&overlay, window, |shell, _, event: &SearchEverywhereEvent, window, cx| match event {
             SearchEverywhereEvent::Accepted { path, line, col } => {
                 let host = shell.host.clone();
+                // Recents feed on opens, tracking.ts activeEditorChanged: mark
+                // at the shell's open point so every SE accept lands in the list.
+                shell.mark_recent(&host, path.clone());
                 shell.open_editor_at(&host, path.clone(), *line, *col, window, cx);
                 shell.search_everywhere = None;
                 shell.focus_tree_after_overlay(window, cx);
@@ -273,6 +277,20 @@ impl Shell {
         };
         let host = self.host.clone();
         self.open_editor(&host, next, window, cx);
+    }
+
+    /// Marks `path` recent, tracking.ts activeEditorChanged's call: opens
+    /// feed nav::recent_files, so the SE empty query lists them next time.
+    /// Host op, kept out of unit tests; fire and forget, marking is not load
+    /// bearing for the open itself.
+    fn mark_recent(&self, host: &HostHandle, path: PathBuf) {
+        let marking = host.host().clone();
+        // Host::blocking hops through tokio::task::spawn_blocking, which wants
+        // an ambient runtime; the host runtime's own spawn_blocking instead,
+        // no ambient context on the render thread assumed.
+        host.runtime().spawn_blocking(move || {
+            let _ = ide_host::ops::nav::mark_recent(&marking, MAIN_WINDOW, path);
+        });
     }
 
     /// Opens `path` and lands on the 0-based `line`/`col`, the deep-link a
