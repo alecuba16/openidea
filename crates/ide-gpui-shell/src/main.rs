@@ -351,6 +351,13 @@ impl Render for Shell {
                 if k.modifiers.platform && k.key == "," {
                     shell.open_settings(window, cx);
                 }
+                // Meta+1 activates the Project tool window (intellij-macos
+                // "toolwindow.project"): the tree is always docked here, so
+                // activation is a focus.
+                if k.modifiers.platform && k.key == "1" {
+                    shell.focus_tree_after_overlay(window, cx);
+                    cx.stop_propagation();
+                }
             }))
             .children(
                 self.goto_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
@@ -495,6 +502,10 @@ fn main() {
                                     editor: None,
                                     status: Box::new(StatusData::default()),
                                 };
+                                // Boot focus lands on the tree, the reference's
+                                // startup state: without it no node holds focus
+                                // and GPUI drops every keystroke until a click.
+                                shell.focus_tree_after_overlay(window, cx);
                             }
                             Err(e) => shell.state = ShellState::Failed(e.to_string()),
                         }
