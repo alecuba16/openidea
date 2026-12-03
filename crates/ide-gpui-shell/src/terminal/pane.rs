@@ -672,7 +672,6 @@ mod tests {
     };
     use crate::terminal::session::{OutputQueue, spawn_terminal, write_terminal};
     use gpui_kit::{Bounds, Keystroke, Modifiers, Pixels, Point, Size, px};
-    use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -714,17 +713,13 @@ mod tests {
 
     #[test]
     fn modifiers_fold_in_like_xterm() {
-        let mut ctrl = Modifiers::default();
-        ctrl.control = true;
+        let ctrl = Modifiers { control: true, ..Default::default() };
         assert_eq!(keystroke_to_bytes(&keystroke("c", Some("c"), ctrl), false), "\u{3}");
-        let mut alt = Modifiers::default();
-        alt.alt = true;
+        let alt = Modifiers { alt: true, ..Default::default() };
         assert_eq!(keystroke_to_bytes(&keystroke("b", Some("b"), alt), false), "\u{1b}b");
-        let mut cmd = Modifiers::default();
-        cmd.platform = true;
+        let cmd = Modifiers { platform: true, ..Default::default() };
         assert_eq!(keystroke_to_bytes(&keystroke("s", Some("s"), cmd), false), "", "cmd belongs to the IDE");
-        let mut shift = Modifiers::default();
-        shift.shift = true;
+        let shift = Modifiers { shift: true, ..Default::default() };
         assert_eq!(keystroke_to_bytes(&keystroke("tab", Some("\t"), shift), false), "\u{1b}[Z");
         assert_eq!(arrow(&shift, 'A', false), "\u{1b}[1;2A");
     }
@@ -739,8 +734,7 @@ mod tests {
         assert_eq!(keystroke_to_bytes(&plain("home", ""), true), "\u{1b}OH");
         assert_eq!(keystroke_to_bytes(&plain("end", ""), true), "\u{1b}OF");
         // Modifier combos stay in CSI form under DECCKM, xterm's rule.
-        let mut ctrl = Modifiers::default();
-        ctrl.control = true;
+        let ctrl = Modifiers { control: true, ..Default::default() };
         assert_eq!(arrow(&ctrl, 'A', true), "\u{1b}[1;6A", "ctrl mask 5, +1, the xterm modifier encoding");
         // CSI ?1l: back to CSI arrows.
         assert_eq!(keystroke_to_bytes(&plain("up", ""), false), "\u{1b}[A");
@@ -779,7 +773,7 @@ mod tests {
             .runtime()
             .block_on(spawn_terminal(&host_inner, &runtime, &root, 40, 10, queue.clone()))
             .expect("spawn failed");
-        assert_eq!(spawned.cwd, PathBuf::from(dunce::canonicalize(&root).unwrap()));
+        assert_eq!(spawned.cwd, dunce::canonicalize(&root).unwrap());
         write_terminal(&host_inner, &runtime, spawned.id, "echo gpui_hi\r".to_string());
         // The shell prints the echoed input and the command's output; both
         // arrive as UTF-8 chunks in the queue.

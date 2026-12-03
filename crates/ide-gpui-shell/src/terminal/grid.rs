@@ -903,7 +903,7 @@ mod tests {
         grid_feed(&mut grid, "\x1b[31mred\x1b[0;1;44mbold on blue");
         assert_eq!(grid.viewport_rows()[0].cells[0].fg, Fg::Ansi(AnsiSlot::Red));
         let after = &grid.viewport_rows()[0].cells[3];
-        assert_eq!(after.attrs.bold, true);
+        assert!(after.attrs.bold);
         assert_eq!(after.bg, Bg::Ansi(AnsiSlot::Blue));
         assert_eq!(after.fg, Fg::Ink, "SGR 0 reset before 1;44");
     }
@@ -1004,7 +1004,7 @@ mod tests {
     fn osc7_sets_the_cwd() {
         let mut grid = Grid::new(20, 5);
         grid_feed(&mut grid, "\x1b]7;file://host/Users/me/project\x07");
-        assert_eq!(grid.osc7_cwd().as_deref(), Some("/Users/me/project"));
+        assert_eq!(grid.osc7_cwd(), Some("/Users/me/project"));
     }
 
     #[test]
@@ -1026,7 +1026,7 @@ mod tests {
         assert_eq!(grid.text_of(1), "hi");
         let row = &grid.viewport_rows()[0];
         assert_eq!(row.cells[0].fg, Fg::Ansi(AnsiSlot::Green));
-        assert_eq!(grid.osc7_cwd().as_deref(), Some("/p"));
+        assert_eq!(grid.osc7_cwd(), Some("/p"));
     }
 
     #[test]
