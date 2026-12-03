@@ -70,6 +70,19 @@ fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
+/// docSearch.ts shortcuts: cmd+F opens find, cmd+R opens replace. Only the
+/// platform modifier counts, like cmd+g above; no shift/alt variants.
+fn doc_search_shortcut(platform: bool, key: &str) -> Option<bool> {
+    if !platform {
+        return None;
+    }
+    match key {
+        "f" => Some(false),
+        "r" => Some(true),
+        _ => None,
+    }
+}
+
 /// The buffer value expressed as one full-document replacement of `old`.
 /// `ChangeSet` offsets are UTF-16 code units into the original text
 /// (`ide-core/src/text.rs`, CodeMirror semantics), so a full replace only
@@ -456,7 +469,11 @@ impl EditorPane {
                 let editor = cx.new(|cx| {
                     let mut state = EditorState::new(window, cx)
                         .language(language)
-                        .default_value(doc.text.clone());
+                        .default_value(doc.text.clone())
+                        // docSearch.ts: the editor owns in-doc find. Without
+                        // searchable the kit leaves cmd-f to ancestors and
+                        // open_search is a no-op.
+                        .searchable(true);
                     // hover.ts: the hover docs the kit popover asks for. With
                     // no provider the kit skips the request entirely; the
                     // provider only translates between the kit and the host op.
@@ -646,6 +663,8 @@ impl EditorPane {
         } else if keystroke.modifiers.platform && keystroke.key == "b" {
             // cmd+b, navigation.ts goto: the caret's identifier's definition.
             self.request_goto_definition(window, cx);
+        } else if let Some(replace_mode) = doc_search_shortcut(keystroke.modifiers.platform, &keystroke.key) {
+            self.open_doc_search(replace_mode, window, cx);
         } else if keystroke.key == "k" && keystroke.modifiers.platform {
             // cmd+k, hover.ts quickDocumentation on the caret: the kit's own
             // show_hover anchors the popover and drops stale answers (caret
@@ -672,6 +691,19 @@ impl EditorPane {
             return;
         }
         editor.update(cx, |state, cx| state.show_hover(window, cx));
+        cx.stop_propagation();
+    }
+
+    /// Open the kit search session in the open editor (docSearch.ts cmd+F /
+    /// cmd+R). No editor or focus elsewhere: no-op, find needs the editor.
+    /// The kit's own cmd-f binding fires inside the focused editor element
+    /// first, so this branch only covers keys the editor did not claim.
+    fn open_doc_search(&mut self, replace_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        editor.update(cx, |state, cx| state.open_search(replace_mode, cx));
         cx.stop_propagation();
     }
 
@@ -817,8 +849,8 @@ impl Render for EditorPane {
 #[cfg(test)]
 mod tests {
     use super::{
-        DocHandle, DocSync, GotoTarget, HostHandle, edits_to_change_set, full_replace_change_set, kit_language,
-        position_label, sync_and_save,
+        DocHandle, DocSync, GotoTarget, HostHandle, doc_search_shortcut, edits_to_change_set, full_replace_change_set,
+        kit_language, position_label, sync_and_save,
     };
     use crate::host::MAIN_WINDOW;
     use gpui_kit::component::input::{InputEdit, Rope};
@@ -859,6 +891,16 @@ mod tests {
         // no-op, so nothing is stored and nothing is applied later.
         let mut on_failed: Option<GotoTarget> = None;
         assert_eq!(on_failed.take(), None);
+    }
+
+    #[test]
+    fn doc_search_shortcut_maps_cmd_f_and_cmd_r_only() {
+        // docSearch.ts: cmd+F find, cmd+R replace; anything else is not ours.
+        assert_eq!(doc_search_shortcut(true, "f"), Some(false));
+        assert_eq!(doc_search_shortcut(true, "r"), Some(true));
+        assert_eq!(doc_search_shortcut(false, "f"), None);
+        assert_eq!(doc_search_shortcut(true, "g"), None);
+        assert_eq!(doc_search_shortcut(true, ""), None);
     }
 
     #[test]
