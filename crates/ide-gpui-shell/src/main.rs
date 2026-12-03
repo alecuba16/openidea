@@ -361,6 +361,9 @@ impl Shell {
                 .rounded(px(IslandsTheme::RADIUS.selection))
                 .text_color(if entry.active { theme.ink() } else { theme.ink_secondary() }.hsla())
                 .when(entry.active, |el| el.bg(theme.selection_wash().hsla()))
+                // Tabs.module.css .tab:hover: bg-toolbar-hover; the selected
+                // tab keeps its pill and does not wash.
+                .when(!entry.active, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla())))
                 .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
                     let host = shell.host.clone();
                     shell.open_editor(&host, path.clone(), window, cx);
