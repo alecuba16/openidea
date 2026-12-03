@@ -43,3 +43,6 @@ CLAUDE.local.md
 
 # Local reference screenshots
 pycharm-screenshots/
+
+# Local app bundle from scripts/make-app.sh
+build/
