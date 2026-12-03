@@ -1,6 +1,7 @@
 // GPUI shell entry point; implementation starts this round.
 pub mod editor;
 pub mod find;
+pub mod history;
 pub mod host;
 pub mod problems;
 pub mod search_everywhere;

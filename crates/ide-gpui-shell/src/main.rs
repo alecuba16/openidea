@@ -11,6 +11,7 @@ use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChoos
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
+use ide_gpui_shell::history::HistoryToolWindow;
 use ide_gpui_shell::host::HostHandle;
 use ide_gpui_shell::host::MAIN_WINDOW;
 use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
@@ -69,6 +70,7 @@ enum ShellState {
         find: Entity<FindToolWindow>,
         vcs: Entity<VcsToolWindow>,
         problems: Entity<ProblemsToolWindow>,
+        history: Entity<HistoryToolWindow>,
         terminal: Entity<TerminalPane>,
         editor: Option<Entity<EditorPane>>,
         /// Open files for the tab strip, tabs.ts's flat list minus
@@ -91,6 +93,7 @@ const TERMINAL_HEIGHT: f32 = 280.0;
 const VCS_HEIGHT: f32 = 300.0;
 /// Problems dock width, right side (IDEA's default toolwindow proportions).
 const PROBLEMS_WIDTH: f32 = 300.0;
+const HISTORY_WIDTH: f32 = 300.0;
 
 impl Shell {
     /// Refocuses the project tree after an overlay closes. GPUI drops key
@@ -205,11 +208,12 @@ impl Shell {
         self.theme_mode = mode.clone();
         let resolved = self.resolve_theme_mode(&mode, cx);
         self.theme = IslandsTheme::new(resolved);
-        if let ShellState::Ready { tree, find, vcs, problems, terminal, editor, .. } = &self.state {
+        if let ShellState::Ready { tree, find, vcs, problems, history, terminal, editor, .. } = &self.state {
             tree.update(cx, |tree, cx| tree.set_theme(self.theme, cx));
             find.update(cx, |find, cx| find.set_theme(self.theme, cx));
             vcs.update(cx, |vcs, cx| vcs.set_theme(self.theme, cx));
             problems.update(cx, |problems, cx| problems.set_theme(self.theme, cx));
+            history.update(cx, |history, cx| history.set_theme(self.theme, cx));
             terminal.update(cx, |terminal, cx| terminal.set_theme(self.theme, cx));
             if let Some(pane) = editor {
                 pane.update(cx, |pane, cx| pane.set_theme(self.theme, cx));
@@ -515,7 +519,7 @@ impl Render for Shell {
             ShellState::Failed(message) => {
                 self.centered_note(format!("Cannot open project: {message}"), theme.danger().hsla()).into_any_element()
             }
-            ShellState::Ready { name, tree, find, vcs, problems, terminal, editor, tabs, status } => {
+            ShellState::Ready { name, tree, find, vcs, problems, history, terminal, editor, tabs, status } => {
                 // Left column mirrors the reference dock: Project tree above,
                 // the Commit/changes window below (anchor "left", order 1).
                 let tree_island = self.island(Some(name.clone().into())).child(tree.clone());
@@ -560,6 +564,18 @@ impl Render for Shell {
                 // reference's toolwindow slot IDEA uses for Problems).
                 let problems_island =
                     self.island(Some("Problems".into())).w(px(PROBLEMS_WIDTH)).flex_none().child(problems.clone());
+                // History under Problems in the right dock, stacked: the
+                // two windows share the strip like IDEA's right anchor.
+                let history_island =
+                    self.island(Some("History".into())).flex_none().h(px(HISTORY_WIDTH)).child(history.clone());
+                let right_col = div()
+                    .id("right-col")
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .gap(px(spacing.one))
+                    .child(problems_island)
+                    .child(history_island);
                 // Terminal shares the bottom dock (anchor "bottom", order 10),
                 // full-width under find: the reference's tool window layout.
                 let terminal_island = self.island(None).flex_none().h(px(TERMINAL_HEIGHT)).child(terminal.clone());
@@ -598,7 +614,7 @@ impl Render for Shell {
                                     .child(editor_row)
                                     .child(bottom_row),
                             )
-                            .child(problems_island),
+                            .child(right_col),
                     )
                     .child(statusbar::status_bar(theme, status));
                 workbench.into_any_element()
@@ -657,6 +673,16 @@ impl Render for Shell {
                 if k.modifiers.platform && k.key == "5" {
                     if let ShellState::Ready { problems, .. } = &shell.state {
                         let focus = problems.read(cx).focus_handle();
+                        window.focus(&focus, cx);
+                    }
+                    cx.stop_propagation();
+                }
+                // Meta+9 activates the History tool window, IDEA's Git log
+                // slot on mac ("toolwindow.git" is cmd+2 in the reference but
+                // the commit box owns 2 here; 9 is the free dock key).
+                if k.modifiers.platform && k.key == "9" {
+                    if let ShellState::Ready { history, .. } = &shell.state {
+                        let focus = history.read(cx).focus_handle();
                         window.focus(&focus, cx);
                     }
                     cx.stop_propagation();
@@ -762,6 +788,12 @@ fn main() {
                                     shell.open_editor_at(&problems_host, path.clone(), *line, *col, window, cx);
                                 })
                                 .detach();
+                                // History window, GitLog's log list: loads the
+                                // first page itself on open, rows expand their
+                                // changed files in place. Self-contained, no
+                                // routing to the shell yet (empty event enum).
+                                let history: Entity<HistoryToolWindow> =
+                                    cx.new(|cx| HistoryToolWindow::new(host.clone(), shell.theme, window, cx));
                                 // Terminal shares the bottom dock with Find
                                 // (bottom, order 10); it spawns its shell itself.
                                 let terminal: Entity<TerminalPane> =
@@ -839,6 +871,7 @@ fn main() {
                                     find,
                                     vcs,
                                     problems,
+                                    history,
                                     terminal,
                                     editor: None,
                                     tabs: TabsList::new(),
