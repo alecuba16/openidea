@@ -3,3 +3,4 @@ pub mod editor;
 pub mod host;
 pub mod theme;
 pub mod tree;
+pub mod workbench;

@@ -5,6 +5,8 @@ use ide_gpui_shell::editor::{editor_placeholder, editor_pane, EditorPane};
 use ide_gpui_shell::host::HostHandle;
 use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
 use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
+use ide_gpui_shell::workbench::statusbar::{self, StatusData};
+use ide_gpui_shell::workbench::{stripes, titlebar};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -17,7 +19,12 @@ struct Shell {
 
 enum ShellState {
     Opening,
-    Ready { name: String, tree: Entity<ProjectTree>, editor: Option<Entity<EditorPane>> },
+    Ready {
+        name: String,
+        tree: Entity<ProjectTree>,
+        editor: Option<Entity<EditorPane>>,
+        status: StatusData,
+    },
     Failed(String),
 }
 
@@ -92,7 +99,7 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let spacing = IslandsTheme::SPACING;
 
@@ -101,7 +108,7 @@ impl Render for Shell {
             ShellState::Failed(message) => self
                 .centered_note(format!("Cannot open project: {message}"), theme.danger().hsla())
                 .into_any_element(),
-            ShellState::Ready { name, tree, editor } => {
+            ShellState::Ready { name, tree, editor, status } => {
                 let tree_island = self.island(Some(name.clone().into())).child(tree.clone());
                 let editor_island = match editor {
                     Some(pane) => self.island(None).child(pane.clone()),
@@ -109,15 +116,38 @@ impl Render for Shell {
                         .island(None)
                         .child(editor_placeholder()),
                 };
+                // Stripe click/key activation: focus the tree island.
+                let tree_focus = tree.read(cx).focus_handle().clone();
+                let tree_focus_for_stripe = tree_focus.clone();
+                let editor_row = div()
+                    .id("editor-row")
+                    .flex_1()
+                    .flex()
+                    .gap(px(spacing.one))
+                    .child(stripes::left_stripe(theme, &tree_focus_for_stripe, move |window, cx| {
+                        window.focus(&tree_focus, cx);
+                    }))
+                    .child(editor_island)
+                    .child(stripes::right_stripe());
                 let workbench = div()
                     .id("workbench")
                     .size_full()
                     .flex()
-                    .gap(px(spacing.four))
-                    .p(px(spacing.four))
+                    .flex_col()
                     .bg(theme.frame().hsla())
-                    .child(div().id("tree-col").w(px(TREE_WIDTH)).flex().flex_col().child(tree_island))
-                    .child(div().id("editor-col").flex_1().flex().flex_col().child(editor_island));
+                    .child(titlebar::title_bar(theme, name))
+                    .child(
+                        div()
+                            .id("workbench-row")
+                            .flex_1()
+                            .flex()
+                            .gap(px(spacing.one))
+                            .px(px(spacing.four))
+                            .pb(px(spacing.one))
+                            .child(div().id("tree-col").w(px(TREE_WIDTH)).flex().flex_col().child(tree_island))
+                            .child(div().id("editor-col").flex_1().flex().flex_col().child(editor_row)),
+                    )
+                    .child(statusbar::status_bar(theme, status));
                 workbench.into_any_element()
             }
         };
@@ -148,7 +178,7 @@ fn main() {
             .unwrap_or_else(|| std::env::temp_dir().join("openidea-gpui"));
         let host = Arc::new(HostHandle::new(&base).expect("cannot build the host"));
 
-        gpui_kit::open_window(options, cx, |window, cx| {
+        gpui_kit::open_window(options, cx, |_window, cx| {
             cx.new(|cx| {
                 // The open runs on the host runtime; the window shows a real
                 // loading state meanwhile, never a blocked render thread (D1).
@@ -165,14 +195,35 @@ fn main() {
                                 // Opening a file row swaps the editor pane.
                                 // `EditorPane` needs a window at construction,
                                 // so the handler runs in window context.
-                                let host = host.clone();
+                                let tree_host = host.clone();
                                 cx.subscribe_in(&tree, window, move |shell, _, event, window, cx| {
                                     if let ProjectTreeEvent::OpenFile(path) = event {
-                                        shell.open_editor(&host, path.clone(), window, cx);
+                                        shell.open_editor(&tree_host, path.clone(), window, cx);
                                     }
                                 })
                                 .detach();
-                                shell.state = ShellState::Ready { name, tree, editor: None };
+                                // Status bar loads its real data off the render thread.
+                                let status_host = host.clone();
+                                let project_name = name.clone();
+                                cx.spawn(async move |this, cx| {
+                                    let branch = statusbar::collect_branch(&status_host).await;
+                                    this.update_in(cx, |shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>| {
+                                        if let ShellState::Ready { name, status, .. } = &mut shell.state {
+                                            if *name == project_name {
+                                                *status = StatusData::new(name.clone(), branch);
+                                            }
+                                        }
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                })
+                                .detach();
+                                shell.state = ShellState::Ready {
+                                    name,
+                                    tree,
+                                    editor: None,
+                                    status: StatusData::default(),
+                                };
                             }
                             Err(e) => shell.state = ShellState::Failed(e.to_string()),
                         }

@@ -1,0 +1,161 @@
+//! Tool window stripes (ToolWindows.tsx stripe bars): narrow vertical button
+//! strips on the frame, flanking the editor column. One real slot for the
+//! spike: Project. Other tool windows have no backing feature yet, so they are
+//! omitted rather than faked.
+
+use crate::theme::IslandsTheme;
+use gpui_kit::component::label::Label;
+use gpui_kit::gpui::{AnyElement, FontWeight, IntoElement};
+use gpui_kit::{ClickEvent, Div, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Stateful, StatefulInteractiveElement, Styled, div, px};
+use std::rc::Rc;
+
+/// Spike stripe width (DESIGN.md: 58px with names; 48px narrow per the brief).
+pub const STRIPE_WIDTH: f32 = 48.0;
+/// Stripe button height, .stripeNamed min-height rhythm.
+const BUTTON_HEIGHT: f32 = 44.0;
+
+/// A stripe slot. Only slots whose tool window is real exist.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StripeSlot {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+/// The left stripe's only real slot: the Project tool window, whose island
+/// is live in the shell.
+pub fn project_slot() -> StripeSlot {
+    StripeSlot { id: "project", label: "Project" }
+}
+
+/// Whether `slot` is the active tool window. The Project island is docked
+/// permanently in the spike, so it is active by construction; a future
+/// hide/show toggle will make this a shell query instead.
+pub fn is_active(slot: &StripeSlot) -> bool {
+    slot.id == "project"
+}
+
+/// Keyboard activation for a stripe button, the tree's Enter rule: Enter or
+/// space activates, anything else is left alone.
+pub fn key_activates(event: &KeyDownEvent) -> bool {
+    matches!(event.keystroke.key.as_ref(), "enter" | "space")
+}
+
+/// Shared click/key activation so both input paths run the same action.
+type Activate = Rc<dyn Fn(&mut gpui_kit::Window, &mut gpui_kit::App)>;
+
+/// The slot a click/key activation refers to, or none when the stripe has no
+/// such slot (honest: unknown ids activate nothing).
+pub fn slot_by_id(id: &str) -> Option<StripeSlot> {
+    (id == "project").then(project_slot)
+}
+
+/// Renders the Project stripe button. IDEA stripe states: muted at rest, hover
+/// wash, Workbench Blue fill with island-coloured content when active. The
+/// label carries the slot (the icon set is a later port); the button is a tab
+/// stop with its own focus handle, so it is keyboard reachable.
+pub fn project_stripe_button(
+    theme: IslandsTheme,
+    focus: &FocusHandle,
+    on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> Stateful<Div> {
+    let on_activate: Activate = Rc::new(on_activate);
+    let click_activate = on_activate.clone();
+    let key_activate = on_activate.clone();
+    let typography = IslandsTheme::TYPOGRAPHY;
+    let radius = IslandsTheme::RADIUS.toolbar_button;
+    let slot = project_slot();
+    let active = is_active(&slot);
+    let mut button = div()
+        .id("stripe-project")
+        .track_focus(focus)
+        .tab_index(0)
+        .w(px(STRIPE_WIDTH))
+        .min_h(px(BUTTON_HEIGHT))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius))
+        .on_click(move |_: &ClickEvent, window, cx| click_activate(window, cx))
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if key_activates(event) {
+                key_activate(window, cx);
+            }
+        })
+        .child(
+            Label::new(slot.label)
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_tiny))
+                .font_weight(FontWeight::SEMIBOLD),
+        );
+    if active {
+        button = button
+            .bg(theme.accent().hsla())
+            .text_color(theme.island().hsla());
+    } else {
+        button = button
+            .text_color(theme.ink_muted().hsla())
+            .hover(|s| s.bg(theme.palette.bg_stripe_hover.hsla()).text_color(theme.ink_secondary().hsla()));
+    }
+    // Focus visible: the accent wash on the button, keyboard-only (DESIGN.md
+    // focus ring; a true 2px outline is a kit/style gap to report).
+    button.focus_visible(|s| {
+        s.bg(theme.palette.bg_stripe_hover.hsla())
+            .text_color(theme.ink().hsla())
+            .border_1()
+            .border_color(theme.focus_ring().hsla())
+    })
+}
+
+/// The left stripe column: the Project button at the top, frame-transparent
+/// below (.stripe sits on the frame colour).
+pub fn left_stripe(
+    theme: IslandsTheme,
+    focus: &FocusHandle,
+    on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let spacing = IslandsTheme::SPACING;
+    div()
+        .id("left-stripe")
+        .w(px(STRIPE_WIDTH))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(spacing.one))
+        .pt(px(spacing.half))
+        .child(project_stripe_button(theme, focus, on_activate))
+        .into_any_element()
+}
+
+/// The right stripe: no tool window for it exists yet, so it renders only the
+/// window-edge gap IDEA's right stripe provides (Workbench.tsx keeps it too).
+pub fn right_stripe() -> Stateful<Div> {
+    div().id("right-stripe").w(px(STRIPE_WIDTH)).flex_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_slot_is_the_only_real_slot() {
+        let slot = project_slot();
+        assert_eq!(slot.id, "project");
+        assert_eq!(slot.label, "Project");
+        assert!(is_active(&slot));
+    }
+
+    #[test]
+    fn unknown_slot_ids_activate_nothing() {
+        assert_eq!(slot_by_id("project"), Some(project_slot()));
+        assert_eq!(slot_by_id("terminal"), None);
+        assert_eq!(slot_by_id("vcs"), None);
+        assert_eq!(slot_by_id("run"), None);
+    }
+
+    #[test]
+    fn stripe_width_is_narrow_per_brief() {
+        assert_eq!(STRIPE_WIDTH, 48.0);
+    }
+}

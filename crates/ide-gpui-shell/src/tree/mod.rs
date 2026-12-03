@@ -218,6 +218,12 @@ impl ProjectTree {
         &self.snapshot.name
     }
 
+    /// The island's focus handle, so the workbench chrome can focus the tree
+    /// (the Project stripe button reveal action).
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus_handle
+    }
+
     /// Lists `dir` on the host runtime and folds the result into the model.
     /// Never blocks the render thread: the await hops through `Host::blocking`.
     fn fetch(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
