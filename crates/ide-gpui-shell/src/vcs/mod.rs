@@ -1,11 +1,18 @@
 //! VCS Changes tool window: the CommitView changes-list slice of the React UI.
-//! Read-only this round: branch header, grouped change rows with kind badges,
-//! rename indicators, and `OpenFile` events for the shell to route. Staging,
-//! committing and diffs are non-goals.
+//! Branch header, grouped change rows with kind badges, rename indicators, and
+//! `OpenFile` events for the shell to route, plus the commit half: inclusion
+//! checkboxes (CommitView.tsx) over the status rows, a commit message box and
+//! the Commit button (`vcs_commit`). Amend, staging actions, diffs and
+//! Commit and Push are non-goals.
+
+pub mod commit;
 
 use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
+use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -13,8 +20,11 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::IdeEvent;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+use commit::{Check, CommitPlan, CommitResult};
 
 use crate::workbench::statusbar::{BranchState, collect_branch};
 
@@ -235,6 +245,14 @@ impl VcsState {
             Self::Loaded(_) => None,
         }
     }
+
+    /// The groups when the status answered, for the commit plan's row walk.
+    pub fn loaded_groups(&self) -> Option<&ChangeGroups> {
+        match self {
+            Self::Loaded(groups) => Some(groups),
+            _ => None,
+        }
+    }
 }
 
 /// What the tool window tells the shell about; the shell opens the file in
@@ -250,34 +268,41 @@ impl EventEmitter<VcsToolWindowEvent> for VcsToolWindow {}
 /// converts the ide-vcs rows into this module's `FileRow`s.
 pub async fn load_changes(host: &HostHandle) -> ide_core::IdeResult<VcsState> {
     let inner = host.host().clone();
-    // No repository and no working-copy backend: the not-a-repository state.
-    let has_repository = inner
-        .clone()
-        .blocking(move || {
-            let project = inner.project(MAIN_WINDOW)?;
-            Ok(!project.repos().is_empty() || !project.backends().is_empty())
+    let handle = host.runtime().clone();
+    handle
+        .spawn(async move {
+            // No repository and no working-copy backend: the not-a-repository state.
+            let probe = inner.clone();
+            let has_repository = inner
+                .blocking(move || {
+                    let project = probe.project(MAIN_WINDOW)?;
+                    Ok(!project.repos().is_empty() || !project.backends().is_empty())
+                })
+                .await
+                .unwrap_or(false);
+            if !has_repository {
+                return Ok(VcsState::NotRepository);
+            }
+            let statuses = ide_host::ops::vcs::vcs_status(&inner, MAIN_WINDOW).await?;
+            let rows: Vec<FileRow> = statuses
+                .iter()
+                .map(|fs| FileRow {
+                    path: fs.path.clone().into_path_buf(),
+                    rel_path: fs.rel_path.clone(),
+                    staged: fs.staged.map(ChangeKind::from),
+                    unstaged: fs.unstaged.map(ChangeKind::from),
+                    renamed_from: fs.renamed_from.clone(),
+                })
+                .collect();
+            Ok(VcsState::Loaded(ChangeGroups::from_rows(&rows)))
         })
         .await
-        .unwrap_or(false);
-    if !has_repository {
-        return Ok(VcsState::NotRepository);
-    }
-    let statuses = ide_host::ops::vcs::vcs_status(host.host(), MAIN_WINDOW).await?;
-    let rows: Vec<FileRow> = statuses
-        .iter()
-        .map(|fs| FileRow {
-            path: fs.path.clone().into_path_buf(),
-            rel_path: fs.rel_path.clone(),
-            staged: fs.staged.map(ChangeKind::from),
-            unstaged: fs.unstaged.map(ChangeKind::from),
-            renamed_from: fs.renamed_from.clone(),
-        })
-        .collect();
-    Ok(VcsState::Loaded(ChangeGroups::from_rows(&rows)))
+        .map_err(|e| ide_core::error::IdeError::internal(e.to_string()))?
 }
 
-/// VCS Changes tool window: branch header + refresh, grouped read-only change
-/// rows, loading/empty/error states, rows that open their file.
+/// VCS Changes tool window: branch header + refresh, grouped change rows with
+/// inclusion checkboxes, commit message and Commit button, loading/empty/error
+/// states, rows that open their file.
 pub struct VcsToolWindow {
     host: Arc<HostHandle>,
     theme: IslandsTheme,
@@ -291,10 +316,39 @@ pub struct VcsToolWindow {
     refresh_focus_handle: FocusHandle,
     /// One focus handle per rendered row, so each file is a tab stop.
     row_focus_handles: Vec<FocusHandle>,
+    /// The commit message box (CommitView's textarea, Commit Message placeholder).
+    message: gpui_kit::gpui::Entity<TextareaState>,
+    /// Checkbox overrides on top of each row's initial check (CommitView's
+    /// checks map); keyed by the row's full path.
+    checks: HashMap<PathBuf, Check>,
+    /// The commit task while `vcs_commit` runs, so it is not dropped.
+    _commit: Option<Task<()>>,
+    /// The last commit's note: the file count, or the backend's error text.
+    commit_note: Option<String>,
+    /// Whether the note is an error (danger ink) or a success summary.
+    commit_failed: bool,
+}
+
+/// The reference's post-commit note (changeOps: "N files committed").
+fn commit_success_note(files: usize) -> String {
+    format!("{files} files committed")
 }
 
 impl VcsToolWindow {
     pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Plain Enter inserts lines; the Commit button and the row activation
+        // keys stay the explicit submit gestures this round.
+        let message = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx);
+            state.set_placeholder("Commit Message", window, cx);
+            state
+        });
+        cx.subscribe(&message, |_this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         let mut this = Self {
             host,
             theme,
@@ -305,6 +359,11 @@ impl VcsToolWindow {
             focus_handle: cx.focus_handle(),
             refresh_focus_handle: cx.focus_handle(),
             row_focus_handles: Vec::new(),
+            message,
+            checks: HashMap::new(),
+            _commit: None,
+            commit_note: None,
+            commit_failed: false,
         };
         let mut events = this.host.subscribe();
         let event_task = cx.spawn_in(window, async move |this, cx| {
@@ -359,8 +418,101 @@ impl VcsToolWindow {
         self._load = Some(load);
     }
 
+    /// Activating a row (click or Enter/space): the reference's openNode
+    /// (CommitView.tsx:278-287): a versioned change opens its diff on the
+    /// row's staging side (staged side present = index vs HEAD, else
+    /// working tree vs index); untracked/ignored rows have no diff, they
+    /// jump to the source file like jumpToChangeSource does.
+    /// The pane's focus root, for the shell's key routing.
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
     fn activate_row(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         cx.emit(VcsToolWindowEvent::OpenFile(path));
+    }
+
+    /// The loaded rows, empty unless the status answered (the plan reads them).
+    fn rows(&self) -> Vec<FileRow> {
+        match &self.state {
+            VcsState::Loaded(groups) => groups.groups.iter().flat_map(|(_, files)| files.iter().cloned()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The plan the Commit button would run right now (planCommit, changes.ts).
+    pub fn commit_plan(&self) -> CommitPlan {
+        commit::plan_commit(&self.rows(), &self.checks)
+    }
+
+    /// The check a row shows: its override or the group default (checkOf).
+    fn check_of(&self, row: &FileRow) -> Check {
+        self.checks.get(&row.path).copied().unwrap_or_else(|| commit::initial_check(row))
+    }
+
+    /// Flips one row's checkbox (CommitView's toggle for one file: toggledCheck).
+    fn toggle_row(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(row) = self.rows().into_iter().find(|row| row.path == path) else { return };
+        let next = if self.check_of(&row).is_on() { Check::None } else { Check::All };
+        self.checks.insert(path, next);
+        cx.notify();
+    }
+
+    /// Sets a whole group's rows to one state (CommitView's toggle target rule:
+    /// all-on flips to none, anything else to all).
+    fn toggle_group(&mut self, group: Group, cx: &mut Context<Self>) {
+        let Some((_, files)) =
+            self.state.loaded_groups().and_then(|groups| groups.groups.iter().find(|(g, _)| *g == group))
+        else {
+            return;
+        };
+        let checks: Vec<Check> = files.iter().map(|row| self.check_of(row)).collect();
+        let (all_on, _) = commit::aggregate_check(&checks);
+        let target = if all_on { Check::None } else { Check::All };
+        for row in files {
+            self.checks.insert(row.path.clone(), target);
+        }
+        cx.notify();
+    }
+
+    /// Runs the commit: the plan folded into `vcs_commit`, then a refresh and
+    /// the honest result note (runOp: error body or "N files committed").
+    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let plan = self.commit_plan();
+        let message = self.message.read(cx).value().to_string();
+        if !commit::can_commit(&message, &plan, self._commit.is_some()) {
+            return;
+        }
+        self.commit_note = None;
+        cx.notify();
+        let host = self.host.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = commit::run_commit(&host, message, &plan).await;
+            let _ = this.update_in(cx, |vcs, _window, cx| {
+                match result {
+                    Ok(CommitResult::Committed { files, .. }) => {
+                        // finishCommitDraft: the message clears, the committed
+                        // rows' overrides reset with the refresh.
+                        vcs.message.update(cx, |state, cx| {
+                            state.set_value("", _window, cx);
+                        });
+                        vcs.commit_note = Some(commit_success_note(files));
+                        vcs.commit_failed = false;
+                        vcs.refresh(cx);
+                    }
+                    Ok(CommitResult::Failed(message)) => {
+                        vcs.commit_note = Some(message);
+                        vcs.commit_failed = true;
+                    }
+                    Err(e) => {
+                        vcs.commit_note = Some(e.to_string());
+                        vcs.commit_failed = true;
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self._commit = Some(task);
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, _cx: &mut Context<Self>) {
@@ -432,11 +584,14 @@ impl VcsToolWindow {
             )
     }
 
-    fn group_header(&self, group: Group, count: usize) -> impl IntoElement {
+    fn group_header(&self, group: Group, files: &[FileRow], cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let id: gpui_kit::gpui::SharedString = format!("vcs-group-{}", group.label()).into();
+        let checks: Vec<Check> = files.iter().map(|row| self.check_of(row)).collect();
+        let (checked, indeterminate) = commit::aggregate_check(&checks);
+        let move_group = group;
         div()
             .id(id)
             .h(px(ROW_HEIGHT))
@@ -447,13 +602,20 @@ impl VcsToolWindow {
             .gap(px(spacing.one_half))
             .overflow_hidden()
             .child(
+                Checkbox::new(SharedString::from(format!("vcs-group-check-{}", group.label())))
+                    .checked(checked)
+                    .indeterminate(indeterminate)
+                    .accessibility_label(group.label())
+                    .on_click(cx.listener(move |vcs, _: &bool, _, cx| vcs.toggle_group(move_group, cx))),
+            )
+            .child(
                 Label::new(group.label())
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))
                     .text_color(theme.ink_secondary().hsla()),
             )
             .child(
-                Label::new(count.to_string())
+                Label::new(files.len().to_string())
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_tiny))
                     .text_color(theme.ink_faint().hsla()),
@@ -467,8 +629,8 @@ impl VcsToolWindow {
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let kind = row.effective_kind();
-        let path = row.path.clone();
-        let key_path = path.clone();
+        let click_path = row.path.clone();
+        let key_path = row.path.clone();
         let detail = row.rename_detail().unwrap_or_else(|| row.directory().to_string());
         let focus = self.row_focus_handles.get(index).cloned();
         // Deleted files keep the React UI's muted file-name treatment; every
@@ -488,13 +650,22 @@ impl VcsToolWindow {
             .overflow_hidden()
             .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
             .on_click(cx.listener(move |vcs, _: &ClickEvent, _, cx| {
-                vcs.activate_row(path.clone(), cx);
+                vcs.activate_row(click_path.clone(), cx);
             }))
             .on_key_down(cx.listener(move |vcs, event: &KeyDownEvent, _, cx| {
                 if key_activates(event) {
                     vcs.activate_row(key_path.clone(), cx);
                 }
             }));
+        // The row's inclusion checkbox (CommitView's Check), before the badge:
+        // its click only toggles, it never opens the file.
+        let check_path = row.path.clone();
+        element = element.child(
+            Checkbox::new(SharedString::from(format!("vcs-row-check-{index}")))
+                .checked(self.check_of(row).is_on())
+                .accessibility_label(row.rel_path.clone())
+                .on_click(cx.listener(move |vcs, _: &bool, _, cx| vcs.toggle_row(check_path.clone(), cx))),
+        );
         if let Some(focus) = focus {
             element = element.track_focus(&focus).tab_index(0).focus_visible(|s| {
                 s.bg(theme.palette.bg_stripe_hover.hsla()).border_1().border_color(theme.focus_ring().hsla())
@@ -537,7 +708,7 @@ impl VcsToolWindow {
                 let mut list = div().id("vcs-changes").flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
                 let mut index = 0;
                 for (group, files) in &groups.groups {
-                    list = list.child(self.group_header(*group, files.len())).children(
+                    list = list.child(self.group_header(*group, files, cx)).children(
                         files
                             .iter()
                             .map(|row| {
@@ -569,10 +740,75 @@ impl VcsToolWindow {
             }
         }
     }
+
+    /// The commit footer (CommitPanel, CommitView.tsx): the message box, the
+    /// honest result note, and the Commit button the reference disables when
+    /// there is nothing to commit or the message is blank.
+    fn footer(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let radius = IslandsTheme::RADIUS.toolbar_button;
+        let message = self.message.read(cx).value().to_string();
+        let busy = self._commit.is_some();
+        let enabled = commit::can_commit(&message, &self.commit_plan(), busy);
+        let note_color = if self.commit_failed { theme.danger().hsla() } else { theme.ink_muted().hsla() };
+        div()
+            .id("vcs-commit")
+            .border_t_1()
+            .border_color(theme.hairline().hsla())
+            .p(px(spacing.two))
+            .flex()
+            .flex_col()
+            .gap(px(spacing.one))
+            .child(Textarea::new(&self.message).h(px(72.0)))
+            .when_some(self.commit_note.clone(), |this, note| {
+                this.child(
+                    Label::new(note)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_tiny))
+                        .text_color(note_color),
+                )
+            })
+            .child(
+                div()
+                    .id("vcs-commit-button")
+                    .role(Role::Button)
+                    .aria_label("Commit")
+                    .h(px(SUMMARY_HEIGHT))
+                    .px(px(spacing.two))
+                    .flex()
+                    .w_auto()
+                    .items_center()
+                    .rounded(px(radius))
+                    // Primary button tokens: --bg-button-primary is --accent,
+                    // the label --fg-button-primary; disabled goes ghost like
+                    // the reference's Button.module.css.
+                    .when(enabled, |s| {
+                        s.bg(theme.accent().hsla())
+                            .text_color(theme.palette.fg_on_accent.hsla())
+                            .hover(|h| h.opacity(0.9))
+                    })
+                    .when(!enabled, |s| {
+                        s.text_color(theme.ink_faint().hsla()).border_1().border_color(theme.hairline().hsla())
+                    })
+                    .on_click(cx.listener(|vcs, _: &ClickEvent, window, cx| vcs.commit(window, cx)))
+                    .on_key_down(cx.listener(|vcs, event: &KeyDownEvent, window, cx| {
+                        if key_activates(event) {
+                            vcs.commit(window, cx);
+                        }
+                    }))
+                    .child(
+                        Label::new(if busy { "Committing…" } else { "Commit" })
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            )
+    }
 }
 
 /// Summary strip min-height, the find window's summary rhythm.
-const SUMMARY_HEIGHT: f32 = 26.0;
+const SUMMARY_HEIGHT: f32 = 32.0;
 
 /// Enter or space activates a control, the stripe-button key rule.
 fn key_activates(event: &KeyDownEvent) -> bool {
@@ -592,6 +828,7 @@ impl Render for VcsToolWindow {
             .bg(theme.island().hsla())
             .child(self.header(cx))
             .child(self.body(cx))
+            .child(self.footer(cx))
     }
 }
 
@@ -729,7 +966,7 @@ mod tests {
         assert_eq!(populated.empty_note(), None, "a populated list shows rows, not a note");
     }
 
-    fn temp_repo() -> (tempfile::TempDir, std::path::PathBuf) {
+    pub(super) fn temp_repo() -> (tempfile::TempDir, std::path::PathBuf) {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
@@ -745,7 +982,7 @@ mod tests {
         (base, root)
     }
 
-    fn open_host(root: &std::path::Path) -> HostHandle {
+    pub(super) fn open_host(root: &std::path::Path) -> HostHandle {
         let base = tempfile::tempdir().unwrap();
         let host = HostHandle::new(base.path()).unwrap();
         std::mem::forget(base);
