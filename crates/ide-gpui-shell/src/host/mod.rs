@@ -143,6 +143,18 @@ impl HostHandle {
         let host = self.host.clone();
         let opener = host.clone();
         let project = host.blocking(move || opener.open_project(MAIN_WINDOW, &path)).await?;
+        // The reference asks on the splash (project-trust/index.tsx:162) and
+        // `project_trust_set` -> `refresh_project_trust` flips
+        // `lsp.set_execution_allowed` (trust.rs:349/365); without it
+        // `language_servers()` is empty (ide-lsp lib.rs:907) and no server can
+        // start, so diagnostics/completion/hover stay honest-empty forever.
+        // The spike has no prompt: the project it was pointed at is trusted as
+        // a one-project decision, never a folder-wide one.
+        if !project.is_trusted() {
+            // Async op (refresh_project_trust awaits), so it is awaited here,
+            // not wrapped in the sync blocking closure.
+            ide_host::ops::project::project_trust_set(&host, project.root.clone(), true, false).await?;
+        }
         Ok(ProjectSnapshot {
             name: project
                 .root
@@ -180,6 +192,8 @@ impl HostHandle {
 #[cfg(test)]
 mod tests {
     use super::{HostHandle, MAIN_WINDOW};
+    use ide_core::IdeEvent;
+    use ide_core::event::ServerStatus;
     use std::time::Duration;
 
     #[test]
@@ -213,6 +227,65 @@ mod tests {
             .expect("no event within 10s")
             .expect("event channel closed");
         assert!(host.host().project(MAIN_WINDOW).is_ok(), "event was {first:?}");
+
+        host.shutdown();
+    }
+
+    /// The reference starts servers lazily on doc open (ide-lsp lib.rs:3),
+    /// but only when the project is trusted (`language_servers()` gates on
+    /// execution_allowed, ide-lsp lib.rs:907; set by refresh_project_trust,
+    /// trust.rs:365). The spike auto-trusts in open_project, so opening a
+    /// .rs doc must reach a running rust-analyzer (or at least emit its
+    /// LanguageServer event) on the same broadcast the UI subscribes to.
+    #[test]
+    fn opening_a_rust_doc_in_a_trusted_project_starts_a_language_server() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("rustproj");
+        std::fs::create_dir_all(&root).unwrap();
+        // A Cargo.toml so rust-analyzer's root marker matches (rust.toml
+        // root-markers, ide-lsp launch::marked_root).
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
+            .unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src").join("main.rs"), "fn main() { let x: u32 = \"oops\"; }\n").unwrap();
+
+        let host = HostHandle::new(base.path()).unwrap();
+        let mut events = host.subscribe();
+        let snapshot = host.runtime().block_on(host.open_project(root.clone())).unwrap();
+        // The trust wiring is what this test pins: open_project trusts the
+        // project itself (the splash prompt's `project_trust_set`).
+        assert!(snapshot.trusted, "open_project must trust the project so LSP can run");
+
+        let doc = host
+            .runtime()
+            .block_on(ide_host::ops::doc::doc_open(host.host(), MAIN_WINDOW, snapshot.root.join("src").join("main.rs")))
+            .expect("doc_open");
+        assert_eq!(doc.language.as_str(), "rust");
+
+        // Doc open attaches the doc and lazily starts the servers it needs;
+        // wait for the first LanguageServer event (or Diagnostics, whichever
+        // lands first) on the broadcast. rust-analyzer is slow to boot, so
+        // the wait is generous but bounded.
+        let saw_server = host.runtime().block_on(async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+            loop {
+                let Ok(Ok(event)) = tokio::time::timeout_at(deadline, events.recv()).await else { break false };
+                match event {
+                    // Only the server's own event proves the spawn; native
+                    // diagnostics could arrive from non-LSP providers.
+                    IdeEvent::LanguageServer { name, status, .. } => {
+                        // "starting" already proves the spawn decision was made.
+                        if name.contains("rust-analyzer")
+                            && matches!(status, ServerStatus::Starting | ServerStatus::Ready | ServerStatus::Busy)
+                        {
+                            break true;
+                        }
+                    }
+                    _ => continue,
+                }
+            }
+        });
+        assert!(saw_server, "no rust-analyzer startup event within 45s");
 
         host.shutdown();
     }
