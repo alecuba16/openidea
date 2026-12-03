@@ -1,10 +1,11 @@
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::{
-    AnyElement, FocusHandle, FontWeight, Hsla, IntoElement, TitlebarOptions, WindowAppearance, WindowBounds, size,
+    AnyElement, FocusHandle, FontWeight, Hsla, IntoElement, TitlebarOptions, WindowAppearance, WindowBounds,
+    prelude::FluentBuilder, size,
 };
 use gpui_kit::{
-    App, AppContext, Bounds, Context, Div, Entity, InteractiveElement, ParentElement, Render, SharedString, Styled,
-    Window, WindowOptions, div, px,
+    App, AppContext, Bounds, ClickEvent, Context, Div, Entity, InteractiveElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, WindowOptions, div, px,
 };
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
@@ -12,6 +13,7 @@ use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::host::HostHandle;
 use ide_gpui_shell::search_everywhere::{DoubleShift, SearchEverywhereEvent, SearchEverywhereOverlay};
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
+use ide_gpui_shell::tabs::TabsList;
 use ide_gpui_shell::terminal::TerminalPane;
 use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
 use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
@@ -62,6 +64,9 @@ enum ShellState {
         vcs: Entity<VcsToolWindow>,
         terminal: Entity<TerminalPane>,
         editor: Option<Entity<EditorPane>>,
+        /// Open files for the tab strip, tabs.ts's flat list minus
+        /// preview/pin/splits (v1). One active entry = the visible pane.
+        tabs: TabsList,
         status: Box<StatusData>,
     },
     Failed(String),
@@ -216,15 +221,58 @@ impl Shell {
         }
     }
 
-    /// Swaps the editor pane for `path`; building the pane entity needs a
-    /// window, so the open happens deferred in window context.
+    /// Tab strip height; the tree island title uses four+two (24), the strip
+    /// takes two more so the 13px tab labels sit comfortably (IDEA ~28).
+    const TAB_HEIGHT: f32 = 28.0;
+
+    /// Opens (or activates) `path` in the tab list, tabs.ts openTab: an
+    /// already-open path only activates; its pane is reused when it is the
+    /// visible one, otherwise a fresh pane is swapped in. A new path pushes
+    /// and shows.
     fn open_editor(&mut self, host: &HostHandle, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = editor_pane(host, self.theme, path, window, cx);
-        self.subscribe_pane(&pane, window, cx);
-        if let ShellState::Ready { editor, .. } = &mut self.state {
-            *editor = Some(pane);
+        let reuse = if let ShellState::Ready { editor, tabs, .. } = &mut self.state {
+            tabs.open(path.clone());
+            // tabs.ts activateTab: the visible pane is reused only when it
+            // already shows this path; otherwise a fresh pane is swapped in.
+            editor.as_ref().is_some_and(|p| p.read(cx).path() == path)
+        } else {
+            false
+        };
+        if !reuse {
+            let pane = editor_pane(host, self.theme, path, window, cx);
+            self.subscribe_pane(&pane, window, cx);
+            if let ShellState::Ready { editor, .. } = &mut self.state {
+                *editor = Some(pane);
+            }
         }
         cx.notify();
+    }
+
+    /// cmd+w, the shell's close (EditorPane deliberately does not own it):
+    /// closes the active tab, activates its left neighbour (removeTabs
+    /// `left ?? right`), drops the pane if it showed the closed file, and
+    /// falls back to the placeholder when the list empties.
+    fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = match &mut self.state {
+            ShellState::Ready { editor, tabs, .. } => match tabs.close_active() {
+                // last tab closed: drop the pane, the placeholder returns
+                None => {
+                    *editor = None;
+                    cx.notify();
+                    return;
+                }
+                // neighbour already visible: removeTabs only moved the
+                // active marker, the pane stays
+                Some(next) if editor.as_ref().is_some_and(|p| p.read(cx).path() == next) => {
+                    cx.notify();
+                    return;
+                }
+                Some(next) => next,
+            },
+            _ => return,
+        };
+        let host = self.host.clone();
+        self.open_editor(&host, next, window, cx);
     }
 
     /// Opens `path` and lands on the 0-based `line`/`col`, the deep-link a
@@ -258,6 +306,56 @@ impl Shell {
             .p(px(spacing.four))
             .bg(self.theme.frame().hsla())
             .child(Label::new(text).font_family(typography.font_ui).text_size(px(typography.fs_ui)).text_color(color))
+    }
+
+    /// The tab strip row, the reference EditorArea's tab strip minus
+    /// pins/previews: one flat row of file-name tabs, active gets the tree's
+    /// selection wash. flex_none: the editor column is a flex column and a
+    /// fixed-height child still shrinks unless it opts out (island() sets
+    /// flex_1, so the strip must not go through it).
+    fn tab_strip(&self, tabs: &TabsList, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let mut strip = div()
+            .id("editor-tabs")
+            .flex_none()
+            .h(px(Self::TAB_HEIGHT))
+            .flex()
+            .items_center()
+            .gap(px(spacing.half))
+            .px(px(spacing.one))
+            .border_b_1()
+            .border_color(theme.hairline().hsla());
+        for (idx, entry) in tabs.entries().iter().enumerate() {
+            let path = entry.path.clone();
+            let label = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            let tab = div()
+                .id(("tab", idx))
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(Self::TAB_HEIGHT - spacing.one))
+                .px(px(spacing.two))
+                .rounded(px(IslandsTheme::RADIUS.selection))
+                .text_color(if entry.active { theme.ink() } else { theme.ink_secondary() }.hsla())
+                .when(entry.active, |el| el.bg(theme.selection_wash().hsla()))
+                .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                    let host = shell.host.clone();
+                    shell.open_editor(&host, path.clone(), window, cx);
+                }))
+                .child(
+                    Label::new(label)
+                        .id(("tab-label", idx))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui)),
+                );
+            strip = strip.child(tab);
+        }
+        strip
     }
 
     /// Island frame: island bg, hairline border, island radius, title strip.
@@ -309,7 +407,7 @@ impl Render for Shell {
             ShellState::Failed(message) => {
                 self.centered_note(format!("Cannot open project: {message}"), theme.danger().hsla()).into_any_element()
             }
-            ShellState::Ready { name, tree, find, vcs, terminal, editor, status } => {
+            ShellState::Ready { name, tree, find, vcs, terminal, editor, tabs, status } => {
                 // Left column mirrors the reference dock: Project tree above,
                 // the Commit/changes window below (anchor "left", order 1).
                 let tree_island = self.island(Some(name.clone().into())).child(tree.clone());
@@ -323,8 +421,14 @@ impl Render for Shell {
                     .gap(px(spacing.one))
                     .child(tree_island)
                     .child(vcs_island);
+                // The reference hides the strip while the editor area is
+                // empty (EditorArea.tsx renders EmptyEditorArea instead), so
+                // the strip only appears with at least one open file.
                 let editor_island = match editor {
-                    Some(pane) => self.island(None).child(pane.clone()),
+                    Some(pane) => {
+                        let strip = self.tab_strip(tabs, cx);
+                        self.island(None).child(strip).child(pane.clone())
+                    }
                     None => self.island(None).child(editor_placeholder(self.theme)),
                 };
                 // Stripe click/key activation: focus the tree island. The stripe
@@ -425,6 +529,13 @@ impl Render for Shell {
                 // activation is a focus.
                 if k.modifiers.platform && k.key == "1" {
                     shell.focus_tree_after_overlay(window, cx);
+                    cx.stop_propagation();
+                }
+                // cmd+w closes the active editor tab (EditorPane.tsx leaves
+                // pane removal to the shell, so the root owns the key); no
+                // editor open = nothing to close, a no-op.
+                if k.modifiers.platform && k.key == "w" {
+                    shell.close_active_tab(window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -574,6 +685,7 @@ fn main() {
                                     vcs,
                                     terminal,
                                     editor: None,
+                                    tabs: TabsList::new(),
                                     status: Box::new(StatusData::default()),
                                 };
                                 // Boot focus lands on the tree, the reference's

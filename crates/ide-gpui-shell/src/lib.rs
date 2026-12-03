@@ -4,6 +4,7 @@ pub mod find;
 pub mod host;
 pub mod search_everywhere;
 pub mod settings;
+pub mod tabs;
 pub mod terminal;
 pub mod theme;
 pub mod tree;

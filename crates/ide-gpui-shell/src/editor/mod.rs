@@ -485,6 +485,11 @@ impl EditorPane {
         }
     }
 
+    /// The file this pane shows; the tab strip's identity check.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     /// Line count for the open buffer, or `None` while it is still loading
     /// (or failed). Cheap: the kit Rope keeps its line index (`lines_len`).
     pub fn total_lines(&self, cx: &App) -> Option<usize> {
