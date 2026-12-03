@@ -13,6 +13,7 @@ use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_pl
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::host::HostHandle;
 use ide_gpui_shell::host::MAIN_WINDOW;
+use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
 use ide_gpui_shell::search_everywhere::{DoubleShift, SeCategory, SearchEverywhereEvent, SearchEverywhereOverlay};
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
 use ide_gpui_shell::tabs::TabsList;
@@ -67,6 +68,7 @@ enum ShellState {
         tree: Entity<ProjectTree>,
         find: Entity<FindToolWindow>,
         vcs: Entity<VcsToolWindow>,
+        problems: Entity<ProblemsToolWindow>,
         terminal: Entity<TerminalPane>,
         editor: Option<Entity<EditorPane>>,
         /// Open files for the tab strip, tabs.ts's flat list minus
@@ -87,6 +89,8 @@ const TERMINAL_HEIGHT: f32 = 280.0;
 /// Left-column VCS changes height; the tree takes the rest (IDEA's
 /// project/commit split proportions).
 const VCS_HEIGHT: f32 = 300.0;
+/// Problems dock width, right side (IDEA's default toolwindow proportions).
+const PROBLEMS_WIDTH: f32 = 300.0;
 
 impl Shell {
     /// Refocuses the project tree after an overlay closes. GPUI drops key
@@ -201,10 +205,11 @@ impl Shell {
         self.theme_mode = mode.clone();
         let resolved = self.resolve_theme_mode(&mode, cx);
         self.theme = IslandsTheme::new(resolved);
-        if let ShellState::Ready { tree, find, vcs, terminal, editor, .. } = &self.state {
+        if let ShellState::Ready { tree, find, vcs, problems, terminal, editor, .. } = &self.state {
             tree.update(cx, |tree, cx| tree.set_theme(self.theme, cx));
             find.update(cx, |find, cx| find.set_theme(self.theme, cx));
             vcs.update(cx, |vcs, cx| vcs.set_theme(self.theme, cx));
+            problems.update(cx, |problems, cx| problems.set_theme(self.theme, cx));
             terminal.update(cx, |terminal, cx| terminal.set_theme(self.theme, cx));
             if let Some(pane) = editor {
                 pane.update(cx, |pane, cx| pane.set_theme(self.theme, cx));
@@ -510,7 +515,7 @@ impl Render for Shell {
             ShellState::Failed(message) => {
                 self.centered_note(format!("Cannot open project: {message}"), theme.danger().hsla()).into_any_element()
             }
-            ShellState::Ready { name, tree, find, vcs, terminal, editor, tabs, status } => {
+            ShellState::Ready { name, tree, find, vcs, problems, terminal, editor, tabs, status } => {
                 // Left column mirrors the reference dock: Project tree above,
                 // the Commit/changes window below (anchor "left", order 1).
                 let tree_island = self.island(Some(name.clone().into())).child(tree.clone());
@@ -551,6 +556,10 @@ impl Render for Shell {
                     .child(editor_island)
                     .child(stripes::right_stripe());
                 let find_island = self.island(None).flex_none().h(px(FIND_HEIGHT)).child(find.clone());
+                // Problems dock on the RIGHT side (anchor "right", the
+                // reference's toolwindow slot IDEA uses for Problems).
+                let problems_island =
+                    self.island(Some("Problems".into())).w(px(PROBLEMS_WIDTH)).flex_none().child(problems.clone());
                 // Terminal shares the bottom dock (anchor "bottom", order 10),
                 // full-width under find: the reference's tool window layout.
                 let terminal_island = self.island(None).flex_none().h(px(TERMINAL_HEIGHT)).child(terminal.clone());
@@ -588,7 +597,8 @@ impl Render for Shell {
                                     .gap(px(spacing.one))
                                     .child(editor_row)
                                     .child(bottom_row),
-                            ),
+                            )
+                            .child(problems_island),
                     )
                     .child(statusbar::status_bar(theme, status));
                 workbench.into_any_element()
@@ -639,6 +649,16 @@ impl Render for Shell {
                 // editor open = nothing to close, a no-op.
                 if k.modifiers.platform && k.key == "w" {
                     shell.close_active_tab(window, cx);
+                    cx.stop_propagation();
+                }
+                // Meta+5 activates the Problems tool window
+                // (intellij-macos "toolwindow.problems"): the dock is
+                // always present, so activation is a focus.
+                if k.modifiers.platform && k.key == "5" {
+                    if let ShellState::Ready { problems, .. } = &shell.state {
+                        let focus = problems.read(cx).focus_handle();
+                        window.focus(&focus, cx);
+                    }
                     cx.stop_propagation();
                 }
                 // cmd+shift+O: Go to File, intellij-macos "navigate.gotoFile"
@@ -716,6 +736,7 @@ fn main() {
                         match opened {
                             Ok(snapshot) => {
                                 let name = snapshot.name.clone();
+                                let root = snapshot.root.clone();
                                 let tree: Entity<ProjectTree> =
                                     cx.new(|cx| ProjectTree::new(host.clone(), shell.theme, snapshot, cx));
                                 let find: Entity<FindToolWindow> =
@@ -728,6 +749,17 @@ fn main() {
                                 cx.subscribe_in(&vcs, window, move |shell, _, event, window, cx| {
                                     let VcsToolWindowEvent::OpenFile(path) = event;
                                     shell.open_editor(&vcs_host, path.clone(), window, cx);
+                                })
+                                .detach();
+                                // Problems dock on the right; a row opens its
+                                // file at the problem's line (find-match path).
+                                let problems: Entity<ProblemsToolWindow> = cx.new(|cx| {
+                                    ProblemsToolWindow::new(host.clone(), shell.theme, root.clone(), window, cx)
+                                });
+                                let problems_host = host.clone();
+                                cx.subscribe_in(&problems, window, move |shell, _, event, window, cx| {
+                                    let ProblemsToolWindowEvent::OpenFile { path, line, col } = event;
+                                    shell.open_editor_at(&problems_host, path.clone(), *line, *col, window, cx);
                                 })
                                 .detach();
                                 // Terminal shares the bottom dock with Find
@@ -806,6 +838,7 @@ fn main() {
                                     tree,
                                     find,
                                     vcs,
+                                    problems,
                                     terminal,
                                     editor: None,
                                     tabs: TabsList::new(),
