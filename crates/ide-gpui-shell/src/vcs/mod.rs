@@ -7,6 +7,7 @@
 
 pub mod commit;
 
+use crate::diff::DiffSource;
 use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::checkbox::Checkbox;
@@ -16,7 +17,7 @@ use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
     StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::IdeEvent;
@@ -255,11 +256,31 @@ impl VcsState {
     }
 }
 
+/// A row's diff source, the shared routing of activate_row and Meta+D
+/// (openNode, CommitView.tsx:278-287): a staged side = index vs HEAD, an
+/// unstaged-only side = working tree vs index, no versioned side = None.
+/// Untracked/ignored rows carry no diff: the reference's jumpToChangeSource
+/// opens their source instead (CommitView.tsx:302-307).
+fn diff_source_of(row: Option<&FileRow>) -> Option<DiffSource> {
+    let row = row?;
+    let unstaged_versioned =
+        matches!(row.unstaged, Some(kind) if !matches!(kind, ChangeKind::Untracked | ChangeKind::Ignored));
+    (row.staged.is_some() || unstaged_versioned)
+        .then(|| DiffSource { path: row.path.clone(), staged: row.staged.is_some() })
+}
+
 /// What the tool window tells the shell about; the shell opens the file in
 /// the editor like the tree's and find window's OpenFile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VcsToolWindowEvent {
     OpenFile(PathBuf),
+    /// The row has a staged side (CommitView.tsx:278 openNode → openVcsDiff,
+    /// the commit tool window opens the diff on Enter/double-click): the
+    /// shell routes this to the DiffView with the row's staging side.
+    OpenDiff {
+        path: PathBuf,
+        staged: bool,
+    },
 }
 
 impl EventEmitter<VcsToolWindowEvent> for VcsToolWindow {}
@@ -321,6 +342,11 @@ pub struct VcsToolWindow {
     /// Checkbox overrides on top of each row's initial check (CommitView's
     /// checks map); keyed by the row's full path.
     checks: HashMap<PathBuf, Check>,
+    /// The last-activated row (the reference's selection set, CommitView.tsx:872
+    /// `selected`, reduced to the honest minimum: no keyboard nav exists in
+    /// this panel yet, so activation is the only selection source). Meta+D
+    /// (vcs.showDiff, actions.tsx:881-917) diffs this row.
+    selected_row: Option<FileRow>,
     /// The commit task while `vcs_commit` runs, so it is not dropped.
     _commit: Option<Task<()>>,
     /// The last commit's note: the file count, or the backend's error text.
@@ -359,6 +385,7 @@ impl VcsToolWindow {
             focus_handle: cx.focus_handle(),
             refresh_focus_handle: cx.focus_handle(),
             row_focus_handles: Vec::new(),
+            selected_row: None,
             message,
             checks: HashMap::new(),
             _commit: None,
@@ -423,13 +450,43 @@ impl VcsToolWindow {
     /// row's staging side (staged side present = index vs HEAD, else
     /// working tree vs index); untracked/ignored rows have no diff, they
     /// jump to the source file like jumpToChangeSource does.
+    /// The last-activated row; what vcs.showDiff acts on (selectedNodes,
+    /// CommitView.tsx:1045, honest single-row minimum).
+    pub fn selected_row(&self) -> Option<&FileRow> {
+        self.selected_row.as_ref()
+    }
+
     /// The pane's focus root, for the shell's key routing.
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
     }
 
-    fn activate_row(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        cx.emit(VcsToolWindowEvent::OpenFile(path));
+    /// Whether the pane or one of its rows holds focus: Meta+D only acts
+    /// when the commit view owns focus, the reference's `focusedSelection`
+    /// (actions.tsx:339-341) plus its keyWhen guard on editor focus
+    /// (actions.tsx:886).
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.contains_focused(window, cx)
+            || self.row_focus_handles.iter().any(|h| h.contains_focused(window, cx))
+    }
+
+    /// Meta+D's target (vcs.showDiff, actions.tsx:881-917): the selected row
+    /// as a DiffSource, same routing as activate_row. None when the row has
+    /// no versioned side (untracked/ignored: the reference's notifyNoLocalChanges
+    /// path) or no row is selected yet (actions.tsx:905-907 notifies; the
+    /// caller decides what to show, the honest return is None).
+    pub fn selected_diff_source(&self) -> Option<DiffSource> {
+        diff_source_of(self.selected_row.as_ref())
+    }
+
+    fn activate_row(&mut self, row: &FileRow, cx: &mut Context<Self>) {
+        self.selected_row = Some(row.clone());
+        match diff_source_of(Some(row)) {
+            Some(source) => {
+                cx.emit(VcsToolWindowEvent::OpenDiff { path: source.path, staged: source.staged });
+            }
+            None => cx.emit(VcsToolWindowEvent::OpenFile(row.path.clone())),
+        }
     }
 
     /// The loaded rows, empty unless the status answered (the plan reads them).
@@ -629,8 +686,8 @@ impl VcsToolWindow {
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let kind = row.effective_kind();
-        let click_path = row.path.clone();
-        let key_path = row.path.clone();
+        let click_row = row.clone();
+        let key_row = row.clone();
         let detail = row.rename_detail().unwrap_or_else(|| row.directory().to_string());
         let focus = self.row_focus_handles.get(index).cloned();
         // Deleted files keep the React UI's muted file-name treatment; every
@@ -650,11 +707,11 @@ impl VcsToolWindow {
             .overflow_hidden()
             .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
             .on_click(cx.listener(move |vcs, _: &ClickEvent, _, cx| {
-                vcs.activate_row(click_path.clone(), cx);
+                vcs.activate_row(&click_row, cx);
             }))
             .on_key_down(cx.listener(move |vcs, event: &KeyDownEvent, _, cx| {
                 if key_activates(event) {
-                    vcs.activate_row(key_path.clone(), cx);
+                    vcs.activate_row(&key_row, cx);
                 }
             }));
         // The row's inclusion checkbox (CommitView's Check), before the badge:
@@ -834,7 +891,7 @@ impl Render for VcsToolWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChangeGroups, ChangeKind, FileRow, HostHandle, VcsState, load_changes};
+    use super::{ChangeGroups, ChangeKind, FileRow, HostHandle, VcsState, diff_source_of, load_changes};
     use crate::theme::{Color, IslandsTheme};
     use std::path::PathBuf;
 
@@ -1026,5 +1083,25 @@ mod tests {
         assert!(matches!(state, Ok(VcsState::NotRepository)), "got {state:?}");
         host.shutdown();
         drop(base);
+    }
+
+    #[test]
+    fn diff_source_routes_staged_vs_unstaged_vs_untracked() {
+        // No selection: Meta+D has nothing to act on (actions.tsx:905-907).
+        assert!(diff_source_of(None).is_none());
+        // Untracked/ignored rows have no versioned side, no diff.
+        let untracked = row("fresh.txt", None, Some(ChangeKind::Untracked));
+        assert!(diff_source_of(Some(&untracked)).is_none());
+        // Unstaged-only: working tree vs index (staged false).
+        let unstaged = row("edit.rs", None, Some(ChangeKind::Modified));
+        let source = diff_source_of(Some(&unstaged)).unwrap();
+        assert!(!source.staged);
+        assert_eq!(source.path, PathBuf::from("/p/edit.rs"));
+        // Staged side present: index vs HEAD (staged true), even when the
+        // row also has unstaged changes.
+        let both = row("both.rs", Some(ChangeKind::Added), Some(ChangeKind::Modified));
+        let source = diff_source_of(Some(&both)).unwrap();
+        assert!(source.staged);
+        assert_eq!(source.path, PathBuf::from("/p/both.rs"));
     }
 }

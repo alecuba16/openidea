@@ -10,6 +10,7 @@ use gpui_kit::{
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
+use ide_gpui_shell::diff::{DiffSource, DiffView};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::history::HistoryToolWindow;
 use ide_gpui_shell::host::HostHandle;
@@ -53,6 +54,10 @@ struct Shell {
     /// Search Everywhere overlay (SearchEverywhere.tsx), opened with double
     /// shift like the reference's "Shift Shift" binding.
     search_everywhere: Option<Entity<SearchEverywhereOverlay>>,
+    /// The VCS diff currently shown in the editor slot (a change row's
+    /// Enter/double-click, CommitView.tsx:278 openNode → openVcsDiff). One at
+    /// a time; opening a file replaces it, Escape closes it (DiffWindow.tsx:210).
+    diff_view: Option<Entity<DiffView>>,
     /// Detects the double-shift that opens Search Everywhere; kept on Shell
     /// because the root key handler sees every unclaimed key-down.
     double_shift: DoubleShift,
@@ -248,6 +253,9 @@ impl Shell {
                 pane.update(cx, |pane, cx| pane.set_theme(self.theme, cx));
             }
         }
+        if let Some(diff) = &self.diff_view {
+            diff.update(cx, |diff, cx| diff.set_theme(self.theme, cx));
+        }
         if let Some(settings) = &self.settings_window {
             settings.update(cx, |settings, cx| settings.set_theme(self.theme, cx));
         }
@@ -335,11 +343,37 @@ impl Shell {
     /// takes two more so the 13px tab labels sit comfortably (IDEA ~28).
     const TAB_HEIGHT: f32 = 28.0;
 
+    /// Shows `source`'s diff in the editor slot (openVcsDiff → openDiff's
+    /// editor-tab surface, diffInput.ts:203-207): one view, lazily created,
+    /// a new load replaces its content. Escape closes it back to whatever
+    /// the editor area showed before (DiffWindow.tsx:210).
+    fn open_diff(&mut self, source: DiffSource, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = &self.diff_view {
+            view.update(cx, |view, cx| view.load(source, cx));
+            let focus = view.read(cx).focus_handle();
+            window.focus(&focus, cx);
+        } else {
+            let host = self.host.clone();
+            let view = cx.new(|cx| {
+                let mut view = DiffView::new(host, self.theme, cx);
+                view.load(source, cx);
+                view
+            });
+            self.diff_view = Some(view.clone());
+            let focus = view.read(cx).focus_handle();
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
     /// Opens (or activates) `path` in the tab list, tabs.ts openTab: an
     /// already-open path only activates; its pane is reused when it is the
     /// visible one, otherwise a fresh pane is swapped in. A new path pushes
     /// and shows.
     fn open_editor(&mut self, host: &HostHandle, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // Opening a file leaves the diff surface (the reference's diff is a
+        // preview editor tab; any real file replaces the preview).
+        self.diff_view = None;
         let reuse = if let ShellState::Ready { editor, tabs, .. } = &mut self.state {
             tabs.open(path.clone());
             // tabs.ts activateTab: the visible pane is reused only when it
@@ -663,12 +697,19 @@ impl Render for Shell {
                 // The reference hides the strip while the editor area is
                 // empty (EditorArea.tsx renders EmptyEditorArea instead), so
                 // the strip only appears with at least one open file.
-                let editor_island = match editor {
-                    Some(pane) => {
-                        let strip = self.tab_strip(tabs, cx);
-                        self.island(None).child(strip).child(pane.clone())
+                let editor_island = if let Some(diff) = &self.diff_view {
+                    // The diff surface: a preview editor tab's content
+                    // (openDiff, diffInput.ts:203-207), titled by the view
+                    // itself; it sits above the editor area without a tab.
+                    self.island(None).child(diff.clone())
+                } else {
+                    match editor {
+                        Some(pane) => {
+                            let strip = self.tab_strip(tabs, cx);
+                            self.island(None).child(strip).child(pane.clone())
+                        }
+                        None => self.island(None).child(editor_placeholder(self.theme)),
                     }
-                    None => self.island(None).child(editor_placeholder(self.theme)),
                 };
                 // Stripe click/key activation: focus the tree island. The stripe
                 // button tracks the shell's own focus handle, not the tree's;
@@ -790,6 +831,36 @@ impl Render for Shell {
                 // activation is a focus.
                 if k.modifiers.platform && k.key == "1" {
                     shell.focus_tree_after_overlay(window, cx);
+                    cx.stop_propagation();
+                }
+                // Escape closes the diff surface back to the editor area
+                // (the reference's diff window/preview tab, DiffWindow.tsx:210
+                // onKey Escape closes). No diff = the key is not ours. Focus
+                // lands on the tree; EditorPane owns its kit editor's handle
+                // and exposes no focus accessor, so the shell cannot hand
+                // focus back to it without editor/ changes (gap documented).
+                if k.key == "escape" && shell.diff_view.is_some() {
+                    shell.diff_view = None;
+                    shell.focus_tree_after_overlay(window, cx);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                // Meta+D shows the selected change row's diff
+                // (intellij-macos "vcs.showDiff", Meta+D at keymaps/intellij-macos.ts:410;
+                // the action at actions.tsx:881-917 with keyWhen !editorTextFocus
+                // (line 886), so the binding only fires while the commit view
+                // owns focus, matching the reference's focusedSelection).
+                // No selection: nothing happens here; the reference notifies
+                // "Select a changed file" (actions.tsx:905-907), the port has
+                // no notification surface yet, so the honest no-op is silent.
+                if k.modifiers.platform
+                    && !k.modifiers.shift
+                    && k.key == "d"
+                    && let ShellState::Ready { vcs, .. } = &shell.state
+                    && vcs.read(cx).is_focused(window, cx)
+                    && let Some(source) = vcs.read(cx).selected_diff_source()
+                {
+                    shell.open_diff(source, window, cx);
                     cx.stop_propagation();
                 }
                 // cmd+w closes the active editor tab (EditorPane.tsx leaves
@@ -943,9 +1014,13 @@ fn main() {
                                 let vcs: Entity<VcsToolWindow> =
                                     cx.new(|cx| VcsToolWindow::new(host.clone(), shell.theme, window, cx));
                                 let vcs_host = host.clone();
-                                cx.subscribe_in(&vcs, window, move |shell, _, event, window, cx| {
-                                    let VcsToolWindowEvent::OpenFile(path) = event;
-                                    shell.open_editor(&vcs_host, path.clone(), window, cx);
+                                cx.subscribe_in(&vcs, window, move |shell, _, event, window, cx| match event {
+                                    VcsToolWindowEvent::OpenFile(path) => {
+                                        shell.open_editor(&vcs_host, path.clone(), window, cx);
+                                    }
+                                    VcsToolWindowEvent::OpenDiff { path, staged } => {
+                                        shell.open_diff(DiffSource { path: path.clone(), staged: *staged }, window, cx);
+                                    }
                                 })
                                 .detach();
                                 // Problems dock on the right; a row opens its
@@ -1104,6 +1179,7 @@ fn main() {
                     definition_chooser: None,
                     settings_window: None,
                     search_everywhere: None,
+                    diff_view: None,
                     hovered_tab: None,
                     double_shift: DoubleShift::default(),
                     theme_mode: "light".to_string(),
