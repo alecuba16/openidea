@@ -169,6 +169,82 @@ impl TreeModel {
     }
 }
 
+/// SpeedSearch state, the project tree's type-ahead (reference
+/// project-tree + Tree.module.css speed-search rows): a query filters the
+/// visible rows by case-insensitive substring on the visible name, typing
+/// starts it, backspace edits, escape cancels and restores. Plain data,
+/// unit-testable.
+///
+/// Transient by design, like the reference's: the query dies with the tree,
+/// nothing serializes it (no save path exists in the shell, and a fresh
+/// [`ProjectTree::new`] always starts from `Default`'s empty query). A query
+/// seen on a "fresh" boot is keystrokes that landed in the window, not
+/// restored state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpeedSearch {
+    query: String,
+}
+
+impl SpeedSearch {
+    /// An active search is one with a query typed; an emptied query is no
+    /// search, the full list is back.
+    pub fn is_active(&self) -> bool {
+        !self.query.is_empty()
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// One typed character; the reference starts SpeedSearch on any
+    /// printable keystroke with the tree focused.
+    pub fn type_char(&mut self, ch: char) {
+        if !ch.is_control() {
+            self.query.push(ch);
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        self.query.pop();
+    }
+
+    pub fn cancel(&mut self) {
+        self.query.clear();
+    }
+
+    /// Whether a row's visible name matches, case-insensitive substring like
+    /// the reference's matcher.
+    pub fn matches(&self, name: &str) -> bool {
+        !self.is_active() || name.to_lowercase().contains(&self.query.to_lowercase())
+    }
+
+    /// The name split around the first match, so the render can highlight the
+    /// matched substring; None when not matching.
+    pub fn highlight(&self, name: &str) -> Option<(String, String, String)> {
+        if !self.is_active() {
+            return None;
+        }
+        let lower = name.to_lowercase();
+        let query = self.query.to_lowercase();
+        lower.find(&query).map(|at| {
+            (
+                name[..at].to_owned(),
+                name[at..at + self.query.len()].to_owned(),
+                name[at + self.query.len()..].to_owned(),
+            )
+        })
+    }
+
+    /// The visible rows filtered to matches; the empty query returns the list
+    /// untouched.
+    pub fn filter(&self, rows: &[Row]) -> Vec<Row> {
+        if !self.is_active() {
+            return rows.to_vec();
+        }
+        rows.iter().filter(|r| self.matches(&r.name)).cloned().collect()
+    }
+}
+
 /// The GPUI entity around [`TreeModel`]: owns the host handle, drives listings,
 /// renders rows. One selection for the whole tree, like the React view.
 pub struct ProjectTree {
@@ -181,6 +257,9 @@ pub struct ProjectTree {
     loading: HashSet<PathBuf>,
     /// Listing failures keyed by dir; render an inline error row under the dir.
     errors: HashMap<PathBuf, String>,
+    /// Type-ahead state, the reference's SpeedSearch; empty = not started, the
+    /// full list renders.
+    speed: SpeedSearch,
     focus_handle: FocusHandle,
 }
 
@@ -203,6 +282,7 @@ impl ProjectTree {
             selected: None,
             loading: HashSet::new(),
             errors: HashMap::new(),
+            speed: SpeedSearch::default(),
             focus_handle: cx.focus_handle(),
         };
         let root = tree.model.root().to_path_buf();
@@ -230,6 +310,11 @@ impl ProjectTree {
     /// The selected row, if any; tests assert keyboard selection landed.
     pub fn selected(&self) -> Option<&Path> {
         self.selected.as_deref()
+    }
+
+    /// The live SpeedSearch state, for tests.
+    pub fn speed_search(&self) -> &SpeedSearch {
+        &self.speed
     }
 
     /// Lists `dir` on the host runtime and folds the result into the model.
@@ -283,8 +368,25 @@ impl ProjectTree {
         cx.notify();
     }
 
-    /// Keyboard, `Tree.tsx` semantics (arrows + Enter).
+    /// Keyboard, `Tree.tsx` semantics (arrows + Enter). A live SpeedSearch
+    /// reroutes: printable keys feed the query, escape cancels, enter opens
+    /// the filtered selection, arrows walk the filtered list only.
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key: &str = event.keystroke.key.as_ref();
+        if self.speed.is_active() {
+            self.handle_speed_key(event, window, cx);
+            return;
+        }
+        // A single alphanumeric char with no modifiers starts SpeedSearch,
+        // the reference's type-to-search.
+        if Self::is_type_ahead(event) {
+            self.speed.type_char(key.chars().next().unwrap());
+            self.clamp_selection_to_filter();
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let selected = self.selected.clone();
         let key = event.keystroke.key.as_ref();
         let next: Option<usize> = match key {
@@ -321,6 +423,87 @@ impl ProjectTree {
             window.prevent_default();
         }
         cx.notify();
+    }
+
+    /// Whether a keystroke feeds SpeedSearch: one alphanumeric character and
+    /// no modifiers, so cmd+r and friends stay workbench shortcuts.
+    fn is_type_ahead(event: &KeyDownEvent) -> bool {
+        let key: &str = event.keystroke.key.as_ref();
+        key.len() == 1
+            && !event.keystroke.modifiers.platform
+            && !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.alt
+            && key.chars().all(|c| c.is_alphanumeric())
+    }
+
+    /// Keys while SpeedSearch runs: backspace edits, escape cancels, enter
+    /// activates the filtered selection, arrows stay on the filtered list.
+    fn handle_speed_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_ref();
+        match key {
+            "escape" => {
+                self.speed.cancel();
+                self.clamp_selection_to_filter();
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            "backspace" => {
+                self.speed.backspace();
+                self.clamp_selection_to_filter();
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            "enter" => {
+                if let Some(path) = self.selected.clone() {
+                    self.activate_row(&path, cx);
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            "up" | "down" => {
+                self.step_selection_filtered(key == "down");
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            _ => {
+                // More typed characters grow the query.
+                if Self::is_type_ahead(event) {
+                    self.speed.type_char(key.chars().next().unwrap());
+                    self.clamp_selection_to_filter();
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Keeps the selection on a row the filter still shows; losing every
+    /// match keeps the old selection, the list honestly shows No matches.
+    fn clamp_selection_to_filter(&mut self) {
+        let rows = self.speed.filter(&self.model.visible_rows());
+        if let Some(selected) = &self.selected
+            && !rows.iter().any(|r| &r.path == selected)
+        {
+            self.selected = rows.first().map(|r| r.path.clone());
+        } else if self.selected.is_none() {
+            self.selected = rows.first().map(|r| r.path.clone());
+        }
+    }
+
+    /// Arrow step restricted to the filtered rows, so the cursor never lands
+    /// on a hidden row.
+    fn step_selection_filtered(&mut self, forward: bool) {
+        let rows = self.speed.filter(&self.model.visible_rows());
+        let idx = self.selected.as_ref().and_then(|p| rows.iter().position(|r| &r.path == p));
+        let next = match (idx, forward) {
+            (Some(i), true) => (i + 1).min(rows.len().saturating_sub(1)),
+            (Some(i), false) => i.saturating_sub(1),
+            (None, _) => 0,
+        };
+        if let Some(row) = rows.get(next) {
+            self.selected = Some(row.path.clone());
+        }
     }
 
     fn row_bg(&self, row: &Row, focused: bool) -> Option<Color> {
@@ -372,13 +555,49 @@ impl ProjectTree {
                 tree.activate_row(&row.path.clone(), cx);
             }))
             .child(chevron)
-            .child(
-                Label::new(row.name)
-                    .id(("label", idx))
-                    .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_ui))
-                    .text_color(theme.ink().hsla()),
-            )
+            .child(self.render_name(&row.name, idx))
+    }
+
+    /// The row name, with the SpeedSearch match highlighted in the theme's
+    /// accent when a query runs (Tree.module.css speed-search highlight).
+    fn render_name(&self, name: &str, idx: usize) -> AnyElement {
+        let typography = IslandsTheme::TYPOGRAPHY;
+        match self.speed.highlight(name) {
+            None => Label::new(name.to_owned())
+                .id(("label", idx))
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_ui))
+                .text_color(self.theme.ink().hsla())
+                .into_any_element(),
+            Some((before, hit, after)) => div()
+                .id(("label-hl", idx))
+                .flex()
+                .items_center()
+                .min_w_0()
+                .overflow_hidden()
+                .child(
+                    Label::new(before)
+                        .id(("label-pre", idx))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(self.theme.ink().hsla()),
+                )
+                .child(
+                    Label::new(hit)
+                        .id(("label-hit", idx))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(self.theme.accent().hsla()),
+                )
+                .child(
+                    Label::new(after)
+                        .id(("label-post", idx))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(self.theme.ink().hsla()),
+                )
+                .into_any_element(),
+        }
     }
 }
 
@@ -402,8 +621,21 @@ impl Render for ProjectTree {
                 )
                 .into_any_element()
         } else {
-            let rows = self.model.visible_rows();
-            if rows.len() <= 1 {
+            let filtered = self.speed.filter(&self.model.visible_rows());
+            if filtered.is_empty() && self.speed.is_active() {
+                // Every visible row lost the match: the honest state, no fake
+                // rows (the query chip still shows what was typed).
+                div()
+                    .flex_1()
+                    .p(px(spacing.two))
+                    .child(
+                        Label::new("No matches")
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink_faint().hsla()),
+                    )
+                    .into_any_element()
+            } else if filtered.len() <= 1 && !self.speed.is_active() {
                 div()
                     .flex_1()
                     .p(px(spacing.two))
@@ -423,7 +655,8 @@ impl Render for ProjectTree {
                     .flex()
                     .flex_col()
                     .children(
-                        rows.into_iter()
+                        filtered
+                            .into_iter()
                             .enumerate()
                             .map(|(idx, row)| self.render_row(row, focused, idx, cx).into_any_element()),
                     )
@@ -441,6 +674,44 @@ impl Render for ProjectTree {
             .flex_col()
             .when(focused, |el| {
                 el.border_1().border_color(theme.palette.focus_ring_soft.hsla()).rounded(px(IslandsTheme::RADIUS.small))
+            })
+            // The SpeedSearch chip rides above the rows, the reference's
+            // type-ahead overlay; keeps the tree's own layout, no floating
+            // windows in this slice.
+            .when(self.speed.is_active(), |el| {
+                el.child(
+                    div()
+                        .id("tree-speed-search")
+                        .flex_none()
+                        .h(px(ROW_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing.one))
+                        .px(px(spacing.two))
+                        .border_t_1()
+                        .border_color(theme.hairline().hsla())
+                        .child(
+                            Label::new("Search")
+                                .id("tree-speed-label")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_faint().hsla()),
+                        )
+                        .child(
+                            Label::new(self.speed.query().to_owned())
+                                .id("tree-speed-query")
+                                .font_family(typography.font_mono)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink().hsla()),
+                        )
+                        .child(
+                            Label::new("Esc to cancel")
+                                .id("tree-speed-hint")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_faint().hsla()),
+                        ),
+                )
             })
             .child(body)
     }
@@ -573,5 +844,99 @@ mod tests {
         let dark = IslandsTheme::dark();
         assert_ne!(light.frame(), dark.frame());
         assert_ne!(light.island(), dark.island());
+    }
+
+    #[test]
+    fn speedsearch_matches_case_insensitive_substring() {
+        let mut speed = SpeedSearch::default();
+        assert!(!speed.is_active(), "no query, no search");
+        assert!(speed.matches("anything"), "inactive search keeps every row");
+
+        speed.type_char('A');
+        speed.type_char('L');
+        assert_eq!(speed.query(), "AL");
+        assert!(speed.matches("alpha"), "case-insensitive substring");
+        assert!(speed.matches("BETAALPHA"));
+        assert!(!speed.matches("zeta.rs"));
+    }
+
+    #[test]
+    fn speedsearch_query_edits_and_cancels() {
+        // The edit state machine: type, backspace trims, cancel restores.
+        let mut speed = SpeedSearch::default();
+        speed.type_char('a');
+        speed.type_char('l');
+        speed.type_char('p');
+        assert_eq!(speed.query(), "alp");
+        speed.backspace();
+        assert_eq!(speed.query(), "al", "backspace edits the query");
+        speed.cancel();
+        assert!(!speed.is_active(), "escape restores the full list");
+        speed.backspace();
+        assert!(!speed.is_active(), "backspace on an empty query stays empty");
+    }
+
+    #[test]
+    fn speedsearch_filters_visible_rows_and_highlights() {
+        let (_, model) = model_with_root_children();
+        let rows = model.visible_rows();
+        let mut speed = SpeedSearch::default();
+        speed.type_char('t');
+        speed.type_char('a');
+        let filtered = speed.filter(&rows);
+        let names: Vec<&str> = filtered.iter().map(|r| r.name.as_str()).collect();
+        // beta.txt carries "ta", zeta.rs carries "ta", alpha and the root do not.
+        assert_eq!(names, vec!["beta.txt", "zeta.rs"]);
+
+        // The highlight splits around the first match.
+        let (before, hit, after) = speed.highlight("beta.txt").unwrap();
+        assert_eq!((before.as_str(), hit.as_str(), after.as_str()), ("be", "ta", ".txt"));
+        assert!(speed.highlight("alpha").is_none(), "non-matching name has nothing to highlight");
+    }
+
+    #[test]
+    fn speedsearch_no_match_is_honest_no_rows() {
+        let (_, model) = model_with_root_children();
+        let rows = model.visible_rows();
+        let mut speed = SpeedSearch::default();
+        // A dotted query can never hit the tempdir's random root name.
+        speed.type_char('q');
+        speed.type_char('q');
+        speed.type_char('.');
+        assert!(speed.filter(&rows).is_empty(), "no row matches, the list is empty, no fake rows");
+        assert!(speed.is_active(), "the search still runs, the chip shows the query");
+    }
+
+    #[test]
+    fn speedsearch_cancel_restores_the_full_list() {
+        let (_, model) = model_with_root_children();
+        let rows = model.visible_rows();
+        let mut speed = SpeedSearch::default();
+        speed.type_char('e');
+        speed.type_char('t');
+        speed.type_char('a');
+        assert_eq!(speed.filter(&rows).len(), 2, "beta.txt and zeta.rs match, the random root name cannot");
+        speed.cancel();
+        assert_eq!(speed.filter(&rows), rows, "cancel restores every row");
+    }
+
+    #[test]
+    fn speedsearch_is_transient_across_tree_rebuilds() {
+        // The reference's SpeedSearch dies with the tree: a fresh tree always
+        // starts from an empty query, nothing serializes it back. Two trees
+        // built one after another share no query state.
+        let mut first = SpeedSearch::default();
+        first.type_char('g');
+        first.type_char('a');
+        let second = SpeedSearch::default();
+        assert!(!second.is_active(), "fresh tree starts with no query");
+        assert_eq!(second.query(), "");
+        assert_eq!(
+            second
+                .filter(&[Row { path: PathBuf::from("/any"), name: "gamma.rs".into(), is_dir: false, depth: 0 }])
+                .len(),
+            1,
+            "unfiltered: the typed query of the dead tree cannot leak"
+        );
     }
 }

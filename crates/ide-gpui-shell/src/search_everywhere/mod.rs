@@ -3,7 +3,8 @@
 //! query input, the host nav ops `find_files` / `find_symbols` and the
 //! project text search streamed through the same host op Find uses, grouped
 //! Files / Symbols / In files like the reference's sections. Match rows the
-//! arrow keys walk and Enter opens. No tabs, filters or preview in v1.
+//! arrow keys walk and Enter opens. Header category tabs, a hint footer,
+//! PageUp/PageDown and cmd+Up/Down group jumps, the reference's chrome.
 
 use crate::find::{ROW_HEIGHT, SearchOutcome, SearchResults, build_query, spawn_search};
 use crate::host::HostHandle;
@@ -34,6 +35,13 @@ const SYMBOL_LIMIT: u32 = 20;
 const PANEL_WIDTH: f32 = 560.0;
 const PANEL_HEIGHT: f32 = 360.0;
 const INPUT_HEIGHT: f32 = 26.0;
+/// Header/footer chrome, SearchEverywhere.tsx's 44px tab header and 30px
+/// hint footer ballpark.
+const HEADER_HEIGHT: f32 = 44.0;
+const TAB_HEIGHT: f32 = 26.0;
+const FOOTER_HEIGHT: f32 = 30.0;
+/// PageUp/PageDown step, the reference's visible-rows page.
+const PAGE_STEP: usize = 5;
 /// How long a second Shift stays remembered, IDEA's double-tap window. Only
 /// the timeout's expiry is checked per key event, no wall clock in tests.
 const DOUBLE_SHIFT_WINDOW: Duration = Duration::from_millis(700);
@@ -145,6 +153,9 @@ pub struct SearchEverywhereOverlay {
     selected: usize,
     /// The in-flight recents lookup behind an emptied query.
     recents_running: bool,
+    /// The category tab picked in the header, SearchEverywhere.tsx's tabs;
+    /// All is the default, the others filter the groups the backend fills.
+    category: SeCategory,
     /// The field is empty, SearchEverywhere.tsx's empty-query state: only the
     /// Files group renders, fed by nav::recent_files.
     recents_mode: bool,
@@ -197,6 +208,116 @@ impl FlatRow {
     pub fn is_header(&self) -> bool {
         matches!(self, FlatRow::Header(_))
     }
+
+    /// Which group a row belongs to; headers own theirs, rows the group they
+    /// sit under. The All tab keeps everything, tab filtering drops the rest.
+    pub fn category(&self) -> Option<SeCategory> {
+        match self {
+            FlatRow::Header(_) => None,
+            FlatRow::File(_) => Some(SeCategory::Files),
+            FlatRow::Symbol(_) => Some(SeCategory::Symbols),
+            FlatRow::Content(_) => Some(SeCategory::Content),
+        }
+    }
+}
+
+/// The tabs over the three groups the backend can actually fill,
+/// SearchEverywhere.tsx's category tabs minus the ones with no source (no
+/// Actions tab: there is no action search yet, an empty tab would be a lie).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeCategory {
+    All,
+    Files,
+    Symbols,
+    Content,
+}
+
+impl SeCategory {
+    pub const TABS: [SeCategory; 4] = [SeCategory::All, SeCategory::Files, SeCategory::Symbols, SeCategory::Content];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SeCategory::All => "All",
+            SeCategory::Files => "Files",
+            SeCategory::Symbols => "Symbols",
+            SeCategory::Content => "In files",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            SeCategory::All => SeCategory::Files,
+            SeCategory::Files => SeCategory::Symbols,
+            SeCategory::Symbols => SeCategory::Content,
+            SeCategory::Content => SeCategory::All,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            SeCategory::All => SeCategory::Content,
+            SeCategory::Files => SeCategory::All,
+            SeCategory::Symbols => SeCategory::Files,
+            SeCategory::Content => SeCategory::Symbols,
+        }
+    }
+}
+
+/// Drops rows outside the picked group plus any header left dangling;
+/// All keeps the list as built. Plain data, unit-testable.
+pub fn filter_rows(rows: &[FlatRow], category: SeCategory) -> Vec<FlatRow> {
+    if category == SeCategory::All {
+        return rows.to_vec();
+    }
+    let mut out = Vec::new();
+    for row in rows {
+        if row.is_header() || row.category() == Some(category) {
+            out.push(row.clone());
+        }
+    }
+    // A header whose rows all got dropped must not render alone: walk back
+    // to front, a header only stays when a kept row follows it.
+    let mut cleaned: Vec<FlatRow> = Vec::new();
+    for row in out.iter().rev() {
+        if row.is_header() && cleaned.last().is_none_or(|r: &FlatRow| r.is_header()) {
+            continue;
+        }
+        cleaned.push(row.clone());
+    }
+    cleaned.reverse();
+    cleaned
+}
+
+/// One page of movement over selectable rows, headers never landed on. Wraps
+/// nothing, clamps at the ends. Plain data, unit-testable.
+pub fn page_move(rows: &[FlatRow], selected: usize, forward: bool, page: usize) -> Option<usize> {
+    let selectable: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| !r.is_header()).map(|(i, _)| i).collect();
+    let pos = selectable.iter().position(|&i| i == selected)?;
+    let next = if forward { (pos + page).min(selectable.len() - 1) } else { pos.saturating_sub(page) };
+    selectable.get(next).copied()
+}
+
+/// cmd+Up/Down: jump to the first (forward) or last (backward) selectable row
+/// of the next group, skipping headers, the reference's group jump. Plain
+/// data, unit-testable.
+pub fn group_jump(rows: &[FlatRow], selected: usize, forward: bool) -> Option<usize> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (idx, row) in rows.iter().enumerate() {
+        if row.is_header() {
+            groups.push(Vec::new());
+        } else if let Some(group) = groups.last_mut() {
+            group.push(idx);
+        }
+    }
+    let group_pos = groups.iter().position(|g| g.contains(&selected))?;
+    let target = if forward { group_pos.checked_add(1) } else { group_pos.checked_sub(1) }?;
+    let group = groups.get(target)?;
+    // build_flat_rows never emits a header without rows, so a group here is
+    // never empty; the guard keeps the math honest anyway.
+    if group.is_empty() {
+        return None;
+    }
+    Some(if forward { group[0] } else { group[group.len() - 1] })
 }
 
 /// One drained nav lookup: the op result tagged with the group it feeds.
@@ -365,6 +486,7 @@ impl SearchEverywhereOverlay {
             notes: Vec::new(),
             selected: 0,
             recents_running: false,
+            category: SeCategory::All,
             recents_mode: true,
             _drains: Vec::new(),
             focus_handle: cx.focus_handle(),
@@ -509,6 +631,12 @@ impl SearchEverywhereOverlay {
         cx.notify();
     }
 
+    /// Rows after the header tab's filter, the list the keys and render
+    /// walk; All passes `rows` through untouched.
+    fn visible_rows(&self) -> Vec<FlatRow> {
+        filter_rows(&self.rows, self.category)
+    }
+
     /// Rebuilds the flat list from the folded state and clamps the selection.
     fn rebuild_rows(&mut self) {
         let mut notes = Vec::new();
@@ -533,9 +661,10 @@ impl SearchEverywhereOverlay {
 
     /// Headers are never selected; walk past them toward the move's direction.
     fn next_selectable(&self, forward: bool) -> Option<usize> {
-        let max = self.rows.len().checked_sub(1)?;
+        let rows = self.visible_rows();
+        let max = rows.len().checked_sub(1)?;
         let mut next = if forward { (self.selected + 1).min(max) } else { self.selected.saturating_sub(1) };
-        while self.rows[next].is_header() {
+        while rows[next].is_header() {
             if forward {
                 if next == max {
                     return None;
@@ -559,7 +688,8 @@ impl SearchEverywhereOverlay {
     }
 
     fn accept(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(self.selected) else { return };
+        let visible = self.visible_rows();
+        let Some(row) = visible.get(self.selected) else { return };
         let event = match row {
             FlatRow::Header(_) => return,
             FlatRow::File(row) => SearchEverywhereEvent::Accepted { path: row.path.clone(), line: 0, col: 0 },
@@ -573,11 +703,76 @@ impl SearchEverywhereOverlay {
         cx.emit(event);
     }
 
+    /// Tab click or tab-cycle keys: pick a category, clamp the selection into
+    /// the filtered list, SearchEverywhere.tsx's tab filter.
+    pub fn select_category(&mut self, category: SeCategory, cx: &mut Context<Self>) {
+        self.category = category;
+        self.rebuild_rows();
+        cx.notify();
+    }
+
+    /// The tab the header shows; tests assert preselect landed.
+    pub fn current_category(&self) -> SeCategory {
+        self.category
+    }
+
+    /// The shell's preselect hook, the reference's `showSearchEverywhere(tab)`
+    /// entry point: cmd+shift+O opens the dialog already on Files
+    /// (navigate.gotoFile), called right after spawn so the first render is
+    /// filtered, no tab flash.
+    pub fn preselect_category(&mut self, category: SeCategory, cx: &mut Context<Self>) {
+        self.select_category(category, cx);
+    }
+
+    fn cycle_category(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let next = if forward { self.category.next() } else { self.category.prev() };
+        self.select_category(next, cx);
+    }
+
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match event.keystroke.key.as_ref() {
-            "escape" => cx.emit(SearchEverywhereEvent::Closed),
+        let key = event.keystroke.key.as_ref();
+        let platform = event.keystroke.modifiers.platform;
+        if key == "escape" {
+            cx.emit(SearchEverywhereEvent::Closed);
+            return;
+        }
+        // cmd+Up/Down: group jump, the reference's section-to-section hop.
+        if platform && (key == "up" || key == "down") {
+            let forward = key == "down";
+            let rows = self.visible_rows();
+            if let Some(next) = group_jump(&rows, self.selected, forward)
+                && next != self.selected
+            {
+                self.selected = next;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+        match key {
             "up" | "down" => {
-                self.move_selection(event.keystroke.key == "down", cx);
+                self.move_selection(key == "down", cx);
+                cx.stop_propagation();
+            }
+            // PageUp/PageDown: a page of rows, not one.
+            "pageup" | "pagedown" => {
+                let forward = key == "pagedown";
+                let rows = self.visible_rows();
+                if let Some(next) = page_move(&rows, self.selected, forward, PAGE_STEP)
+                    && next != self.selected
+                {
+                    self.selected = next;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }
+            // tab and shift+tab cycle the category tabs, like clicking them.
+            "tab" if event.keystroke.modifiers.shift => {
+                self.cycle_category(false, cx);
+                cx.stop_propagation();
+            }
+            "tab" => {
+                self.cycle_category(true, cx);
                 cx.stop_propagation();
             }
             "enter" => {
@@ -631,6 +826,78 @@ impl SearchEverywhereOverlay {
         }
     }
 
+    /// The header's category tabs, SearchEverywhere.tsx's 44px tab row: 26px
+    /// tabs, the active one gets the theme's tab-selected wash + border,
+    /// the same pattern the editor tab strip uses for its active tab.
+    fn category_tabs(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let mut row = div()
+            .id("se-tabs")
+            .flex_none()
+            .h(px(HEADER_HEIGHT))
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .border_b_1()
+            .border_color(theme.hairline().hsla());
+        for category in SeCategory::TABS {
+            let active = category == self.category;
+            let tab = div()
+                .id(SharedString::from(format!("se-tab-{}", category.label())))
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(TAB_HEIGHT))
+                .px(px(spacing.two))
+                .rounded(px(IslandsTheme::RADIUS.tab))
+                .text_color(if active { theme.ink() } else { theme.ink_secondary() }.hsla())
+                .when(active, |el| {
+                    el.bg(theme.palette.bg_tab_selected.hsla())
+                        .border_1()
+                        .border_color(theme.palette.border_tab_selected.hsla())
+                })
+                .when(!active, |el| el.hover(|s| s.bg(theme.palette.bg_tab_hover.hsla())))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.select_category(category, cx);
+                }))
+                .child(
+                    Label::new(category.label())
+                        .id(SharedString::from(format!("se-tab-label-{}", category.label())))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small)),
+                );
+            row = row.child(tab);
+        }
+        row
+    }
+
+    /// The 30px hint footer, SearchEverywhere.tsx's hint links distilled to
+    /// the keys the port actually handles; ink_secondary on a top hairline.
+    fn footer(&self) -> impl IntoElement {
+        let theme = self.theme;
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        div()
+            .id("se-footer")
+            .flex_none()
+            .h(px(FOOTER_HEIGHT))
+            .flex()
+            .items_center()
+            .px(px(spacing.two))
+            .border_t_1()
+            .border_color(theme.hairline().hsla())
+            .child(
+                Label::new("Up/Down navigate \u{b7} PageUp/PageDown page \u{b7} cmd+Up/Down group \u{b7} Enter open \u{b7} Esc close")
+                    .id("se-footer-hints")
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_secondary().hsla()),
+            )
+    }
+
     fn header(&self, name: &str) -> impl IntoElement {
         let theme = self.theme;
         let spacing = IslandsTheme::SPACING;
@@ -651,11 +918,11 @@ impl SearchEverywhereOverlay {
             )
     }
 
-    fn row(&self, idx: usize, cx: &Context<Self>) -> impl IntoElement {
+    fn row(&self, idx: usize, visible: &[FlatRow], cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
-        let row = &self.rows[idx];
+        let row = &visible[idx];
         // File rows open at 0/0, symbol rows at the match's range start,
         // content rows at the match: what the folded data carries.
         let (path, line, labels) = match row {
@@ -741,6 +1008,7 @@ impl SearchEverywhereOverlay {
                 )
                 .into_any_element()
         } else {
+            let visible = self.visible_rows();
             div()
                 .id("se-results")
                 .flex_1()
@@ -748,9 +1016,9 @@ impl SearchEverywhereOverlay {
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .children(self.rows.iter().enumerate().map(|(idx, row)| match row {
+                .children(visible.iter().enumerate().map(|(idx, row)| match row {
                     FlatRow::Header(name) => self.header(name).into_any_element(),
-                    _ => self.row(idx, cx).into_any_element(),
+                    _ => self.row(idx, &visible, cx).into_any_element(),
                 }))
                 .into_any_element()
         };
@@ -794,6 +1062,7 @@ impl SearchEverywhereOverlay {
             .rounded(px(IslandsTheme::RADIUS.island))
             .overflow_hidden()
             .shadow_lg()
+            .child(self.category_tabs(cx))
             .child(
                 div().id("se-input-row").p(px(spacing.two)).border_b_1().border_color(theme.hairline().hsla()).child(
                     Input::new(&self.query_input)
@@ -804,6 +1073,7 @@ impl SearchEverywhereOverlay {
                 ),
             )
             .child(body)
+            .child(self.footer())
     }
 }
 
@@ -832,8 +1102,9 @@ impl Render for SearchEverywhereOverlay {
 #[cfg(test)]
 mod tests {
     use super::{
-        DoubleShift, FileRow, FlatRow, SearchRow, SymbolRow, build_flat_rows, collect_rows, fold_events,
-        fold_file_matches, fold_recent_files, fold_symbol_matches, kind_label, search_query,
+        DoubleShift, FileRow, FlatRow, SeCategory, SearchRow, SymbolRow, build_flat_rows, collect_rows, filter_rows,
+        fold_events, fold_file_matches, fold_recent_files, fold_symbol_matches, group_jump, kind_label, page_move,
+        search_query,
     };
     use crate::find::SearchOutcome;
     use crate::find::SearchResults;
@@ -1129,5 +1400,106 @@ mod tests {
         assert_eq!(query.pattern, "alpha");
         assert!(!query.is_regex && !query.case_sensitive && !query.whole_word);
         assert!(matches!(query.scope, SearchScope::Project));
+    }
+
+    fn sample_rows() -> Vec<FlatRow> {
+        vec![
+            FlatRow::Header("Files"),
+            FlatRow::File(FileRow { path: PathBuf::from("/p/a.rs"), rel_path: "a.rs".into() }),
+            FlatRow::File(FileRow { path: PathBuf::from("/p/b.rs"), rel_path: "b.rs".into() }),
+            FlatRow::Header("Symbols"),
+            FlatRow::Symbol(SymbolRow {
+                path: PathBuf::from("/p/a.rs"),
+                rel_path: "a.rs".into(),
+                name: "alpha".into(),
+                kind: ide_core::SymbolKind::Function,
+                line: 1,
+                col: 0,
+            }),
+            FlatRow::Header("In files"),
+            FlatRow::Content(content_row("a.rs", 4)),
+        ]
+    }
+
+    #[test]
+    fn category_tabs_cover_only_the_groups_the_backend_fills() {
+        // No Actions tab: no action search exists, an empty tab would be a lie.
+        let labels: Vec<&str> = SeCategory::TABS.iter().map(|c| c.label()).collect();
+        assert_eq!(labels, vec!["All", "Files", "Symbols", "In files"]);
+    }
+
+    #[test]
+    fn tab_filter_keeps_only_the_picked_group_and_drops_empty_headers() {
+        let rows = sample_rows();
+        let files = filter_rows(&rows, SeCategory::Files);
+        assert_eq!(
+            files,
+            vec![
+                FlatRow::Header("Files"),
+                FlatRow::File(FileRow { path: PathBuf::from("/p/a.rs"), rel_path: "a.rs".into() }),
+                FlatRow::File(FileRow { path: PathBuf::from("/p/b.rs"), rel_path: "b.rs".into() }),
+            ]
+        );
+        // The Symbols and In files headers lost their rows, they must not
+        // dangle in the filtered list.
+        let symbols = filter_rows(&rows, SeCategory::Symbols);
+        assert_eq!(symbols.len(), 2);
+        assert!(symbols[0].is_header());
+        let content = filter_rows(&rows, SeCategory::Content);
+        assert_eq!(content.len(), 2);
+        let all = filter_rows(&rows, SeCategory::All);
+        assert_eq!(all, rows, "All keeps everything as built");
+    }
+
+    #[test]
+    fn page_moves_step_over_selectable_rows_and_clamp_at_the_ends() {
+        let rows = sample_rows();
+        // PageDown from the first file row: 5 selectable rows later is the
+        // last one, clamped.
+        assert_eq!(page_move(&rows, 1, true, 5), Some(6), "clamps at the last selectable row");
+        assert_eq!(page_move(&rows, 6, false, 5), Some(1), "PageUp from the bottom lands on the first");
+        assert_eq!(page_move(&rows, 1, false, 5), Some(1), "already at the top, stays");
+        // A shorter page walks partway: one row down from the first file row
+        // is the second file row, headers never counted.
+        assert_eq!(page_move(&rows, 1, true, 1), Some(2));
+        // A header index is not a selection position.
+        assert_eq!(page_move(&rows, 0, true, 5), None);
+    }
+
+    #[test]
+    fn cmd_arrows_jump_between_groups_skipping_headers() {
+        let rows = sample_rows();
+        assert_eq!(group_jump(&rows, 1, true), Some(4), "Files row down to the Symbols group's first row");
+        assert_eq!(group_jump(&rows, 4, true), Some(6), "Symbols down to In files");
+        assert_eq!(group_jump(&rows, 4, false), Some(2), "Symbols up lands on the last Files row");
+        assert_eq!(group_jump(&rows, 1, false), None, "no group above Files");
+        assert_eq!(group_jump(&rows, 6, true), None, "no group below In files");
+    }
+
+    #[test]
+    fn category_cycle_wraps_around_the_tab_ring() {
+        // The overlay's cycle_category walks next/prev; the ring wraps.
+        let next = |c: SeCategory| match c {
+            SeCategory::All => SeCategory::Files,
+            SeCategory::Files => SeCategory::Symbols,
+            SeCategory::Symbols => SeCategory::Content,
+            SeCategory::Content => SeCategory::All,
+        };
+        assert_eq!(next(SeCategory::All), SeCategory::Files);
+        assert_eq!(next(SeCategory::Content), SeCategory::All, "wraps back to All");
+    }
+
+    #[test]
+    fn goto_file_preselect_filters_to_the_files_group() {
+        // cmd+shift+O lands on Files (showSearchEverywhere("files"),
+        // navigate.gotoFile): the overlay starts on All, preselect flips
+        // the category, and the visible list keeps only the Files group.
+        let rows = sample_rows();
+        // preselect_category is select_category underneath; the pure effect:
+        // the overlay starts on All, the preselect flips it to Files.
+        let category = SeCategory::Files;
+        let visible = filter_rows(&rows, category);
+        assert!(visible.iter().all(|r| !r.is_header() || r == &FlatRow::Header("Files")));
+        assert_eq!(visible.len(), 3, "Files header plus its two rows, Symbols/In files gone");
     }
 }

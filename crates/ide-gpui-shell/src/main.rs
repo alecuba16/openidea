@@ -13,7 +13,7 @@ use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_pl
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::host::HostHandle;
 use ide_gpui_shell::host::MAIN_WINDOW;
-use ide_gpui_shell::search_everywhere::{DoubleShift, SearchEverywhereEvent, SearchEverywhereOverlay};
+use ide_gpui_shell::search_everywhere::{DoubleShift, SeCategory, SearchEverywhereEvent, SearchEverywhereOverlay};
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
 use ide_gpui_shell::tabs::TabsList;
 use ide_gpui_shell::terminal::TerminalPane;
@@ -242,6 +242,14 @@ impl Shell {
 
     /// Opens the Search Everywhere overlay, SearchEverywhere.tsx's dialog.
     fn open_search_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search_everywhere_on(SeCategory::All, window, cx);
+    }
+
+    /// Opens SE on a tab, the reference's `showSearchEverywhere(tab)`
+    /// entry point: cmd+shift+O opens it on Files (navigate.gotoFile,
+    /// intellij-macos Meta+Shift+O), cmd+E on the empty-query recents state
+    /// (navigate.recentFiles, Meta+E). All keeps the double-shift behavior.
+    fn open_search_everywhere_on(&mut self, category: SeCategory, window: &mut Window, cx: &mut Context<Self>) {
         let overlay = cx.new(|cx| SearchEverywhereOverlay::new(self.host.clone(), self.theme, window, cx));
         cx.subscribe_in(&overlay, window, |shell, _, event: &SearchEverywhereEvent, window, cx| match event {
             SearchEverywhereEvent::Accepted { path, line, col } => {
@@ -261,7 +269,12 @@ impl Shell {
             }
         })
         .detach();
-        overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
+        overlay.update(cx, |overlay, cx| {
+            if category != SeCategory::All {
+                overlay.preselect_category(category, cx);
+            }
+            overlay.focus_input(window, cx);
+        });
         self.search_everywhere = Some(overlay);
         cx.notify();
     }
@@ -626,6 +639,21 @@ impl Render for Shell {
                 // editor open = nothing to close, a no-op.
                 if k.modifiers.platform && k.key == "w" {
                     shell.close_active_tab(window, cx);
+                    cx.stop_propagation();
+                }
+                // cmd+shift+O: Go to File, intellij-macos "navigate.gotoFile"
+                // (Meta+Shift+O), the reference opens Search Everywhere on the
+                // files tab via showSearchEverywhere("files").
+                if k.modifiers.platform && k.modifiers.shift && k.key == "o" && shell.search_everywhere.is_none() {
+                    shell.open_search_everywhere_on(SeCategory::Files, window, cx);
+                    cx.stop_propagation();
+                }
+                // cmd+E: Recent Files, intellij-macos "navigate.recentFiles"
+                // (Meta+E). The port has no separate recents dialog; SE's
+                // empty-query state already lists nav::recent_files under
+                // Files, so the honest minimal is opening SE there.
+                if k.modifiers.platform && !k.modifiers.shift && k.key == "e" && shell.search_everywhere.is_none() {
+                    shell.open_search_everywhere(window, cx);
                     cx.stop_propagation();
                 }
             }))
