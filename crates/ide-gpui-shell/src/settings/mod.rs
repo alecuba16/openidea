@@ -1,0 +1,417 @@
+//! Settings window: the SettingsWindow.tsx port, first two pages. A centered
+//! overlay panel entity over the workbench (the shell renders it), with a left
+//! page list (Appearance, Editor) and the page's rows. Rows edit one settings
+//! key each: value shown from the effective settings, Enter commits through
+//! `ops::project::settings_set` (D1, in-process), errors render inline.
+//!
+//! Theme mode changes also emit [`SettingsWindowEvent::ThemeModeChanged`]; the
+//! shell (main.rs) swaps the whole-app theme on it. The overlay itself keeps
+//! showing the committed value, which is its own honest preview.
+
+pub mod model;
+
+use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::theme::IslandsTheme;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
+use gpui_kit::gpui::SharedString;
+use gpui_kit::gpui::accesskit::Role;
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
+use ide_core::settings::Settings;
+use ide_host::ops::project::{settings_get, settings_set};
+use model::{PageId, active_page_rows, encode_value, page_list, theme_mode_of};
+use std::sync::Arc;
+
+/// What the settings window tells the shell about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsWindowEvent {
+    /// The user committed a theme mode ("light"/"dark"/"system"); the shell
+    /// swaps the whole-app theme. The overlay already shows the value.
+    ThemeModeChanged(String),
+    /// The user asked to close the window (Escape or the close button).
+    Closed,
+}
+
+impl EventEmitter<SettingsWindowEvent> for SettingsWindow {}
+
+/// One row's text input state, keyed by the row's settings key.
+struct RowInput {
+    input: Entity<InputState>,
+}
+
+/// The settings overlay: page list left, the page's rows right.
+pub struct SettingsWindow {
+    host: Arc<HostHandle>,
+    theme: IslandsTheme,
+    page: PageId,
+    /// Effective settings read at open and after each commit; rows show values from it.
+    settings: Settings,
+    /// Per-row input states, rebuilt on page switch and after a commit.
+    rows: Vec<RowInput>,
+    /// The key whose last commit failed, with the backend's message.
+    error: Option<(&'static str, String)>,
+    focus_handle: FocusHandle,
+    close_focus_handle: FocusHandle,
+    page_focus_handles: Vec<FocusHandle>,
+}
+
+const PANEL_WIDTH: f32 = 720.0;
+const PANEL_HEIGHT: f32 = 480.0;
+const LIST_WIDTH: f32 = 180.0;
+/// Row height, the find window's input rhythm.
+const ROW_INPUT_HEIGHT: f32 = 26.0;
+
+impl SettingsWindow {
+    pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = settings_get(host.host(), MAIN_WINDOW);
+        let mut this = Self {
+            host,
+            theme,
+            page: PageId::Appearance,
+            settings,
+            rows: Vec::new(),
+            error: None,
+            focus_handle: cx.focus_handle(),
+            close_focus_handle: cx.focus_handle(),
+            page_focus_handles: vec![cx.focus_handle(), cx.focus_handle()],
+        };
+        this.build_rows(window, cx);
+        this
+    }
+
+    /// Text input state per row, prefilled with the effective value.
+    fn build_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rows = active_page_rows(self.page)
+            .iter()
+            .map(|row| {
+                let value = row.display_value(&self.settings);
+                let input = cx.new(|cx| {
+                    let mut state = InputState::new(window, cx);
+                    state.set_value(value, window, cx);
+                    state
+                });
+                cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+                RowInput { input }
+            })
+            .collect();
+    }
+
+    /// Switches the page: rebuilds the rows from the current settings.
+    fn select_page(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.page = page;
+            self.error = None;
+            self.build_rows(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Commits one row's value through `settings_set` on the host runtime,
+    /// off the render thread (D1: the op walks the settings files).
+    fn commit_row(&mut self, row_idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = active_page_rows(self.page);
+        let Some(row) = rows.get(row_idx) else { return };
+        let Some(input) = self.rows.get(row_idx) else { return };
+        let text = input.input.read(cx).value().trim().to_string();
+        let Some(raw) = encode_value(row.kind, &text).map(|value| value.to_string()) else {
+            self.error = Some((row.key, format!("\"{text}\" is not a valid value")));
+            cx.notify();
+            return;
+        };
+        let host = self.host.host().clone();
+        let key = row.key.to_string();
+        let scope = row.scope;
+        let theme_key = row.key == "appearance.theme";
+        let row_key = row.key;
+        let commit_idx = row_idx;
+        let result = self.host.runtime().spawn_blocking(move || settings_set(&host, MAIN_WINDOW, scope, key, raw));
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                match outcome {
+                    Ok(settings) => {
+                        this.settings = settings;
+                        this.error = None;
+                        if theme_key {
+                            cx.emit(SettingsWindowEvent::ThemeModeChanged(theme_mode_of(
+                                this.settings.appearance.theme.as_str(),
+                            )));
+                        }
+                    }
+                    Err(message) => this.error = Some((row_key, message)),
+                }
+                this.build_rows(window, cx);
+                // build_rows drops the InputState the user was typing into;
+                // without a refocus every later key dies (GPUI delivers keys
+                // only along a live focused path).
+                if let Some(row) = this.rows.get(commit_idx) {
+                    let input = row.input.clone();
+                    input.update(cx, |state, cx| state.focus(window, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Swaps the overlay's own theme when the shell does (whole-app swap on
+    /// ThemeModeChanged, or an OS-mode flip). Rows and colors re-render from
+    /// the new tokens; committed values are untouched.
+    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
+    /// Claims window focus when the overlay opens, the reference's
+    /// `[data-autofocus]` pattern: the first row input gets focus so keys land
+    /// in a real control immediately, and Escape still closes via the overlay
+    /// root's handler since the input sits inside it.
+    pub fn focus_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(first) = self.rows.first() {
+            let input = first.input.clone();
+            input.update(cx, |state, cx| state.focus(window, cx));
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+    }
+
+    fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" {
+            cx.emit(SettingsWindowEvent::Closed);
+        }
+    }
+
+    /// One settings row: label, value input (Enter commits, the find window's
+    /// wrapper-div key pattern), inline error or hint.
+    fn row(&self, idx: usize, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let rows = active_page_rows(self.page);
+        let spec = &rows[idx];
+        let input = &self.rows[idx].input;
+        let error = self.error.as_ref().filter(|(key, _)| **key == *spec.key);
+        let mut row = div()
+            .id(SharedString::from(spec.key))
+            .flex()
+            .items_center()
+            .gap(px(spacing.two))
+            .px(px(spacing.two))
+            .py(px(spacing.one))
+            .child(
+                div().w(px(220.0)).child(
+                    Label::new(spec.label)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink().hsla()),
+                ),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("{}-value", spec.key)))
+                    .flex_1()
+                    .max_w(px(260.0))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "enter" {
+                            this.commit_row(idx, window, cx);
+                        }
+                    }))
+                    .child(
+                        Input::new(input)
+                            .h(px(ROW_INPUT_HEIGHT))
+                            .bordered(true)
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui)),
+                    ),
+            );
+        let (note, color) = match &error {
+            Some((_, message)) => (message.clone(), theme.danger().hsla()),
+            None => (spec.hint.to_string(), theme.ink_faint().hsla()),
+        };
+        row = row.child(
+            div().id(SharedString::from(format!("{}-note", spec.key))).flex_1().min_w_0().overflow_hidden().child(
+                Label::new(note).font_family(typography.font_ui).text_size(px(typography.fs_small)).text_color(color),
+            ),
+        );
+        row
+    }
+
+    fn page_list(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let radius = IslandsTheme::RADIUS.toolbar_button;
+        let mut list = div().id("settings-pages").flex().flex_col().gap(px(spacing.half)).p(px(spacing.one));
+        for (idx, (id, title)) in page_list().iter().enumerate() {
+            let selected = self.page == *id;
+            let focus = self.page_focus_handles[idx].clone();
+            let page = *id;
+            let mut item = div()
+                .id(SharedString::from(*title))
+                .role(Role::Button)
+                .aria_label(*title)
+                .track_focus(&focus)
+                .tab_index(0)
+                .h(px(28.0))
+                .px(px(spacing.two))
+                .flex()
+                .items_center()
+                .rounded(px(radius))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.select_page(page, window, cx)))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if key_activates(event) {
+                        this.select_page(page, window, cx);
+                    }
+                }))
+                .child(
+                    Label::new(*title)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(if selected { theme.accent().hsla() } else { theme.ink_secondary().hsla() }),
+                );
+            item = if selected {
+                item.bg(theme.palette.bg_stripe_hover.hsla())
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+            } else {
+                item.hover(|s| s.bg(theme.palette.bg_tree_hover.hsla())).focus_visible(|s| {
+                    s.bg(theme.palette.bg_stripe_hover.hsla()).border_1().border_color(theme.focus_ring().hsla())
+                })
+            };
+            list = list.child(item);
+        }
+        list
+    }
+}
+
+fn key_activates(event: &KeyDownEvent) -> bool {
+    matches!(event.keystroke.key.as_ref(), "enter" | "space")
+}
+
+impl Render for SettingsWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let error_banner = self.error.as_ref().map(|(_, message)| {
+            div().id("settings-error").px(px(spacing.two)).py(px(spacing.one)).child(
+                Label::new(message)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.danger().hsla()),
+            )
+        });
+        let close_focus = self.close_focus_handle.clone();
+        let panel = div()
+            .id("settings-panel")
+            .w(px(PANEL_WIDTH))
+            .h(px(PANEL_HEIGHT))
+            .flex()
+            .flex_col()
+            .bg(theme.island().hsla())
+            .border_1()
+            .border_color(theme.hairline().hsla())
+            .rounded(px(IslandsTheme::RADIUS.island))
+            .overflow_hidden()
+            .shadow_lg()
+            .child(
+                div()
+                    .id("settings-header")
+                    .h(px(spacing.four + spacing.two))
+                    .flex()
+                    .items_center()
+                    .px(px(spacing.two))
+                    .border_b_1()
+                    .border_color(theme.hairline().hsla())
+                    .child(
+                        Label::new("Settings")
+                            .mr_auto()
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink().hsla()),
+                    )
+                    .child(
+                        div()
+                            .id("settings-close")
+                            .role(Role::Button)
+                            .aria_label("Close settings")
+                            .track_focus(&close_focus)
+                            .tab_index(0)
+                            .h(px(ROW_INPUT_HEIGHT))
+                            .px(px(spacing.two))
+                            .flex()
+                            .items_center()
+                            .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                            .text_color(theme.ink_secondary().hsla())
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsWindowEvent::Closed)))
+                            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                                if key_activates(event) {
+                                    cx.emit(SettingsWindowEvent::Closed);
+                                }
+                            }))
+                            .focus_visible(|s| {
+                                s.bg(theme.palette.bg_stripe_hover.hsla())
+                                    .border_1()
+                                    .border_color(theme.focus_ring().hsla())
+                            })
+                            .child(
+                                Label::new("Close").font_family(typography.font_ui).text_size(px(typography.fs_small)),
+                            ),
+                    ),
+            )
+            .children(error_banner)
+            .child(
+                div()
+                    .id("settings-body")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(
+                        div()
+                            .id("settings-list-col")
+                            .w(px(LIST_WIDTH))
+                            .h_full()
+                            .border_r_1()
+                            .border_color(theme.hairline().hsla())
+                            .overflow_y_scroll()
+                            .child(self.page_list(cx)),
+                    )
+                    .child(
+                        div()
+                            .id("settings-page")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .p(px(spacing.two))
+                            .flex()
+                            .flex_col()
+                            .gap(px(spacing.one))
+                            .child(
+                                Label::new(self.page.title())
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_ui))
+                                    .text_color(theme.ink().hsla()),
+                            )
+                            .children((0..self.rows.len()).map(|idx| self.row(idx, cx))),
+                    ),
+            );
+        // Modal overlay: frame scrim, centered panel. Escape closes at the
+        // root; the panel keeps its own focusable controls.
+        div()
+            .id("settings-overlay")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.handle_key(event, window, cx)))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.frame().hsla().opacity(0.5))
+            .child(panel)
+    }
+}

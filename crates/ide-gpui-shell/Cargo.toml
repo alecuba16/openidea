@@ -17,7 +17,12 @@ ide-workspace = { path = "../ide-workspace" }
 ide-host = { path = "../ide-host" }
 ide-language = { path = "../ide-language" }
 ide-search = { path = "../ide-search" }
+ide-terminal = { path = "../ide-terminal" }
+ide-vcs = { path = "../ide-vcs" }
+vte = "0.15.0"
+unicode-width = "0.2"
 tokio.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 dunce.workspace = true

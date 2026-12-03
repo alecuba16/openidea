@@ -207,6 +207,13 @@ impl ProjectTree {
         &self.snapshot.name
     }
 
+    /// Stores a new theme and repaints; the shell calls this when settings
+    /// swap the theme, so the tree island follows like every other surface.
+    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
     /// The island's focus handle, so the workbench chrome can focus the tree
     /// (the Project stripe button reveal action).
     pub fn focus_handle(&self) -> &FocusHandle {
@@ -392,7 +399,10 @@ impl Render for ProjectTree {
                     .into_any_element()
             } else {
                 div()
+                    .id("project-tree-body")
                     .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .children(
@@ -534,5 +544,17 @@ mod tests {
         assert_eq!(model.step_selection(Some(&last), true).unwrap(), rows.len() - 1);
         // At the top, Up clamps to the root.
         assert_eq!(model.step_selection(Some(&root), false).unwrap(), 0);
+    }
+
+    #[test]
+    fn dark_theme_frame_differs_from_light() {
+        // Pins that the two theme modes really produce different palettes;
+        // set_theme stores what it is given, so a shell swap changes what
+        // the tree renders. The notify call needs a GPUI context, untestable
+        // at unit level here.
+        let light = IslandsTheme::light();
+        let dark = IslandsTheme::dark();
+        assert_ne!(light.frame(), dark.frame());
+        assert_ne!(light.island(), dark.island());
     }
 }

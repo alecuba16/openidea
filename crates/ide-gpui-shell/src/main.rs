@@ -1,14 +1,20 @@
 use gpui_kit::component::label::Label;
-use gpui_kit::gpui::{AnyElement, FontWeight, Hsla, IntoElement, TitlebarOptions, WindowBounds, size};
+use gpui_kit::gpui::{
+    AnyElement, FontWeight, Hsla, IntoElement, TitlebarOptions, WindowAppearance, WindowBounds, size,
+};
 use gpui_kit::{
     App, AppContext, Bounds, Context, Div, Entity, InteractiveElement, ParentElement, Render, SharedString, Styled,
     Window, WindowOptions, div, px,
 };
-use ide_gpui_shell::editor::{EditorPane, editor_pane, editor_placeholder};
+use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
+use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::host::HostHandle;
+use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
+use ide_gpui_shell::terminal::TerminalPane;
 use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
 use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
+use ide_gpui_shell::vcs::{VcsToolWindow, VcsToolWindowEvent};
 use ide_gpui_shell::workbench::statusbar::{self, StatusData};
 use ide_gpui_shell::workbench::{stripes, titlebar};
 use std::path::PathBuf;
@@ -19,6 +25,18 @@ use std::sync::Arc;
 struct Shell {
     theme: IslandsTheme,
     state: ShellState,
+    /// Host handle for window-level actions (cmd+, opens settings) that fire
+    /// outside any pane's subscribe context.
+    host: Arc<HostHandle>,
+    /// Modal overlays stack here (goto line now, settings later); top-level
+    /// so it renders above the workbench regardless of ShellState.
+    goto_dialog: Option<Entity<GotoLineDialog>>,
+    /// The settings overlay, opened with cmd+, ("file.settings"); independent
+    /// of goto_dialog so both can be up at once.
+    settings_window: Option<Entity<SettingsWindow>>,
+    /// Last committed theme mode ("light"/"dark"/"system"); the OS-appearance
+    /// observer re-resolves only while this is "system".
+    theme_mode: String,
 }
 
 enum ShellState {
@@ -27,8 +45,10 @@ enum ShellState {
         name: String,
         tree: Entity<ProjectTree>,
         find: Entity<FindToolWindow>,
+        vcs: Entity<VcsToolWindow>,
+        terminal: Entity<TerminalPane>,
         editor: Option<Entity<EditorPane>>,
-        status: StatusData,
+        status: Box<StatusData>,
     },
     Failed(String),
 }
@@ -38,14 +58,149 @@ enum ShellState {
 const TREE_WIDTH: f32 = 280.0;
 /// Bottom tool window height (IDEA's Find stripe dock default).
 const FIND_HEIGHT: f32 = 240.0;
+/// Left-column VCS changes height; the tree takes the rest (IDEA's
+/// project/commit split proportions).
+const VCS_HEIGHT: f32 = 300.0;
 
 impl Shell {
+    /// Refocuses the project tree after an overlay closes. GPUI drops key
+    /// delivery entirely when no node holds focus, and the removed overlay
+    /// was the focused node; the tree is always present in the Ready state.
+    fn focus_tree_after_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let ShellState::Ready { tree, .. } = &self.state {
+            let tree = tree.read(cx).focus_handle().clone();
+            window.focus(&tree, cx);
+        }
+    }
+
+    /// One subscription for every pane the shell opens: the goto-line dialog
+    /// is workbench chrome, so a pane asking for it (cmd+g/cmd+l) opens the
+    /// overlay, and the overlay's answer routes back to that pane.
+    fn subscribe_pane(&mut self, pane: &Entity<EditorPane>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.subscribe_in(pane, window, |shell, pane, event: &EditorPaneEvent, window, cx| match event {
+            EditorPaneEvent::GotoLineRequested => shell.open_goto_dialog(pane, window, cx),
+            // goto_position already moved the pane; nothing else to do.
+            EditorPaneEvent::GotoRequested { .. } => {}
+        })
+        .detach();
+    }
+
+    /// Opens the goto-line dialog over the workbench, prefilled with the
+    /// pane's current 0-based cursor and its real line count (None while the
+    /// doc is still loading, so no invented counts).
+    fn open_goto_dialog(&mut self, pane: &Entity<EditorPane>, window: &mut Window, cx: &mut Context<Self>) {
+        let initial = pane.read(cx).cursor_position_for_dialog(cx);
+        let total_lines = pane.read(cx).total_lines(cx);
+        let dialog = cx.new(|cx| GotoLineDialog::new(self.theme, total_lines, initial, window, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &GotoLineDialogEvent, window, cx| match event {
+            GotoLineDialogEvent::GotoRequested(line, col) => {
+                // Route to the open pane if one still exists; cmd+g/cmd+l only
+                // fires from a focused pane so it normally does. Guarded, no
+                // unwrap: a vanished pane just closes the dialog.
+                if let ShellState::Ready { editor: Some(pane), .. } = &shell.state {
+                    let pane = pane.clone();
+                    pane.update(cx, |pane, cx| pane.goto_position(*line as u32, *col as u32, window, cx));
+                }
+                shell.goto_dialog = None;
+                shell.focus_tree_after_overlay(window, cx);
+                cx.notify();
+            }
+            GotoLineDialogEvent::Closed => {
+                shell.goto_dialog = None;
+                shell.focus_tree_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        dialog.update(cx, |dialog, cx| dialog.focus_input(window, cx));
+        self.goto_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// Swaps the whole workbench's theme: Shell first, then every child that
+    /// renders from a theme field (they hold copies, so each is pushed the new
+    /// one), the React app's instant CSS-variable swap equivalent.
+    fn apply_theme(&mut self, mode: String, cx: &mut Context<Self>) {
+        self.theme_mode = mode.clone();
+        let resolved = self.resolve_theme_mode(&mode, cx);
+        self.theme = IslandsTheme::new(resolved);
+        if let ShellState::Ready { tree, find, vcs, terminal, editor, .. } = &self.state {
+            tree.update(cx, |tree, cx| tree.set_theme(self.theme, cx));
+            find.update(cx, |find, cx| find.set_theme(self.theme, cx));
+            vcs.update(cx, |vcs, cx| vcs.set_theme(self.theme, cx));
+            terminal.update(cx, |terminal, cx| terminal.set_theme(self.theme, cx));
+            if let Some(pane) = editor {
+                pane.update(cx, |pane, cx| pane.set_theme(self.theme, cx));
+            }
+        }
+        if let Some(settings) = &self.settings_window {
+            settings.update(cx, |settings, cx| settings.set_theme(self.theme, cx));
+        }
+        if let Some(dialog) = &self.goto_dialog {
+            dialog.update(cx, |dialog, cx| dialog.set_theme(self.theme, cx));
+        }
+        cx.notify();
+    }
+
+    /// Opens the settings overlay. The window entity owns Escape/Close; the
+    /// shell only listens for the theme swap and the close.
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = cx.new(|cx| SettingsWindow::new(self.host.clone(), self.theme, window, cx));
+        cx.subscribe_in(&settings, window, |shell, _, event: &SettingsWindowEvent, window, cx| match event {
+            SettingsWindowEvent::ThemeModeChanged(mode) => shell.apply_theme(mode.clone(), cx),
+            SettingsWindowEvent::Closed => {
+                shell.settings_window = None;
+                shell.focus_tree_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        settings.update(cx, |settings, cx| settings.focus_overlay(window, cx));
+        self.settings_window = Some(settings);
+        cx.notify();
+    }
+
+    /// "light"/"dark"/"system" -> the mode the theme switch understands.
+    /// "system" resolves through the kit's real OS appearance read
+    /// (`App::window_appearance`); dark variants map to Dark, the rest Light.
+    fn resolve_theme_mode(&self, mode: &str, cx: &Context<Self>) -> ThemeMode {
+        match mode {
+            "dark" => ThemeMode::Dark,
+            "system" => match cx.window_appearance() {
+                WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeMode::Dark,
+                _ => ThemeMode::Light,
+            },
+            _ => ThemeMode::Light,
+        }
+    }
+
     /// Swaps the editor pane for `path`; building the pane entity needs a
     /// window, so the open happens deferred in window context.
     fn open_editor(&mut self, host: &HostHandle, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = editor_pane(host, path, window, cx);
+        let pane = editor_pane(host, self.theme, path, window, cx);
+        self.subscribe_pane(&pane, window, cx);
         if let ShellState::Ready { editor, .. } = &mut self.state {
             *editor = Some(pane);
+        }
+        cx.notify();
+    }
+
+    /// Opens `path` and lands on the 0-based `line`/`col`, the deep-link a
+    /// find match follows. A doc still loading queues the goto, so the call
+    /// needs no readiness check here.
+    fn open_editor_at(
+        &mut self,
+        host: &HostHandle,
+        path: PathBuf,
+        line: u32,
+        col: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_editor(host, path, window, cx);
+        if let ShellState::Ready { editor: Some(pane), .. } = &self.state {
+            let pane = pane.clone();
+            pane.update(cx, |pane, cx| pane.goto_position(line, col, window, cx));
         }
         cx.notify();
     }
@@ -71,6 +226,7 @@ impl Shell {
             .flex()
             .flex_col()
             .flex_1()
+            .min_h_0()
             .bg(self.theme.island().hsla())
             .border_1()
             .border_color(self.theme.hairline().hsla())
@@ -79,7 +235,9 @@ impl Shell {
         if let Some(title) = title {
             island = island.child(
                 div()
-                    .id("island-title")
+                    // a11y node ids must be unique per window: derive from the
+                    // island title instead of sharing one static id.
+                    .id(format!("island-title-{title}"))
                     .h(px(spacing.four + spacing.two))
                     .flex()
                     .items_center()
@@ -109,11 +267,23 @@ impl Render for Shell {
             ShellState::Failed(message) => {
                 self.centered_note(format!("Cannot open project: {message}"), theme.danger().hsla()).into_any_element()
             }
-            ShellState::Ready { name, tree, find, editor, status } => {
+            ShellState::Ready { name, tree, find, vcs, terminal, editor, status } => {
+                // Left column mirrors the reference dock: Project tree above,
+                // the Commit/changes window below (anchor "left", order 1).
                 let tree_island = self.island(Some(name.clone().into())).child(tree.clone());
+                let vcs_island = self.island(Some("Commit".into())).h(px(VCS_HEIGHT)).child(vcs.clone());
+                let left_col = div()
+                    .id("left-col")
+                    .w(px(TREE_WIDTH))
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .gap(px(spacing.one))
+                    .child(tree_island)
+                    .child(vcs_island);
                 let editor_island = match editor {
                     Some(pane) => self.island(None).child(pane.clone()),
-                    None => self.island(None).child(editor_placeholder()),
+                    None => self.island(None).child(editor_placeholder(self.theme)),
                 };
                 // Stripe click/key activation: focus the tree island.
                 let tree_focus = tree.read(cx).focus_handle().clone();
@@ -121,6 +291,7 @@ impl Render for Shell {
                 let editor_row = div()
                     .id("editor-row")
                     .flex_1()
+                    .min_h_0()
                     .flex()
                     .gap(px(spacing.one))
                     .child(stripes::left_stripe(theme, &tree_focus_for_stripe, move |window, cx| {
@@ -129,6 +300,11 @@ impl Render for Shell {
                     .child(editor_island)
                     .child(stripes::right_stripe());
                 let find_island = self.island(None).h(px(FIND_HEIGHT)).child(find.clone());
+                // Terminal shares the bottom dock (anchor "bottom", order 10),
+                // Find first, terminal after: the reference's tool window order.
+                let terminal_island = self.island(None).h(px(FIND_HEIGHT)).child(terminal.clone());
+                let bottom_row =
+                    div().id("bottom-row").flex().gap(px(spacing.one)).child(find_island).child(terminal_island);
                 let workbench = div()
                     .id("workbench")
                     .size_full()
@@ -140,27 +316,51 @@ impl Render for Shell {
                         div()
                             .id("workbench-row")
                             .flex_1()
+                            .min_h_0()
                             .flex()
                             .gap(px(spacing.one))
                             .px(px(spacing.four))
                             .pb(px(spacing.one))
-                            .child(div().id("tree-col").w(px(TREE_WIDTH)).flex().flex_col().child(tree_island))
+                            .child(left_col)
                             .child(
                                 div()
                                     .id("editor-col")
                                     .flex_1()
+                                    .min_h_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(spacing.one))
                                     .child(editor_row)
-                                    .child(find_island),
+                                    .child(bottom_row),
                             ),
                     )
                     .child(statusbar::status_bar(theme, status));
                 workbench.into_any_element()
             }
         };
-        shell
+        // Overlays render above the workbench; each owns Escape/close through
+        // its own handlers. Root-level keys (cmd+,) live here because no
+        // focused child claims them; the settings host handle is cloned for
+        // the handler since Shell does not store it. Overlays are absolute:
+        // a flex row would squeeze the workbench and the overlay side by side
+        // instead of stacking them.
+        let mut root = div().id("shell-root").relative().size_full().child(shell);
+        root = root
+            .on_key_down(cx.listener(|shell, event: &gpui_kit::KeyDownEvent, window, cx| {
+                let k = &event.keystroke;
+                if k.modifiers.platform && k.key == "," {
+                    shell.open_settings(window, cx);
+                }
+            }))
+            .children(
+                self.goto_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.settings_window
+                    .clone()
+                    .map(|settings| div().absolute().top_0().left_0().size_full().child(settings)),
+            );
+        root
     }
 }
 
@@ -186,8 +386,10 @@ fn main() {
             .map(|h| h.join(".openidea-gpui"))
             .unwrap_or_else(|| std::env::temp_dir().join("openidea-gpui"));
         let host = Arc::new(HostHandle::new(&base).expect("cannot build the host"));
+        // Shell keeps its own Arc clone; the spawn below moves a separate one.
+        let shell_host = host.clone();
 
-        gpui_kit::open_window(options, cx, |_window, cx| {
+        gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| {
                 // The open runs on the host runtime; the window shows a real
                 // loading state meanwhile, never a blocked render thread (D1).
@@ -203,12 +405,28 @@ fn main() {
                                     cx.new(|cx| ProjectTree::new(host.clone(), shell.theme, snapshot, cx));
                                 let find: Entity<FindToolWindow> =
                                     cx.new(|cx| FindToolWindow::new(host.clone(), shell.theme, window, cx));
+                                // VCS changes dock with the tree (left, order 1);
+                                // a changed file row opens like a tree row.
+                                let vcs: Entity<VcsToolWindow> =
+                                    cx.new(|cx| VcsToolWindow::new(host.clone(), shell.theme, window, cx));
+                                let vcs_host = host.clone();
+                                cx.subscribe_in(&vcs, window, move |shell, _, event, window, cx| {
+                                    let VcsToolWindowEvent::OpenFile(path) = event;
+                                    shell.open_editor(&vcs_host, path.clone(), window, cx);
+                                })
+                                .detach();
+                                // Terminal shares the bottom dock with Find
+                                // (bottom, order 10); it spawns its shell itself.
+                                let terminal: Entity<TerminalPane> =
+                                    cx.new(|cx| TerminalPane::new(host.clone(), shell.theme, window, cx));
                                 // A match row opens its file in the editor, the
                                 // same path a tree row takes.
                                 let find_host = host.clone();
                                 cx.subscribe_in(&find, window, move |shell, _, event, window, cx| {
-                                    let FindToolWindowEvent::OpenFile(path) = event;
-                                    shell.open_editor(&find_host, path.clone(), window, cx);
+                                    let FindToolWindowEvent::OpenFile { path, line, col } = event;
+                                    // A match opens its file at the match, the
+                                    // deep-link the reference's openLocation does.
+                                    shell.open_editor_at(&find_host, path.clone(), *line, *col, window, cx);
                                 })
                                 .detach();
                                 // Opening a file row swaps the editor pane.
@@ -231,7 +449,7 @@ fn main() {
                                             if let ShellState::Ready { name, status, .. } = &mut shell.state
                                                 && *name == project_name
                                             {
-                                                *status = StatusData::new(name.clone(), branch);
+                                                **status = StatusData::new(name.clone(), branch);
                                             }
                                             cx.notify();
                                         },
@@ -239,8 +457,44 @@ fn main() {
                                     .ok();
                                 })
                                 .detach();
-                                shell.state =
-                                    ShellState::Ready { name, tree, find, editor: None, status: StatusData::default() };
+                                // The persisted theme applies on boot like the
+                                // reference's startup settings read: light is
+                                // only the pre-load placeholder. The read runs
+                                // on the host's tokio runtime, like every other
+                                // host op: cx.spawn is GPUI's executor, not tokio.
+                                let theme_host = host.clone();
+                                cx.spawn(async move |this, cx| {
+                                    let runtime = theme_host.runtime().clone();
+                                    let mode = runtime
+                                        .spawn_blocking(move || {
+                                            ide_host::ops::project::settings_get(
+                                                theme_host.host(),
+                                                ide_gpui_shell::host::MAIN_WINDOW,
+                                            )
+                                            .appearance
+                                            .theme
+                                            .to_string()
+                                        })
+                                        .await
+                                        .unwrap_or_else(|_| "light".to_string());
+                                    this.update_in(
+                                        cx,
+                                        |shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>| {
+                                            shell.apply_theme(mode, cx);
+                                        },
+                                    )
+                                    .ok();
+                                })
+                                .detach();
+                                shell.state = ShellState::Ready {
+                                    name,
+                                    tree,
+                                    find,
+                                    vcs,
+                                    terminal,
+                                    editor: None,
+                                    status: Box::new(StatusData::default()),
+                                };
                             }
                             Err(e) => shell.state = ShellState::Failed(e.to_string()),
                         }
@@ -249,7 +503,32 @@ fn main() {
                     .ok();
                 })
                 .detach();
-                Shell { theme: IslandsTheme::new(ThemeMode::Light), state: ShellState::Opening }
+                let shell = Shell {
+                    theme: IslandsTheme::new(ThemeMode::Light),
+                    state: ShellState::Opening,
+                    host: shell_host.clone(),
+                    goto_dialog: None,
+                    settings_window: None,
+                    theme_mode: "light".to_string(),
+                };
+                // Live system-mode follow: registered once the shell entity
+                // exists (the observer callback only receives the App, so it
+                // needs the handle); it re-resolves only while the committed
+                // mode is "system".
+                let weak = cx.entity().downgrade();
+                window
+                    .observe_window_appearance(move |_, cx| {
+                        if let Some(shell) = weak.upgrade() {
+                            shell.update(cx, |shell, cx| {
+                                if shell.theme_mode == "system" {
+                                    let mode = shell.theme_mode.clone();
+                                    shell.apply_theme(mode, cx);
+                                }
+                            });
+                        }
+                    })
+                    .detach();
+                shell
             })
         })
         .expect("failed to open window");

@@ -158,11 +158,12 @@ impl SearchResults {
     }
 }
 
-/// What the tool window tells the shell about; the shell opens the file in
-/// the editor like the tree's OpenFile.
+/// What the tool window tells the shell about; the shell opens the file at
+/// the match, like the tree's OpenFile plus the position `openLocation`
+/// sends in the reference (0-based line/col).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FindToolWindowEvent {
-    OpenFile(PathBuf),
+    OpenFile { path: PathBuf, line: u32, col: u32 },
 }
 
 impl EventEmitter<FindToolWindowEvent> for FindToolWindow {}
@@ -212,6 +213,13 @@ pub struct FindToolWindow {
 }
 
 impl FindToolWindow {
+    /// Stores a new theme and repaints; the shell calls this when settings
+    /// swap the theme, so the find island follows like every other surface.
+    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
     pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in Files…"));
         cx.subscribe(&query_input, |_, _, event: &InputEvent, cx| {
@@ -313,8 +321,8 @@ impl FindToolWindow {
         cx.notify();
     }
 
-    fn activate_match(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        cx.emit(FindToolWindowEvent::OpenFile(path.to_path_buf()));
+    fn activate_match(&mut self, path: &std::path::Path, line: u32, col: u32, cx: &mut Context<Self>) {
+        cx.emit(FindToolWindowEvent::OpenFile { path: path.to_path_buf(), line, col });
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -490,6 +498,8 @@ impl FindToolWindow {
         let row = &group.matches[row_idx];
         let path = group.path.clone();
         let (from, to) = row.range;
+        let line = row.line;
+        let col = from;
         // The range is UTF-16 columns into the (possibly truncated) line
         // text; convert to char indices for slicing without inventing a
         // rendering layer that mangles multi-byte text.
@@ -522,7 +532,7 @@ impl FindToolWindow {
             .overflow_hidden()
             .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
             .on_click(cx.listener(move |find, _: &ClickEvent, _, cx| {
-                find.activate_match(&path, cx);
+                find.activate_match(&path, line, col, cx);
             }))
             .child(
                 Label::new(row.display_line().to_string())

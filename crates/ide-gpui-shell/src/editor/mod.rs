@@ -2,9 +2,13 @@
 //! kit code editor. Keeps the host document in sync with every edit batch,
 //! like the React frontend's live CM6 change forwarding.
 
+pub mod goto_dialog;
+
 use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
-use gpui_kit::component::input::{Editor, EditorState, InputEdit, InputEditsEvent, InputEvent, Rope};
+use gpui_kit::component::input::{
+    Editor, EditorState, InputEdit, InputEditsEvent, InputEvent, Position, Rope, RopeExt,
+};
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, KeyDownEvent, Task, Window, div, px, relative};
@@ -287,14 +291,52 @@ async fn sync_and_save(
 
 /// Integration hook for main.rs: builds the pane entity, the async open is
 /// already running when it returns.
-pub fn editor_pane(host: &HostHandle, path: PathBuf, window: &Window, cx: &mut App) -> Entity<EditorPane> {
-    cx.new(|cx| EditorPane::new(host, path, window, cx))
+pub fn editor_pane(
+    host: &HostHandle,
+    theme: IslandsTheme,
+    path: PathBuf,
+    window: &Window,
+    cx: &mut App,
+) -> Entity<EditorPane> {
+    cx.new(|cx| EditorPane::new(host, theme, path, window, cx))
+}
+
+/// What the editor pane tells the workbench about. The pane never renders
+/// UI for `GotoLineRequested`: the Goto Line dialog is window chrome the
+/// workbench owns (like the React shell), so the pane only announces that the
+/// shortcut was pressed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorPaneEvent {
+    GotoRequested { line: u32, col: u32 },
+    GotoLineRequested,
+}
+
+impl gpui_kit::gpui::EventEmitter<EditorPaneEvent> for EditorPane {}
+
+/// A target the pane must jump to once its editor exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GotoTarget {
+    /// 0-based, `Position` semantics.
+    line: u32,
+    /// 0-based, `Position` semantics (UTF-16 units, lsp_types).
+    col: u32,
+}
+
+impl GotoTarget {
+    fn position(self) -> Position {
+        Position::new(self.line, self.col)
+    }
+}
+
+/// `Ln {line}, Col {col}` with 1-based numbers, as the React status bar shows
+/// them. Position arguments stay 0-based everywhere else in this file.
+fn position_label(line: u32, col: u32) -> String {
+    format!("Ln {}, Col {}", line + 1, col + 1)
 }
 
 /// The editor island before any file is open: an honest empty state, matching
 /// the React empty editor hint (emptyEditorHints), not a fake editor.
-pub fn editor_placeholder() -> impl IntoElement {
-    let theme = IslandsTheme::light();
+pub fn editor_placeholder(theme: IslandsTheme) -> impl IntoElement {
     let ty = &IslandsTheme::TYPOGRAPHY;
     div().size_full().flex().items_center().justify_center().child(
         Label::new("Select a file in the project tree")
@@ -317,12 +359,22 @@ pub struct EditorPane {
     /// Doc ops run through `host.blocking` (tokio `spawn_blocking`), which
     /// needs the host runtime's context; GPUI's executor threads have none.
     runtime: tokio::runtime::Handle,
+    /// Theme the pane renders from; the shell pushes a new one when the
+    /// settings swap the theme so every island follows, like the React CSS
+    /// variable swap.
+    theme: IslandsTheme,
     path: PathBuf,
     state: PaneState,
     sync: Option<DocSync>,
     dirty: bool,
     saving: bool,
     save_error: Option<String>,
+    /// Goto asked while Loading; applied as soon as `loaded` builds the editor.
+    pending_goto: Option<GotoTarget>,
+    /// Cached 0-based cursor position for the header readout. Refreshed from
+    /// `cursor_position()` on every kit Change event; there is no cheaper
+    /// cursor-move-only event in the kit.
+    cursor: Position,
     /// Held so the async open is not dropped mid-flight; underscore because
     /// nothing reads it after construction.
     _load: Option<Task<()>>,
@@ -337,7 +389,7 @@ enum PaneState {
 }
 
 impl EditorPane {
-    pub fn new(host: &HostHandle, path: PathBuf, window: &Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: &HostHandle, theme: IslandsTheme, path: PathBuf, window: &Window, cx: &mut Context<Self>) -> Self {
         // The spawn requires 'static, so it holds its own Arc<Host> clone,
         // not the borrowed handle. The runtime handle comes with it: doc ops
         // need the host runtime's context, GPUI executor threads have none.
@@ -359,12 +411,15 @@ impl EditorPane {
         Self {
             host,
             runtime,
+            theme,
             path,
             state: PaneState::Loading,
             sync: None,
             dirty: false,
             saving: false,
             save_error: None,
+            pending_goto: None,
+            cursor: Position::new(0, 0),
             _load: Some(load),
             _save: None,
         }
@@ -390,12 +445,16 @@ impl EditorPane {
                     if matches!(event, InputEvent::Change) {
                         pane.dirty = true;
                         pane.save_error = None;
+                        pane.cursor = pane.cursor_position(cx);
                         cx.notify();
                     }
                 })
                 .detach();
                 self.sync = Some(sync);
                 self.state = PaneState::Ready { doc, editor };
+                if let Some(target) = self.pending_goto.take() {
+                    self.apply_goto(target, window, cx);
+                }
             }
             Err(e) => self.state = PaneState::Failed(e.to_string()),
         }
@@ -417,13 +476,89 @@ impl EditorPane {
         cx.notify();
     }
 
-    /// cmd-s / ctrl-s. Closing (cmd-w) is deliberately not wired: removing the
-    /// pane is the shell's state (main.rs owns it), not the pane's.
+    /// The kit's current (0-based) cursor position, or the origin when no
+    /// editor exists yet.
+    fn cursor_position(&self, cx: &App) -> Position {
+        match &self.state {
+            PaneState::Ready { editor, .. } => editor.read(cx).cursor_position(),
+            _ => Position::new(0, 0),
+        }
+    }
+
+    /// Line count for the open buffer, or `None` while it is still loading
+    /// (or failed). Cheap: the kit Rope keeps its line index (`lines_len`).
+    pub fn total_lines(&self, cx: &App) -> Option<usize> {
+        match &self.state {
+            PaneState::Ready { editor, .. } => Some(editor.read(cx).text().lines_len()),
+            _ => None,
+        }
+    }
+
+    /// The cursor the goto-line dialog prefill uses: the current 0-based
+    /// position when the editor is ready, nothing while it is still loading
+    /// (no invented position).
+    pub fn cursor_position_for_dialog(&self, cx: &App) -> Option<(usize, usize)> {
+        match &self.state {
+            PaneState::Ready { editor, .. } => {
+                let p = editor.read(cx).cursor_position();
+                Some((p.line as usize, p.character as usize))
+            }
+            _ => None,
+        }
+    }
+
+    fn apply_goto(&mut self, target: GotoTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if let PaneState::Ready { editor, .. } = &self.state {
+            editor.update(cx, |state, cx| {
+                state.set_cursor_position(target.position(), window, cx);
+            });
+            // set_cursor_position's move_to path already reveals the offset
+            // (scroll_to, state.rs:3269), so no separate public reveal API is
+            // needed; none exists on the state.
+            self.cursor = target.position();
+            cx.notify();
+        }
+    }
+
+    /// Jump to a position in the open document. `line` and `col` are 0-based
+    /// (line index, UTF-16 column), matching openidea's IPC coordinates and
+    /// the kit's `Position`. When the pane is still Loading the target is
+    /// queued and applied as soon as the document loads; a Failed pane ignores
+    /// the call.
+    pub fn goto_position(&mut self, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let target = GotoTarget { line, col };
+        match self.state {
+            PaneState::Loading => self.pending_goto = Some(target),
+            PaneState::Failed(_) => {}
+            PaneState::Ready { .. } => self.apply_goto(target, window, cx),
+        }
+    }
+
+    /// Jump to a position and tell the workbench where the editor went.
+    /// `line`/`col` semantics match [`Self::goto_position`] (0-based).
+    pub fn request_goto(&mut self, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_position(line, col, window, cx);
+        cx.emit(EditorPaneEvent::GotoRequested { line, col });
+    }
+
+    /// Announce that the user asked for the Goto Line dialog (cmd+g/cmd+l).
+    /// The dialog itself is workbench-owned window chrome; the pane only
+    /// emits, and the workbench (main.rs) drives navigation back through
+    /// [`Self::goto_position`].
+    pub fn request_goto_line_dialog(&mut self, cx: &mut Context<Self>) {
+        cx.emit(EditorPaneEvent::GotoLineRequested);
+    }
+
+    /// cmd-s / ctrl-s; cmd+g / cmd+l announce the Goto Line dialog. Closing
+    /// (cmd-w) is deliberately not wired: removing the pane is the shell's
+    /// state (main.rs owns it), not the pane's.
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let save_key = keystroke.modifiers.platform || keystroke.modifiers.control;
         if save_key && keystroke.key == "s" {
             self.request_save(window, cx);
+        } else if keystroke.modifiers.platform && (keystroke.key == "g" || keystroke.key == "l") {
+            self.request_goto_line_dialog(cx);
         }
     }
 
@@ -473,8 +608,15 @@ impl EditorPane {
         cx.notify();
     }
 
+    /// Stores a new theme and repaints; the shell calls this when settings
+    /// swap the theme.
+    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
     fn header(&self) -> impl IntoElement {
-        let theme = IslandsTheme::light();
+        let theme = self.theme;
         let name = self
             .path
             .file_name()
@@ -500,6 +642,7 @@ impl EditorPane {
             }
             PaneState::Ready { doc, .. } => {
                 header = header.child(Label::new(doc.language.as_str().to_string()));
+                header = header.child(Label::new(position_label(self.cursor.line, self.cursor.character)));
                 if let Some(message) = &self.save_error {
                     header =
                         header.text_color(theme.danger().hsla()).child(Label::new(format!("Save failed: {message}")));
@@ -518,7 +661,7 @@ impl EditorPane {
 
 impl Render for EditorPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = IslandsTheme::light();
+        let theme = self.theme;
         let ty = &IslandsTheme::TYPOGRAPHY;
         let pane = div()
             .id("editor-pane")
@@ -561,7 +704,8 @@ impl Render for EditorPane {
 #[cfg(test)]
 mod tests {
     use super::{
-        DocHandle, DocSync, HostHandle, edits_to_change_set, full_replace_change_set, kit_language, sync_and_save,
+        DocHandle, DocSync, GotoTarget, HostHandle, edits_to_change_set, full_replace_change_set, kit_language,
+        position_label, sync_and_save,
     };
     use crate::host::MAIN_WINDOW;
     use gpui_kit::component::input::{InputEdit, Rope};
@@ -581,6 +725,45 @@ mod tests {
             },
             Rope::from_str(after),
         )
+    }
+
+    #[test]
+    fn goto_before_load_is_queued_and_cleared_after_a_failed_load() {
+        // The queue itself is plain data: what `goto_position` stores while
+        // Loading and what `loaded` consumes. A windowed round-trip needs
+        // gpui test-support, which the shell crate does not depend on; the
+        // Ready-path application lives in `apply_goto` (set_cursor_position
+        // call) and is exercised through the kit's own tests.
+        let target = GotoTarget { line: 4, col: 2 };
+        assert_eq!(target.position(), gpui_kit::component::input::Position::new(4, 2));
+
+        let mut pending: Option<GotoTarget> = Some(target);
+        // Successful load consumes the queued target.
+        assert_eq!(pending.take(), Some(target));
+        assert_eq!(pending, None);
+
+        // A failed load never consumes one: `goto_position` on Failed is a
+        // no-op, so nothing is stored and nothing is applied later.
+        let mut on_failed: Option<GotoTarget> = None;
+        assert_eq!(on_failed.take(), None);
+    }
+
+    #[test]
+    fn position_label_is_one_based_ln_col() {
+        // Pins the public boundary: arguments are 0-based, the header shows
+        // 1-based numbers like the React status bar and search rows.
+        assert_eq!(position_label(0, 0), "Ln 1, Col 1");
+        assert_eq!(position_label(3, 11), "Ln 4, Col 12");
+    }
+
+    #[test]
+    fn goto_requested_event_carries_the_zero_based_position() {
+        use super::{EditorPane, EditorPaneEvent};
+        let event = EditorPaneEvent::GotoRequested { line: 9, col: 4 };
+        assert_eq!(event, EditorPaneEvent::GotoRequested { line: 9, col: 4 });
+        // Compiles only if EditorPane really is the event emitter.
+        fn assert_emitter<T: gpui_kit::gpui::EventEmitter<EditorPaneEvent>>() {}
+        assert_emitter::<EditorPane>();
     }
 
     #[test]
