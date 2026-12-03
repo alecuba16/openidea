@@ -18,7 +18,7 @@ use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
 use ide_gpui_shell::search_everywhere::{DoubleShift, SeCategory, SearchEverywhereEvent, SearchEverywhereOverlay};
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
 use ide_gpui_shell::structure::{StructureToolWindow, StructureToolWindowEvent};
-use ide_gpui_shell::tabs::TabsList;
+use ide_gpui_shell::tabs::{TabsList, close_x_visible};
 use ide_gpui_shell::terminal::TerminalPane;
 use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
 use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
@@ -42,6 +42,10 @@ struct Shell {
     /// The definitions chooser, cmd+b with several targets (navigation.ts's
     /// chooser popup); overlay like goto_dialog so it renders above all.
     definition_chooser: Option<Entity<DefinitionChooser>>,
+    /// The tab strip's hovered tab, Tabs.module.css `.tab:hover .close`:
+    /// the close X renders on the hovered tab (and always on the active
+    /// one). Shell-level so the row render reads it.
+    hovered_tab: Option<usize>,
     /// The settings overlay, opened with cmd+, ("file.settings"); independent
     /// of goto_dialog so both can be up at once.
     settings_window: Option<Entity<SettingsWindow>>,
@@ -359,6 +363,60 @@ impl Shell {
         cx.notify();
     }
 
+    /// The tab-strip close X's path, the same close semantics cmd+w already
+    /// has (removeTabs `left ?? right`) but for any tab, active or not: an
+    /// inactive close never moves the selection. The editor pane follows only
+    /// when it showed the closed file.
+    fn close_tab_at(&mut self, path: &PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let outcome = match &mut self.state {
+            ShellState::Ready { tabs, .. } => tabs.close_tab(path),
+            _ => None,
+        };
+        let Some(new_active) = outcome else { return };
+        match new_active {
+            // list emptied: same path cmd+w takes, pane dropped
+            None => {
+                if let ShellState::Ready { editor, status, structure, .. } = &mut self.state {
+                    *editor = None;
+                    status.caret = None;
+                    // No editor = no doc: the outline blanks honestly
+                    // (StructureView's path null).
+                    structure.update(cx, |structure, cx| structure.set_document(None, None, cx));
+                }
+                self.hovered_tab = None;
+                cx.notify();
+            }
+            Some(next) => {
+                // Only swap the pane when it showed the closed file; the
+                // active tab surviving means the pane stays.
+                let visible_changed = if let ShellState::Ready { editor, .. } = &self.state {
+                    editor.as_ref().is_some_and(|p| p.read(cx).path() == path)
+                } else {
+                    false
+                };
+                if visible_changed {
+                    let host = self.host.clone();
+                    self.open_editor(&host, next, window, cx);
+                } else {
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// editor.nextTab / editor.prevTab (intellij-macos Ctrl+Right/Left,
+    /// Meta+Shift+]/[): cycle the active tab, tabs.ts cycleTab wraps modulo
+    /// the list length.
+    fn cycle_tab(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let next = match &mut self.state {
+            ShellState::Ready { tabs, .. } => tabs.cycle(delta),
+            _ => None,
+        };
+        let Some(next) = next else { return };
+        let host = self.host.clone();
+        self.open_editor(&host, next, window, cx);
+    }
+
     /// cmd+w, the shell's close (EditorPane deliberately does not own it):
     /// closes the active tab, activates its left neighbour (removeTabs
     /// `left ?? right`), drops the pane if it showed the closed file, and
@@ -458,11 +516,12 @@ impl Shell {
             .border_color(theme.hairline().hsla());
         for (idx, entry) in tabs.entries().iter().enumerate() {
             let path = entry.path.clone();
+            let close_path = entry.path.clone();
             let label = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.to_string_lossy().into_owned());
-            let tab = div()
+            let mut tab = div()
                 .id(("tab", idx))
                 .flex()
                 .flex_none()
@@ -475,6 +534,12 @@ impl Shell {
                 // Tabs.module.css .tab:hover: bg-toolbar-hover; the selected
                 // tab keeps its pill and does not wash.
                 .when(!entry.active, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla())))
+                .on_hover(cx.listener(move |shell, hovered: &bool, _, cx| {
+                    // Tabs.module.css: the close X follows the row's hover; the
+                    // active tab shows it without hovering.
+                    shell.hovered_tab = hovered.then_some(idx);
+                    cx.notify();
+                }))
                 .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
                     let host = shell.host.clone();
                     shell.open_editor(&host, path.clone(), window, cx);
@@ -485,6 +550,38 @@ impl Shell {
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui)),
                 );
+            // The close X, Tabs.module.css .closeSlot/.close: a 16px slot with
+            // the glyph, hidden until the row hovers or the tab is the
+            // selected one; the click closes this tab whatever its state.
+            if close_x_visible(entry.active, self.hovered_tab == Some(idx)) {
+                tab = tab.child(
+                    div()
+                        .id(("tab-close", idx))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(spacing.four))
+                        .ml(px(spacing.one))
+                        .rounded(px(IslandsTheme::RADIUS.selection))
+                        // .close:hover grows the affordance; the row wash token
+                        // keeps the hover baseline butterfly set.
+                        .hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla()))
+                        .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                            // Claim the click so the tab row's own activate
+                            // handler never runs and reopens the closed file.
+                            cx.stop_propagation();
+                            shell.close_tab_at(&close_path.clone(), window, cx);
+                        }))
+                        .child(
+                            Label::new("\u{2715}")
+                                .id(("tab-close-x", idx))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_faint().hsla()),
+                        ),
+                );
+            }
             strip = strip.child(tab);
         }
         strip
@@ -736,6 +833,25 @@ impl Render for Shell {
                     shell.open_search_everywhere(window, cx);
                     cx.stop_propagation();
                 }
+                // Tab cycling, intellij-macos "editor.nextTab"/
+                // "editor.prevTab": Ctrl+Right/Left and Meta+Shift+]/[.
+                // tabs.ts cycleTab wraps modulo the list length.
+                if k.modifiers.platform && k.modifiers.shift && k.key == "]" {
+                    shell.cycle_tab(1, window, cx);
+                    cx.stop_propagation();
+                }
+                if k.modifiers.platform && k.modifiers.shift && k.key == "[" {
+                    shell.cycle_tab(-1, window, cx);
+                    cx.stop_propagation();
+                }
+                if k.modifiers.control && k.key == "right" {
+                    shell.cycle_tab(1, window, cx);
+                    cx.stop_propagation();
+                }
+                if k.modifiers.control && k.key == "left" {
+                    shell.cycle_tab(-1, window, cx);
+                    cx.stop_propagation();
+                }
             }))
             .children(
                 self.goto_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
@@ -943,6 +1059,7 @@ fn main() {
                     definition_chooser: None,
                     settings_window: None,
                     search_everywhere: None,
+                    hovered_tab: None,
                     double_shift: DoubleShift::default(),
                     theme_mode: "light".to_string(),
                     stripe_focus: cx.focus_handle(),
