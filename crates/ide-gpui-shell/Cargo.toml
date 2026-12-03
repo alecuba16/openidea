@@ -1,0 +1,12 @@
+[package]
+name = "ide-gpui-shell"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "GPUI shell for OpenIDEA"
+
+[dependencies]
+ide-core = { path = "../ide-core" }
+ide-vfs = { path = "../ide-vfs" }
+ide-workspace = { path = "../ide-workspace" }
+ide-host = { path = "../ide-host" }
