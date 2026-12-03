@@ -16,6 +16,7 @@ ide-vfs = { path = "../ide-vfs" }
 ide-workspace = { path = "../ide-workspace" }
 ide-host = { path = "../ide-host" }
 ide-language = { path = "../ide-language" }
+ide-search = { path = "../ide-search" }
 tokio.workspace = true
 
 [dev-dependencies]

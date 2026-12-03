@@ -6,7 +6,10 @@
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::{AnyElement, FontWeight, IntoElement};
-use gpui_kit::{ClickEvent, Div, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Stateful, StatefulInteractiveElement, Styled, div, px};
+use gpui_kit::{
+    ClickEvent, Div, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, div, px,
+};
 use std::rc::Rc;
 
 /// Spike stripe width (DESIGN.md: 58px with names; 48px narrow per the brief).
@@ -89,9 +92,7 @@ pub fn project_stripe_button(
                 .font_weight(FontWeight::SEMIBOLD),
         );
     if active {
-        button = button
-            .bg(theme.accent().hsla())
-            .text_color(theme.island().hsla());
+        button = button.bg(theme.accent().hsla()).text_color(theme.island().hsla());
     } else {
         button = button
             .text_color(theme.ink_muted().hsla())

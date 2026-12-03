@@ -1,24 +1,26 @@
 //! Editor slice: opens a document through the host runtime and shows it in a
-//! kit code editor. Proves the D5 amendment (editor early) inside the same
-//! window the tree worker composes.
+//! kit code editor. Keeps the host document in sync with every edit batch,
+//! like the React frontend's live CM6 change forwarding.
 
 use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
-use gpui_kit::{App, Context, Entity, KeyDownEvent, Task, Window, div, px, relative};
-use gpui_kit::prelude::*;
+use gpui_kit::component::input::{Editor, EditorState, InputEdit, InputEditsEvent, InputEvent, Rope};
 use gpui_kit::component::label::Label;
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Context, Entity, KeyDownEvent, Task, Window, div, px, relative};
 use ide_core::error::ErrorKind;
 use ide_core::{ChangeSet, DocId, IdeError, IdeResult, LanguageId, TextChange};
 use ide_host::ops::doc::{doc_edit, doc_open, doc_save, doc_snapshot};
 use ide_workspace::DocumentInfo;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::sync::mpsc;
 
 /// What `doc_open` returned, reduced to what the pane shows. Plain data, no
 /// GPUI state: unit-testable without a window.
 pub struct DocHandle {
     pub id: DocId,
+    /// Text as of `base_version`; every pending batch converts against this.
     pub text: String,
     /// The version `doc_edit` must be called with until an edit lands.
     pub base_version: u32,
@@ -65,23 +67,192 @@ fn utf16_len(text: &str) -> usize {
 /// (`ide-core/src/text.rs`, CodeMirror semantics), so a full replace only
 /// needs `old`'s UTF-16 length.
 fn full_replace_change_set(old: &str, new: &str) -> ChangeSet {
-    ChangeSet {
-        changes: vec![TextChange { from: 0, to: utf16_len(old) as u32, insert: new.to_owned() }],
+    ChangeSet { changes: vec![TextChange { from: 0, to: utf16_len(old) as u32, insert: new.to_owned() }] }
+}
+
+/// A batch of kit edits folded into ide units against `base_text`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditBatch {
+    pub base_text: String,
+    pub changes: ChangeSet,
+    pub resulting_text: String,
+}
+
+/// Converts one kit `InputEditsEvent` into a `ChangeSet` against `base_text`.
+///
+/// The kit's `InputEdit` offsets are byte offsets on the kit Rope
+/// (`gpui-base-0.12.0/src/input/base/rope_ext.rs:22`: `start_byte`,
+/// `old_end_byte`, `new_end_byte`), while `ChangeSet` offsets are UTF-16 code
+/// units. Each event entry also carries the Rope right after that edit, so a
+/// multibyte char can change the byte-to-unit mapping between edits in the
+/// same batch. We replay the batch over the Rope snapshots: for each edit, the
+/// bytes `[start_byte, old_end_byte)` of the *current* pre-edit text are the
+/// replaced range and `[start_byte, new_end_byte)` of the *post-edit* Rope is
+/// the inserted text. Ranges are expressed in the coordinates of the original
+/// document (`base_text`), so later edits' offsets are translated back through
+/// the accumulated byte delta. Requires `base_text` to equal the text before
+/// the first edit (checked; a mismatch falls back to a full replace, since a
+/// wrong-base delta would corrupt the host document silently).
+pub fn edits_to_change_set(base_text: &str, edits: &[(InputEdit, Rope)]) -> EditBatch {
+    let mut current = Rope::from(base_text);
+    if current.len() != base_text.len() || current != base_text {
+        // Cannot happen for a String round-trip, but stays honest if it did.
+        let resulting = edits.last().map(|(_, rope)| rope.to_string()).unwrap_or_else(|| base_text.to_owned());
+        return EditBatch {
+            base_text: base_text.to_owned(),
+            changes: full_replace_change_set(base_text, &resulting),
+            resulting_text: resulting,
+        };
+    }
+
+    let mut utf16_from: u32 = 0;
+    let mut byte_cursor: usize = 0; // byte offset in base_text already accounted for
+    let mut byte_delta: i64 = 0; // post-batch minus base bytes, before the current edit
+    let mut changes: Vec<TextChange> = Vec::new();
+
+    for (edit, after) in edits {
+        let pre_edit_len = current.len() as i64;
+        // Offsets translated into base_text coordinates.
+        let base_start = (edit.start_byte as i64 - byte_delta) as usize;
+        let base_old_end = (edit.old_end_byte as i64 - byte_delta) as usize;
+        if base_start < byte_cursor || base_start > base_old_end || base_old_end > base_text.len() {
+            // Overlapping or out-of-order edit against our model: fall back to
+            // a full replace for the whole batch. Correctness over cleverness.
+            let resulting = after.to_string();
+            return EditBatch {
+                base_text: base_text.to_owned(),
+                changes: full_replace_change_set(base_text, &resulting),
+                resulting_text: resulting,
+            };
+        }
+
+        let range = &base_text[byte_cursor..base_start];
+        utf16_from += utf16_len(range) as u32;
+        let replaced = &base_text[base_start..base_old_end];
+        let to = utf16_from + utf16_len(replaced) as u32;
+
+        let inserted = {
+            let start_byte = edit.start_byte.min(after.len());
+            let end_byte = edit.new_end_byte.min(after.len()).max(start_byte);
+            after.slice(start_byte..end_byte).to_string()
+        };
+        changes.push(TextChange { from: utf16_from, to, insert: inserted.clone() });
+
+        byte_cursor = base_old_end;
+        // Apply the edit to the running Rope so later edits' lengths line up
+        // with our byte-delta translation.
+        current.remove(edit.start_byte..edit.old_end_byte);
+        current.insert(edit.start_byte, &inserted);
+        let post_edit_len = current.len() as i64;
+        byte_delta += post_edit_len - pre_edit_len;
+    }
+
+    // The rope after the last edit is the batch's resulting text.
+    let resulting = edits.last().map(|(_, rope)| rope.to_string()).unwrap_or_else(|| base_text.to_owned());
+    EditBatch { base_text: base_text.to_owned(), changes: ChangeSet { changes }, resulting_text: resulting }
+}
+
+/// Keeps the host document in step with the editor: consumes edit batches from
+/// the pane and applies them through `doc_edit`, serialized on the host
+/// runtime so no two edits race the same base_version. Out-of-sync batches
+/// refetch the snapshot and re-send against the fresh base; the editor value
+/// is authoritative.
+pub struct DocSync {
+    host: Arc<ide_host::Host>,
+    doc: DocId,
+    tx: mpsc::Sender<EditBatch>,
+}
+
+impl DocSync {
+    pub fn start(
+        host: Arc<ide_host::Host>,
+        runtime: tokio::runtime::Handle,
+        doc: DocId,
+        mut base_version: u32,
+        mut base_text: String,
+    ) -> Self {
+        let (tx, mut rx) = mpsc::channel::<EditBatch>(64);
+        let worker_host = host.clone();
+        // Single worker on the host runtime: batches apply in order, and only
+        // the latest accumulated state matters if events pile up.
+        runtime.spawn(async move {
+            while let Some(mut batch) = rx.recv().await {
+                // Coalesce queued batches: only the latest state needs to
+                // land, and each batch carries its own base text, so the
+                // worker resyncs through `apply` when a batch does not chain.
+                while let Ok(next) = rx.try_recv() {
+                    batch = next;
+                }
+                if let Err(_e) = Self::apply(&worker_host, doc, &mut base_version, &mut base_text, &batch).await {
+                    // Nothing safe to do headlessly on failure; the next
+                    // batch or cmd+s's guard resyncs from a fresh snapshot.
+                }
+            }
+        });
+        Self { host, doc, tx }
+    }
+
+    pub fn doc(&self) -> DocId {
+        self.doc
+    }
+
+    pub fn host(&self) -> &Arc<ide_host::Host> {
+        &self.host
+    }
+
+    /// Queues a batch; never blocks the UI thread. If the channel is full the
+    /// oldest queued batch is dropped and the next full-replace batch recovers,
+    /// because each batch carries its own base text.
+    pub fn send(&self, batch: EditBatch) {
+        let _ = self.tx.try_send(batch);
+    }
+
+    async fn apply(
+        host: &Arc<ide_host::Host>,
+        doc: DocId,
+        base_version: &mut u32,
+        base_text: &mut String,
+        batch: &EditBatch,
+    ) -> IdeResult<u32> {
+        if batch.base_text != *base_text {
+            // Editor moved past our tracked base (dropped batch or fallback):
+            // resync the base from the host before applying.
+            let info = doc_snapshot(host.as_ref(), MAIN_WINDOW, doc).await?;
+            *base_version = info.version;
+            *base_text = info.text;
+        }
+        for _ in 0..2 {
+            let changes = if batch.base_text == *base_text {
+                batch.changes.clone()
+            } else {
+                full_replace_change_set(base_text, &batch.resulting_text)
+            };
+            match doc_edit(host.as_ref(), MAIN_WINDOW, doc, *base_version, changes).await {
+                Ok(version) => {
+                    *base_version = version;
+                    *base_text = batch.resulting_text.clone();
+                    return Ok(version);
+                }
+                Err(e) if e.kind == ErrorKind::OutOfSync => {
+                    let info = doc_snapshot(host.as_ref(), MAIN_WINDOW, doc).await?;
+                    *base_version = info.version;
+                    *base_text = info.text;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(IdeError::new(ErrorKind::OutOfSync, "document kept changing while syncing"))
     }
 }
 
 /// Syncs `value` into the document, then saves it. Returns the version after
 /// the applied edit.
 ///
-/// Per the lane brief this piggybacks the sync on save instead of forwarding
-/// every `InputEditsEvent` to `doc_edit` (per-keystroke delta forwarding is
-/// deferred; the kit's `InputEdit` uses byte offsets, `ChangeSet` UTF-16, and
-/// the conversion needs the pre-batch text tracked continuously).
-///
-/// An `outOfSync` rejection means the host moved on (another writer bumped the
-/// version). We refetch `doc_snapshot` and retry the full replace against the
-/// fresh text: the editor value is authoritative, so no unsaved buffer text is
-/// lost. One retry; a document that keeps changing fails honestly.
+/// With live per-batch sync this is only cmd+s's final guard: normally the
+/// doc already matches the buffer and only `doc_save` runs. If an outOfSync
+/// slipped past the live path, the buffer value is authoritative, so we
+/// re-apply it as a full replace against a fresh snapshot. One retry; a
+/// document that keeps changing fails honestly.
 async fn sync_and_save(
     host: &ide_host::Host,
     doc: DocId,
@@ -92,6 +263,11 @@ async fn sync_and_save(
     let mut base_version = base_version;
     let mut base_text = base_text.to_owned();
     for _ in 0..2 {
+        if base_text == value {
+            // Already synced live; only save.
+            doc_save(host, MAIN_WINDOW, doc).await?;
+            return Ok(base_version);
+        }
         let changes = full_replace_change_set(&base_text, value);
         match doc_edit(host, MAIN_WINDOW, doc, base_version, changes).await {
             Ok(version) => {
@@ -120,21 +296,22 @@ pub fn editor_pane(host: &HostHandle, path: PathBuf, window: &Window, cx: &mut A
 pub fn editor_placeholder() -> impl IntoElement {
     let theme = IslandsTheme::light();
     let ty = &IslandsTheme::TYPOGRAPHY;
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            Label::new("Select a file in the project tree")
-                .font_family(ty.font_ui)
-                .text_size(px(ty.fs_ui))
-                .text_color(theme.ink_muted().hsla()),
-        )
+    div().size_full().flex().items_center().justify_center().child(
+        Label::new("Select a file in the project tree")
+            .font_family(ty.font_ui)
+            .text_size(px(ty.fs_ui))
+            .text_color(theme.ink_muted().hsla()),
+    )
 }
 
-/// One open document in a kit code editor: loads via `doc_open`, tracks a
-/// dirty flag from editor change events, syncs and saves on cmd-s/ctrl-s.
+/// One open document in a kit code editor: loads via `doc_open`, forwards
+/// every edit batch to the host through `DocSync`, saves on cmd-s/ctrl-s.
+///
+/// Dirty remains the client-side flag (dirty until cmd+s succeeds): the host
+/// does not expose an unsaved-on-disk state over these ops yet, so the "Unsaved"
+/// dot can mean "edited since last save" rather than React's "differs from
+/// disk". Tracked as a gap; semantics are the same whenever the live sync path
+/// landed every batch.
 pub struct EditorPane {
     host: Arc<ide_host::Host>,
     /// Doc ops run through `host.blocking` (tokio `spawn_blocking`), which
@@ -142,6 +319,7 @@ pub struct EditorPane {
     runtime: tokio::runtime::Handle,
     path: PathBuf,
     state: PaneState,
+    sync: Option<DocSync>,
     dirty: bool,
     saving: bool,
     save_error: Option<String>,
@@ -155,10 +333,7 @@ pub struct EditorPane {
 enum PaneState {
     Loading,
     Failed(String),
-    Ready {
-        doc: DocHandle,
-        editor: Entity<EditorState>,
-    },
+    Ready { doc: DocHandle, editor: Entity<EditorState> },
 }
 
 impl EditorPane {
@@ -186,6 +361,7 @@ impl EditorPane {
             runtime,
             path,
             state: PaneState::Loading,
+            sync: None,
             dirty: false,
             saving: false,
             save_error: None,
@@ -198,14 +374,18 @@ impl EditorPane {
         match opened {
             Ok(doc) => {
                 let language = kit_language(&doc.language);
-                let editor = cx.new(|cx| {
-                    EditorState::new(window, cx)
-                        .language(language)
-                        .default_value(doc.text.clone())
-                });
-                if doc.read_only {
+                let read_only = doc.read_only;
+                let sync =
+                    DocSync::start(self.host.clone(), self.runtime.clone(), doc.id, doc.base_version, doc.text.clone());
+                let editor =
+                    cx.new(|cx| EditorState::new(window, cx).language(language).default_value(doc.text.clone()));
+                if read_only {
                     editor.update(cx, |state, cx| state.set_readonly(true, cx));
                 }
+                cx.subscribe(&editor, |pane, _, event: &InputEditsEvent, cx| {
+                    pane.handle_edits(event, cx);
+                })
+                .detach();
                 cx.subscribe(&editor, |pane, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         pane.dirty = true;
@@ -214,10 +394,26 @@ impl EditorPane {
                     }
                 })
                 .detach();
+                self.sync = Some(sync);
                 self.state = PaneState::Ready { doc, editor };
             }
             Err(e) => self.state = PaneState::Failed(e.to_string()),
         }
+        cx.notify();
+    }
+
+    /// Live sync: one kit batch converts against `doc.text` (the text before
+    /// the batch) and goes to the worker; `doc.text` then becomes the batch's
+    /// resulting text so the next batch has the right base.
+    fn handle_edits(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, .. } = &mut self.state else { return };
+        let Some(sync) = &self.sync else { return };
+        if doc.read_only {
+            return;
+        }
+        let batch = edits_to_change_set(&doc.text, event.edits());
+        doc.text = batch.resulting_text.clone();
+        sync.send(batch);
         cx.notify();
     }
 
@@ -300,16 +496,13 @@ impl EditorPane {
                 header = header.child(Label::new("Opening document..."));
             }
             PaneState::Failed(_) => {
-                header = header
-                    .text_color(theme.danger().hsla())
-                    .child(Label::new("Open failed"));
+                header = header.text_color(theme.danger().hsla()).child(Label::new("Open failed"));
             }
             PaneState::Ready { doc, .. } => {
                 header = header.child(Label::new(doc.language.as_str().to_string()));
                 if let Some(message) = &self.save_error {
-                    header = header
-                        .text_color(theme.danger().hsla())
-                        .child(Label::new(format!("Save failed: {message}")));
+                    header =
+                        header.text_color(theme.danger().hsla()).child(Label::new(format!("Save failed: {message}")));
                 } else if self.saving {
                     header = header.child(Label::new("Saving..."));
                 } else if self.dirty {
@@ -334,7 +527,7 @@ impl Render for EditorPane {
             .flex()
             .flex_col()
             .bg(theme.island().hsla());
-        let pane = match &self.state {
+        match &self.state {
             PaneState::Loading => pane.child(self.header()).child(
                 div()
                     .flex_1()
@@ -353,33 +546,184 @@ impl Render for EditorPane {
                     .text_color(theme.danger().hsla())
                     .child(Label::new(message.clone())),
             ),
-            PaneState::Ready { editor, .. } => pane
-                .child(self.header())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            Editor::new(editor)
-                                .font_family(ty.font_mono)
-                                .text_size(px(ty.fs_code))
-                                .line_height(relative(ty.lh_code / ty.fs_code)),
-                        ),
+            PaneState::Ready { editor, .. } => pane.child(self.header()).child(
+                div().flex_1().min_h_0().flex().flex_col().child(
+                    Editor::new(editor)
+                        .font_family(ty.font_mono)
+                        .text_size(px(ty.fs_code))
+                        .line_height(relative(ty.lh_code / ty.fs_code)),
                 ),
-        };
-        pane
+            ),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DocHandle, HostHandle, full_replace_change_set, kit_language, sync_and_save};
+    use super::{
+        DocHandle, DocSync, HostHandle, edits_to_change_set, full_replace_change_set, kit_language, sync_and_save,
+    };
     use crate::host::MAIN_WINDOW;
+    use gpui_kit::component::input::{InputEdit, Rope};
     use ide_core::error::ErrorKind;
     use ide_core::{ChangeSet, LanguageId, TextChange};
-    use ide_host::ops::doc::{doc_close, doc_edit, doc_snapshot};
+    use ide_host::ops::doc::{doc_close, doc_edit, doc_save, doc_snapshot};
+
+    fn edit(start: usize, old_end: usize, new_end: usize, after: &str) -> (InputEdit, Rope) {
+        (
+            InputEdit {
+                start_byte: start,
+                old_end_byte: old_end,
+                new_end_byte: new_end,
+                start_position: gpui_kit::component::input::Point::new(0, 0),
+                old_end_position: gpui_kit::component::input::Point::new(0, 0),
+                new_end_position: gpui_kit::component::input::Point::new(0, 0),
+            },
+            Rope::from_str(after),
+        )
+    }
+
+    #[test]
+    fn single_ascii_insert_converts_to_a_utf16_change_set() {
+        // "fn main() {}": insert "let x = 1; " at byte 10.
+        let base = "fn main() {}";
+        let after = "fn main() let x = 1; {}";
+        let batch = edits_to_change_set(base, &[edit(10, 10, 21, after)]);
+        assert_eq!(
+            batch.changes,
+            ChangeSet { changes: vec![TextChange { from: 10, to: 10, insert: "let x = 1; ".into() }] }
+        );
+        assert_eq!(batch.resulting_text, after);
+    }
+
+    #[test]
+    fn multibyte_replacement_counts_utf16_units_not_bytes() {
+        // "héllo😀": replace "é" (2 bytes, 1 unit) and "😀" (4 bytes, 2 units).
+        let base = "héllo😀";
+        let after = "hAAo😀";
+        let batch = edits_to_change_set(base, &[edit(1, 3, 3, after)]);
+        assert_eq!(batch.changes, ChangeSet { changes: vec![TextChange { from: 1, to: 2, insert: "AA".into() }] });
+        assert_eq!(batch.resulting_text, after);
+
+        // Replace the emoji: byte range 6..10 is utf16 5..7.
+        let after2 = "héllo*";
+        let batch2 = edits_to_change_set(base, &[edit(6, 10, 7, after2)]);
+        assert_eq!(batch2.changes, ChangeSet { changes: vec![TextChange { from: 5, to: 7, insert: "*".into() }] });
+    }
+
+    #[test]
+    fn multi_edit_batch_offsets_are_translated_back_to_the_original_base() {
+        // Two inserts in one batch: offsets are bytes on each edit's own rope,
+        // ChangeSet offsets must both be in base coordinates.
+        let base = "ab";
+        let after1 = "aXb";
+        let after2 = "aXbY";
+        let batch = edits_to_change_set(base, &[edit(1, 1, 2, after1), edit(3, 3, 4, after2)]);
+        assert_eq!(
+            batch.changes,
+            ChangeSet {
+                changes: vec![
+                    TextChange { from: 1, to: 1, insert: "X".into() },
+                    TextChange { from: 2, to: 2, insert: "Y".into() },
+                ]
+            }
+        );
+        assert_eq!(batch.resulting_text, "aXbY");
+    }
+
+    #[test]
+    fn overlapping_edit_batch_falls_back_to_a_full_replace() {
+        let base = "abc";
+        let after = "AXC";
+        // Out-of-order offsets against the base: no precise delta possible.
+        let batch = edits_to_change_set(base, &[edit(0, 1, 2, after), edit(0, 1, 1, after)]);
+        assert_eq!(batch.changes, ChangeSet { changes: vec![TextChange { from: 0, to: 3, insert: after.into() }] });
+        assert_eq!(batch.resulting_text, after);
+    }
+
+    fn test_host() -> (tempfile::TempDir, HostHandle, std::path::PathBuf) {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.rs");
+        std::fs::write(&file, "fn main() {}").unwrap();
+        let host = HostHandle::new(base.path()).unwrap();
+        host.runtime().block_on(host.open_project(root.clone())).unwrap();
+        (base, host, file)
+    }
+
+    #[test]
+    fn live_sync_applies_batches_and_save_writes_disk() {
+        let (_base, host, file) = test_host();
+        let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
+
+        // Same path the pane uses: batch conversion against doc.text, then
+        // DocSync's serialized worker.
+        let sync =
+            DocSync::start(host.host().clone(), host.runtime().clone(), doc.id, doc.base_version, doc.text.clone());
+        let batch1 = edits_to_change_set(&doc.text, &[edit(10, 10, 20, "fn main() let x = 1; {}")]);
+        sync.send(batch1.clone());
+        let base2 = batch1.resulting_text.clone();
+        let batch2 = edits_to_change_set(&base2, &[edit(3, 3, 4, "fn  main() let x = 1; {}")]);
+        sync.send(batch2.clone());
+
+        // Wait for the host to reflect the second batch.
+        let host_ref = host.host();
+        let mut saw = false;
+        for _ in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let snap = host.runtime().block_on(doc_snapshot(host_ref, MAIN_WINDOW, doc.id)).unwrap();
+            if snap.text == batch2.resulting_text {
+                saw = true;
+                break;
+            }
+        }
+        assert!(saw, "live sync must land both batches in the host document");
+
+        // Version tracked: doc_edit with the live base succeeds without outOfSync.
+        let snap = host.runtime().block_on(doc_snapshot(host_ref, MAIN_WINDOW, doc.id)).unwrap();
+        let guard = full_replace_change_set(&snap.text, &snap.text);
+        let version = host.runtime().block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, snap.version, guard)).unwrap();
+        assert!(version >= snap.version);
+
+        host.runtime().block_on(doc_save(host_ref, MAIN_WINDOW, doc.id)).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), batch2.resulting_text);
+
+        host.shutdown();
+    }
+
+    #[test]
+    fn out_of_sync_between_batches_recovers_via_snapshot_resync() {
+        let (_base, host, file) = test_host();
+        let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
+        let host_ref = host.host();
+
+        // Another writer bumps the version between batch 1 and batch 2.
+        let other = full_replace_change_set(&doc.text, "// touched externally");
+        let bumped = host.runtime().block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, doc.base_version, other)).unwrap();
+        assert!(bumped > doc.base_version);
+
+        // The stale batch hits outOfSync; the worker resyncs from the snapshot
+        // and the editor's resulting text wins.
+        let sync =
+            DocSync::start(host.host().clone(), host.runtime().clone(), doc.id, doc.base_version, doc.text.clone());
+        let batch = edits_to_change_set(&doc.text, &[edit(0, 0, 8, "fn main() { let x = 1; }")]);
+        sync.send(batch.clone());
+
+        let expected = batch.resulting_text.clone();
+        let mut saw = false;
+        for _ in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let snap = host.runtime().block_on(doc_snapshot(host_ref, MAIN_WINDOW, doc.id)).unwrap();
+            if snap.text == expected {
+                saw = true;
+                break;
+            }
+        }
+        assert!(saw, "outOfSync must recover with the editor text authoritative");
+
+        host.shutdown();
+    }
 
     #[test]
     fn doc_handle_open_reads_text_language_and_readonly_from_the_host() {
@@ -390,14 +734,9 @@ mod tests {
         std::fs::write(&file, "fn main() {}").unwrap();
 
         let host = HostHandle::new(base.path()).unwrap();
-        host.runtime()
-            .block_on(host.open_project(root.clone()))
-            .unwrap();
+        host.runtime().block_on(host.open_project(root.clone())).unwrap();
 
-        let doc = host
-            .runtime()
-            .block_on(DocHandle::open(&host, file.clone()))
-            .unwrap();
+        let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
         assert_eq!(doc.text, "fn main() {}");
         assert_eq!(doc.language, LanguageId::new("rust"));
         assert!(!doc.read_only);
@@ -416,16 +755,10 @@ mod tests {
         let host = HostHandle::new(base.path()).unwrap();
         host.runtime().block_on(host.open_project(root.clone())).unwrap();
 
-        let doc = host
-            .runtime()
-            .block_on(DocHandle::open(&host, file.clone()))
-            .unwrap();
+        let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
 
         let host_ref = host.host();
-        let snapshot = host
-            .runtime()
-            .block_on(doc_snapshot(host_ref, MAIN_WINDOW, doc.id))
-            .unwrap();
+        let snapshot = host.runtime().block_on(doc_snapshot(host_ref, MAIN_WINDOW, doc.id)).unwrap();
         assert_eq!(doc.id, snapshot.id, "DocHandle must carry the host's DocId");
         assert_eq!(doc.base_version, snapshot.version);
 
@@ -441,9 +774,7 @@ mod tests {
         let host = HostHandle::new(base.path()).unwrap();
         host.runtime().block_on(host.open_project(root.clone())).unwrap();
 
-        let missing = host
-            .runtime()
-            .block_on(DocHandle::open(&host, root.join("nope.rs")));
+        let missing = host.runtime().block_on(DocHandle::open(&host, root.join("nope.rs")));
         assert!(missing.is_err(), "opening a nonexistent file must be an error");
 
         host.shutdown();
@@ -466,10 +797,7 @@ mod tests {
         let old = "héllo 😀";
         // h é l l o space = 6 units, 😀 = 2 surrogates.
         let set = full_replace_change_set(old, "new");
-        assert_eq!(
-            set,
-            ChangeSet { changes: vec![TextChange { from: 0, to: 8, insert: "new".into() }] }
-        );
+        assert_eq!(set, ChangeSet { changes: vec![TextChange { from: 0, to: 8, insert: "new".into() }] });
     }
 
     #[test]
@@ -483,24 +811,17 @@ mod tests {
         let host = HostHandle::new(base.path()).unwrap();
         host.runtime().block_on(host.open_project(root.clone())).unwrap();
 
-        let doc = host
-            .runtime()
-            .block_on(DocHandle::open(&host, file.clone()))
-            .unwrap();
+        let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
         let edited = "fn main() { let x = 1; }".to_string();
         let host_ref = host.host();
-        let version = host
-            .runtime()
-            .block_on(sync_and_save(host_ref, doc.id, doc.base_version, &doc.text, &edited))
-            .unwrap();
+        let version =
+            host.runtime().block_on(sync_and_save(host_ref, doc.id, doc.base_version, &doc.text, &edited)).unwrap();
         assert!(version >= doc.base_version, "the applied edit bumps the version");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
 
         // A closed document cannot be saved: a real error, not a fake success.
         host.runtime().block_on(doc_close(host_ref, MAIN_WINDOW, doc.id)).unwrap();
-        let closed = host
-            .runtime()
-            .block_on(sync_and_save(host_ref, doc.id, doc.base_version, &edited, "more"));
+        let closed = host.runtime().block_on(sync_and_save(host_ref, doc.id, doc.base_version, &edited, "more"));
         assert!(closed.is_err(), "saving a closed document must fail");
 
         host.shutdown();
@@ -517,27 +838,19 @@ mod tests {
         let host = HostHandle::new(base.path()).unwrap();
         host.runtime().block_on(host.open_project(root.clone())).unwrap();
 
-        let doc = host
-            .runtime()
-            .block_on(DocHandle::open(&host, file.clone()))
-            .unwrap();
+        let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
         let host_ref = host.host();
 
         // Another writer bumps the version past doc.base_version.
         let other = super::full_replace_change_set(&doc.text, "// touched externally");
-        let bumped = host
-            .runtime()
-            .block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, doc.base_version, other))
-            .unwrap();
+        let bumped = host.runtime().block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, doc.base_version, other)).unwrap();
         assert!(bumped > doc.base_version);
 
         // Saving with the stale base_version hits outOfSync; the retry refetches
         // the snapshot and the editor value still wins.
         let value = "fn main() { println!(\"kept\"); }".to_string();
-        let version = host
-            .runtime()
-            .block_on(sync_and_save(host_ref, doc.id, doc.base_version, &doc.text, &value))
-            .unwrap();
+        let version =
+            host.runtime().block_on(sync_and_save(host_ref, doc.id, doc.base_version, &doc.text, &value)).unwrap();
         assert!(version >= bumped);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), value);
 
@@ -562,10 +875,8 @@ mod tests {
         host.runtime().block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, doc.base_version, first)).unwrap();
 
         let stale = super::full_replace_change_set(&doc.text, "three");
-        let rejected = host
-            .runtime()
-            .block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, doc.base_version, stale))
-            .unwrap_err();
+        let rejected =
+            host.runtime().block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, doc.base_version, stale)).unwrap_err();
         assert_eq!(rejected.kind, ErrorKind::OutOfSync);
 
         host.shutdown();

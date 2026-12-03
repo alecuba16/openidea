@@ -6,8 +6,11 @@
 use crate::host::{HostHandle, ProjectSnapshot};
 use crate::theme::{Color, IslandsTheme};
 use gpui_kit::component::label::Label;
-use gpui_kit::{ClickEvent, Context, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px};
 use gpui_kit::gpui::{AnyElement, IntoElement, prelude::FluentBuilder};
+use gpui_kit::{
+    ClickEvent, Context, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
 use ide_vfs::{EntryKind, FileEntry};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -64,11 +67,7 @@ impl TreeModel {
     /// `sortEntries` foldersFirst; the vfs already returns this order, we
     /// enforce it anyway).
     fn sort_entries(entries: &mut [FileEntry]) {
-        entries.sort_by(|a, b| {
-            is_dir_entry(b)
-                .cmp(&is_dir_entry(a))
-                .then_with(|| a.name.cmp(&b.name))
-        });
+        entries.sort_by(|a, b| is_dir_entry(b).cmp(&is_dir_entry(a)).then_with(|| a.name.cmp(&b.name)));
     }
 
     pub fn set_children(&mut self, dir: PathBuf, mut entries: Vec<FileEntry>) {
@@ -102,12 +101,7 @@ impl TreeModel {
             let Some(entries) = model.children.get(dir) else { return };
             for entry in entries {
                 let is_dir = is_dir_entry(entry);
-                rows.push(Row {
-                    path: entry.path.as_ref().to_path_buf(),
-                    name: entry.name.clone(),
-                    is_dir,
-                    depth,
-                });
+                rows.push(Row { path: entry.path.as_ref().to_path_buf(), name: entry.name.clone(), is_dir, depth });
                 if is_dir && model.expanded.contains(entry.path.as_ref()) {
                     walk(model, entry.path.as_ref(), depth + 1, rows);
                 }
@@ -192,12 +186,7 @@ pub enum ProjectTreeEvent {
 impl gpui_kit::gpui::EventEmitter<ProjectTreeEvent> for ProjectTree {}
 
 impl ProjectTree {
-    pub fn new(
-        host: Arc<HostHandle>,
-        theme: IslandsTheme,
-        snapshot: ProjectSnapshot,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, snapshot: ProjectSnapshot, cx: &mut Context<Self>) -> Self {
         let model = TreeModel::new(snapshot.root.clone());
         let mut tree = Self {
             host,
@@ -284,10 +273,11 @@ impl ProjectTree {
             "up" => self.model.step_selection(selected.as_deref(), false),
             "right" => {
                 let next = self.model.step_in(selected.as_deref());
-                if let Some(path) = &selected {
-                    if self.model.is_expanded(path) && !self.model.children_loaded(path) {
-                        self.fetch(path.clone(), cx);
-                    }
+                if let Some(path) = &selected
+                    && self.model.is_expanded(path)
+                    && !self.model.children_loaded(path)
+                {
+                    self.fetch(path.clone(), cx);
                 }
                 next
             }
@@ -322,13 +312,7 @@ impl ProjectTree {
         }
     }
 
-    fn render_row(
-        &self,
-        row: Row,
-        focused: bool,
-        idx: usize,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    fn render_row(&self, row: Row, focused: bool, idx: usize, cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -345,7 +329,7 @@ impl ProjectTree {
                     Label::new(glyph)
                         .id(("chevron", idx))
                         .font_family(typography.font_ui)
-                        .text_size(px(typography.fs_ui))
+                        .text_size(px(typography.fs_ui)),
                 )
         } else {
             div().ml(px(spacing.one + spacing.half + spacing.one))
@@ -359,13 +343,7 @@ impl ProjectTree {
             .items_center()
             .overflow_hidden()
             .when_some(self.row_bg(&row, focused), |el, bg| el.bg(bg.hsla()))
-            .hover(|s| {
-                if selected {
-                    s
-                } else {
-                    s.bg(theme.palette.bg_tree_hover.hsla())
-                }
-            })
+            .hover(|s| if selected { s } else { s.bg(theme.palette.bg_tree_hover.hsla()) })
             .on_click(cx.listener(move |tree, _: &ClickEvent, _, cx| {
                 tree.activate_row(&row.path.clone(), cx);
             }))
@@ -402,20 +380,27 @@ impl Render for ProjectTree {
         } else {
             let rows = self.model.visible_rows();
             if rows.len() <= 1 {
-                div().flex_1().p(px(spacing.two)).child(
-                    Label::new(format!("Nothing to show in {}", self.project_name()))
-                        .font_family(typography.font_ui)
-                        .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink_muted().hsla()),
-                )
-                .into_any_element()
+                div()
+                    .flex_1()
+                    .p(px(spacing.two))
+                    .child(
+                        Label::new(format!("Nothing to show in {}", self.project_name()))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink_muted().hsla()),
+                    )
+                    .into_any_element()
             } else {
-                div().flex_1().flex().flex_col().children(
-                    rows.into_iter()
-                        .enumerate()
-                        .map(|(idx, row)| self.render_row(row, focused, idx, cx).into_any_element()),
-                )
-                .into_any_element()
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .children(
+                        rows.into_iter()
+                            .enumerate()
+                            .map(|(idx, row)| self.render_row(row, focused, idx, cx).into_any_element()),
+                    )
+                    .into_any_element()
             }
         };
 
@@ -428,9 +413,7 @@ impl Render for ProjectTree {
             .flex()
             .flex_col()
             .when(focused, |el| {
-                el.border_1()
-                    .border_color(theme.palette.focus_ring_soft.hsla())
-                    .rounded(px(IslandsTheme::RADIUS.small))
+                el.border_1().border_color(theme.palette.focus_ring_soft.hsla()).rounded(px(IslandsTheme::RADIUS.small))
             })
             .child(body)
     }
@@ -473,7 +456,7 @@ mod tests {
     fn children_sort_dirs_before_files_then_name() {
         let (_, model) = model_with_root_children();
         let rows = model.visible_rows();
-        assert_eq!(rows[0].is_dir, true, "root row first");
+        assert!(rows[0].is_dir, "root row first");
         let names: Vec<&str> = rows.iter().skip(1).map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "beta.txt", "zeta.rs"]);
     }

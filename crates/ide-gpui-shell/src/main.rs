@@ -1,7 +1,11 @@
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::{AnyElement, FontWeight, Hsla, IntoElement, TitlebarOptions, WindowBounds, size};
-use gpui_kit::{App, AppContext, Bounds, Context, Div, Entity, InteractiveElement, ParentElement, Render, SharedString, Styled, Window, WindowOptions, div, px};
-use ide_gpui_shell::editor::{editor_placeholder, editor_pane, EditorPane};
+use gpui_kit::{
+    App, AppContext, Bounds, Context, Div, Entity, InteractiveElement, ParentElement, Render, SharedString, Styled,
+    Window, WindowOptions, div, px,
+};
+use ide_gpui_shell::editor::{EditorPane, editor_pane, editor_placeholder};
+use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::host::HostHandle;
 use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
 use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
@@ -22,6 +26,7 @@ enum ShellState {
     Ready {
         name: String,
         tree: Entity<ProjectTree>,
+        find: Entity<FindToolWindow>,
         editor: Option<Entity<EditorPane>>,
         status: StatusData,
     },
@@ -31,12 +36,14 @@ enum ShellState {
 /// Tool window column widths: the Project stripe is narrow, the editor takes
 /// the rest (IDEA default proportions).
 const TREE_WIDTH: f32 = 280.0;
+/// Bottom tool window height (IDEA's Find stripe dock default).
+const FIND_HEIGHT: f32 = 240.0;
 
 impl Shell {
     /// Swaps the editor pane for `path`; building the pane entity needs a
     /// window, so the open happens deferred in window context.
     fn open_editor(&mut self, host: &HostHandle, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = editor_pane(&host, path, window, cx);
+        let pane = editor_pane(host, path, window, cx);
         if let ShellState::Ready { editor, .. } = &mut self.state {
             *editor = Some(pane);
         }
@@ -53,12 +60,7 @@ impl Shell {
             .justify_center()
             .p(px(spacing.four))
             .bg(self.theme.frame().hsla())
-            .child(
-                Label::new(text)
-                    .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_ui))
-                    .text_color(color),
-            )
+            .child(Label::new(text).font_family(typography.font_ui).text_size(px(typography.fs_ui)).text_color(color))
     }
 
     /// Island frame: island bg, hairline border, island radius, title strip.
@@ -75,24 +77,23 @@ impl Shell {
             .rounded(px(IslandsTheme::RADIUS.island))
             .overflow_hidden();
         if let Some(title) = title {
-            island = island
-                .child(
-                    div()
-                        .id("island-title")
-                        .h(px(spacing.four + spacing.two))
-                        .flex()
-                        .items_center()
-                        .px(px(spacing.two))
-                        .border_b_1()
-                        .border_color(self.theme.hairline().hsla())
-                        .child(
-                            Label::new(title)
-                                .font_family(typography.font_ui)
-                                .text_size(px(typography.fs_ui))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(self.theme.ink().hsla()),
-                        ),
-                );
+            island = island.child(
+                div()
+                    .id("island-title")
+                    .h(px(spacing.four + spacing.two))
+                    .flex()
+                    .items_center()
+                    .px(px(spacing.two))
+                    .border_b_1()
+                    .border_color(self.theme.hairline().hsla())
+                    .child(
+                        Label::new(title)
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(self.theme.ink().hsla()),
+                    ),
+            );
         }
         island
     }
@@ -105,16 +106,14 @@ impl Render for Shell {
 
         let shell: AnyElement = match &self.state {
             ShellState::Opening => self.centered_note("Opening project…", theme.ink_muted().hsla()).into_any_element(),
-            ShellState::Failed(message) => self
-                .centered_note(format!("Cannot open project: {message}"), theme.danger().hsla())
-                .into_any_element(),
-            ShellState::Ready { name, tree, editor, status } => {
+            ShellState::Failed(message) => {
+                self.centered_note(format!("Cannot open project: {message}"), theme.danger().hsla()).into_any_element()
+            }
+            ShellState::Ready { name, tree, find, editor, status } => {
                 let tree_island = self.island(Some(name.clone().into())).child(tree.clone());
                 let editor_island = match editor {
                     Some(pane) => self.island(None).child(pane.clone()),
-                    None => self
-                        .island(None)
-                        .child(editor_placeholder()),
+                    None => self.island(None).child(editor_placeholder()),
                 };
                 // Stripe click/key activation: focus the tree island.
                 let tree_focus = tree.read(cx).focus_handle().clone();
@@ -129,6 +128,7 @@ impl Render for Shell {
                     }))
                     .child(editor_island)
                     .child(stripes::right_stripe());
+                let find_island = self.island(None).h(px(FIND_HEIGHT)).child(find.clone());
                 let workbench = div()
                     .id("workbench")
                     .size_full()
@@ -145,7 +145,16 @@ impl Render for Shell {
                             .px(px(spacing.four))
                             .pb(px(spacing.one))
                             .child(div().id("tree-col").w(px(TREE_WIDTH)).flex().flex_col().child(tree_island))
-                            .child(div().id("editor-col").flex_1().flex().flex_col().child(editor_row)),
+                            .child(
+                                div()
+                                    .id("editor-col")
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(spacing.one))
+                                    .child(editor_row)
+                                    .child(find_island),
+                            ),
                     )
                     .child(statusbar::status_bar(theme, status));
                 workbench.into_any_element()
@@ -192,14 +201,23 @@ fn main() {
                                 let name = snapshot.name.clone();
                                 let tree: Entity<ProjectTree> =
                                     cx.new(|cx| ProjectTree::new(host.clone(), shell.theme, snapshot, cx));
+                                let find: Entity<FindToolWindow> =
+                                    cx.new(|cx| FindToolWindow::new(host.clone(), shell.theme, window, cx));
+                                // A match row opens its file in the editor, the
+                                // same path a tree row takes.
+                                let find_host = host.clone();
+                                cx.subscribe_in(&find, window, move |shell, _, event, window, cx| {
+                                    let FindToolWindowEvent::OpenFile(path) = event;
+                                    shell.open_editor(&find_host, path.clone(), window, cx);
+                                })
+                                .detach();
                                 // Opening a file row swaps the editor pane.
                                 // `EditorPane` needs a window at construction,
                                 // so the handler runs in window context.
                                 let tree_host = host.clone();
                                 cx.subscribe_in(&tree, window, move |shell, _, event, window, cx| {
-                                    if let ProjectTreeEvent::OpenFile(path) = event {
-                                        shell.open_editor(&tree_host, path.clone(), window, cx);
-                                    }
+                                    let ProjectTreeEvent::OpenFile(path) = event;
+                                    shell.open_editor(&tree_host, path.clone(), window, cx);
                                 })
                                 .detach();
                                 // Status bar loads its real data off the render thread.
@@ -207,23 +225,22 @@ fn main() {
                                 let project_name = name.clone();
                                 cx.spawn(async move |this, cx| {
                                     let branch = statusbar::collect_branch(&status_host).await;
-                                    this.update_in(cx, |shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>| {
-                                        if let ShellState::Ready { name, status, .. } = &mut shell.state {
-                                            if *name == project_name {
+                                    this.update_in(
+                                        cx,
+                                        |shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>| {
+                                            if let ShellState::Ready { name, status, .. } = &mut shell.state
+                                                && *name == project_name
+                                            {
                                                 *status = StatusData::new(name.clone(), branch);
                                             }
-                                        }
-                                        cx.notify();
-                                    })
+                                            cx.notify();
+                                        },
+                                    )
                                     .ok();
                                 })
                                 .detach();
-                                shell.state = ShellState::Ready {
-                                    name,
-                                    tree,
-                                    editor: None,
-                                    status: StatusData::default(),
-                                };
+                                shell.state =
+                                    ShellState::Ready { name, tree, find, editor: None, status: StatusData::default() };
                             }
                             Err(e) => shell.state = ShellState::Failed(e.to_string()),
                         }

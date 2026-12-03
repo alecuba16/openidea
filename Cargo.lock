@@ -6586,6 +6586,7 @@ dependencies = [
  "ide-core",
  "ide-host",
  "ide-language",
+ "ide-search",
  "ide-vfs",
  "ide-workspace",
  "tempfile",

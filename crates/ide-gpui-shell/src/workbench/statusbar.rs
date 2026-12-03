@@ -38,16 +38,7 @@ impl StatusData {
 pub async fn collect_branch(host: &HostHandle) -> Option<BranchState> {
     let project = host.host().project(MAIN_WINDOW).ok()?;
     let host = host.host().clone();
-    let head = host
-        .blocking(move || {
-            project
-                .repos()
-                .primary()
-                .map(|repo| repo.head())
-                .transpose()
-        })
-        .await
-        .ok()??;
+    let head = host.blocking(move || project.repos().primary().map(|repo| repo.head()).transpose()).await.ok()??;
     match head.0 {
         Some(name) => Some(BranchState::On(name)),
         None => Some(BranchState::Detached),
