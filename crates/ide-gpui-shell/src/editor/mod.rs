@@ -791,14 +791,17 @@ impl EditorPane {
     }
 
     /// Open the kit search session in the open editor (docSearch.ts cmd+F /
-    /// cmd+R). No editor or focus elsewhere: no-op, find needs the editor.
-    /// The kit's own cmd-f binding fires inside the focused editor element
-    /// first, so this branch only covers keys the editor did not claim.
+    /// cmd+R). No editor: no-op, find needs the editor. No focus gate:
+    /// find.inFile's when clause is EDITOR_WHEN, "textEditorActive &&
+    /// (editorFocus || !toolWindowFocus)" (actions.ts:185), and the editor
+    /// keeps editorFocus through find-bar interaction (controller.ts:902,
+    /// the bar lives in the editor area, onBlur alone clears it). Keys only
+    /// reach this handler by bubbling from inside the pane subtree (editor
+    /// text, search panel, kit popovers), so a tool-window focus never
+    /// lands here; the gate would drop the bar-focused cmd+F reopen that
+    /// the reference serves via openFindBar (seq++, actions.ts:1648).
     fn open_doc_search(&mut self, replace_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
         let PaneState::Ready { editor, .. } = &self.state else { return };
-        if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
-            return;
-        }
         editor.update(cx, |state, cx| state.open_search(replace_mode, cx));
         cx.stop_propagation();
     }
