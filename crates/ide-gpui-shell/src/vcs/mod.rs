@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 use ide_core::IdeEvent;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use commit::{Check, CommitPlan, CommitResult, CommitSettings};
@@ -509,6 +509,14 @@ impl VcsToolWindow {
     /// CommitView.tsx:1045, honest single-row minimum).
     pub fn selected_row(&self) -> Option<&FileRow> {
         self.selected_row.as_ref()
+    }
+
+    /// The change kind a path's tab shows (EditorArea.tsx:302 colors[i]):
+    /// the first loaded row matching `path`, its effective kind (staged
+    /// side wins, effective_kind). None when the path is not in the loaded
+    /// rows (not a change, or the list has not loaded).
+    pub fn row_kind(&self, path: &Path) -> Option<ChangeKind> {
+        self.rows().into_iter().find(|row| row.path == path).and_then(|row| row.effective_kind())
     }
 
     /// The pane's focus root, for the shell's key routing.
