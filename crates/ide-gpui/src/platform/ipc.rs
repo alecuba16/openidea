@@ -112,17 +112,26 @@ pub fn next_request_id() -> RequestId {
     RequestId(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
-/// A random u32 from the hasher seeds `RandomState` initializes per process;
-/// stand-in for `Math.random()` without adding a dependency.
+/// A random u32 from the hasher seeds `RandomState` initializes per
+/// process. Called once (the id counter start), so a per-call-random
+/// `Math.random()` is not needed; the fresh-hasher output is enough.
 fn random_u32() -> u32 {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     (RandomState::new().build_hasher().finish() >> 32) as u32
 }
 
-/// Handlers of one window: event tag (`event_tag`) or `"*"` to a list.
-/// Arc-shared so [`Subscription`] can unsubscribe after the global is gone.
-type Handlers = Arc<Mutex<HashMap<String, HashMap<String, Vec<Arc<dyn Fn(&IdeEvent) + Send + Sync>>>>>>;
+/// Handlers of one window: event tag (`event_tag`) or `"*"` to a list of
+/// (registration id, handler) pairs. The id is what [`Subscription::drop`]
+/// removes, so two subscriptions of the same closure unsubscribe
+/// independently; the `Arc` is shared so the registry survives the global.
+type Handlers = Arc<Mutex<HashMap<String, HashMap<String, Vec<(u64, Arc<dyn Fn(&IdeEvent) + Send + Sync>)>>>>>;
+
+/// Allocates registration ids, unique per process.
+fn next_registration_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 /// The `onIdeEvent` registry: handlers per window, per event type tag, with
 /// `"*"` subscribing to everything of that window (ipc.ts `dispatch`).
@@ -183,38 +192,45 @@ impl EventBus {
     /// `"*"`); dropping the returned [`Subscription`] unsubscribes, which is
     /// the unsubscribe closure of ipc.ts.
     pub fn subscribe(&self, window: &str, tag: &str, handler: Arc<dyn Fn(&IdeEvent) + Send + Sync>) -> Subscription {
+        let id = next_registration_id();
         self.handlers
             .lock()
             .entry(window.to_string())
             .or_default()
             .entry(tag.to_string())
             .or_default()
-            .push(handler.clone());
-        Subscription { window: window.to_string(), tag: tag.to_string(), handler, handlers: self.handlers.clone() }
+            .push((id, handler));
+        Subscription { window: window.to_string(), tag: tag.to_string(), id, handlers: self.handlers.clone() }
     }
 
     /// Runs the handlers of `event`'s tag and the `"*"` handlers registered
     /// for `window` (ipc.ts `dispatch`; handlers of other windows never fire,
     /// matching the per-webview-window listeners of the Tauri app). An event
-    /// without a tag reaches only the `"*"` handlers.
+    /// without a tag reaches only the `"*"` handlers. The handler lists are
+    /// cloned out of the lock first: a handler that subscribes or lets a
+    /// [`Subscription`] drop re-enters the registry instead of deadlocking.
     pub fn dispatch(&self, window: &str, event: IdeEvent) {
-        let handlers = self.handlers.lock();
-        let Some(window_handlers) = handlers.get(window) else { return };
-        let tag = event_tag(&event);
-        for handler in tag.as_deref().and_then(|tag| window_handlers.get(tag)).into_iter().flatten() {
+        let (tagged, wildcard) = {
+            let handlers = self.handlers.lock();
+            let Some(window_handlers) = handlers.get(window) else { return };
+            let tag = event_tag(&event);
+            (tag.as_deref().and_then(|tag| window_handlers.get(tag)).cloned(), window_handlers.get("*").cloned())
+        };
+        for (_, handler) in tagged.into_iter().flatten() {
             handler(&event);
         }
-        for handler in window_handlers.get("*").into_iter().flatten() {
+        for (_, handler) in wildcard.into_iter().flatten() {
             handler(&event);
         }
     }
 }
 
-/// A live subscription: dropping it unsubscribes.
+/// A live subscription: dropping it unsubscribes, removing exactly its own
+/// registration (the id), even when two subscriptions share one closure.
 pub struct Subscription {
     window: String,
     tag: String,
-    handler: Arc<dyn Fn(&IdeEvent) + Send + Sync>,
+    id: u64,
     handlers: Handlers,
 }
 
@@ -223,7 +239,15 @@ impl Drop for Subscription {
         let mut handlers = self.handlers.lock();
         let Some(window_handlers) = handlers.get_mut(&self.window) else { return };
         if let Some(list) = window_handlers.get_mut(&self.tag) {
-            list.retain(|h| !Arc::ptr_eq(h, &self.handler));
+            list.retain(|(id, _)| *id != self.id);
+        }
+        // Empty lists and windows do not accumulate in the registry.
+        let tag_is_empty = window_handlers.get(&self.tag).is_none_or(Vec::is_empty);
+        if tag_is_empty {
+            window_handlers.remove(&self.tag);
+        }
+        if window_handlers.is_empty() {
+            handlers.remove(&self.window);
         }
     }
 }
@@ -386,6 +410,48 @@ mod tests {
         let _wildcard = bus.subscribe("main", "*", counting_handler(&hits));
         bus.dispatch("main", sample_event());
         assert_eq!(hits.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn same_arc_subscriptions_unsubscribe_independently() {
+        let bus = bus();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let handler = counting_handler(&hits);
+        let _a = bus.subscribe("main", "debug", handler.clone());
+        let b = bus.subscribe("main", "debug", handler);
+
+        drop(b);
+        bus.dispatch("main", sample_event());
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+
+        // The second registration is still live; only its own drop removes it.
+        bus.dispatch("main", sample_event());
+        assert_eq!(hits.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn dropping_the_last_subscription_removes_the_window_from_the_registry() {
+        let bus = bus();
+        let sub = bus.subscribe("main", "debug", counting_handler(&Arc::new(AtomicUsize::new(0))));
+        drop(sub);
+        assert!(bus.handlers.lock().get("main").is_none());
+    }
+
+    #[test]
+    fn a_handler_subscribing_during_dispatch_does_not_deadlock() {
+        let bus = Arc::new(bus());
+        let subscribed = Arc::new(AtomicUsize::new(0));
+        let bus_in_handler = bus.clone();
+        let subscribed_in_handler = subscribed.clone();
+        let reentrant: Arc<dyn Fn(&IdeEvent) + Send + Sync> = Arc::new(move |_: &IdeEvent| {
+            subscribed_in_handler.fetch_add(1, Ordering::Relaxed);
+            let hits = subscribed_in_handler.clone();
+            let _ = bus_in_handler.subscribe("main", "plotAdded", counting_handler(&hits));
+        });
+        let _sub = bus.subscribe("main", "debug", reentrant);
+        // Holding the registry lock through dispatch would hang here forever.
+        bus.dispatch("main", sample_event());
+        assert_eq!(subscribed.load(Ordering::Relaxed), 1);
     }
 
     #[test]
