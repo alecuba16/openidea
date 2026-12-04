@@ -356,6 +356,9 @@ pub struct VcsToolWindow {
     /// Tracks the changes list scroll for the themed scrollbar overlay.
     scroll_handle: ScrollHandle,
     refresh_focus_handle: FocusHandle,
+    /// The primary Commit button is a DOM Button, a tab stop in the
+    /// reference (CommitView.tsx:1789-1791).
+    commit_focus_handle: FocusHandle,
     /// One focus handle per rendered row, so each file is a tab stop.
     row_focus_handles: Vec<FocusHandle>,
     /// The commit message box (CommitView's textarea, Commit Message placeholder).
@@ -439,6 +442,7 @@ impl VcsToolWindow {
             // tabIndex-0 container instead (ui/Tree.tsx:860), so they stay
             // plain handles here.
             refresh_focus_handle: tabbable(cx),
+            commit_focus_handle: tabbable(cx),
             row_focus_handles: Vec::new(),
             selected_row: None,
             message,
@@ -1203,6 +1207,10 @@ impl VcsToolWindow {
                     .id("vcs-commit-button")
                     .role(Role::Button)
                     .aria_label("Commit")
+                    // DOM Button => tab stop (CommitView.tsx:1789-1791).
+                    .track_focus(&self.commit_focus_handle)
+                    .tab_index(0)
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
                     .h(px(SUMMARY_HEIGHT))
                     .px(px(spacing.two))
                     .flex()

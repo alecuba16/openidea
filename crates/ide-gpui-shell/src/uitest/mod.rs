@@ -23,6 +23,11 @@
 //! click_vcs <name>            activate the visible VCS change row named <name>
 //!                             (last path segment), same routing as a click
 //! se_open                     open Search Everywhere
+//! wait <ms>                   pause the runner <ms> before the next action
+//!                             (an explicit sleep on top of the per-action
+//!                             1ms yield; A10-f1: adjacent actions otherwise
+//!                             land ~1-3ms apart, too fast for time-based
+//!                             UI guards like the picker's 250ms window)
 //! expect_status_bar <substr>  assert the status bar contains <substr>
 //! expect_status_bar_not <sub> assert it does not contain <substr>
 //! dump_png <name>             write <name>.png under the uitest dump dir
@@ -47,6 +52,7 @@ pub enum Action {
     EditorType(String),
     Key(String),
     SeOpen,
+    WaitMs(u64),
     ExpectStatusBar(String),
     ExpectStatusBarNot(String),
     DumpPng(String),
@@ -63,6 +69,7 @@ impl Action {
             Action::EditorType(_) => "editor_type",
             Action::Key(_) => "key",
             Action::SeOpen => "se_open",
+            Action::WaitMs(_) => "wait",
             Action::ExpectStatusBar(_) => "expect_status_bar",
             Action::ExpectStatusBarNot(_) => "expect_status_bar_not",
             Action::DumpPng(_) => "dump_png",
@@ -102,6 +109,13 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
             "se_open" => {
                 no_arg(verb, rest, idx)?;
                 Action::SeOpen
+            }
+            "wait" => {
+                let ms = arg(verb, rest, idx)?;
+                match ms.parse::<u64>() {
+                    Ok(ms) => Action::WaitMs(ms),
+                    Err(_) => return Err(format!("line {}: wait needs milliseconds, got '{}'", idx + 1, ms)),
+                }
             }
             "expect_status_bar" => Action::ExpectStatusBar(arg(verb, rest, idx)?),
             "expect_status_bar_not" => Action::ExpectStatusBarNot(arg(verb, rest, idx)?),
@@ -256,6 +270,26 @@ mod tests {
     fn missing_argument_is_an_error() {
         let err = parse("open_file").unwrap_err();
         assert_eq!(err, "line 1: open_file needs an argument");
+    }
+
+    #[test]
+    fn parses_wait_milliseconds() {
+        // A10-f1: the explicit pause that makes time-based UI guards
+        // (the picker's 250ms just-closed window) independently probeable.
+        let actions = parse("wait 300\nkey enter\nwait 0").unwrap();
+        assert_eq!(actions, vec![Action::WaitMs(300), Action::Key("enter".into()), Action::WaitMs(0)]);
+    }
+
+    #[test]
+    fn wait_rejects_non_numeric_argument() {
+        let err = parse("wait soon").unwrap_err();
+        assert_eq!(err, "line 1: wait needs milliseconds, got 'soon'");
+    }
+
+    #[test]
+    fn wait_needs_an_argument() {
+        let err = parse("wait").unwrap_err();
+        assert_eq!(err, "line 1: wait needs an argument");
     }
 
     #[test]

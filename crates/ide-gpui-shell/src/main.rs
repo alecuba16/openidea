@@ -987,7 +987,7 @@ impl Shell {
                     Err("editor_type: editor never finished loading".into())
                 }
             }
-            Action::Key(_) | Action::DumpPng(_) => {
+            Action::Key(_) | Action::DumpPng(_) | Action::WaitMs(_) => {
                 Err(format!("{}: dispatched outside the shell update by the runner", action.name()))
             }
             Action::SeOpen => {
@@ -2218,6 +2218,14 @@ fn main() {
                         return;
                     }
                     for action in actions {
+                        // A10-f1: `wait <ms>` is its own action — a plain
+                        // sleep before the next line runs, on top of the 1ms
+                        // yield below. The shell never sees it, so no existing
+                        // action's semantics move.
+                        if let Action::WaitMs(ms) = action {
+                            _ = cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
+                            continue;
+                        }
                         // A real event loop polls every ready task between two
                         // keystrokes; the runner must too. It is one foreground
                         // task itself, and when its next action is immediately

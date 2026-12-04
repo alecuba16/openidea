@@ -356,6 +356,12 @@ pub struct ProblemsToolWindow {
     preview_scroll_handle: ScrollHandle,
     _preview_load: Option<Task<()>>,
     focus_handle: FocusHandle,
+    /// Toolbar controls are DOM-button tab stops in the reference
+    /// (ProblemsView.tsx:250-266 IconButtons), so each gets a handle.
+    expand_focus_handle: FocusHandle,
+    collapse_focus_handle: FocusHandle,
+    /// Error/Warning/Info toggle handles, in SeverityGroup display order.
+    toggle_focus_handles: Vec<FocusHandle>,
     /// One focus handle per rendered row, so each problem is a tab stop.
     row_focus_handles: Vec<FocusHandle>,
 }
@@ -400,6 +406,9 @@ impl ProblemsToolWindow {
             preview_running: false,
             _preview_load: None,
             focus_handle: cx.focus_handle(),
+            expand_focus_handle: crate::tabbable(cx),
+            collapse_focus_handle: crate::tabbable(cx),
+            toggle_focus_handles: vec![crate::tabbable(cx), crate::tabbable(cx), crate::tabbable(cx)],
             scroll_handle: ScrollHandle::new(),
             preview_scroll_handle: ScrollHandle::new(),
             row_focus_handles: Vec::new(),
@@ -666,17 +675,19 @@ impl ProblemsToolWindow {
             .border_color(theme.hairline().hsla())
             .child(self.tool_button(
                 "Expand All",
+                &self.expand_focus_handle,
                 cx.listener(|problems, _: &ClickEvent, _, cx| {
                     problems.collapse_all(false, cx);
                 }),
             ))
             .child(self.tool_button(
                 "Collapse All",
+                &self.collapse_focus_handle,
                 cx.listener(|problems, _: &ClickEvent, _, cx| {
                     problems.collapse_all(true, cx);
                 }),
             ));
-        for (group, count) in toggles {
+        for (index, (group, count)) in toggles.into_iter().enumerate() {
             let pressed = group.is_on(self.show);
             let label = match group {
                 SeverityGroup::Info => "info (incl. hints)",
@@ -694,8 +705,20 @@ impl ProblemsToolWindow {
                     .when(pressed, |el| el.bg(theme.palette.bg_tree_selected.hsla()))
                     .when(!pressed, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla())))
                     .role(Role::Button)
+                    // DOM button => tab stop, and the pressed toggles must
+                    // keep the focus ring visible (ProblemsView.tsx:255-262).
+                    .track_focus(self.toggle_focus_handles.get(index).expect("three severity toggles"))
+                    .tab_index(0)
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
                     .on_click(cx.listener(move |problems, _: &ClickEvent, _, cx| {
                         problems.toggle_show(group, cx);
+                    }))
+                    .on_key_down(cx.listener(move |problems, event: &KeyDownEvent, _, cx| {
+                        // The reference's IconButton fires on click and on
+                        // keyboard activation (ProblemsView.tsx:250-266).
+                        if key_activates(event) {
+                            problems.toggle_show(group, cx);
+                        }
                     }))
                     .child(
                         Label::new(format!("{label} {count}"))
@@ -709,11 +732,19 @@ impl ProblemsToolWindow {
     }
 
     /// One toolbar button (IconButton size="small", --h-button height).
+    /// A DOM button in the reference, so a real tab stop with keyboard
+    /// activation (ProblemsView.tsx:250-266, expand/collapse at :251-254).
     fn tool_button(
         &self,
         label: &str,
+        focus: &FocusHandle,
         handler: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
     ) -> impl IntoElement {
+        // Both the click and key arms share one handler, so it lives behind
+        // an Rc clone pair.
+        let focus = focus.clone();
+        let handler = std::rc::Rc::new(handler);
+        let key_handler = handler.clone();
         let theme = self.theme;
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
@@ -726,7 +757,17 @@ impl ProblemsToolWindow {
             .rounded(px(IslandsTheme::RADIUS.control))
             .hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla()))
             .role(Role::Button)
+            .track_focus(&focus)
+            .tab_index(0)
+            .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
             .on_click(move |event: &ClickEvent, window, cx| handler(event, window, cx))
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                // Click and keyboard activation both fire
+                // (ProblemsView.tsx:250-266 IconButtons).
+                if key_activates(event) {
+                    key_handler(&ClickEvent::default(), window, cx);
+                }
+            })
             .child(
                 Label::new(label.to_string())
                     .font_family(typography.font_ui)
