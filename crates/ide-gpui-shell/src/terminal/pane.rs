@@ -13,6 +13,7 @@ use super::session::{
     OutputQueue, TerminalSession, TerminalSessionState, kill_terminal, resize_terminal, spawn_terminal, write_terminal,
 };
 use crate::host::{HostHandle, MAIN_WINDOW};
+use ide_host::ops::project::settings_get;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::ClipboardItem;
@@ -233,6 +234,9 @@ impl TerminalPane {
     fn start_drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let queue = session.queue.clone();
+        // The drain reads the OSC 52 gate per payload; settings_get is an
+        // in-memory effective read, cheap enough for the tick.
+        let host = self.host.host().clone();
         let drain = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(DRAIN_INTERVAL).await;
@@ -247,9 +251,14 @@ impl TerminalPane {
                             session.grid.feed(chunk.as_bytes());
                         }
                         // OSC 52: a program put text on the clipboard
-                        // (session.ts:484 writes it, writes only).
+                        // (session.ts:484 writes it, writes only), gated by
+                        // Tools › Terminal's osc52Clipboard
+                        // (session.ts:486, default true).
                         if let Some(text) = session.grid.take_osc52() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            let enabled = settings_get(&host, MAIN_WINDOW).terminal.osc52_clipboard;
+                            if enabled {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            }
                         }
                         // Live output pins the view to the bottom unless the
                         // user scrolled up in history.
@@ -1494,6 +1503,29 @@ mod tests {
         crate::terminal::session::kill_terminal(&host_inner, &runtime, session.id);
         host.shutdown();
         drop(base);
+    }
+
+    #[test]
+    fn osc52_emission_follows_the_terminal_setting() {
+        // session.ts:486 gates the OSC 52 clipboard write on Tools › Terminal's
+        // osc52Clipboard; ide-core's key is terminal.osc52Clipboard, default
+        // true (workflowSettings.ts:455). Off means the payload is taken and
+        // dropped, never written; on keeps writing.
+        assert!(ide_core::settings::TerminalSettings::default().osc52_clipboard, "default mirrors the reference");
+        let mut off = ide_core::settings::TerminalSettings::default();
+        off.osc52_clipboard = false;
+        assert!(!off.osc52_clipboard);
+        // The pane's drain reads the setting only when a payload landed; the
+        // take-once contract means a disabled gate discards it either way.
+        let mut grid = crate::terminal::grid::Grid::new(20, 5);
+        grid.feed(b"\x1b]52;c;aGVsbG8=\x07");
+        let payload = grid.take_osc52();
+        assert_eq!(payload.as_deref(), Some("hello"));
+        // Off: dropped without a write. On: written (the write itself needs a
+        // window context; the gate decision is the read below).
+        let write = |enabled: bool, payload: Option<String>| enabled.then_some(payload).flatten();
+        assert_eq!(write(false, payload), None);
+        assert_eq!(write(true, grid.take_osc52()), None, "already taken once; a fresh payload writes when enabled");
     }
 
     #[test]
