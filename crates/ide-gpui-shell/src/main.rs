@@ -16,6 +16,7 @@ use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::history::{HistoryToolWindow, HistoryToolWindowEvent};
 use ide_gpui_shell::host::HostHandle;
 use ide_gpui_shell::host::MAIN_WINDOW;
+use ide_host::ops::project::settings_get_global;
 use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
 use ide_gpui_shell::run::{RunPane, default_selection};
 use ide_gpui_shell::search_everywhere::{DoubleShift, SeCategory, SearchEverywhereEvent, SearchEverywhereOverlay};
@@ -1040,18 +1041,17 @@ impl Shell {
         if let ShellState::Ready { editor, .. } = &self.state { editor.clone() } else { None }
     }
 
-    /// The status bar's rendered text, joined widget labels; the assert
-    /// actions search it so a check survives layout changes.
+    /// The status bar's rendered text: the labels of widgets the bar would
+    /// actually paint this frame (visibility map + data, statusBarWidgets.ts
+    /// isStatusItemVisible), joined. The assert actions search it so a check
+    /// survives layout changes; sharing the paint's own visibility rules
+    /// keeps an assert from passing on data the bar hides (vcs.statusBranch
+    /// ships defaultVisible false, branchesPopupState.ts:12, so its branch
+    /// text is absent until the settings map turns it on).
     fn uitest_status_text(&self) -> String {
         if let ShellState::Ready { status, .. } = &self.state {
-            let mut parts = vec![status.project.clone()];
-            if let Some(branch) = statusbar::branch_label(status) {
-                parts.push(branch);
-            }
-            if let Some(caret) = statusbar::caret_label(status) {
-                parts.push(caret);
-            }
-            parts.join(" ")
+            let overrides = settings_get_global(&self.host.host()).appearance.status_bar_widgets;
+            statusbar::painted_text(status, &overrides)
         } else {
             String::new()
         }

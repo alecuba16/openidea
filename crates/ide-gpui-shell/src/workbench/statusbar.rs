@@ -180,6 +180,18 @@ pub fn branch_label(data: &StatusData) -> Option<String> {
     }
 }
 
+/// The bar's painted text, the labels a render with these overrides would
+/// show. Shared by the paint and the uitest status asserts so a check can
+/// never pass on data the bar hides.
+pub fn painted_text(data: &StatusData, overrides: &BTreeMap<String, bool>) -> String {
+    widget_registry()
+        .into_iter()
+        .filter(|widget| is_widget_visible(widget, overrides))
+        .filter_map(|widget| widget_text(&widget, data))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The bar's right-click menu builder (statusBarMenu, statusBarWidgets.ts:63-
 /// 76): every titled widget in bar order with a checkmark that toggles it.
 /// Kept as pure data wiring: the rows come from [`widget_menu_rows`], the
@@ -417,6 +429,24 @@ mod tests {
     ///   mcp.background, code-insight.servers, remote.*: features absent.
     /// - perf.memory: no memory HUD in the port.
     /// - plugin.*: no plugin runtime in the port.
+    #[test]
+    fn painted_text_matches_what_the_bar_renders() {
+        // Default settings: the branch widget is off (branchesPopupState.ts:12),
+        // so its data stays out of the painted text even when the repo has a
+        // branch. The uitest status asserts share this helper, so they can
+        // never pass on a hidden widget's data.
+        let full = StatusData::new("proj", Some(BranchState::On("main".into()))).with_caret(Some((3, 9)));
+        let defaults = BTreeMap::new();
+        assert_eq!(painted_text(&full, &defaults), "proj Ln 4, Col 10");
+        // Turning the branch widget on adds its label, reference override map.
+        let branch_on = [("vcs.statusBranch".to_string(), true)].into();
+        assert_eq!(painted_text(&full, &branch_on), "proj Ln 4, Col 10 main");
+        // Hiding the caret widget while turning the branch on: only proj + branch.
+        let caret_off_branch_on =
+            [("editor.caret".to_string(), false), ("vcs.statusBranch".to_string(), true)].into();
+        assert_eq!(painted_text(&full, &caret_off_branch_on), "proj main");
+    }
+
     #[test]
     fn honest_skips_are_documented() {}
 }
