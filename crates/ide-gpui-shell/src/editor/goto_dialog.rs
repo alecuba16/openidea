@@ -109,8 +109,20 @@ impl GotoLineDialog {
 
     /// Focuses the input so the dialog is keyboard-operable the moment it
     /// opens, like the React dialog's data-autofocus.
+    /// Selects the whole prefill (the React dialog's select(),
+    /// GotoLineDialog.tsx input autoFocus + select) so a typed digit
+    /// replaces `line:col` instead of landing after it: dispatch_input
+    /// replaces the platform-reported selected range, and a fresh InputState
+    /// leaves the caret at the end of the set value (base state.rs
+    /// set_value/reset_selection), which made `3` append to `1:6` and parse
+    /// as line 1. Same selection the kit's own search panel seeds
+    /// (search.rs selects the query on open).
     pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.input.update(cx, |state, cx| state.focus(window, cx));
+        self.input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            let len = state.value().len();
+            state.set_selected_range(0..len, cx);
+        });
     }
 
     /// Stores a new theme and repaints; the shell calls this when settings

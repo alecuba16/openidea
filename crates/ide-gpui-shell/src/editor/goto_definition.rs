@@ -12,8 +12,9 @@ use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render, Styled,
-    Window, div, px,
+    Window, div, px, ScrollHandle,
 };
+use gpui_kit::component::scroll::Scrollbar;
 use ide_core::{DocId, IdeResult, Location, Pos};
 use ide_lsp::types::GotoKind;
 use std::path::{Path, PathBuf};
@@ -84,11 +85,13 @@ pub struct DefinitionChooser {
     theme: IslandsTheme,
     targets: Vec<GotoTarget>,
     focus_handle: FocusHandle,
+    /// Tracks the chooser list scroll for the themed scrollbar overlay.
+    scroll_handle: ScrollHandle,
 }
 
 impl DefinitionChooser {
     pub fn new(theme: IslandsTheme, targets: Vec<GotoTarget>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { theme, targets, focus_handle: cx.focus_handle() }
+        Self { theme, targets, focus_handle: cx.focus_handle(), scroll_handle: ScrollHandle::new() }
     }
 
     pub fn target_count(&self) -> usize {
@@ -156,8 +159,15 @@ impl Render for DefinitionChooser {
             .pt(px(spacing.four + spacing.two))
             .bg(theme.frame().hsla().opacity(0.5))
             .child(
+                // Popup box carries the w/max_h + decoration; the inner panel
+                // is the scroll container. The overlay scrollbar hangs off
+                // the wrapper, whose bounds equal the scroll viewport
+                // (gpui-base scrollbar.rs viewport_from_layout), and stays
+                // a sibling of the scroll container so the scroll offset
+                // never translates it (gpui-fast div.rs begin_children).
                 div()
-                    .id("definition-chooser-panel")
+                    .id("definition-chooser")
+                    .relative()
                     .w(px(340.0))
                     .max_h(px(240.0))
                     .flex()
@@ -166,23 +176,57 @@ impl Render for DefinitionChooser {
                     .border_1()
                     .border_color(theme.hairline().hsla())
                     .rounded(px(IslandsTheme::RADIUS.island))
-                    .overflow_y_scroll()
                     .shadow_lg()
                     .child(
                         div()
-                            .id("definition-chooser-header")
-                            .px(px(spacing.two))
-                            .py(px(spacing.two))
-                            .border_b_1()
-                            .border_color(theme.hairline().hsla())
+                            .id("definition-chooser-panel")
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .bg(theme.island().hsla())
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
                             .child(
-                                Label::new(format!("Choose Definition ({count} found)"))
-                                    .font_family(typography.font_ui)
-                                    .text_size(px(typography.fs_ui))
-                                    .text_color(theme.ink().hsla()),
-                            ),
+                                div()
+                                    .id("definition-chooser-header")
+                                    .px(px(spacing.two))
+                                    .py(px(spacing.two))
+                                    .border_b_1()
+                                    .border_color(theme.hairline().hsla())
+                                    .child(
+                                        Label::new(format!("Choose Definition ({count} found)"))
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_ui))
+                                            .text_color(theme.ink().hsla()),
+                                    ),
+                            )
+                            .child(list),
                     )
-                    .child(list),
+                    // Themed scrollbar over the chooser list. Metrics per the
+                    // reference: the definition chooser is a list popup
+                    // (LSP Popups.module.css .listPopup, no own
+                    // ::-webkit-scrollbar), it inherits the global one
+                    // (styles/global.css:280-298): 10px track, thumb
+                    // var(--scrollbar-thumb) with 2px transparent border +
+                    // background-clip content-box, radius 6, hover
+                    // var(--scrollbar-thumb-hover).
+                    .child(
+                        div().id("definition-chooser-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                            Scrollbar::vertical(&self.scroll_handle)
+                                .id("definition-chooser-scrollbar-thumb")
+                                .styles(|styles| {
+                                    styles
+                                        .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                        .thumb(|thumb| {
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                        })
+                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                })
+                                .viewport_from_layout(),
+                        ),
+                    )
             )
     }
 }

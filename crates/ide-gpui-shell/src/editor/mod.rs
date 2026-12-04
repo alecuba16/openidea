@@ -723,18 +723,31 @@ impl EditorPane {
         self._goto = Some(goto);
     }
 
-    /// cmd-s / ctrl-s; cmd+g / cmd+l announce the Goto Line dialog; cmd+b,
-    /// navigation.ts goto; cmd+f / cmd+r open the kit's in-doc search
-    /// (docSearch.ts: find, replace). Closing (cmd-w) is deliberately not
-    /// wired: removing the pane is the shell's state (main.rs owns it), not
-    /// the pane's.
+    /// cmd-s / ctrl-s saves; cmd+l announces the Goto Line dialog
+    /// (intellij-macos.ts:22 navigate.gotoLine = Meta+L only; Meta+G is
+    /// find.next, :71, not goto); cmd+g / cmd+shift+g repeat the in-doc
+    /// search (intellij-macos.ts:71-72 find.next = Meta+G, find.previous =
+    /// Meta+Shift+G); cmd+b, navigation.ts goto; cmd+f / cmd+r open the kit's
+    /// in-doc search (docSearch.ts: find, replace). Closing (cmd-w) is
+    /// deliberately not wired: removing the pane is the shell's state
+    /// (main.rs owns it), not the pane's.
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let save_key = keystroke.modifiers.platform || keystroke.modifiers.control;
         if save_key && keystroke.key == "s" {
             self.request_save(window, cx);
-        } else if keystroke.modifiers.platform && (keystroke.key == "g" || keystroke.key == "l") {
+        } else if keystroke.modifiers.platform && !keystroke.modifiers.shift && keystroke.key == "l" {
+            // cmd+l, intellij-macos.ts:22 navigate.gotoLine. stop_propagation
+            // marks the key handled: the uitest runner treats an unhandled
+            // cmd+l as a failed run (the r9 quorum-A cmd+f/esc/cmd+l abort).
             self.request_goto_line_dialog(cx);
+            cx.stop_propagation();
+        } else if keystroke.modifiers.platform && keystroke.key == "g" {
+            // cmd+g / cmd+shift+g, intellij-macos.ts:71-72 find.next/find.previous.
+            // FindBar.tsx:263-269 findAgain: without a usable query the
+            // reference reopens the find bar instead of jumping, and the kit's
+            // open_search does exactly that (it resumes the retained query).
+            self.repeat_doc_search(!keystroke.modifiers.shift, cx);
         } else if keystroke.modifiers.platform && keystroke.key == "b" {
             // cmd+b, navigation.ts goto: the caret's identifier's definition.
             self.request_goto_definition(window, cx);
@@ -779,6 +792,91 @@ impl EditorPane {
             return;
         }
         editor.update(cx, |state, cx| state.open_search(replace_mode, cx));
+        cx.stop_propagation();
+    }
+
+    /// cmd+g / cmd+shift+g, intellij-macos.ts:71-72 find.next/find.previous
+    /// through FindBar.tsx:263-269 findAgain: repeat the current in-doc search
+    /// advancing to the next (or previous) match. Without an active session
+    /// the reference opens the find bar (findAgain falls back to openFindBar
+    /// when searchAgain reports no usable query, FindBar.tsx:268), which the
+    /// kit's open_search covers (it reopens and resumes the retained query).
+    /// No editor: no-op, find needs the editor. cmd+g must NOT open the goto
+    /// dialog, that is cmd+l only (intellij-macos.ts:22).
+    fn repeat_doc_search(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        // No contains_focused gate: FindBar.tsx:263-269 findAgain runs from
+        // editor context regardless of where the key arrives, and after esc the
+        // kit's hide_with_focus has already handed focus back to the editor.
+        // The pane's handle_key only runs when the focused editor element did
+        // not claim the key, so a gate here would silently drop cmd+g (the
+        // "key cmd-g: unhandled" abort in the A-2 uitest).
+        editor.update(cx, |state, cx| {
+            // FindBar.tsx:263-269 findAgain: with a usable query it jumps to
+            // the next match directly; only without one it opens the find bar.
+            // An empty query is not usable (cm/find.ts findNext usableQuery
+            // gate): the kit's own cmd-f binding fires inside the editor first
+            // and open_search only copies the selection, so after typing a
+            // word with no selection the retained query is empty. Seed from
+            // the selection, else the word at the caret (FindBar.tsx
+            // openFindBar / cm/find.ts getSearchQuery word fallback), then
+            // advance from the caret. Only when nothing can be seeded does
+            // the find bar open.
+            let retained = state.search_session().query.clone();
+            if !state.search_session().is_active() || retained.trim().is_empty() {
+                let selected = state.selected_range();
+                let query = if selected.is_empty() {
+                    word_at_caret(&state.value().to_string(), state.cursor())
+                } else {
+                    state.value()[selected].to_string()
+                };
+                let query = if query.is_empty() { retained } else { query };
+                if query.is_empty() {
+                    // FindBar.tsx:268: no usable query anywhere, open the bar.
+                    state.open_search(false, cx);
+                } else {
+                    state.set_search_query(query, true, cx);
+                    // A fresh matcher anchors at the viewport, not at the
+                    // caret (set_search_query anchor_offset), and its next()
+                    // starts one past the anchored match. cm/find.ts findNext
+                    // searches forward FROM THE CARET and wraps, so pick the
+                    // first match at/after it (or before it, wrapping, for
+                    // cmd+shift+g) from the matcher's own ranges.
+                    let caret = state.cursor();
+                    let ranges = state.search_session().matcher.matched_ranges();
+                    let range = if forward {
+                        ranges
+                            .iter()
+                            .find(|range| range.end > caret)
+                            .or_else(|| ranges.first())
+                    } else {
+                        ranges
+                            .iter()
+                            .rev()
+                            .find(|range| range.start < caret)
+                            .or_else(|| ranges.last())
+                    };
+                    if let Some(range) = range {
+                        // cm/find.ts findNext selects the match (selectMatch);
+                        // the kit only scrolls and highlights, so the caret
+                        // (and the status bar readout) follow the match here.
+                        state.set_selected_range(range.clone(), cx);
+                    }
+                }
+            } else {
+                let range = if forward {
+                    state.next_search_match(cx)
+                } else {
+                    state.previous_search_match(cx)
+                };
+                // cm/find.ts findNext selects the match (selectMatch); the
+                // kit only scrolls and highlights, so the caret (and the
+                // status bar readout) follow the match here.
+                if let Some(range) = range {
+                    state.set_selected_range(range.clone(), cx);
+                }
+            }
+        });
         cx.stop_propagation();
     }
 
@@ -894,6 +992,31 @@ impl Render for EditorPane {
             ),
         }
     }
+}
+
+/// FindBar.tsx openFindBar: the seed query when the selection is empty is
+/// the word at the caret (cm/find.ts getSearchQuery word fallback). Simple
+/// word chars plus `_`, the identifier set the editor's own word navigation
+/// uses.
+fn word_at_caret(text: &str, cursor: usize) -> String {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut start = cursor.min(text.len());
+    while start > 0 {
+        let prev = text[..start].chars().next_back().unwrap_or('\0');
+        if !is_word(prev) {
+            break;
+        }
+        start -= prev.len_utf8();
+    }
+    let mut end = cursor.min(text.len());
+    while end < text.len() {
+        let next = text[end..].chars().next().unwrap_or('\0');
+        if !is_word(next) {
+            break;
+        }
+        end += next.len_utf8();
+    }
+    text[start..end].to_string()
 }
 
 #[cfg(test)]
