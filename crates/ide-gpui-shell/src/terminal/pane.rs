@@ -14,6 +14,7 @@ use super::session::{
 };
 use crate::host::{HostHandle, MAIN_WINDOW};
 use ide_host::ops::project::settings_get;
+use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::ClipboardItem;
@@ -159,8 +160,11 @@ impl TerminalPane {
             _drain: None,
             _exit_watch: None,
             focus_handle: cx.focus_handle(),
-            new_focus_handle: cx.focus_handle(),
-            kill_focus_handle: cx.focus_handle(),
+            // Toolbar buttons are DOM IconButtons, tab stops in the reference
+            // (TerminalView.tsx:521-528); the pane root is not (the grid
+            // body has no tabIndex).
+            new_focus_handle: tabbable(cx),
+            kill_focus_handle: tabbable(cx),
         };
         pane.spawn_session(window, cx);
         pane

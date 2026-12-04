@@ -13,6 +13,7 @@
 pub mod model;
 
 use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
@@ -85,7 +86,11 @@ impl SettingsWindow {
             rows: Vec::new(),
             error: None,
             focus_handle: cx.focus_handle(),
-            close_focus_handle: cx.focus_handle(),
+            // The close button is a DOM control, a tab stop in the reference
+            // (DialogButtons' Cancel, SettingsDialog.tsx:440); the page list
+            // is the reference's Tree, whose rows rove inside the container's
+            // tabIndex-0 root (ui/Tree.tsx:860), so page items stay plain.
+            close_focus_handle: tabbable(cx),
             list_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
             page_focus_handles: page_list().iter().map(|_| cx.focus_handle()).collect(),

@@ -1116,6 +1116,9 @@ impl Shell {
     ) -> Result<(), String> {
         let dir = uitest::dump_dir(project_root);
         std::fs::create_dir_all(&dir).map_err(|e| format!("dump_png: cannot create {}: {e}", dir.display()))?;
+        // A8-f4: scripts may write `dump_png f1.png`; strip the extension
+        // they gave so the append below yields f1.png, not f1.png.png.
+        let name = name.strip_suffix(".png").unwrap_or(name);
         let path = dir.join(format!("{name}.png"));
         window_handle
             .update(cx, |_, window, cx| {
@@ -1660,6 +1663,18 @@ impl Render for Shell {
                 // "toolwindow.run", :313).
                 if k.modifiers.platform && k.key == "4" {
                     shell.activate_bottom_window(BottomWindow::Run, window, cx);
+                    cx.stop_propagation();
+                }
+                // Ctrl+Alt+R opens the run configuration chooser from
+                // anywhere: run.chooseConfig (intellij-macos.ts:374), the
+                // reference's toggle (chooserOpen, closed by a second press,
+                // index.ts:849-855). The Run window shows first so the
+                // pane-local popup has its anchor surface.
+                if k.modifiers.control && k.modifiers.alt && k.key == "r" {
+                    shell.show_bottom_window(BottomWindow::Run, window, cx);
+                    if let ShellState::Ready { run, .. } = &shell.state {
+                        run.update(cx, |pane, cx| pane.choose_config(window, cx));
+                    }
                     cx.stop_propagation();
                 }
                 // Meta+6 activates the Problems tool window (intellij-macos

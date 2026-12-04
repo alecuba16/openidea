@@ -26,6 +26,7 @@
 use super::console::{ConsoleLine, ConsoleModel, LineKind, SpanStyle};
 use super::session::{RunSession, RunState, close_stdin, send_stdin, start_run, stop_run};
 use crate::host::HostHandle;
+use crate::tabbable;
 use crate::terminal::AnsiSlot;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -37,6 +38,7 @@ use gpui_kit::{
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::base::FocusTrapElement;
 use ide_core::{IdeEvent, RunId};
 use ide_run::OutputChunk;
 use std::sync::Arc;
@@ -125,6 +127,11 @@ pub struct RunPane {
     scroll: ScrollHandle,
     /// Tracks the config picker list scroll for its themed scrollbar.
     picker_scroll: ScrollHandle,
+    /// When the picker last closed (chooseConfig's 250ms just-closed guard,
+    /// ConfigChooser.tsx:109-113): every close path stamps it, and a reopen
+    /// attempt inside the window stays closed, so a held Ctrl+Alt+R cannot
+    /// flicker the popup open/closed on key repeats.
+    picker_last_closed: Option<std::time::Instant>,
 }
 
 /// Convenience constructor mirroring the terminal's `terminal_pane`.
@@ -159,16 +166,55 @@ impl RunPane {
             _exit_watch: None,
             _config_load: None,
             focus_handle: cx.focus_handle(),
-            start_focus_handle: cx.focus_handle(),
-            stop_focus_handle: cx.focus_handle(),
-            picker_focus_handle: cx.focus_handle(),
-            clear_focus_handle: cx.focus_handle(),
-            follow_focus_handle: cx.focus_handle(),
-            rerun_focus_handle: cx.focus_handle(),
-            pause_focus_handle: cx.focus_handle(),
+            // Toolbar controls are DOM-button tab stops (RunWidget.tsx's
+            // BarButton / IconButton rows); the pane root is not
+            // (ConsoleView.tsx:821 tabIndex -1).
+            start_focus_handle: tabbable(cx),
+            stop_focus_handle: tabbable(cx),
+            picker_focus_handle: tabbable(cx),
+            clear_focus_handle: tabbable(cx),
+            follow_focus_handle: tabbable(cx),
+            rerun_focus_handle: tabbable(cx),
+            pause_focus_handle: tabbable(cx),
             scroll: ScrollHandle::new(),
             picker_scroll: ScrollHandle::new(),
+            picker_last_closed: None,
         }
+    }
+
+    /// Whether a reopen of the config picker is suppressed: the picker closed
+    /// within the last 250ms. The reference's chooserJustClosed
+    /// (ConfigChooser.tsx:109-113, stamped by close() at :202-205) guards the
+    /// run.chooseConfig action path, and the anchor widget routes its click
+    /// and Enter through that action (RunWidget.tsx:83), so every entry into
+    /// the chooser honors the same window.
+    fn picker_reopen_suppressed(&self) -> bool {
+        self.picker_last_closed
+            .is_some_and(|t| t.elapsed().as_millis() < 250)
+    }
+
+    /// The global run.chooseConfig action (Ctrl+Alt+R, intellij-macos.ts:374):
+    /// an honest toggle of the chooser — open -> close, closed -> open with
+    /// the popup focused, the reference's popup search field autofocus
+    /// (index.ts:849-855, ConfigChooser.tsx:368). The shell's binding shows
+    /// the Run tool window first; the title-bar button keeps its own
+    /// click-toggle.
+    pub fn choose_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A reopen inside the just-closed window stays closed. The reference's
+        // chooserJustClosed (ConfigChooser.tsx:109-113, stamped by close() at
+        // :202-205) guards the action path, and the anchor widget routes its
+        // click and Enter through that action (RunWidget.tsx:83), so every
+        // entry into the chooser honors it.
+        if !self.picker_open && self.picker_reopen_suppressed() {
+            return;
+        }
+        self.picker_open = !self.picker_open;
+        if self.picker_open {
+            window.focus(&self.picker_focus_handle.clone(), cx);
+        } else {
+            self.picker_last_closed = Some(std::time::Instant::now());
+        }
+        cx.notify();
     }
 
     /// Theme swap from the shell (the tree/find pane pattern).
@@ -523,22 +569,39 @@ impl RunPane {
                     .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
                     .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
                         pane.picker_open = !pane.picker_open;
+                        if pane.picker_open && pane.picker_reopen_suppressed() {
+                            // The anchor routes through the guarded action
+                            // (RunWidget.tsx:83), so a click inside the
+                            // just-closed window cannot reopen either.
+                            pane.picker_open = false;
+                        }
                         if pane.picker_open {
                             // The chooser popup focuses its search field when
                             // it opens (ConfigChooser.tsx:368 data-autofocus
                             // inside the Popup); the port's popup root stands
                             // in for the missing input.
                             window.focus(&pane.picker_focus_handle.clone(), cx);
+                        } else {
+                            pane.picker_last_closed = Some(std::time::Instant::now());
                         }
                         cx.notify();
                     }))
                     .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
-                        if key_activates(event) {
-                            pane.picker_open = !pane.picker_open;
-                            if pane.picker_open {
-                                window.focus(&pane.picker_focus_handle.clone(), cx);
-                            }
+                        // Enter opens the list only; the popup's own enter
+                        // accepts. One shared handle tracks both surfaces,
+                        // so the button must not toggle closed->open->closed
+                        // again on the accept's keystroke (the reference is
+                        // one widget: trigger Enter opens, list Enter
+                        // accepts, ConfigChooser.tsx:262-266, :368).
+                        if key_activates(event) && !pane.picker_open && !pane.picker_reopen_suppressed() {
+                            pane.picker_open = true;
+                            window.focus(&pane.picker_focus_handle.clone(), cx);
                             cx.notify();
+                            // The trigger consumes its Enter (the reference
+                            // widget activates on it, RunWidget.tsx:83-86),
+                            // so the keystroke does not fall to the pane root
+                            // or the editor below.
+                            cx.stop_propagation();
                         }
                     }))
                     .child(
@@ -759,6 +822,7 @@ impl RunPane {
                     .on_click(cx.listener(move |pane, _e: &gpui_kit::ClickEvent, _window, cx| {
                         pane.selected = index;
                         pane.picker_open = false;
+                        pane.picker_last_closed = Some(std::time::Instant::now());
                         cx.notify();
                     }))
                     .child(
@@ -805,17 +869,41 @@ impl RunPane {
             .rounded(px(radius.popup))
             .shadow_sm()
             .track_focus(&self.picker_focus_handle.clone())
-            // Enter accepts the selected config like the reference's
-            // chooser: its search input's onKeyDown maps bare Enter in
-            // select mode to activate(row, "select") — close + selectConfig,
-            // no run (ConfigChooser.tsx:265, :227-251). The port has no
-            // picker search input (declared gap), so the popup root carries
-            // the key and its own focus.
+            // trapFocus (ConfigChooser.tsx:352): the shared Popup keeps Tab
+            // inside the popup (Popup.tsx:235-236 trapTab). The kit's
+            // focus_trap does the same here: the popup is one focus node,
+            // so the walk cycles back onto it instead of escaping to the
+            // toolbar. Registered only while the popup renders (picker_open),
+            // so the closed toolbar's tab cycle never sees a trap.
+            .focus_trap("run-config-popup", &self.picker_focus_handle.clone())
+            // Enter accepts, Escape closes: the reference's chooser is a
+            // shared ui/Popup (ConfigChooser.tsx:344-347), whose top-layer
+            // handler closes on Escape (Popup.tsx:229-234); its Enter accepts
+            // the selected config like the reference's chooser: the search
+            // input's onKeyDown maps bare Enter in select mode to
+            // activate(row, "select") — close + selectConfig, no run
+            // (ConfigChooser.tsx:265, :229-251). Tab never reaches this
+            // listener (the kit Root binds it to the Tab action first,
+            // gpui-base root.rs:44), so the trap above is what confines it.
+            // The port has no picker search input (declared gap), so the
+            // popup root carries the keys and its own focus.
             .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
-                if event.keystroke.key == "enter" && !pane.configs.is_empty() {
+                if event.keystroke.key == "escape" {
+                    // The shared Popup closes itself before the shell's
+                    // root-level modal handler could see the key.
+                    pane.picker_open = false;
+                    pane.picker_last_closed = Some(std::time::Instant::now());
+                    cx.notify();
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "enter" && !pane.configs.is_empty() {
                     pane.selected = pane.selected.min(pane.configs.len() - 1);
                     pane.picker_open = false;
+                    pane.picker_last_closed = Some(std::time::Instant::now());
                     cx.notify();
+                    // The button tracks this same handle with its own
+                    // on_key_down; the accept must not reach it or it would
+                    // reopen the popup (shared-handle disambiguation).
+                    cx.stop_propagation();
                 }
             }))
             .child(list)

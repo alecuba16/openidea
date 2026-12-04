@@ -5,6 +5,7 @@
 //! `EditorPane::goto_position`. Invalid input shows an honest inline error;
 //! Enter never emits a fake accept.
 
+use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
@@ -84,7 +85,16 @@ impl GotoLineDialog {
         });
         cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
 
-        Self { theme, input, total_lines, focus_handle: cx.focus_handle(), close_focus_handle: cx.focus_handle() }
+        Self {
+            theme,
+            input,
+            total_lines,
+            focus_handle: cx.focus_handle(),
+            // The close button is a DOM control, a tab stop in the reference
+            // (Dialog's buttons, GotoLineDialog.tsx:40-43); the input owns its
+            // own tab behavior.
+            close_focus_handle: tabbable(cx),
+        }
     }
 
     fn current_value(&self, cx: &Context<Self>) -> String {

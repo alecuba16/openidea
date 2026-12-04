@@ -17,3 +17,27 @@ pub mod tree;
 pub mod uitest;
 pub mod vcs;
 pub mod workbench;
+
+use gpui_kit::gpui::FocusHandle;
+
+/// A toolbar control's focus handle: a DOM-button-equivalent tab stop.
+///
+/// The reference's toolbar controls are real DOM `<button>`/`<IconButton>`
+/// elements, so the browser's tab walk visits them in DOM order (e.g.
+/// RunWidget.tsx:81-84's BarButton, ProblemsView.tsx:250-266's IconButtons,
+/// TerminalView.tsx:521-528's IconButtons). The port's `.tab_index(0)` on a
+/// div only reaches a handle the div itself creates: gpui-fast div.rs:2369-2387
+/// stores the flags on an implicit handle, gated on
+/// `tracked_focus_handle.is_none()`, and every shell control supplies its own
+/// handle via `.track_focus(&handle)` — so the div's tab flags never land on
+/// it and `cx.focus_handle()` (FocusHandle::new, tab_stop=false, gpui-fast
+/// window.rs:557-565) stays invisible to the tab walk (fast/tab_stop.rs).
+/// Setting the flags on the handle at creation closes that gap.
+///
+/// Pane roots and list rows stay plain `cx.focus_handle()`: the reference's
+/// pane bodies are tabIndex -1 (ConsoleView.tsx:821) and its Tree rows rove
+/// inside a tabIndex-0 container (ui/Tree.tsx:860), neither is a tab stop
+/// itself.
+pub fn tabbable(cx: &mut gpui_kit::App) -> FocusHandle {
+    cx.focus_handle().tab_stop(true).tab_index(0)
+}

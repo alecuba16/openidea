@@ -9,6 +9,7 @@ pub mod commit;
 
 use crate::diff::DiffSource;
 use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::tabbable;
 use crate::theme::{Color, IslandsTheme};
 use gpui_kit::component::input::{Input, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
@@ -433,7 +434,11 @@ impl VcsToolWindow {
             _events: None,
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
-            refresh_focus_handle: cx.focus_handle(),
+            // Toolbar refresh is a DOM IconButton, a tab stop in the
+            // reference (CommitView.tsx:1055); rows rove inside the Tree's
+            // tabIndex-0 container instead (ui/Tree.tsx:860), so they stay
+            // plain handles here.
+            refresh_focus_handle: tabbable(cx),
             row_focus_handles: Vec::new(),
             selected_row: None,
             message,

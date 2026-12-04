@@ -5,6 +5,7 @@
 //! replaceFlow.ts.
 
 use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
@@ -548,8 +549,11 @@ impl FindToolWindow {
             results: SearchResults::default(),
             _drain: None,
             focus_handle: cx.focus_handle(),
-            toggle_focus_handles: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
-            cancel_focus_handle: cx.focus_handle(),
+            // Toolbar toggles/buttons are DOM controls, tab stops in the
+            // reference (FindInFiles.tsx's toolbar Button/Switch rows); the
+            // pane root is not.
+            toggle_focus_handles: [tabbable(cx), tabbable(cx), tabbable(cx)],
+            cancel_focus_handle: tabbable(cx),
             replace_mode: false,
             replace_input,
             preserve_case: false,
@@ -560,10 +564,10 @@ impl FindToolWindow {
             replace_progress: None,
             replace_outcome: None,
             confirm_replace_all: false,
-            replace_focus_handles: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
-            preserve_case_focus_handle: cx.focus_handle(),
-            confirm_replace_focus_handle: cx.focus_handle(),
-            confirm_cancel_focus_handle: cx.focus_handle(),
+            replace_focus_handles: [tabbable(cx), tabbable(cx), tabbable(cx), tabbable(cx)],
+            preserve_case_focus_handle: tabbable(cx),
+            confirm_replace_focus_handle: tabbable(cx),
+            confirm_cancel_focus_handle: tabbable(cx),
             scroll_handle: ScrollHandle::new(),
         }
     }
