@@ -12,8 +12,16 @@
 //! expand_tree <name>          expand the dir row named <name> without selecting
 //! editor_type <text>          insert text at the editor caret (one line)
 //! key <name>                  dispatch a key through the shell's own key path;
-//!                             names: up down left right enter esc backspace
-//!                             tab home end pageup pagedown, or a literal char
+//!                             bare names: up down left right enter esc backspace
+//!                             tab home end pageup pagedown, or a literal char;
+//!                             modifiers: `key cmd+f`, `key ctrl+shift+p`,
+//!                             `key secondary+d` (mac cmd), `-` also works
+//!                             (gpui's native separator, same parse).
+//!                             `meta` is not a gpui modifier word (it would
+//!                             be the key itself), so it is rejected; use
+//!                             `cmd` (mac), `super`, or `win`.
+//! click_vcs <name>            activate the visible VCS change row named <name>
+//!                             (last path segment), same routing as a click
 //! se_open                     open Search Everywhere
 //! expect_status_bar <substr>  assert the status bar contains <substr>
 //! expect_status_bar_not <sub> assert it does not contain <substr>
@@ -34,6 +42,7 @@ use std::path::PathBuf;
 pub enum Action {
     OpenFile(String),
     ClickTree(String),
+    ClickVcs(String),
     ExpandTree(String),
     EditorType(String),
     Key(String),
@@ -49,6 +58,7 @@ impl Action {
         match self {
             Action::OpenFile(_) => "open_file",
             Action::ClickTree(_) => "click_tree",
+            Action::ClickVcs(_) => "click_vcs",
             Action::ExpandTree(_) => "expand_tree",
             Action::EditorType(_) => "editor_type",
             Action::Key(_) => "key",
@@ -77,6 +87,7 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
         let action = match verb {
             "open_file" => Action::OpenFile(arg(verb, rest, idx)?),
             "click_tree" => Action::ClickTree(arg(verb, rest, idx)?),
+            "click_vcs" => Action::ClickVcs(arg(verb, rest, idx)?),
             "expand_tree" => Action::ExpandTree(arg(verb, rest, idx)?),
             // The typed text is the rest of the line as written, inner
             // spacing included; the parser trims only the seam after the verb.
@@ -110,27 +121,73 @@ fn no_arg(verb: &str, rest: &str, idx: usize) -> Result<(), String> {
     if rest.is_empty() { Ok(()) } else { Err(format!("line {}: {} takes no argument", idx + 1, verb)) }
 }
 
-/// Whether the `key` action understands `name`. Named keys the runner maps
-/// to gpui keystrokes, anything else must be a single printable char. Validated
-/// at parse time so typos surface with a line number instead of a silent
-/// no-op at run time.
+/// Whether the `key` action understands `name`. Bare names the runner maps
+/// to gpui keystrokes, anything else must be a single printable char.
+/// Modifier forms take gpui's syntax; scripts write the readable `cmd+f`
+/// (gpui parses `cmd-f`), so both separators are normalized here and in
+/// the runner. The modifier words come straight from gpui's keystroke
+/// parser (platform/keystroke.rs `parse_internal`), so nothing gpui rejects
+/// slips through and `meta` is caught here instead of dispatching a literal
+/// "meta" key. Validated at parse time so typos surface with a line number
+/// instead of a silent no-op at run time.
 pub fn known_key(name: &str) -> bool {
-    matches!(
-        name,
-        "up" | "down"
-            | "left"
-            | "right"
-            | "enter"
-            | "esc"
-            | "backspace"
-            | "tab"
-            | "home"
-            | "end"
-            | "pageup"
-            | "pagedown"
-    ) || name.chars().count() == 1 && !name.chars().next().is_some_and(|c| c.is_whitespace() || c.is_control())
+    let name = name.replace('+', "-");
+    // The bare dash is gpui's literal `-` key, but splitting on `-` gives
+    // two empties; short-circuit it.
+    if name == "-" {
+        return true;
+    }
+    let mut components = name.split('-').peekable();
+    let mut key: Option<&str> = None;
+    while let Some(component) = components.next() {
+        let is_modifier = matches!(component, "ctrl" | "alt" | "shift" | "fn" | "secondary" | "cmd" | "super" | "win",);
+        if is_modifier {
+            continue;
+        }
+        // A trailing separator is gpui's literal dash key (`key -`,
+        // `key ctrl-`); interior empties would be parse errors.
+        if component.is_empty() {
+            if components.peek().is_none() && name.ends_with('-') {
+                key = Some("-");
+                break;
+            }
+            return false;
+        }
+        // Anything after the base key that is not another `-`-joined part
+        // would be a parse error downstream; split('-') already guarantees
+        // single parts, so only the length check is left.
+        key = Some(component);
+        if components.peek().is_some() {
+            return false;
+        }
+        break;
+    }
+    match key {
+        Some(k) => {
+            if k.chars().count() != 1 {
+                matches!(
+                    k,
+                    "up" | "down"
+                        | "left"
+                        | "right"
+                        | "enter"
+                        | "esc"
+                        | "backspace"
+                        | "tab"
+                        | "home"
+                        | "end"
+                        | "pageup"
+                        | "pagedown"
+                )
+            } else {
+                !k.chars().next().is_some_and(|c| c.is_whitespace() || c.is_control())
+            }
+        }
+        // Modifiers alone (`key cmd`) are legal in gpui (the modifier becomes
+        // the key), keep them out: the runner wants actual keys.
+        None => false,
+    }
 }
-
 /// Resolves a script path against the project root. Absolute paths pass
 /// through untouched.
 pub fn resolve_path(root: &std::path::Path, script_path: &str) -> PathBuf {
@@ -211,6 +268,58 @@ mod tests {
         assert!(known_key("="));
         assert!(!known_key("ctrl x"));
         assert!(!known_key(""));
+    }
+
+    #[test]
+    fn known_key_accepts_gpui_modifiers() {
+        assert!(known_key("cmd+f"));
+        assert!(known_key("ctrl+shift+p"));
+        assert!(known_key("secondary+d"));
+        assert!(known_key("super+d"));
+        assert!(known_key("win+d"));
+        assert!(known_key("shift-a"));
+        assert!(known_key("cmd+backspace"));
+        assert!(known_key("fn+up"));
+    }
+
+    #[test]
+    fn known_key_rejects_bad_modifier_forms() {
+        // gpui has no `meta` modifier word; it would be the key itself.
+        assert!(!known_key("meta+d"));
+        // Modifiers alone are a bare modifier press, not a key.
+        assert!(!known_key("cmd"));
+        // Trailing dash is gpui's literal `-` key, not a missing key.
+        assert!(known_key("ctrl-"));
+        assert!(known_key("-"));
+        // Two key parts is a gpui parse error downstream.
+        assert!(!known_key("cmd+a+b"));
+    }
+
+    #[test]
+    fn parses_modified_keys_and_click_vcs() {
+        let script = "key cmd+f\n\n                     click_vcs mod.rs\n                     key ctrl+shift+p\n                     key cmd+d\n";
+        let actions = parse(script).unwrap();
+        assert_eq!(
+            actions,
+            vec![
+                Action::Key("cmd+f".into()),
+                Action::ClickVcs("mod.rs".into()),
+                Action::Key("ctrl+shift+p".into()),
+                Action::Key("cmd+d".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn meta_modifier_is_a_line_numbered_error() {
+        let err = parse("key meta+d").unwrap_err();
+        assert_eq!(err, "line 1: unknown key 'meta+d'");
+    }
+
+    #[test]
+    fn click_vcs_needs_an_argument() {
+        let err = parse("click_vcs").unwrap_err();
+        assert_eq!(err, "line 1: click_vcs needs an argument");
     }
 
     #[test]

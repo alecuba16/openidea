@@ -1,18 +1,18 @@
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::{
-    AnyElement, AsyncApp, FocusHandle, FontWeight, Hsla, IntoElement, TitlebarOptions, WindowAppearance, WindowBounds,
-    prelude::FluentBuilder, size,
+    AnyElement, AnyWindowHandle, AsyncApp, FocusHandle, FontWeight, Hsla, IntoElement, TitlebarOptions,
+    WindowAppearance, WindowBounds, prelude::FluentBuilder, size,
 };
 use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, WindowOptions, div, px,
 };
-use ide_gpui_shell::diff::{DiffSource, DiffView};
+use ide_gpui_shell::diff::{DiffInput, DiffSource, DiffView, DiffViewEvent};
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
-use ide_gpui_shell::history::HistoryToolWindow;
+use ide_gpui_shell::history::{HistoryToolWindow, HistoryToolWindowEvent};
 use ide_gpui_shell::host::HostHandle;
 use ide_gpui_shell::host::MAIN_WINDOW;
 use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
@@ -30,6 +30,21 @@ use ide_gpui_shell::workbench::statusbar::{self, StatusData};
 use ide_gpui_shell::workbench::{stripes, titlebar};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+
+/// Push IslandsTheme into the kit's global Theme so kit-owned chrome
+/// (checkbox fills, focus rings, input fields) follows the app theme
+/// instead of the kit default: the checkbox draws --bg-checkbox via
+/// `colors.input`/`colors.primary` (CommitView.module.css:61-73, kit
+/// checkbox.rs reads theme().input/primary), and radius maps to
+/// --radius-control. Called at boot and from apply_theme, the React app's
+/// CSS-variable swap equivalent for kit-owned parts.
+fn sync_kit_theme(theme: &IslandsTheme, cx: &mut App) {
+    let kit = gpui_kit::component::theme::Theme::global_mut(cx);
+    kit.colors.input = theme.palette.bg_checkbox.hsla();
+    kit.colors.primary = theme.accent().hsla();
+    kit.colors.primary_foreground = theme.palette.fg_on_accent.hsla();
+    kit.radius = px(IslandsTheme::RADIUS.control);
+}
 
 /// Window state: opening (project loading), ready (workbench), or failed
 /// to open (inline error, no panic). Mirrors the React workbench boot path.
@@ -122,6 +137,18 @@ impl Shell {
         if let ShellState::Ready { tree, .. } = &self.state {
             let tree = tree.read(cx).focus_handle().clone();
             window.focus(&tree, cx);
+        }
+    }
+
+    /// The diff-Esc fallback: an editor pane refocuses itself before this
+    /// runs (EditorPane::focus), so only a tree with no pane open lands
+    /// here; a tree focus after a successful pane focus would steal it back.
+    fn focus_tree_after_overlay_if_no_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let ShellState::Ready { editor, tree, .. } = &self.state {
+            if editor.is_none() {
+                let tree = tree.read(cx).focus_handle().clone();
+                window.focus(&tree, cx);
+            }
         }
     }
 
@@ -239,6 +266,7 @@ impl Shell {
         self.theme_mode = mode.clone();
         let resolved = self.resolve_theme_mode(&mode, cx);
         self.theme = IslandsTheme::new(resolved);
+        sync_kit_theme(&self.theme, cx);
         if let ShellState::Ready { tree, find, vcs, problems, history, structure, run, terminal, editor, .. } =
             &self.state
         {
@@ -340,31 +368,121 @@ impl Shell {
         }
     }
 
-    /// Tab strip height; the tree island title uses four+two (24), the strip
-    /// takes two more so the 13px tab labels sit comfortably (IDEA ~28).
-    const TAB_HEIGHT: f32 = 28.0;
+    /// Tab strip height: the editor header is --h-header 40px (tokens.css:353,
+    /// Tabs.module.css .editor height), not the old 28 guess.
+    const TAB_HEIGHT: f32 = 40.0;
+
+    /// The tab pill: height calc(100% - 6px) clamped by max --h-tab 28
+    /// (Tabs.module.css:44-46), so 28 inside the 40px strip.
+    const TAB_PILL_HEIGHT: f32 = 28.0;
 
     /// Shows `source`'s diff in the editor slot (openVcsDiff → openDiff's
     /// editor-tab surface, diffInput.ts:203-207): one view, lazily created,
     /// a new load replaces its content. Escape closes it back to whatever
     /// the editor area showed before (DiffWindow.tsx:210).
     fn open_diff(&mut self, source: DiffSource, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_diff_input(DiffInput::Source(source), window, cx);
+    }
+
+    /// Shows raw before/after texts as a diff (the replace preview's
+    /// compareTexts, diffViewer.ts): the same surface, the texts never
+    /// touch the worktree.
+    fn open_diff_input(&mut self, input: DiffInput, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = &self.diff_view {
-            view.update(cx, |view, cx| view.load(source, cx));
+            view.update(cx, |view, cx| view.load_input(input, cx));
             let focus = view.read(cx).focus_handle();
             window.focus(&focus, cx);
         } else {
             let host = self.host.clone();
             let view = cx.new(|cx| {
                 let mut view = DiffView::new(host, self.theme, cx);
-                view.load(source, cx);
+                view.load_input(input, cx);
                 view
             });
+            // F4 jumpToSource: the focused chunk's file opens in the editor
+            // at the chunk's first new-side line (diff.jumpToSource,
+            // intellij-macos.ts:451; the reference opens the side's file,
+            // DiffEditor.tsx:1403-1410).
+            cx.subscribe_in(&view, window, |shell, view, event: &DiffViewEvent, window, cx| {
+                if let DiffViewEvent::JumpToSource { path, line, column } = event {
+                    let host = shell.host.clone();
+                    shell.open_editor_at(&host, path.clone(), *line, *column, window, cx);
+                }
+                let _ = view;
+            })
+            .detach();
             self.diff_view = Some(view.clone());
             let focus = view.read(cx).focus_handle();
             window.focus(&focus, cx);
         }
         cx.notify();
+    }
+
+    /// Opens one changed file's diff at a commit (logChanges.ts →
+    /// commitFileDiffData → openDiff): first parent ↔ commit, both sides
+    /// read with vcs_file_at. Root/added files have no left side; deleted
+    /// files have no right side — the reference labels the absent side
+    /// "(does not exist)"/"(deleted)" (diffInput.ts:337-358).
+    #[allow(clippy::too_many_arguments)]
+    fn open_commit_file_diff(
+        &mut self,
+        host: Arc<HostHandle>,
+        commit_id: String,
+        short_id: String,
+        parent: Option<String>,
+        path: PathBuf,
+        before_path: PathBuf,
+        kind: ide_gpui_shell::vcs::ChangeKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let left = match &parent {
+                Some(parent) => {
+                    ide_host::ops::vcs::vcs_file_at(host.host(), MAIN_WINDOW, before_path.clone(), Some(parent.clone()))
+                        .await
+                }
+                None => Ok(Some(String::new())),
+            };
+            // The after side reads the commit's own tree; a deleted file has
+            // none and the label says so (diffInput.ts:345-352).
+            let right =
+                ide_host::ops::vcs::vcs_file_at(host.host(), MAIN_WINDOW, path.clone(), Some(commit_id.clone())).await;
+            let input = match (left, right) {
+                (Ok(Some(before)), Ok(after)) => {
+                    let after = after.unwrap_or_default();
+                    // diffTitle's side-pair shape, diffInput.ts:194-201:
+                    // the file name between the side labels, parent sliced to
+                    // 8, the commit's short id right; absent sides carry the
+                    // reference's text labels (diffInput.ts:340-352).
+                    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let left_label = parent
+                        .as_ref()
+                        .map(|p| p.chars().take(8).collect::<String>())
+                        .unwrap_or_else(|| "(does not exist)".to_string());
+                    let right_label = if matches!(kind, ide_gpui_shell::vcs::ChangeKind::Deleted) {
+                        "(deleted)".to_string()
+                    } else {
+                        short_id.clone()
+                    };
+                    let title = format!("{file_name} ({left_label} \u{2194} {right_label})");
+                    Some(DiffInput::compare_texts_titled(before, after, None, title))
+                }
+                _ => None,
+            };
+            this.update_in(cx, move |shell, window, cx| {
+                match input {
+                    Some(input) => shell.open_diff_input(input, window, cx),
+                    // Both op paths return Err when the read fails; the
+                    // reference shows the diff window's error state, the
+                    // port has no notification surface yet, so the honest
+                    // no-op keeps the current surface.
+                    None => cx.notify(),
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Opens (or activates) `path` in the tab list, tabs.ts openTab: an
@@ -572,6 +690,7 @@ impl Shell {
                 }
                 Ok(())
             }
+            Action::ClickVcs(name) => self.uitest_click_vcs(name, window, cx),
             Action::ExpandTree(name) => {
                 let row = self
                     .uitest_find_row(name, cx)
@@ -607,7 +726,9 @@ impl Shell {
                     Err("editor_type: editor never finished loading".into())
                 }
             }
-            Action::Key(name) => self.uitest_key(name, window, cx),
+            Action::Key(_) | Action::DumpPng(_) => {
+                Err(format!("{}: dispatched outside the shell update by the runner", action.name()))
+            }
             Action::SeOpen => {
                 self.open_search_everywhere(window, cx);
                 Ok(())
@@ -628,14 +749,6 @@ impl Shell {
                     Ok(())
                 }
             }
-            Action::DumpPng(name) => {
-                let dir = uitest::dump_dir(project_root);
-                std::fs::create_dir_all(&dir).map_err(|e| format!("dump_png: cannot create {}: {e}", dir.display()))?;
-                let path = dir.join(format!("{name}.png"));
-                let image = window.render_to_image().map_err(|e| format!("dump_png: render failed: {e}"))?;
-                image.save(&path).map_err(|e| format!("dump_png: save failed: {e}"))?;
-                Ok(())
-            }
         }
     }
 
@@ -646,6 +759,30 @@ impl Shell {
             tree.read(cx).visible_rows().into_iter().find(|r| r.name == name)
         } else {
             None
+        }
+    }
+
+    /// Activate the visible VCS change row whose file name matches, the same
+    /// row a click lands on (last path segment, first group match). Row
+    /// lookup reads the public `diff_sources()` (the same
+    /// `diff_source_of` routing a click uses), then the shell performs the
+    /// open the VcsToolWindowEvent subscription would perform for the same
+    /// row: versioned rows open their diff through the shell's own
+    /// `open_diff`, so no vcs/mod.rs accessor is needed. Untracked/ignored
+    /// rows carry no diff and no public row list yet (coordinator wiring
+    /// note in the r9 report); this action finds only diffable rows.
+    fn uitest_click_vcs(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if let ShellState::Ready { vcs, .. } = &self.state {
+            let vcs = vcs.clone();
+            let source = vcs
+                .read(cx)
+                .diff_sources()
+                .and_then(|sources| sources.into_iter().find(|s| s.path.file_name().is_some_and(|n| n == name)))
+                .ok_or_else(|| format!("click_vcs: no visible change row named '{name}'"))?;
+            self.open_diff(source, window, cx);
+            Ok(())
+        } else {
+            Err("click_vcs: workbench not ready".into())
         }
     }
 
@@ -673,12 +810,56 @@ impl Shell {
 
     /// Dispatch one named key through GPUI's real key path so bindings and
     /// focus decide the outcome, exactly like a physical press. Named keys
-    /// map to keystrokes; a single char types itself through the IME path.
-    fn uitest_key(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        let keystroke = gpui_kit::gpui::Keystroke::parse_with_os(name, gpui_kit::gpui::OperatingSystem::Mac)
+    /// and modifier forms (`cmd+f`, gpui's `-` syntax) map to keystrokes; a
+    /// single char types itself through the IME path.
+    ///
+    /// R9: takes an AnyWindowHandle and runs OUTSIDE any shell update. The
+    /// r8 loop called this inside `shell.update_in`, and dispatch_keystroke
+    /// reaching a `cx.listener` key handler re-entered the Shell entity,
+    /// which gpui rejects mid-update (entity_map.rs "already being
+    /// updated"). AnyWindowHandle::update borrows only the window: no
+    /// entity is under update when the dispatch runs, so listener handlers
+    /// wrap fresh Shell updates and the reentry panic is gone. The dispatch
+    /// is still GPUI's own (`window.dispatch_keystroke`), never a shortcut.
+    fn uitest_key(window_handle: AnyWindowHandle, name: &str, cx: &mut App) -> Result<(), String> {
+        // Scripts write `cmd+f`; gpui parses `cmd-f`. Same normalization the
+        // parser's known_key applies, so the validated name always parses.
+        let name = name.replace('+', "-");
+        let keystroke = gpui_kit::gpui::Keystroke::parse_with_os(&name, gpui_kit::gpui::OperatingSystem::Mac)
             .map_err(|e| format!("key {name}: {e}"))?;
-        let handled = window.dispatch_keystroke(keystroke, cx);
-        if handled { Ok(()) } else { Err(format!("key {name}: unhandled")) }
+        window_handle
+            .update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx))
+            .map_err(|e| format!("key {name}: window gone: {e}"))
+            .and_then(|handled| if handled { Ok(()) } else { Err(format!("key {name}: unhandled")) })
+    }
+
+    /// R9: dump the window as a PNG reflecting the CURRENT state, not the
+    /// last frame the platform loop got around to drawing. `render_to_image`
+    /// rasterizes `rendered_frame`, and when the queue runs several actions
+    /// per frame the frame predates the editor_type edits, which is what the
+    /// r8 boots saw as identical before/after captures. Drawing here
+    /// (`window.draw`, gpui's own frame-build path, the same call the test
+    /// context uses) rebuilds rendered_frame from the current entities and
+    /// layout first; the arena clear it returns must run right after.
+    /// Outside the shell update like uitest_key, so the draw's entity
+    /// invalidations can nest shell updates freely.
+    fn uitest_dump_png(
+        window_handle: AnyWindowHandle,
+        project_root: &std::path::Path,
+        name: &str,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        let dir = uitest::dump_dir(project_root);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("dump_png: cannot create {}: {e}", dir.display()))?;
+        let path = dir.join(format!("{name}.png"));
+        window_handle
+            .update(cx, |_, window, cx| {
+                let clear = window.draw(cx);
+                clear.clear(cx);
+                let image = window.render_to_image().map_err(|e| format!("dump_png: render failed: {e}"))?;
+                image.save(&path).map_err(|e| format!("dump_png: save failed: {e}"))
+            })
+            .map_err(|e| format!("dump_png: window gone: {e}"))?
     }
 
     /// R8-17: whether the open editor finished loading (kit editor exists),
@@ -719,8 +900,12 @@ impl Shell {
             .h(px(Self::TAB_HEIGHT))
             .flex()
             .items_center()
-            .gap(px(spacing.half))
+            .gap(px(spacing.one))
             .px(px(spacing.one))
+            // Tabs.module.css .scroller: overflow-x auto with the scrollbar
+            // hidden (scrollbar-width: none, ::-webkit-scrollbar display none);
+            // the overflow dropdown is a later lane, scrolling is the r9 part.
+            .overflow_x_scroll()
             .border_b_1()
             .border_color(theme.hairline().hsla());
         for (idx, entry) in tabs.entries().iter().enumerate() {
@@ -735,11 +920,19 @@ impl Shell {
                 .flex()
                 .flex_none()
                 .items_center()
-                .h(px(Self::TAB_HEIGHT - spacing.one))
+                .h(px(Self::TAB_PILL_HEIGHT))
                 .px(px(spacing.two))
-                .rounded(px(IslandsTheme::RADIUS.selection))
+                // --radius-tab 6px, not the 5px selection radius (Tabs.module.css:47).
+                .rounded(px(IslandsTheme::RADIUS.tab))
                 .text_color(if entry.active { theme.ink() } else { theme.ink_secondary() }.hsla())
-                .when(entry.active, |el| el.bg(theme.selection_wash().hsla()))
+                // .selected: --bg-tab-selected with a 1px inset --border-tab-selected
+                // ring, its own colors not the tree selection wash
+                // (Tabs.module.css:58-62, tokens.css:450-451).
+                .when(entry.active, |el| {
+                    el.bg(theme.palette.bg_tab_selected.hsla())
+                        .border_1()
+                        .border_color(theme.palette.border_tab_selected.hsla())
+                })
                 // Tabs.module.css .tab:hover: bg-toolbar-hover; the selected
                 // tab keeps its pill and does not wash.
                 .when(!entry.active, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla())))
@@ -836,7 +1029,7 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let spacing = IslandsTheme::SPACING;
 
@@ -972,7 +1165,7 @@ impl Render for Shell {
                             )
                             .child(right_col),
                     )
-                    .child(statusbar::status_bar(theme, status));
+                    .child(statusbar::status_bar_with_menu(theme, status, &self.host, window, cx));
                 workbench.into_any_element()
             }
         };
@@ -1059,12 +1252,17 @@ impl Render for Shell {
                 // Escape closes the diff surface back to the editor area
                 // (the reference's diff window/preview tab, DiffWindow.tsx:210
                 // onKey Escape closes). No diff = the key is not ours. Focus
-                // lands on the tree; EditorPane owns its kit editor's handle
-                // and exposes no focus accessor, so the shell cannot hand
-                // focus back to it without editor/ changes (gap documented).
+                // returns to the open editor pane (EditorPane::focus, the
+                // kit editor's handle), else the tree when no editor is open
+                // — the reference returns to whatever hosted the preview.
                 if k.key == "escape" && shell.diff_view.is_some() {
                     shell.diff_view = None;
-                    shell.focus_tree_after_overlay(window, cx);
+                    if let ShellState::Ready { editor, .. } = &shell.state {
+                        if let Some(pane) = editor {
+                            pane.update(cx, |pane, cx| pane.focus(window, cx));
+                        }
+                    }
+                    shell.focus_tree_after_overlay_if_no_editor(window, cx);
                     cx.notify();
                     cx.stop_propagation();
                 }
@@ -1172,330 +1370,442 @@ fn main() {
         )
     };
 
-    gpui_kit::application().run(move |cx: &mut App| {
-        gpui_kit::init(cx);
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some("OpenIDEA".into()), ..Default::default() }),
-            ..Default::default()
-        };
+    gpui_kit::application()
+        // kit icons (lucide catalog: tree chevrons, file kinds, gutter marks)
+        // render from the embedded asset source; without it every Icon
+        // silently paints nothing (gpui-kit-assets README usage).
+        .with_assets(gpui_kit::assets::Assets::new(""))
+        .run(move |cx: &mut App| {
+            gpui_kit::init(cx);
+            sync_kit_theme(&IslandsTheme::new(ThemeMode::Light), cx);
+            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions { title: Some("OpenIDEA".into()), ..Default::default() }),
+                ..Default::default()
+            };
 
-        // Spike host base: fixed dir under the user home, the app has no config yet.
-        let base = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|h| h.join(".openidea-gpui"))
-            .unwrap_or_else(|| std::env::temp_dir().join("openidea-gpui"));
-        let host = Arc::new(HostHandle::new(&base).expect("cannot build the host"));
-        // Shell keeps its own Arc clone; the spawn below moves a separate one.
-        let shell_host = host.clone();
-        // The uitest runner (R8-17) needs the Shell entity itself; the kit's
-        // open_window returns the Root wrapper, so the build closure leaks
-        // the inner handle out through this slot.
-        let shell_slot: Arc<Mutex<Option<Entity<Shell>>>> = Arc::new(Mutex::new(None));
-        let slot_clone = shell_slot.clone();
+            // Spike host base: fixed dir under the user home, the app has no config yet.
+            let base = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|h| h.join(".openidea-gpui"))
+                .unwrap_or_else(|| std::env::temp_dir().join("openidea-gpui"));
+            let host = Arc::new(HostHandle::new(&base).expect("cannot build the host"));
+            // Shell keeps its own Arc clone; the spawn below moves a separate one.
+            let shell_host = host.clone();
+            // The uitest runner (R8-17) needs the Shell entity itself; the kit's
+            // open_window returns the Root wrapper, so the build closure leaks
+            // the inner handle out through this slot.
+            let shell_slot: Arc<Mutex<Option<Entity<Shell>>>> = Arc::new(Mutex::new(None));
+            let slot_clone = shell_slot.clone();
 
-        gpui_kit::open_window(options, cx, |window, cx| {
-            let shell: Entity<Shell> = cx.new(|cx| {
-                // The open runs on the host runtime; the window shows a real
-                // loading state meanwhile, never a blocked render thread (D1).
-                let host = host.clone();
-                let project = project.clone();
-                cx.spawn(async move |this, cx| {
-                    let opened = host.open_project(project).await;
-                    this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
-                        match opened {
-                            Ok(snapshot) => {
-                                let name = snapshot.name.clone();
-                                let root = snapshot.root.clone();
-                                let tree: Entity<ProjectTree> =
-                                    cx.new(|cx| ProjectTree::new(host.clone(), shell.theme, snapshot, cx));
-                                let find: Entity<FindToolWindow> =
-                                    cx.new(|cx| FindToolWindow::new(host.clone(), shell.theme, window, cx));
-                                // VCS changes dock with the tree (left, order 1);
-                                // a changed file row opens like a tree row.
-                                let vcs: Entity<VcsToolWindow> =
-                                    cx.new(|cx| VcsToolWindow::new(host.clone(), shell.theme, window, cx));
-                                let vcs_host = host.clone();
-                                cx.subscribe_in(&vcs, window, move |shell, _, event, window, cx| match event {
-                                    VcsToolWindowEvent::OpenFile(path) => {
-                                        shell.open_editor(&vcs_host, path.clone(), window, cx);
-                                    }
-                                    VcsToolWindowEvent::OpenDiff { path, staged } => {
-                                        shell.open_diff(DiffSource { path: path.clone(), staged: *staged }, window, cx);
-                                    }
-                                })
-                                .detach();
-                                // Problems dock on the right; a row opens its
-                                // file at the problem's line (find-match path).
-                                let problems: Entity<ProblemsToolWindow> = cx.new(|cx| {
-                                    ProblemsToolWindow::new(host.clone(), shell.theme, root.clone(), window, cx)
-                                });
-                                let problems_host = host.clone();
-                                cx.subscribe_in(&problems, window, move |shell, _, event, window, cx| {
-                                    let ProblemsToolWindowEvent::OpenFile { path, line, col } = event;
-                                    shell.open_editor_at(&problems_host, path.clone(), *line, *col, window, cx);
-                                })
-                                .detach();
-                                // History window, GitLog's log list: loads the
-                                // first page itself on open, rows expand their
-                                // changed files in place. Self-contained, no
-                                // routing to the shell yet (empty event enum).
-                                let history: Entity<HistoryToolWindow> =
-                                    cx.new(|cx| HistoryToolWindow::new(host.clone(), shell.theme, window, cx));
-                                // Structure window, the outline tool: the shell
-                                // feeds it the active doc on editor changes,
-                                // rows route back through open_editor_at.
-                                let structure: Entity<StructureToolWindow> =
-                                    cx.new(|cx| StructureToolWindow::new(host.clone(), shell.theme, window, cx));
-                                let structure_host = host.clone();
-                                cx.subscribe_in(&structure, window, move |shell, _, event, window, cx| {
-                                    let StructureToolWindowEvent::GotoSymbol { path, line, col } = event;
-                                    shell.open_editor_at(&structure_host, path.clone(), *line, *col, window, cx);
-                                })
-                                .detach();
-                                // Terminal shares the bottom dock with Find
-                                // (bottom, order 10); it spawns its shell itself.
-                                let terminal: Entity<TerminalPane> =
-                                    cx.new(|cx| TerminalPane::new(host.clone(), shell.theme, window, cx));
-                                // Run console, bottom dock order 5 (reference
-                                // registerToolWindow anchor "bottom", order 5,
-                                // index.ts:561-570): the shell loads the
-                                // project's detected configs off-thread and
-                                // hands the pane the defaultSelection pick
-                                // (store.ts:377); Start runs it, Stop stops it.
-                                // No config picker yet, honestly.
-                                let run: Entity<RunPane> = cx.new(|cx| RunPane::new(host.clone(), shell.theme, cx));
-                                let run_host = host.clone();
-                                let run_pane = run.clone();
-                                cx.spawn(async move |this, cx| {
-                                    let run_inner = run_host.clone();
-                                    let configs = run_host
-                                        .host()
-                                        .blocking(move || ide_host::ops::run::configs(run_inner.host(), MAIN_WINDOW))
-                                        .await
-                                        .ok()
-                                        .and_then(|configs| default_selection(&configs));
-                                    let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
-                                        run_pane.update(cx, |run, cx| run.set_default_config(configs, cx));
-                                    });
-                                })
-                                .detach();
-                                // A match row opens its file in the editor, the
-                                // same path a tree row takes.
-                                let find_host = host.clone();
-                                cx.subscribe_in(&find, window, move |shell, _, event, window, cx| {
-                                    let FindToolWindowEvent::OpenFile { path, line, col } = event;
-                                    // A match opens its file at the match, the
-                                    // deep-link the reference's openLocation does.
-                                    shell.open_editor_at(&find_host, path.clone(), *line, *col, window, cx);
-                                })
-                                .detach();
-                                // Opening a file row swaps the editor pane.
-                                // `EditorPane` needs a window at construction,
-                                // so the handler runs in window context.
-                                let tree_host = host.clone();
-                                cx.subscribe_in(&tree, window, move |shell, _, event, window, cx| {
-                                    let ProjectTreeEvent::OpenFile(path) = event;
-                                    shell.open_editor(&tree_host, path.clone(), window, cx);
-                                })
-                                .detach();
-                                // Status bar loads its real data off the render thread.
-                                let status_host = host.clone();
-                                let project_name = name.clone();
-                                cx.spawn(async move |this, cx| {
-                                    let branch = statusbar::collect_branch(&status_host).await;
-                                    this.update_in(
-                                        cx,
-                                        |shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>| {
-                                            if let ShellState::Ready { name, status, .. } = &mut shell.state
-                                                && *name == project_name
-                                            {
-                                                **status = StatusData::new(name.clone(), branch);
+            gpui_kit::open_window(options, cx, |window, cx| {
+                let shell: Entity<Shell> = cx.new(|cx| {
+                    // The open runs on the host runtime; the window shows a real
+                    // loading state meanwhile, never a blocked render thread (D1).
+                    let host = host.clone();
+                    let project = project.clone();
+                    cx.spawn(async move |this, cx| {
+                        let opened = host.open_project(project).await;
+                        this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                            match opened {
+                                Ok(snapshot) => {
+                                    let name = snapshot.name.clone();
+                                    let root = snapshot.root.clone();
+                                    let tree: Entity<ProjectTree> =
+                                        cx.new(|cx| ProjectTree::new(host.clone(), shell.theme, snapshot, cx));
+                                    let find: Entity<FindToolWindow> =
+                                        cx.new(|cx| FindToolWindow::new(host.clone(), shell.theme, window, cx));
+                                    // VCS changes dock with the tree (left, order 1);
+                                    // a changed file row opens like a tree row.
+                                    let vcs: Entity<VcsToolWindow> =
+                                        cx.new(|cx| VcsToolWindow::new(host.clone(), shell.theme, window, cx));
+                                    let vcs_host = host.clone();
+                                    cx.subscribe_in(&vcs, window, move |shell, vcs, event, window, cx| match event {
+                                        VcsToolWindowEvent::OpenFile(path) => {
+                                            shell.open_editor(&vcs_host, path.clone(), window, cx);
+                                        }
+                                        VcsToolWindowEvent::OpenDiff { path, staged } => {
+                                            // openVcsDiff's chain: the whole
+                                            // loaded group's diffable files
+                                            // (chainNeighbour walks it on the
+                                            // armed F7 press, diffInput.ts:
+                                            // 185-191); deer's accessor feeds
+                                            // it, the click's source opens.
+                                            let chain = vcs.read(cx).diff_sources().unwrap_or_default();
+                                            shell.open_diff(
+                                                DiffSource { path: path.clone(), staged: *staged },
+                                                window,
+                                                cx,
+                                            );
+                                            if let Some(view) = &shell.diff_view {
+                                                view.update(cx, |view, cx| view.set_chain(chain, cx));
                                             }
-                                            cx.notify();
-                                        },
-                                    )
-                                    .ok();
-                                })
-                                .detach();
-                                // The persisted theme applies on boot like the
-                                // reference's startup settings read: light is
-                                // only the pre-load placeholder. The read runs
-                                // on the host's tokio runtime, like every other
-                                // host op: cx.spawn is GPUI's executor, not tokio.
-                                let theme_host = host.clone();
-                                cx.spawn(async move |this, cx| {
-                                    let runtime = theme_host.runtime().clone();
-                                    let mode = runtime
-                                        .spawn_blocking(move || {
-                                            ide_host::ops::project::settings_get(
-                                                theme_host.host(),
-                                                ide_gpui_shell::host::MAIN_WINDOW,
-                                            )
-                                            .appearance
-                                            .theme
-                                            .to_string()
-                                        })
-                                        .await
-                                        .unwrap_or_else(|_| "light".to_string());
-                                    this.update_in(
-                                        cx,
-                                        |shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>| {
-                                            shell.apply_theme(mode, cx);
-                                        },
-                                    )
-                                    .ok();
-                                })
-                                .detach();
-                                shell.state = ShellState::Ready {
-                                    name,
-                                    tree,
-                                    find,
-                                    vcs,
-                                    problems,
-                                    history,
-                                    structure,
-                                    run,
-                                    terminal,
-                                    editor: None,
-                                    tabs: TabsList::new(),
-                                    status: Box::new(StatusData::default()),
-                                };
-                                // Boot focus lands on the tree, the reference's
-                                // startup state: without it no node holds focus
-                                // and GPUI drops every keystroke until a click.
-                                shell.focus_tree_after_overlay(window, cx);
-                            }
-                            Err(e) => shell.state = ShellState::Failed(e.to_string()),
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-                })
-                .detach();
-                let shell = Shell {
-                    theme: IslandsTheme::new(ThemeMode::Light),
-                    state: ShellState::Opening,
-                    host: shell_host.clone(),
-                    goto_dialog: None,
-                    definition_chooser: None,
-                    settings_window: None,
-                    search_everywhere: None,
-                    diff_view: None,
-                    double_shift: DoubleShift::default(),
-                    theme_mode: "light".to_string(),
-                    stripe_focus: cx.focus_handle(),
-                    hovered_tab: None,
-                };
-                // Live system-mode follow: registered once the shell entity
-                // exists (the observer callback only receives the App, so it
-                // needs the handle); it re-resolves only while the committed
-                // mode is "system".
-                let weak = cx.entity().downgrade();
-                window
-                    .observe_window_appearance(move |_, cx| {
-                        if let Some(shell) = weak.upgrade() {
-                            shell.update(cx, |shell, cx| {
-                                if shell.theme_mode == "system" {
-                                    let mode = shell.theme_mode.clone();
-                                    shell.apply_theme(mode, cx);
+                                        }
+                                    })
+                                    .detach();
+                                    // Problems dock on the right; a row opens its
+                                    // file at the problem's line (find-match path).
+                                    let problems: Entity<ProblemsToolWindow> = cx.new(|cx| {
+                                        ProblemsToolWindow::new(host.clone(), shell.theme, root.clone(), window, cx)
+                                    });
+                                    let problems_host = host.clone();
+                                    cx.subscribe_in(&problems, window, move |shell, _, event, window, cx| {
+                                        let ProblemsToolWindowEvent::OpenFile { path, line, col } = event;
+                                        shell.open_editor_at(&problems_host, path.clone(), *line, *col, window, cx);
+                                    })
+                                    .detach();
+                                    // History window, GitLog's log list: loads the
+                                    // first page itself on open, rows expand their
+                                    // changed files in place. A changed-file row's
+                                    // click diffs that file at the commit (the
+                                    // reference's commitFileDiffData flow).
+                                    let history: Entity<HistoryToolWindow> =
+                                        cx.new(|cx| HistoryToolWindow::new(host.clone(), shell.theme, window, cx));
+                                    let history_host = host.clone();
+                                    cx.subscribe_in(&history, window, move |shell, _, event, window, cx| {
+                                        let HistoryToolWindowEvent::OpenCommitFileDiff {
+                                            commit_id,
+                                            short_id,
+                                            parent,
+                                            path,
+                                            old_path,
+                                            kind,
+                                        } = event;
+                                        // The payload is repo-relative (that is what
+                                        // vcs_commit_files returns); the diff reads
+                                        // both sides via vcs_file_at, so join the
+                                        // project root here, not in the tool window
+                                        // (diffInput.ts:337-358).
+                                        let root = history_host
+                                            .host()
+                                            .project(MAIN_WINDOW)
+                                            .map(|project| project.root.clone())
+                                            .unwrap_or_default();
+                                        let joined = root.join(path);
+                                        let before_path = old_path
+                                            .as_ref()
+                                            .map(|old| root.join(old))
+                                            .unwrap_or_else(|| joined.clone());
+                                        shell.open_commit_file_diff(
+                                            history_host.clone(),
+                                            commit_id.clone(),
+                                            short_id.clone(),
+                                            parent.clone(),
+                                            joined,
+                                            before_path,
+                                            kind.clone().into(),
+                                            window,
+                                            cx,
+                                        );
+                                    })
+                                    .detach();
+                                    // Structure window, the outline tool: the shell
+                                    // feeds it the active doc on editor changes,
+                                    // rows route back through open_editor_at.
+                                    let structure: Entity<StructureToolWindow> =
+                                        cx.new(|cx| StructureToolWindow::new(host.clone(), shell.theme, window, cx));
+                                    let structure_host = host.clone();
+                                    cx.subscribe_in(&structure, window, move |shell, _, event, window, cx| {
+                                        let StructureToolWindowEvent::GotoSymbol { path, line, col } = event;
+                                        shell.open_editor_at(&structure_host, path.clone(), *line, *col, window, cx);
+                                    })
+                                    .detach();
+                                    // Terminal shares the bottom dock with Find
+                                    // (bottom, order 10); it spawns its shell itself.
+                                    let terminal: Entity<TerminalPane> =
+                                        cx.new(|cx| TerminalPane::new(host.clone(), shell.theme, window, cx));
+                                    // Run console, bottom dock order 5 (reference
+                                    // registerToolWindow anchor "bottom", order 5,
+                                    // index.ts:561-570): the shell loads the
+                                    // project's detected configs off-thread and
+                                    // hands the pane the defaultSelection pick
+                                    // (store.ts:377); Start runs it, Stop stops it.
+                                    // No config picker yet, honestly.
+                                    let run: Entity<RunPane> = cx.new(|cx| RunPane::new(host.clone(), shell.theme, cx));
+                                    let run_host = host.clone();
+                                    let run_pane = run.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let run_inner = run_host.clone();
+                                        let configs = run_host
+                                            .host()
+                                            .blocking(move || {
+                                                ide_host::ops::run::configs(run_inner.host(), MAIN_WINDOW)
+                                            })
+                                            .await
+                                            .ok()
+                                            .and_then(|configs| default_selection(&configs));
+                                        let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
+                                            run_pane.update(cx, |run, cx| run.set_default_config(configs, cx));
+                                        });
+                                    })
+                                    .detach();
+                                    // A match row opens its file in the editor, the
+                                    // same path a tree row takes.
+                                    let find_host = host.clone();
+                                    cx.subscribe_in(&find, window, move |shell, _, event, window, cx| {
+                                        match event {
+                                            FindToolWindowEvent::OpenFile { path, line, col } => {
+                                                // A match opens its file at the match, the
+                                                // deep-link the reference's openLocation does.
+                                                shell.open_editor_at(&find_host, path.clone(), *line, *col, window, cx);
+                                            }
+                                            // Replace Preview: before/after texts in the diff
+                                            // surface, scrolled to the match line (the reference's
+                                            // compareTexts + replaceFlow.ts preview).
+                                            FindToolWindowEvent::ReplacePreview { path: _, before, after, line } => {
+                                                shell.open_diff_input(
+                                                    DiffInput::compare_texts(
+                                                        before.clone(),
+                                                        after.clone(),
+                                                        Some(*line),
+                                                    ),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        }
+                                    })
+                                    .detach();
+                                    // Opening a file row swaps the editor pane.
+                                    // `EditorPane` needs a window at construction,
+                                    // so the handler runs in window context.
+                                    let tree_host = host.clone();
+                                    cx.subscribe_in(&tree, window, move |shell, _, event, window, cx| {
+                                        let ProjectTreeEvent::OpenFile(path) = event;
+                                        shell.open_editor(&tree_host, path.clone(), window, cx);
+                                    })
+                                    .detach();
+                                    // Status bar loads its real data off the render thread.
+                                    let status_host = host.clone();
+                                    let project_name = name.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let branch = statusbar::collect_branch(&status_host).await;
+                                        this.update_in(
+                                            cx,
+                                            |shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>| {
+                                                if let ShellState::Ready { name, status, .. } = &mut shell.state
+                                                    && *name == project_name
+                                                {
+                                                    **status = StatusData::new(name.clone(), branch);
+                                                }
+                                                cx.notify();
+                                            },
+                                        )
+                                        .ok();
+                                    })
+                                    .detach();
+                                    // The persisted theme applies on boot like the
+                                    // reference's startup settings read: light is
+                                    // only the pre-load placeholder. The read runs
+                                    // on the host's tokio runtime, like every other
+                                    // host op: cx.spawn is GPUI's executor, not tokio.
+                                    let theme_host = host.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let runtime = theme_host.runtime().clone();
+                                        let mode = runtime
+                                            .spawn_blocking(move || {
+                                                ide_host::ops::project::settings_get(
+                                                    theme_host.host(),
+                                                    ide_gpui_shell::host::MAIN_WINDOW,
+                                                )
+                                                .appearance
+                                                .theme
+                                                .to_string()
+                                            })
+                                            .await
+                                            .unwrap_or_else(|_| "light".to_string());
+                                        this.update_in(
+                                            cx,
+                                            |shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>| {
+                                                shell.apply_theme(mode, cx);
+                                            },
+                                        )
+                                        .ok();
+                                    })
+                                    .detach();
+                                    shell.state = ShellState::Ready {
+                                        name,
+                                        tree,
+                                        find,
+                                        vcs,
+                                        problems,
+                                        history,
+                                        structure,
+                                        run,
+                                        terminal,
+                                        editor: None,
+                                        tabs: TabsList::new(),
+                                        status: Box::new(StatusData::default()),
+                                    };
+                                    // Boot focus lands on the tree, the reference's
+                                    // startup state: without it no node holds focus
+                                    // and GPUI drops every keystroke until a click.
+                                    shell.focus_tree_after_overlay(window, cx);
                                 }
-                            });
-                        }
+                                Err(e) => shell.state = ShellState::Failed(e.to_string()),
+                            }
+                            cx.notify();
+                        })
+                        .ok();
                     })
                     .detach();
+                    let shell = Shell {
+                        theme: IslandsTheme::new(ThemeMode::Light),
+                        state: ShellState::Opening,
+                        host: shell_host.clone(),
+                        goto_dialog: None,
+                        definition_chooser: None,
+                        settings_window: None,
+                        search_everywhere: None,
+                        diff_view: None,
+                        double_shift: DoubleShift::default(),
+                        theme_mode: "light".to_string(),
+                        stripe_focus: cx.focus_handle(),
+                        hovered_tab: None,
+                    };
+                    // Live system-mode follow: registered once the shell entity
+                    // exists (the observer callback only receives the App, so it
+                    // needs the handle); it re-resolves only while the committed
+                    // mode is "system".
+                    let weak = cx.entity().downgrade();
+                    window
+                        .observe_window_appearance(move |_, cx| {
+                            if let Some(shell) = weak.upgrade() {
+                                shell.update(cx, |shell, cx| {
+                                    if shell.theme_mode == "system" {
+                                        let mode = shell.theme_mode.clone();
+                                        shell.apply_theme(mode, cx);
+                                    }
+                                });
+                            }
+                        })
+                        .detach();
+                    shell
+                });
+                *slot_clone.lock().unwrap() = Some(shell.clone());
                 shell
-            });
-            *slot_clone.lock().unwrap() = Some(shell.clone());
-            shell
-        })
-        .expect("failed to open window");
-        // Launch activates the app like every desktop IDE: without it the
-        // window can open on a background Space, AppKit reports it occluded,
-        // and the display link stops, leaving the first Ready frame unserved
-        // until user input.
-        cx.activate(true);
-
-        // R8-17 in-app uitest queue: `--uitest <script>` drives the shell
-        // through GPUI's own dispatch (the CGEventPostToPid spike proved
-        // posted events never reach a non-frontmost app on macOS 26, so
-        // there is no external-input route). Parses now, aborts the run on
-        // parse errors; execution starts once the project reaches Ready.
-        if let Some(script_path) = uitest_script {
-            let script_text = std::fs::read_to_string(&script_path)
-                .unwrap_or_else(|e| panic!("cannot read uitest script {script_path}: {e}"));
-            let actions = ide_gpui_shell::uitest::parse(&script_text)
-                .unwrap_or_else(|e| panic!("uitest script {script_path}: {e}"));
-            let project_root = project.clone();
-            let shell = shell_slot.lock().unwrap().clone().expect("shell entity missing after open_window").downgrade();
-            cx.spawn(async move |cx: &mut AsyncApp| {
-                // The shell only accepts actions once open_project finished
-                // and ShellState::Ready exists; poll cheaply until then.
-                let mut waited = 0u32;
-                let ready = loop {
-                    let ok = matches!(shell.update_in(cx, |shell, _window, _cx| shell.is_uitest_ready()), Ok(true));
-                    if ok {
-                        break true;
-                    }
-                    waited += 1;
-                    if waited > 600 {
-                        break false;
-                    }
-                    _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
-                };
-                if !ready {
-                    eprintln!("uitest: project never reached Ready, aborting");
-                    cx.update(|cx| cx.quit());
-                    return;
-                }
-                for action in actions {
-                    // Actions touching the editor need its doc loaded; the
-                    // doc open is async on the host runtime. Poll until the
-                    // kit editor exists, bounded so a failed load still ends
-                    // the run with a clear error.
-                    if matches!(action, Action::EditorType(_) | Action::Key(_) | Action::DumpPng(_)) {
-                        let mut waited = 0u32;
-                        let loaded = loop {
-                            let ok = matches!(
-                                shell.update_in(cx, |shell, _window, cx| shell.uitest_editor_ready(cx)),
-                                Ok(true)
-                            );
-                            if ok {
-                                break true;
-                            }
-                            waited += 1;
-                            if waited > 600 {
-                                break false;
-                            }
-                            _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
-                        };
-                        if !loaded {
-                            eprintln!("uitest: editor never finished loading before {}", action.name());
-                            cx.update(|cx| cx.quit());
-                            return;
-                        }
-                    }
-                    let result = shell
-                        .update_in(cx, |shell, window, cx| shell.uitest_action(&action, window, cx, &project_root));
-                    match result {
-                        Ok(Ok(())) => {}
-                        Ok(Err(e)) => {
-                            eprintln!("uitest: {}", e);
-                            cx.update(|cx| cx.quit());
-                            return;
-                        }
-                        Err(e) => {
-                            eprintln!("uitest: window gone: {e}");
-                            cx.update(|cx| cx.quit());
-                            return;
-                        }
-                    }
-                }
-                println!("uitest: all actions completed");
-                cx.update(|cx| cx.quit());
             })
-            .detach();
-        }
-    });
+            .expect("failed to open window");
+            // Launch activates the app like every desktop IDE: without it the
+            // window can open on a background Space, AppKit reports it occluded,
+            // and the display link stops, leaving the first Ready frame unserved
+            // until user input.
+            cx.activate(true);
+
+            // R8-17 in-app uitest queue: `--uitest <script>` drives the shell
+            // through GPUI's own dispatch (the CGEventPostToPid spike proved
+            // posted events never reach a non-frontmost app on macOS 26, so
+            // there is no external-input route). Parses now, aborts the run on
+            // parse errors; execution starts once the project reaches Ready.
+            if let Some(script_path) = uitest_script {
+                let script_text = std::fs::read_to_string(&script_path)
+                    .unwrap_or_else(|e| panic!("cannot read uitest script {script_path}: {e}"));
+                let actions = ide_gpui_shell::uitest::parse(&script_text)
+                    .unwrap_or_else(|e| panic!("uitest script {script_path}: {e}"));
+                let project_root = project.clone();
+                let shell =
+                    shell_slot.lock().unwrap().clone().expect("shell entity missing after open_window").downgrade();
+                // R9: key/dump_png dispatch needs the window handle OUTSIDE any
+                // shell update (the r8 reentry panic: dispatch_keystroke into a
+                // cx.listener wrapped another Shell update while update_in still
+                // owned it). The app opens exactly one window here, so the first
+                // handle is the workbench window.
+                let window_handle = cx.windows().first().copied().expect("uitest: the workbench window is gone");
+                cx.spawn(async move |cx: &mut AsyncApp| {
+                    // The shell only accepts actions once open_project finished
+                    // and ShellState::Ready exists; poll cheaply until then.
+                    let mut waited = 0u32;
+                    let ready = loop {
+                        let ok = matches!(shell.update_in(cx, |shell, _window, _cx| shell.is_uitest_ready()), Ok(true));
+                        if ok {
+                            break true;
+                        }
+                        waited += 1;
+                        if waited > 600 {
+                            break false;
+                        }
+                        _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                    };
+                    if !ready {
+                        eprintln!("uitest: project never reached Ready, aborting");
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+                    for action in actions {
+                        // Actions touching the editor need its doc loaded; the
+                        // doc open is async on the host runtime. Poll until the
+                        // kit editor exists, bounded so a failed load still ends
+                        // the run with a clear error.
+                        if matches!(action, Action::EditorType(_) | Action::Key(_) | Action::DumpPng(_)) {
+                            let mut waited = 0u32;
+                            let loaded = loop {
+                                let ok = matches!(
+                                    shell.update_in(cx, |shell, _window, cx| shell.uitest_editor_ready(cx)),
+                                    Ok(true)
+                                );
+                                if ok {
+                                    break true;
+                                }
+                                waited += 1;
+                                if waited > 600 {
+                                    break false;
+                                }
+                                _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                            };
+                            if !loaded {
+                                eprintln!("uitest: editor never finished loading before {}", action.name());
+                                cx.update(|cx| cx.quit());
+                                return;
+                            }
+                        }
+                        let result = match &action {
+                            // R9: key and dump_png run outside the shell update.
+                            // Dispatching a keystroke from inside `shell.update_in`
+                            // re-entered the Shell entity through a cx.listener
+                            // key handler and panicked (entity_map.rs "already
+                            // being updated"); AnyWindowHandle::update borrows
+                            // only the window, so the same dispatch lands in
+                            // fresh Shell updates. dump_png had the same
+                            // nesting need for its forced draw (stale-frame fix).
+                            // cx.update borrows the App for the dispatch; the
+                            // run loop is async, so no entity update is open.
+                            Action::Key(name) => {
+                                let name = name.clone();
+                                // cx.update runs the closure and returns its
+                                // value directly here; Ok re-wraps it in the
+                                // Result<Result<..>, Error> shape update_in's
+                                // arm yields so the shared match below works.
+                                Ok(cx.update(|cx| Shell::uitest_key(window_handle, &name, cx)))
+                            }
+                            Action::DumpPng(name) => {
+                                let name = name.clone();
+                                Ok(cx.update(|cx| Shell::uitest_dump_png(window_handle, &project_root, &name, cx)))
+                            }
+                            // Every other action goes through the shell's own
+                            // method, the r8 path unchanged.
+                            other => shell.update_in(cx, |shell, window, cx| {
+                                shell.uitest_action(other, window, cx, &project_root)
+                            }),
+                        };
+                        match result {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => {
+                                eprintln!("uitest: {}", e);
+                                cx.update(|cx| cx.quit());
+                                return;
+                            }
+                            Err(e) => {
+                                eprintln!("uitest: window gone: {e}");
+                                cx.update(|cx| cx.quit());
+                                return;
+                            }
+                        }
+                    }
+                    println!("uitest: all actions completed");
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            }
+        });
 }
