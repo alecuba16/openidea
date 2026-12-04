@@ -1,9 +1,9 @@
 //! Islands themes ported from `src/styles/tokens.css`. That file stays the
-//! source of truth; every value here must trace back to a token. The
-//! accessibility attribute groups (`data-compact`, `data-contrast-scrollbars`,
-//! `data-red-green`, editor color schemes) are out of scope for this wave and
-//! land when the settings surface exists. `--syn-python-docstring-tag-effect`
-//! is a text style, not a color, and stays out of the palettes.
+//! source of truth; every value here must trace back to a token. The editor
+//! color-scheme attribute groups and plugin themes are out of scope here;
+//! `data-compact` (Density) is in: the settings surface switches it.
+//! `--syn-python-docstring-tag-effect` is a text style, not a color, and
+//! stays out of the palettes.
 //!
 //! The palettes are built from one shared table below, so each color literal
 //! exists in exactly one place per token and theme. The struct fields, the
@@ -15,7 +15,7 @@
 
 // Explicit imports: a `gpui_kit::*` glob would shadow the built-in `#[test]`
 // attribute macro with gpui's own test macro.
-use gpui_kit::{App, Global, Hsla};
+use gpui_kit::{App, Global, Hsla, px};
 
 /// `rgba` with the alpha byte: every token value is an `Hsla` here, so the
 /// palette reads uniformly instead of mixing `Rgba` and `Hsla`.
@@ -231,7 +231,71 @@ macro_rules! theme_tokens {
         (python_docstring_tag, "syn-python-docstring-tag", rgba(0x67a37cff), rgba(0x8c8c8cff), rgba(0x8fcca3ff)),
         (python_docstring_keyword, "syn-python-docstring-keyword", rgba(0xabadb3ff), rgba(0x3d3d3dff), rgba(0xd2d4d9ff)),
         (php_variable, "syn-php-variable", rgba(0xc77dbbff), rgba(0x871094ff), rgba(0xe0a0d6ff)),
-        (php_function_call, "syn-php-function-call", rgba(0x56a8f5ff), rgba(0x00627aff), rgba(0x7cc0ffff))
+        (php_function_call, "syn-php-function-call", rgba(0x56a8f5ff), rgba(0x00627aff), rgba(0x7cc0ffff)),
+        (bg_matched_tag, "bg-matched-tag", rgba(0x3f4045ff), rgba(0xc9ececff), rgba(0x45474dff)),
+        (fg_fold_marker, "fg-fold-marker", rgba(0x6f737aff), rgba(0x8b8e94ff), rgba(0x9fa2a9ff)),
+        (fg_whitespace, "fg-whitespace", rgba(0x6f737aff), rgba(0xb5b7bdff), rgba(0x8b8e95ff)),
+        (border_right_margin, "border-right-margin", rgba(0x323438ff), rgba(0xebecf0ff), rgba(0x45474dff)),
+        (wave_typo, "wave-typo", rgba(0x59a869ff), rgba(0x3d9950ff), rgba(0x6cbb7dff)),
+        (bg_identifier_under_caret_write, "bg-identifier-under-caret-write", rgba(0x402f33ff), rgba(0xfce8f4ff), rgba(0x553840ff)),
+        (bg_inlay, "bg-inlay", rgba(0x393b40ff), rgba(0x00000012), rgba(0x33353bff)),
+        (fg_weak_warning, "fg-weak-warning", rgba(0x6f737aff), rgba(0xa8adbdff), rgba(0x9fa2a9ff)),
+        (shadow_popup, "shadow-popup", rgba(0x00000073), rgba(0x0000001f), rgba(0x00000073)),
+        (chart_series, "chart-series", rgba(0xe07a7cff), rgba(0xd9686aff), rgba(0xff9b9fff)),
+        (diff_modified, "diff-modified", rgba(0x385570ff), rgba(0xc2d8f2ff), rgba(0x000099ff)),
+        (diff_inserted, "diff-inserted", rgba(0x294436ff), rgba(0xbee6beff), rgba(0x00400fff)),
+        (diff_deleted, "diff-deleted", rgba(0x484a4aff), rgba(0xd6d6d6ff), rgba(0x4d2e08ff)),
+        (diff_modified_stripe, "diff-modified-stripe", rgba(0x43698dff), rgba(0xb6d2f2ff), rgba(0x1aabffff)),
+        (diff_inserted_stripe, "diff-inserted-stripe", rgba(0x447152ff), rgba(0xaadeaaff), rgba(0x009924ff)),
+        (diff_deleted_stripe, "diff-deleted-stripe", rgba(0x656e76ff), rgba(0xc8c8c8ff), rgba(0xa66a32ff)),
+        (diff_conflict_stripe, "diff-conflict-stripe", rgba(0x8f5247ff), rgba(0xffc8bdff), rgba(0xff0d25ff)),
+        (diff_separator_wave, "diff-separator-wave", rgba(0x73767cff), rgba(0x73767cff), rgba(0x9fa2a9ff)),
+        (bg_feedback_info, "bg-feedback-info", rgba(0x233558ff), rgba(0xf7f8ffff), rgba(0x1b2c52ff)),
+        (border_feedback_info, "border-feedback-info", rgba(0x2e4d89ff), rgba(0xbdd3ffff), rgba(0x4a6fb8ff)),
+        (bg_feedback_error, "bg-feedback-error", rgba(0x56272bff), rgba(0xfff6f5ff), rgba(0x4d1f24ff)),
+        (border_feedback_error, "border-feedback-error", rgba(0x80383eff), rgba(0xffc4c5ff), rgba(0xa0464eff)),
+        (bg_feedback_warning, "bg-feedback-warning", rgba(0x44321dff), rgba(0xfff6e9ff), rgba(0x3d2c17ff)),
+        (border_feedback_warning, "border-feedback-warning", rgba(0x694820ff), rgba(0xf4cd9aff), rgba(0x8c6227ff)),
+        (bg_feedback_success, "bg-feedback-success", rgba(0x203b2aff), rgba(0xf5faf3ff), rgba(0x1a3323ff)),
+        (border_feedback_success, "border-feedback-success", rgba(0x29583cff), rgba(0xbbdbc2ff), rgba(0x3d7a52ff)),
+        (bg_list_match, "bg-list-match", rgba(0xba9752ff), rgba(0xfee6b1ff), rgba(0xe5bf5cff)),
+        (fg_list_match, "fg-list-match", rgba(0x191a1cff), rgba(0x000000ff), rgba(0x000000ff)),
+        (bg_popup_advertiser, "bg-popup-advertiser", rgba(0x26282cff), rgba(0xf7f8f9ff), rgba(0x1a1b1eff)),
+        (bg_stripe, "bg-stripe", rgba(0x26282cff), rgba(0xe9eaeeff), rgba(0x1a1b1eff)),
+        (bg_stripe_selected_active, "bg-stripe-selected-active", rgba(0x3871e1ff), rgba(0x3871e1ff), rgba(0x3871e1ff)),
+        (fg_stripe_selected_active, "fg-stripe-selected-active", rgba(0xffffffff), rgba(0xffffffff), rgba(0x000000ff)),
+        (ansi_black, "ansi-black", rgba(0x000000ff), rgba(0x000000ff), rgba(0x000000ff)),
+        (ansi_red, "ansi-red", rgba(0xf0524fff), rgba(0xe5372aff), rgba(0xff6b68ff)),
+        (ansi_green, "ansi-green", rgba(0x5c962cff), rgba(0x367a29ff), rgba(0x7ac74fff)),
+        (ansi_yellow, "ansi-yellow", rgba(0xa68a0dff), rgba(0xad8d2bff), rgba(0xe5c33fff)),
+        (ansi_blue, "ansi-blue", rgba(0x3993d4ff), rgba(0x3866d1ff), rgba(0x5aaaf0ff)),
+        (ansi_magenta, "ansi-magenta", rgba(0xa771bfff), rgba(0xa33caeff), rgba(0xc79be0ff)),
+        (ansi_cyan, "ansi-cyan", rgba(0x00a3a3ff), rgba(0x3c8b8dff), rgba(0x2fc7c7ff)),
+        (ansi_white, "ansi-white", rgba(0x808080ff), rgba(0x8b8e94ff), rgba(0xb6b8beff)),
+        (ansi_bright_black, "ansi-bright-black", rgba(0x595959ff), rgba(0x73767cff), rgba(0x8b8e95ff)),
+        (ansi_bright_red, "ansi-bright-red", rgba(0xff4050ff), rgba(0xf05046ff), rgba(0xff8080ff)),
+        (ansi_bright_green, "ansi-bright-green", rgba(0x4fc414ff), rgba(0x2e9b3fff), rgba(0x7ae04aff)),
+        (ansi_bright_yellow, "ansi-bright-yellow", rgba(0xe5bf00ff), rgba(0xb58e00ff), rgba(0xffd84dff)),
+        (ansi_bright_blue, "ansi-bright-blue", rgba(0x1fb0ffff), rgba(0x3d82f0ff), rgba(0x6cc8ffff)),
+        (ansi_bright_magenta, "ansi-bright-magenta", rgba(0xed7eedff), rgba(0xc04bcfff), rgba(0xff9cffff)),
+        (ansi_bright_cyan, "ansi-bright-cyan", rgba(0x00e5e5ff), rgba(0x1b9ea3ff), rgba(0x4ff0f0ff)),
+        (ansi_bright_white, "ansi-bright-white", rgba(0xffffffff), rgba(0x5f6269ff), rgba(0xffffffff)),
+        (terminal_ansi_black, "terminal-ansi-black", rgba(0x000000ff), rgba(0x000000ff), rgba(0x000000ff)),
+        (terminal_ansi_red, "terminal-ansi-red", rgba(0xf27481ff), rgba(0xc93645ff), rgba(0xff6b68ff)),
+        (terminal_ansi_green, "terminal-ansi-green", rgba(0x6bcc62ff), rgba(0x357d1fff), rgba(0x7ac74fff)),
+        (terminal_ansi_yellow, "terminal-ansi-yellow", rgba(0xe0ce70ff), rgba(0xb2a400ff), rgba(0xe5c33fff)),
+        (terminal_ansi_blue, "terminal-ansi-blue", rgba(0x5594faff), rgba(0x225cd6ff), rgba(0x5aaaf0ff)),
+        (terminal_ansi_magenta, "terminal-ansi-magenta", rgba(0xc092faff), rgba(0x6e32e5ff), rgba(0xc79be0ff)),
+        (terminal_ansi_cyan, "terminal-ansi-cyan", rgba(0x47ccbdff), rgba(0x007a80ff), rgba(0x2fc7c7ff)),
+        (terminal_ansi_white, "terminal-ansi-white", rgba(0xced0d6ff), rgba(0xbec0c5ff), rgba(0xb6b8beff)),
+        (terminal_ansi_bright_black, "terminal-ansi-bright-black", rgba(0x4e5157ff), rgba(0x6c707eff), rgba(0x8b8e95ff)),
+        (terminal_ansi_bright_red, "terminal-ansi-bright-red", rgba(0xff6b7aff), rgba(0xff5462ff), rgba(0xff8080ff)),
+        (terminal_ansi_bright_green, "terminal-ansi-bright-green", rgba(0x67ff59ff), rgba(0x3dcc3dff), rgba(0x7ae04aff)),
+        (terminal_ansi_bright_yellow, "terminal-ansi-bright-yellow", rgba(0xffec1aff), rgba(0xd4bb00ff), rgba(0xffd84dff)),
+        (terminal_ansi_bright_blue, "terminal-ansi-bright-blue", rgba(0x3399ffff), rgba(0x009dffff), rgba(0x6cc8ffff)),
+        (terminal_ansi_bright_magenta, "terminal-ansi-bright-magenta", rgba(0xd970ffff), rgba(0xd659ffff), rgba(0xff9cffff)),
+        (terminal_ansi_bright_cyan, "terminal-ansi-bright-cyan", rgba(0x40ffe9ff), rgba(0x31c4b3ff), rgba(0x4ff0f0ff)),
+        (terminal_ansi_bright_white, "terminal-ansi-bright-white", rgba(0xffffffff), rgba(0xd2d4d9ff), rgba(0xffffffff))
         ) }
     };
 }
@@ -382,10 +446,124 @@ pub const RADII: [(&str, f32); 14] = [
     ("--island-radius", radius::ISLAND),
 ];
 
+/// The Islands appearances `tokens.css` defines: `:root` (dark),
+/// `:root[data-theme="light"]` and `:root[data-theme="dark-hc"]`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThemeMode {
+    Light,
+    Dark,
+    /// High-contrast dark: `data-theme="dark-hc"`.
+    DarkHc,
+}
+
+/// Settings › Appearance › Compact mode: `:root[data-compact]` in tokens.css,
+/// `useCompactMode` in the reference's ui/density.ts. Off by default there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Density {
+    #[default]
+    Normal,
+    /// tokens.css `:root[data-compact]`.
+    Compact,
+}
+
+/// The sizes that change with Density: tokens.css `:root[data-compact]`
+/// (1590-1612) overriding the normal values at 338, 353-356, 367 and 438.
+#[derive(Clone, Copy, Debug)]
+pub struct DensityTokens {
+    /// --h-tab: 28px (353) / 24px (1592)
+    pub h_tab: f32,
+    /// --h-row: 24px (354) / 22px (1593)
+    pub h_row: f32,
+    /// --h-statusbar: 30px (356) / 24px (1595)
+    pub h_statusbar: f32,
+    /// --island-radius: 10px (438) / 8px (1601)
+    pub island_radius: f32,
+    /// --radius-control: 4px (367) / 3px (1608)
+    pub radius_control: f32,
+    /// --fs-chrome = --fs-ui (338) / --fs-ui - 1px = 12px (1599)
+    pub fs_chrome: f32,
+}
+
+/// Typography, from tokens.css --font-* / --fs-* / --lh-* and DESIGN.md.
+#[derive(Clone, Copy, Debug)]
+pub struct Typography {
+    /// --font-ui
+    pub font_ui: &'static str,
+    /// --font-mono
+    pub font_mono: &'static str,
+    /// --fs-ui (DESIGN.md body/title 13px)
+    pub fs_ui: f32,
+    /// --fs-small (DESIGN.md label 12px)
+    pub fs_small: f32,
+    /// --fs-tiny (DESIGN.md label-tiny 11px)
+    pub fs_tiny: f32,
+    /// --fs-code (DESIGN.md code 13px)
+    pub fs_code: f32,
+    /// --fs-input-large (DESIGN.md input-large 15px)
+    pub fs_input_large: f32,
+    /// --lh-code (DESIGN.md code lineHeight 22px)
+    pub lh_code: f32,
+    /// DESIGN.md title weight
+    pub fw_title: u16,
+}
+
+/// Radius scale, tokens.css --radius-* / --island-radius.
+#[derive(Clone, Copy, Debug)]
+pub struct Radius {
+    /// --radius-small
+    pub small: f32,
+    /// --radius-control
+    pub control: f32,
+    /// --radius-row
+    pub row: f32,
+    /// --radius-selection
+    pub selection: f32,
+    /// --radius-tab
+    pub tab: f32,
+    /// --radius-toolbar-button
+    pub toolbar_button: f32,
+    /// --radius-tooltip
+    pub tooltip: f32,
+    /// --radius-popup
+    pub popup: f32,
+    /// --island-radius
+    pub island: f32,
+    /// --radius-popup-large
+    pub popup_large: f32,
+    /// --radius-dialog
+    pub dialog: f32,
+    /// --radius-combo
+    pub combo: f32,
+    /// --radius-floating-toolbar
+    pub floating_toolbar: f32,
+}
+
+/// Spacing on the 4px grid, tokens.css --space-*.
+#[derive(Clone, Copy, Debug)]
+pub struct Spacing {
+    /// --space-0-5
+    pub half: f32,
+    /// --space-1
+    pub one: f32,
+    /// --space-1-5
+    pub one_half: f32,
+    /// --space-2
+    pub two: f32,
+    /// --space-3
+    pub three: f32,
+    /// --space-4
+    pub four: f32,
+    /// --island-gap
+    pub island_gap: f32,
+}
+
 /// The theme global views read colors from, mirroring zed's ActiveTheme.
 #[derive(Clone)]
 pub struct Theme {
+    pub mode: ThemeMode,
     pub palette: Palette,
+    /// Settings › Appearance › Compact mode (`:root[data-compact]`).
+    pub density: Density,
     /// `--island-gap`: the gap between content islands.
     pub island_gap: f32,
     /// `--tree-inset`: tree horizontal inset inside an island.
@@ -407,28 +585,340 @@ pub struct Theme {
     pub font_size_code: f32,
     /// `--lh-code` in px.
     pub line_height_code: f32,
+    /// A deliberate accent override (workbench/theme.ts:117-120: only a
+    /// choice that differs from the theme's own `--accent` lands); None keeps
+    /// the palette accent.
+    pub accent_override: Option<Hsla>,
+}
+
+impl Theme {
+    /// --font-* / --fs-* / --lh-* of the shared Typography view.
+    pub const TYPOGRAPHY: Typography = Typography {
+        font_ui: "Inter Variable",
+        font_mono: "JetBrains Mono",
+        fs_ui: 13.0,
+        fs_small: 12.0,
+        fs_tiny: 11.0,
+        fs_code: 13.0,
+        fs_input_large: 15.0,
+        lh_code: 22.0,
+        fw_title: 600,
+    };
+
+    /// --radius-* / --island-radius scale.
+    pub const RADIUS: Radius = Radius {
+        small: radius::SMALL,
+        control: radius::CONTROL,
+        row: radius::ROW,
+        selection: radius::SELECTION,
+        tab: radius::TAB,
+        toolbar_button: radius::TOOLBAR_BUTTON,
+        tooltip: radius::TOOLTIP,
+        popup: radius::POPUP,
+        island: radius::ISLAND,
+        popup_large: radius::POPUP_LARGE,
+        dialog: radius::DIALOG,
+        combo: radius::COMBO,
+        floating_toolbar: radius::FLOATING_TOOLBAR,
+    };
+
+    /// --space-* scale.
+    pub const SPACING: Spacing = Spacing {
+        half: space::HALF,
+        one: space::ONE,
+        one_half: space::ONE_HALF,
+        two: space::TWO,
+        three: space::THREE,
+        four: space::FOUR,
+        island_gap: 6.0,
+    };
+
+    pub fn light() -> Self {
+        Self::from_palette(ThemeMode::Light, Palette::light())
+    }
+
+    pub fn dark() -> Self {
+        Self::from_palette(ThemeMode::Dark, Palette::dark())
+    }
+
+    pub fn dark_hc() -> Self {
+        Self::from_palette(ThemeMode::DarkHc, Palette::dark_hc())
+    }
+
+    /// The built-in palette a mode maps to (light/dark/dark-hc).
+    pub fn new(mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::Light => Self::light(),
+            ThemeMode::Dark => Self::dark(),
+            ThemeMode::DarkHc => Self::dark_hc(),
+        }
+    }
+
+    fn from_palette(mode: ThemeMode, palette: Palette) -> Self {
+        Self {
+            mode,
+            palette,
+            density: Density::Normal,
+            island_gap: 6.0,
+            tree_inset: 6.0,
+            font_ui: "\"Inter Variable\", Inter, system-ui, -apple-system, sans-serif",
+            font_keys: "-apple-system, BlinkMacSystemFont, \"Segoe UI Symbol\", system-ui, sans-serif",
+            font_mono: "\"JetBrains Mono\", \"JetBrains Mono Variable\", ui-monospace, Menlo, monospace",
+            font_size_ui: 13.0,
+            font_size_small: 12.0,
+            font_size_tiny: 11.0,
+            font_size_code: 13.0,
+            line_height_code: 22.0,
+            accent_override: None,
+        }
+    }
+
+    /// The same theme under another density, for the settings switch that
+    /// flips `:root[data-compact]`.
+    pub fn with_density(&self, density: Density) -> Self {
+        Self { density, ..self.clone() }
+    }
+
+    /// The size tokens under the theme's density (tokens.css normal block vs
+    /// `:root[data-compact]`).
+    pub fn density_tokens(&self) -> DensityTokens {
+        match self.density {
+            Density::Normal => DensityTokens {
+                h_tab: 28.0,
+                h_row: 24.0,
+                h_statusbar: 30.0,
+                island_radius: 10.0,
+                radius_control: 4.0,
+                fs_chrome: 13.0,
+            },
+            Density::Compact => DensityTokens {
+                h_tab: 24.0,
+                h_row: 22.0,
+                h_statusbar: 24.0,
+                island_radius: 8.0,
+                radius_control: 3.0,
+                fs_chrome: 12.0,
+            },
+        }
+    }
+
+    // Semantic accessors, matching how the React app composes tokens
+    // (DESIGN.md colors + app usage).
+
+    /// The window background around the islands: --bg-frame.
+    pub fn frame(&self) -> Hsla {
+        self.palette.bg_frame
+    }
+
+    /// Content surfaces sitting on the frame: --bg-island.
+    pub fn island(&self) -> Hsla {
+        self.palette.bg_island
+    }
+
+    /// Slightly elevated paper (dialogs popups on light): --bg-elev.
+    pub fn raised_paper(&self) -> Hsla {
+        self.palette.bg_elev
+    }
+
+    /// Popup surface ink for the --shadow-popup single-layer box shadow:
+    /// --shadow-popup.
+    pub fn shadow_popup(&self) -> Hsla {
+        self.palette.shadow_popup
+    }
+
+    /// Primary text ink: --fg.
+    pub fn ink(&self) -> Hsla {
+        self.palette.fg
+    }
+
+    /// --fg-secondary.
+    pub fn ink_secondary(&self) -> Hsla {
+        self.palette.fg_secondary
+    }
+
+    /// --fg-muted.
+    pub fn ink_muted(&self) -> Hsla {
+        self.palette.fg_muted
+    }
+
+    /// --fg-faint.
+    pub fn ink_faint(&self) -> Hsla {
+        self.palette.fg_faint
+    }
+
+    /// 1px separators: --border.
+    pub fn hairline(&self) -> Hsla {
+        self.palette.border
+    }
+
+    /// Control outlines: --border-strong.
+    pub fn control_edge(&self) -> Hsla {
+        self.palette.border_strong
+    }
+
+    /// List/tree selected wash: --bg-selected.
+    pub fn selection_wash(&self) -> Hsla {
+        self.palette.bg_selected
+    }
+
+    /// Workbench blue: --accent, or the deliberate override
+    /// (workbench/theme.ts:117-120).
+    pub fn accent(&self) -> Hsla {
+        self.accent_override.unwrap_or(self.palette.accent)
+    }
+
+    pub fn danger(&self) -> Hsla {
+        self.palette.danger
+    }
+
+    pub fn warning(&self) -> Hsla {
+        self.palette.warning
+    }
+
+    pub fn success(&self) -> Hsla {
+        self.palette.success
+    }
+
+    /// --focus-ring (resolves to --accent).
+    pub fn focus_ring(&self) -> Hsla {
+        self.palette.focus_ring
+    }
+
+    pub fn link(&self) -> Hsla {
+        self.palette.link
+    }
+
+    /// Writes the Islands tokens onto the kit's global Theme so kit-owned
+    /// chrome (find bar, hover popover, completion, dialog controls) follows
+    /// the app theme. The reference swaps CSS variables on :root; the kit
+    /// equivalent is its ThemeColor/ThemeTokens fields. The unmapped kit
+    /// fields keep the mode's registered defaults: the caller first loads
+    /// the mode through Theme::change, this push lands after, in its own
+    /// Theme::update (mode set inside the same edit would have its config
+    /// apply overwrite the push, kit theme/mod.rs edit contract).
+    pub fn apply_to_kit(&self, kit: &mut gpui_kit::component::theme::Theme) {
+        kit.mode = match self.mode {
+            ThemeMode::Light => gpui_kit::component::theme::ThemeMode::Light,
+            ThemeMode::Dark | ThemeMode::DarkHc => gpui_kit::component::theme::ThemeMode::Dark,
+        };
+        let p = &self.palette;
+        kit.colors.background = p.bg_app;
+        kit.colors.foreground = p.fg;
+        kit.colors.popover = p.bg_popup;
+        kit.colors.popover_foreground = p.fg;
+        kit.colors.title_bar = p.bg_app;
+        kit.colors.title_bar_border = p.border;
+        kit.colors.status_bar = p.bg_app;
+        kit.colors.status_bar_border = p.border;
+        kit.colors.sidebar = p.bg_app;
+        kit.colors.sidebar_border = p.border;
+        kit.colors.sidebar_foreground = p.fg;
+        kit.colors.muted = p.bg_hover;
+        kit.colors.muted_foreground = p.fg_muted;
+        kit.colors.accent = self.accent();
+        kit.colors.accent_foreground = p.fg_on_accent;
+        kit.colors.primary = self.accent();
+        kit.colors.primary_foreground = p.fg_on_accent;
+        kit.colors.secondary = p.bg_control;
+        kit.colors.secondary_foreground = p.fg;
+        kit.colors.border = p.border;
+        // --bg-field / --border-button: controls' resting surface.
+        kit.colors.input = p.bg_field;
+        kit.colors.button = p.bg_control;
+        kit.colors.button_foreground = p.fg;
+        kit.colors.button_hover = p.bg_control_hover;
+        kit.colors.ring = p.focus_ring;
+        kit.colors.selection = p.bg_selected;
+        kit.colors.caret = p.caret;
+        kit.colors.link = p.link;
+        kit.colors.link_hover = p.link_hover;
+        // Status families map their base color; kit derives hover/active
+        // offsets from them (danger, warning, success, info).
+        kit.colors.danger = p.danger;
+        kit.colors.danger_foreground = p.fg_on_accent;
+        kit.colors.warning = p.warning;
+        kit.colors.warning_foreground = p.fg_on_accent;
+        kit.colors.success = p.success;
+        kit.colors.success_foreground = p.fg_on_accent;
+        kit.colors.info = p.info;
+        kit.colors.info_foreground = p.fg_on_accent;
+        // Scrollbar thumbs: --scrollbar-thumb / hover variant.
+        kit.colors.scrollbar_thumb = p.scrollbar_thumb;
+        kit.colors.scrollbar_thumb_hover = p.scrollbar_thumb_hover;
+        // --fg-completion-match, the completion menu's matched-text ink
+        // (tokens.css:265/:758). The kit's own completion highlight paints
+        // cx.theme().blue (completion_menu.rs:138), unmapped until now.
+        kit.colors.blue = p.fg_completion_match;
+        kit.radius = px(Self::RADIUS.control);
+        kit.radius_lg = px(Self::RADIUS.dialog);
+    }
 }
 
 impl Global for Theme {}
 
-pub fn init(cx: &mut App, palette: Palette) {
-    cx.set_global(Theme {
-        palette,
-        island_gap: 6.0,
-        tree_inset: 6.0,
-        font_ui: "\"Inter Variable\", Inter, system-ui, -apple-system, sans-serif",
-        font_keys: "-apple-system, BlinkMacSystemFont, \"Segoe UI Symbol\", system-ui, sans-serif",
-        font_mono: "\"JetBrains Mono\", \"JetBrains Mono Variable\", ui-monospace, Menlo, monospace",
-        font_size_ui: 13.0,
-        font_size_small: 12.0,
-        font_size_tiny: 11.0,
-        font_size_code: 13.0,
-        line_height_code: 22.0,
-    });
+pub fn init(cx: &mut App, theme: Theme) {
+    // An explicit mode's registered config first, so the Islands push below
+    // is not overwritten by it (kit Theme::edit contract; see apply_to_kit).
+    gpui_kit::component::theme::Theme::change(
+        match theme.mode {
+            ThemeMode::Light => gpui_kit::component::theme::ThemeMode::Light,
+            ThemeMode::Dark | ThemeMode::DarkHc => gpui_kit::component::theme::ThemeMode::Dark,
+        },
+        None,
+        cx,
+    );
+    sync_kit_theme(&theme, cx);
+    cx.set_global(theme);
 }
 
 pub fn theme(cx: &App) -> &Theme {
     cx.global::<Theme>()
+}
+
+/// Swaps the global Theme (the React app's instant CSS-variable swap,
+/// workbench/theme.ts:106-125): kit chrome follows through the same
+/// change-then-push pair as init, every observer (the shell re-renders on
+/// the global update) picks it up. Call from the entity that owns the
+/// settings change, with a notify of its own if it renders too.
+pub fn switch(cx: &mut App, theme: Theme) {
+    sync_kit_theme(&theme, cx);
+    cx.set_global(theme);
+}
+
+/// The change-then-push pair the kit's edit contract needs (theme/mod.rs
+/// Theme::edit): `change` reloads the mode's registered config, the separate
+/// `update` pushes the Islands mapping on top.
+fn sync_kit_theme(theme: &Theme, cx: &mut App) {
+    gpui_kit::component::theme::Theme::change(
+        match theme.mode {
+            ThemeMode::Light => gpui_kit::component::theme::ThemeMode::Light,
+            ThemeMode::Dark | ThemeMode::DarkHc => gpui_kit::component::theme::ThemeMode::Dark,
+        },
+        None,
+        cx,
+    );
+    gpui_kit::component::theme::Theme::update(cx, |kit| theme.apply_to_kit(kit));
+}
+
+/// Resolves a stored `appearance.theme` / `appearance.syncWithOs` pair to the
+/// mode that takes effect, the port of workbench/theme.ts `resolveThemeId`
+/// (62-69): "system" (or syncWithOs) follows the OS appearance; plugin ids and
+/// unknown values keep their stored text and fall back to the kind TS assigns
+/// them, which for the built-ins is the id's own.
+pub fn resolve_mode(setting: &str, system_light: bool) -> ThemeMode {
+    match setting {
+        "dark" => ThemeMode::Dark,
+        "dark-hc" => ThemeMode::DarkHc,
+        "system" => os_mode(system_light),
+        // Plugin themes ("plugin:<id>/<theme>") and other built-ins render over
+        // their kind's base palette; the shell has no plugin palettes yet.
+        _ => ThemeMode::Light,
+    }
+}
+
+/// The mode a "system" follow resolves to right now.
+pub fn os_mode(system_light: bool) -> ThemeMode {
+    if system_light { ThemeMode::Light } else { ThemeMode::Dark }
 }
 
 #[cfg(test)]
@@ -653,6 +1143,70 @@ mod tests {
         assert_is(p.syntax.python_docstring_keyword, 0xabadb3ff, "--syn-python-docstring-keyword");
         assert_is(p.syntax.php_variable, 0xc77dbbff, "--syn-php-variable");
         assert_is(p.syntax.php_function_call, 0x56a8f5ff, "--syn-php-function-call");
+        assert_is(p.bg_matched_tag, 0x3f4045ff, "--bg-matched-tag");
+        assert_is(p.fg_fold_marker, 0x6f737aff, "--fg-fold-marker");
+        assert_is(p.fg_whitespace, 0x6f737aff, "--fg-whitespace");
+        assert_is(p.border_right_margin, 0x323438ff, "--border-right-margin");
+        assert_is(p.wave_typo, 0x59a869ff, "--wave-typo");
+        assert_is(p.bg_identifier_under_caret_write, 0x402f33ff, "--bg-identifier-under-caret-write");
+        assert_is(p.bg_inlay, 0x393b40ff, "--bg-inlay");
+        assert_is(p.fg_weak_warning, 0x6f737aff, "--fg-weak-warning");
+        assert_is(p.shadow_popup, 0x00000073, "--shadow-popup");
+        assert_is(p.chart_series, 0xe07a7cff, "--chart-series");
+        assert_is(p.diff_modified, 0x385570ff, "--diff-modified");
+        assert_is(p.diff_inserted, 0x294436ff, "--diff-inserted");
+        assert_is(p.diff_deleted, 0x484a4aff, "--diff-deleted");
+        assert_is(p.diff_modified_stripe, 0x43698dff, "--diff-modified-stripe");
+        assert_is(p.diff_inserted_stripe, 0x447152ff, "--diff-inserted-stripe");
+        assert_is(p.diff_deleted_stripe, 0x656e76ff, "--diff-deleted-stripe");
+        assert_is(p.diff_conflict_stripe, 0x8f5247ff, "--diff-conflict-stripe");
+        assert_is(p.diff_separator_wave, 0x73767cff, "--diff-separator-wave");
+        assert_is(p.bg_feedback_info, 0x233558ff, "--bg-feedback-info");
+        assert_is(p.border_feedback_info, 0x2e4d89ff, "--border-feedback-info");
+        assert_is(p.bg_feedback_error, 0x56272bff, "--bg-feedback-error");
+        assert_is(p.border_feedback_error, 0x80383eff, "--border-feedback-error");
+        assert_is(p.bg_feedback_warning, 0x44321dff, "--bg-feedback-warning");
+        assert_is(p.border_feedback_warning, 0x694820ff, "--border-feedback-warning");
+        assert_is(p.bg_feedback_success, 0x203b2aff, "--bg-feedback-success");
+        assert_is(p.border_feedback_success, 0x29583cff, "--border-feedback-success");
+        assert_is(p.bg_list_match, 0xba9752ff, "--bg-list-match");
+        assert_is(p.fg_list_match, 0x191a1cff, "--fg-list-match");
+        assert_is(p.bg_popup_advertiser, 0x26282cff, "--bg-popup-advertiser");
+        assert_is(p.bg_stripe, 0x26282cff, "--bg-stripe");
+        assert_is(p.bg_stripe_selected_active, 0x3871e1ff, "--bg-stripe-selected-active");
+        assert_is(p.fg_stripe_selected_active, 0xffffffff, "--fg-stripe-selected-active");
+        assert_is(p.ansi_black, 0x000000ff, "--ansi-black");
+        assert_is(p.ansi_red, 0xf0524fff, "--ansi-red");
+        assert_is(p.ansi_green, 0x5c962cff, "--ansi-green");
+        assert_is(p.ansi_yellow, 0xa68a0dff, "--ansi-yellow");
+        assert_is(p.ansi_blue, 0x3993d4ff, "--ansi-blue");
+        assert_is(p.ansi_magenta, 0xa771bfff, "--ansi-magenta");
+        assert_is(p.ansi_cyan, 0x00a3a3ff, "--ansi-cyan");
+        assert_is(p.ansi_white, 0x808080ff, "--ansi-white");
+        assert_is(p.ansi_bright_black, 0x595959ff, "--ansi-bright-black");
+        assert_is(p.ansi_bright_red, 0xff4050ff, "--ansi-bright-red");
+        assert_is(p.ansi_bright_green, 0x4fc414ff, "--ansi-bright-green");
+        assert_is(p.ansi_bright_yellow, 0xe5bf00ff, "--ansi-bright-yellow");
+        assert_is(p.ansi_bright_blue, 0x1fb0ffff, "--ansi-bright-blue");
+        assert_is(p.ansi_bright_magenta, 0xed7eedff, "--ansi-bright-magenta");
+        assert_is(p.ansi_bright_cyan, 0x00e5e5ff, "--ansi-bright-cyan");
+        assert_is(p.ansi_bright_white, 0xffffffff, "--ansi-bright-white");
+        assert_is(p.terminal_ansi_black, 0x000000ff, "--terminal-ansi-black");
+        assert_is(p.terminal_ansi_red, 0xf27481ff, "--terminal-ansi-red");
+        assert_is(p.terminal_ansi_green, 0x6bcc62ff, "--terminal-ansi-green");
+        assert_is(p.terminal_ansi_yellow, 0xe0ce70ff, "--terminal-ansi-yellow");
+        assert_is(p.terminal_ansi_blue, 0x5594faff, "--terminal-ansi-blue");
+        assert_is(p.terminal_ansi_magenta, 0xc092faff, "--terminal-ansi-magenta");
+        assert_is(p.terminal_ansi_cyan, 0x47ccbdff, "--terminal-ansi-cyan");
+        assert_is(p.terminal_ansi_white, 0xced0d6ff, "--terminal-ansi-white");
+        assert_is(p.terminal_ansi_bright_black, 0x4e5157ff, "--terminal-ansi-bright-black");
+        assert_is(p.terminal_ansi_bright_red, 0xff6b7aff, "--terminal-ansi-bright-red");
+        assert_is(p.terminal_ansi_bright_green, 0x67ff59ff, "--terminal-ansi-bright-green");
+        assert_is(p.terminal_ansi_bright_yellow, 0xffec1aff, "--terminal-ansi-bright-yellow");
+        assert_is(p.terminal_ansi_bright_blue, 0x3399ffff, "--terminal-ansi-bright-blue");
+        assert_is(p.terminal_ansi_bright_magenta, 0xd970ffff, "--terminal-ansi-bright-magenta");
+        assert_is(p.terminal_ansi_bright_cyan, 0x40ffe9ff, "--terminal-ansi-bright-cyan");
+        assert_is(p.terminal_ansi_bright_white, 0xffffffff, "--terminal-ansi-bright-white");
     }
 
     /// Every `Palette` token, expanded from the shared table.
@@ -863,6 +1417,70 @@ mod tests {
         assert_is(p.syntax.python_docstring_keyword, 0x3d3d3dff, "--syn-python-docstring-keyword");
         assert_is(p.syntax.php_variable, 0x871094ff, "--syn-php-variable");
         assert_is(p.syntax.php_function_call, 0x00627aff, "--syn-php-function-call");
+        assert_is(p.bg_matched_tag, 0xc9ececff, "--bg-matched-tag");
+        assert_is(p.fg_fold_marker, 0x8b8e94ff, "--fg-fold-marker");
+        assert_is(p.fg_whitespace, 0xb5b7bdff, "--fg-whitespace");
+        assert_is(p.border_right_margin, 0xebecf0ff, "--border-right-margin");
+        assert_is(p.wave_typo, 0x3d9950ff, "--wave-typo");
+        assert_is(p.bg_identifier_under_caret_write, 0xfce8f4ff, "--bg-identifier-under-caret-write");
+        assert_is(p.bg_inlay, 0x00000012, "--bg-inlay");
+        assert_is(p.fg_weak_warning, 0xa8adbdff, "--fg-weak-warning");
+        assert_is(p.shadow_popup, 0x0000001f, "--shadow-popup");
+        assert_is(p.chart_series, 0xd9686aff, "--chart-series");
+        assert_is(p.diff_modified, 0xc2d8f2ff, "--diff-modified");
+        assert_is(p.diff_inserted, 0xbee6beff, "--diff-inserted");
+        assert_is(p.diff_deleted, 0xd6d6d6ff, "--diff-deleted");
+        assert_is(p.diff_modified_stripe, 0xb6d2f2ff, "--diff-modified-stripe");
+        assert_is(p.diff_inserted_stripe, 0xaadeaaff, "--diff-inserted-stripe");
+        assert_is(p.diff_deleted_stripe, 0xc8c8c8ff, "--diff-deleted-stripe");
+        assert_is(p.diff_conflict_stripe, 0xffc8bdff, "--diff-conflict-stripe");
+        assert_is(p.diff_separator_wave, 0x73767cff, "--diff-separator-wave");
+        assert_is(p.bg_feedback_info, 0xf7f8ffff, "--bg-feedback-info");
+        assert_is(p.border_feedback_info, 0xbdd3ffff, "--border-feedback-info");
+        assert_is(p.bg_feedback_error, 0xfff6f5ff, "--bg-feedback-error");
+        assert_is(p.border_feedback_error, 0xffc4c5ff, "--border-feedback-error");
+        assert_is(p.bg_feedback_warning, 0xfff6e9ff, "--bg-feedback-warning");
+        assert_is(p.border_feedback_warning, 0xf4cd9aff, "--border-feedback-warning");
+        assert_is(p.bg_feedback_success, 0xf5faf3ff, "--bg-feedback-success");
+        assert_is(p.border_feedback_success, 0xbbdbc2ff, "--border-feedback-success");
+        assert_is(p.bg_list_match, 0xfee6b1ff, "--bg-list-match");
+        assert_is(p.fg_list_match, 0x000000ff, "--fg-list-match");
+        assert_is(p.bg_popup_advertiser, 0xf7f8f9ff, "--bg-popup-advertiser");
+        assert_is(p.bg_stripe, 0xe9eaeeff, "--bg-stripe");
+        assert_is(p.bg_stripe_selected_active, 0x3871e1ff, "--bg-stripe-selected-active");
+        assert_is(p.fg_stripe_selected_active, 0xffffffff, "--fg-stripe-selected-active");
+        assert_is(p.ansi_black, 0x000000ff, "--ansi-black");
+        assert_is(p.ansi_red, 0xe5372aff, "--ansi-red");
+        assert_is(p.ansi_green, 0x367a29ff, "--ansi-green");
+        assert_is(p.ansi_yellow, 0xad8d2bff, "--ansi-yellow");
+        assert_is(p.ansi_blue, 0x3866d1ff, "--ansi-blue");
+        assert_is(p.ansi_magenta, 0xa33caeff, "--ansi-magenta");
+        assert_is(p.ansi_cyan, 0x3c8b8dff, "--ansi-cyan");
+        assert_is(p.ansi_white, 0x8b8e94ff, "--ansi-white");
+        assert_is(p.ansi_bright_black, 0x73767cff, "--ansi-bright-black");
+        assert_is(p.ansi_bright_red, 0xf05046ff, "--ansi-bright-red");
+        assert_is(p.ansi_bright_green, 0x2e9b3fff, "--ansi-bright-green");
+        assert_is(p.ansi_bright_yellow, 0xb58e00ff, "--ansi-bright-yellow");
+        assert_is(p.ansi_bright_blue, 0x3d82f0ff, "--ansi-bright-blue");
+        assert_is(p.ansi_bright_magenta, 0xc04bcfff, "--ansi-bright-magenta");
+        assert_is(p.ansi_bright_cyan, 0x1b9ea3ff, "--ansi-bright-cyan");
+        assert_is(p.ansi_bright_white, 0x5f6269ff, "--ansi-bright-white");
+        assert_is(p.terminal_ansi_black, 0x000000ff, "--terminal-ansi-black");
+        assert_is(p.terminal_ansi_red, 0xc93645ff, "--terminal-ansi-red");
+        assert_is(p.terminal_ansi_green, 0x357d1fff, "--terminal-ansi-green");
+        assert_is(p.terminal_ansi_yellow, 0xb2a400ff, "--terminal-ansi-yellow");
+        assert_is(p.terminal_ansi_blue, 0x225cd6ff, "--terminal-ansi-blue");
+        assert_is(p.terminal_ansi_magenta, 0x6e32e5ff, "--terminal-ansi-magenta");
+        assert_is(p.terminal_ansi_cyan, 0x007a80ff, "--terminal-ansi-cyan");
+        assert_is(p.terminal_ansi_white, 0xbec0c5ff, "--terminal-ansi-white");
+        assert_is(p.terminal_ansi_bright_black, 0x6c707eff, "--terminal-ansi-bright-black");
+        assert_is(p.terminal_ansi_bright_red, 0xff5462ff, "--terminal-ansi-bright-red");
+        assert_is(p.terminal_ansi_bright_green, 0x3dcc3dff, "--terminal-ansi-bright-green");
+        assert_is(p.terminal_ansi_bright_yellow, 0xd4bb00ff, "--terminal-ansi-bright-yellow");
+        assert_is(p.terminal_ansi_bright_blue, 0x009dffff, "--terminal-ansi-bright-blue");
+        assert_is(p.terminal_ansi_bright_magenta, 0xd659ffff, "--terminal-ansi-bright-magenta");
+        assert_is(p.terminal_ansi_bright_cyan, 0x31c4b3ff, "--terminal-ansi-bright-cyan");
+        assert_is(p.terminal_ansi_bright_white, 0xd2d4d9ff, "--terminal-ansi-bright-white");
     }
 
     /// Every `Palette` token, expanded from the shared table.
@@ -1073,6 +1691,73 @@ mod tests {
         assert_is(p.syntax.python_docstring_keyword, 0xd2d4d9ff, "--syn-python-docstring-keyword");
         assert_is(p.syntax.php_variable, 0xe0a0d6ff, "--syn-php-variable");
         assert_is(p.syntax.php_function_call, 0x7cc0ffff, "--syn-php-function-call");
+        assert_is(p.bg_matched_tag, 0x45474dff, "--bg-matched-tag");
+        assert_is(p.fg_fold_marker, 0x9fa2a9ff, "--fg-fold-marker");
+        assert_is(p.fg_whitespace, 0x8b8e95ff, "--fg-whitespace");
+        assert_is(p.border_right_margin, 0x45474dff, "--border-right-margin");
+        assert_is(p.wave_typo, 0x6cbb7dff, "--wave-typo");
+        assert_is(p.bg_identifier_under_caret_write, 0x553840ff, "--bg-identifier-under-caret-write");
+        assert_is(p.bg_inlay, 0x33353bff, "--bg-inlay");
+        assert_is(p.fg_weak_warning, 0x9fa2a9ff, "--fg-weak-warning");
+        // --shadow-popup is not redefined in the high-contrast block; the dark
+        // value (tokens.css:388) applies.
+        assert_is(p.shadow_popup, 0x00000073, "--shadow-popup");
+        assert_is(p.chart_series, 0xff9b9fff, "--chart-series");
+        assert_is(p.diff_modified, 0x000099ff, "--diff-modified");
+        assert_is(p.diff_inserted, 0x00400fff, "--diff-inserted");
+        assert_is(p.diff_deleted, 0x4d2e08ff, "--diff-deleted");
+        assert_is(p.diff_modified_stripe, 0x1aabffff, "--diff-modified-stripe");
+        assert_is(p.diff_inserted_stripe, 0x009924ff, "--diff-inserted-stripe");
+        assert_is(p.diff_deleted_stripe, 0xa66a32ff, "--diff-deleted-stripe");
+        assert_is(p.diff_conflict_stripe, 0xff0d25ff, "--diff-conflict-stripe");
+        assert_is(p.diff_separator_wave, 0x9fa2a9ff, "--diff-separator-wave");
+        assert_is(p.bg_feedback_info, 0x1b2c52ff, "--bg-feedback-info");
+        assert_is(p.border_feedback_info, 0x4a6fb8ff, "--border-feedback-info");
+        assert_is(p.bg_feedback_error, 0x4d1f24ff, "--bg-feedback-error");
+        assert_is(p.border_feedback_error, 0xa0464eff, "--border-feedback-error");
+        assert_is(p.bg_feedback_warning, 0x3d2c17ff, "--bg-feedback-warning");
+        assert_is(p.border_feedback_warning, 0x8c6227ff, "--border-feedback-warning");
+        assert_is(p.bg_feedback_success, 0x1a3323ff, "--bg-feedback-success");
+        assert_is(p.border_feedback_success, 0x3d7a52ff, "--border-feedback-success");
+        assert_is(p.bg_list_match, 0xe5bf5cff, "--bg-list-match");
+        assert_is(p.fg_list_match, 0x000000ff, "--fg-list-match");
+        assert_is(p.bg_popup_advertiser, 0x1a1b1eff, "--bg-popup-advertiser");
+        assert_is(p.bg_stripe, 0x1a1b1eff, "--bg-stripe");
+        assert_is(p.bg_stripe_selected_active, 0x3871e1ff, "--bg-stripe-selected-active");
+        assert_is(p.fg_stripe_selected_active, 0x000000ff, "--fg-stripe-selected-active");
+        assert_is(p.ansi_black, 0x000000ff, "--ansi-black");
+        assert_is(p.ansi_red, 0xff6b68ff, "--ansi-red");
+        assert_is(p.ansi_green, 0x7ac74fff, "--ansi-green");
+        assert_is(p.ansi_yellow, 0xe5c33fff, "--ansi-yellow");
+        assert_is(p.ansi_blue, 0x5aaaf0ff, "--ansi-blue");
+        assert_is(p.ansi_magenta, 0xc79be0ff, "--ansi-magenta");
+        assert_is(p.ansi_cyan, 0x2fc7c7ff, "--ansi-cyan");
+        assert_is(p.ansi_white, 0xb6b8beff, "--ansi-white");
+        assert_is(p.ansi_bright_black, 0x8b8e95ff, "--ansi-bright-black");
+        assert_is(p.ansi_bright_red, 0xff8080ff, "--ansi-bright-red");
+        assert_is(p.ansi_bright_green, 0x7ae04aff, "--ansi-bright-green");
+        assert_is(p.ansi_bright_yellow, 0xffd84dff, "--ansi-bright-yellow");
+        assert_is(p.ansi_bright_blue, 0x6cc8ffff, "--ansi-bright-blue");
+        assert_is(p.ansi_bright_magenta, 0xff9cffff, "--ansi-bright-magenta");
+        assert_is(p.ansi_bright_cyan, 0x4ff0f0ff, "--ansi-bright-cyan");
+        assert_is(p.ansi_bright_white, 0xffffffff, "--ansi-bright-white");
+        // --terminal-ansi-* are var(--ansi-*) in the high-contrast block.
+        assert_is(p.terminal_ansi_black, 0x000000ff, "--terminal-ansi-black");
+        assert_is(p.terminal_ansi_red, 0xff6b68ff, "--terminal-ansi-red");
+        assert_is(p.terminal_ansi_green, 0x7ac74fff, "--terminal-ansi-green");
+        assert_is(p.terminal_ansi_yellow, 0xe5c33fff, "--terminal-ansi-yellow");
+        assert_is(p.terminal_ansi_blue, 0x5aaaf0ff, "--terminal-ansi-blue");
+        assert_is(p.terminal_ansi_magenta, 0xc79be0ff, "--terminal-ansi-magenta");
+        assert_is(p.terminal_ansi_cyan, 0x2fc7c7ff, "--terminal-ansi-cyan");
+        assert_is(p.terminal_ansi_white, 0xb6b8beff, "--terminal-ansi-white");
+        assert_is(p.terminal_ansi_bright_black, 0x8b8e95ff, "--terminal-ansi-bright-black");
+        assert_is(p.terminal_ansi_bright_red, 0xff8080ff, "--terminal-ansi-bright-red");
+        assert_is(p.terminal_ansi_bright_green, 0x7ae04aff, "--terminal-ansi-bright-green");
+        assert_is(p.terminal_ansi_bright_yellow, 0xffd84dff, "--terminal-ansi-bright-yellow");
+        assert_is(p.terminal_ansi_bright_blue, 0x6cc8ffff, "--terminal-ansi-bright-blue");
+        assert_is(p.terminal_ansi_bright_magenta, 0xff9cffff, "--terminal-ansi-bright-magenta");
+        assert_is(p.terminal_ansi_bright_cyan, 0x4ff0f0ff, "--terminal-ansi-bright-cyan");
+        assert_is(p.terminal_ansi_bright_white, 0xffffffff, "--terminal-ansi-bright-white");
     }
 
     #[test]
@@ -1094,6 +1779,87 @@ mod tests {
         assert_ne!(dark.bg_app, hc.bg_app, "--bg-app");
         assert_ne!(dark.fg, hc.fg, "--fg");
         assert_ne!(dark.accent, hc.accent, "--accent");
+    }
+
+    #[test]
+    fn density_tokens_match_tokens_css() {
+        // tokens.css: --h-tab 28 (353), --h-row 24 (354), --h-statusbar 30 (356),
+        // --island-radius 10 (438), --radius-control 4 (367), --fs-chrome 13 (338);
+        // compact block: 24/22/24/8/3/12 (1592-1608).
+        for theme in [Theme::light(), Theme::dark(), Theme::dark_hc()] {
+            assert_eq!(theme.density, Density::Normal);
+            let normal = theme.density_tokens();
+            assert_eq!(normal.h_tab, 28.0);
+            assert_eq!(normal.h_row, 24.0);
+            assert_eq!(normal.h_statusbar, 30.0);
+            assert_eq!(normal.island_radius, 10.0);
+            assert_eq!(normal.radius_control, 4.0);
+            assert_eq!(normal.fs_chrome, 13.0);
+            let compact = theme.with_density(Density::Compact).density_tokens();
+            assert_eq!(compact.h_tab, 24.0);
+            assert_eq!(compact.h_row, 22.0);
+            assert_eq!(compact.h_statusbar, 24.0);
+            assert_eq!(compact.island_radius, 8.0);
+            assert_eq!(compact.radius_control, 3.0);
+            assert_eq!(compact.fs_chrome, 12.0);
+        }
+    }
+
+    #[test]
+    fn semantic_accessors_match_design_md() {
+        let light = Theme::light();
+        assert_is(light.frame(), 0xe9eaeeff, "--bg-frame light");
+        assert_is(light.island(), 0xffffffff, "--bg-island light");
+        assert_is(light.raised_paper(), 0xf7f8f9ff, "--bg-elev light");
+        assert_is(light.ink(), 0x000000ff, "--fg light");
+        assert_is(light.hairline(), 0xe9eaeeff, "--border light");
+        assert_is(light.control_edge(), 0xd1d3d9ff, "--border-strong light");
+        assert_is(light.selection_wash(), 0xd0dffeff, "--bg-selected light");
+        let dark = Theme::dark();
+        assert_is(dark.frame(), 0x26282cff, "--bg-frame dark");
+        assert_is(dark.island(), 0x191a1cff, "--bg-island dark");
+        assert_is(dark.ink(), 0xd1d3d9ff, "--fg dark");
+        assert_is(dark.hairline(), 0x26282cff, "--border dark");
+    }
+
+    #[test]
+    fn accent_is_workbench_blue_in_both_modes_and_overridable() {
+        assert_is(Theme::light().accent(), 0x3871e1ff, "--accent light");
+        assert_is(Theme::dark().accent(), 0x3871e1ff, "--accent dark");
+        // workbench/theme.ts:117-120: only a deliberate choice overrides it.
+        let teal = rgba(0x24a394ff);
+        let theme = Theme { accent_override: Some(teal), ..Theme::light() };
+        assert_eq!(theme.accent(), teal);
+    }
+
+    #[test]
+    fn resolve_mode_follows_workbench_theme_ts() {
+        assert_eq!(resolve_mode("light", false), ThemeMode::Light);
+        assert_eq!(resolve_mode("dark", true), ThemeMode::Dark);
+        assert_eq!(resolve_mode("dark-hc", true), ThemeMode::DarkHc);
+        assert_eq!(resolve_mode("system", true), ThemeMode::Light);
+        assert_eq!(resolve_mode("system", false), ThemeMode::Dark);
+        // Plugin ids fall back to their kind's base; the port has no plugin
+        // palettes, so the light base (theme_mode_of's default) applies.
+        assert_eq!(resolve_mode("plugin:acme/night", false), ThemeMode::Light);
+        assert_eq!(resolve_mode("solarized-dark", true), ThemeMode::Light);
+    }
+
+    #[test]
+    fn typography_and_radius_scales_match_tokens_css() {
+        let t = Theme::TYPOGRAPHY;
+        assert_eq!(t.fs_ui, 13.0);
+        assert_eq!(t.fs_input_large, 15.0);
+        assert_eq!(t.lh_code, 22.0);
+        let r = Theme::RADIUS;
+        assert_eq!(r.island, 10.0);
+        assert_eq!(r.control, 4.0);
+        assert_eq!(r.dialog, 10.0);
+        let s = Theme::SPACING;
+        assert_eq!(s.island_gap, 6.0);
+        for v in [s.half, s.one, s.one_half, s.two, s.three, s.four] {
+            assert_eq!(v % 2.0, 0.0);
+        }
     }
 
     #[test]

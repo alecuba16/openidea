@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod coalesce;
 pub mod context;
+pub mod dispatch;
 pub mod i18n;
 pub mod ipc;
 pub mod keymap;

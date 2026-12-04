@@ -306,6 +306,65 @@ pub fn evaluate_when(expr: Option<&WhenExpr>, ctx: &ContextKeys) -> bool {
     expr.is_none_or(|e| e.evaluate(ctx))
 }
 
+/// The live context keys of a window: what `useContextKeys` (context.ts:15)
+/// holds in the TS. The shell publishes facts into it (the editor sets
+/// `editorTextFocus` on focus, the find strip `findBarOpen` on open); actions
+/// and bindings evaluate their `when` clauses against a snapshot.
+#[derive(Default)]
+pub struct LiveContext {
+    keys: parking_lot::RwLock<ContextKeys>,
+}
+
+impl LiveContext {
+    /// `setContext` (context.ts:17-19): skipped when the value is unchanged,
+    /// as the zustand guard does, so subscribers (arriving later) never see
+    /// no-op churn.
+    pub fn set(&self, key: &str, value: ContextValue) {
+        let mut keys = self.keys.write();
+        if keys.get(key) != Some(&value) {
+            keys.insert(key.to_string(), value);
+        }
+    }
+
+    /// `clearContext` (context.ts:21-26).
+    pub fn clear(&self, key: &str) {
+        self.keys.write().remove(key);
+    }
+
+    /// `getContext` (context.ts:28-30): a snapshot for `when` evaluation.
+    pub fn snapshot(&self) -> ContextKeys {
+        self.keys.read().clone()
+    }
+
+    /// The find-bar keys the strip publishes (FindBar.tsx:429-432 open,
+    /// :649-656 focus, :440-446 results): one call per fact, so callers keep
+    /// TS line provenance at their own site.
+    pub fn find_bar(&self, open: bool, focus: bool, has_results: bool) {
+        self.set("findBarOpen", ContextValue::Bool(open));
+        self.set("findBarFocus", ContextValue::Bool(focus));
+        self.set("findBarHasResults", ContextValue::Bool(has_results));
+    }
+
+    /// The editor focus gate `vcs.showDiff` and `find.inFile` carry in the TS
+    /// (actions.tsx:886, actions.ts:1713) and the shell inlines today
+    /// (main.rs:1728, editor/mod.rs).
+    pub fn editor_text_focus(&self, focus: bool) {
+        self.set("editorTextFocus", ContextValue::Bool(focus));
+    }
+
+    /// The project-open gate (`file.settings` and friends run on the welcome
+    /// screen too, so `projectOpen` is what project-scoped actions test).
+    pub fn project_open(&self, open: bool) {
+        self.set("projectOpen", ContextValue::Bool(open));
+    }
+
+    /// A pane/tool-window focus gate, the shape of the inline `is_focused`
+    /// checks the shell root chain uses (main.rs:1728, :1741).
+    pub fn pane_focus(&self, pane: &str, focus: bool) {
+        self.set(&format!("focus.{pane}"), ContextValue::Bool(focus));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -496,5 +555,24 @@ mod tests {
         assert_eq!(get_context(&keys, "a"), None);
         // clear on a missing key is a no-op.
         clear_context(&mut keys, "a");
+    }
+
+    #[test]
+    fn live_context_publishes_and_snapshots() {
+        let live = LiveContext::default();
+        assert!(get_context(&live.snapshot(), "editorTextFocus").is_none());
+        live.editor_text_focus(true);
+        live.find_bar(true, false, false);
+        live.project_open(true);
+        live.pane_focus("run", true);
+        let keys = live.snapshot();
+        assert_eq!(get_context(&keys, "editorTextFocus"), Some(&ContextValue::Bool(true)));
+        assert_eq!(get_context(&keys, "findBarOpen"), Some(&ContextValue::Bool(true)));
+        assert_eq!(get_context(&keys, "findBarFocus"), Some(&ContextValue::Bool(false)));
+        assert_eq!(get_context(&keys, "findBarHasResults"), Some(&ContextValue::Bool(false)));
+        assert_eq!(get_context(&keys, "projectOpen"), Some(&ContextValue::Bool(true)));
+        assert_eq!(get_context(&keys, "focus.run"), Some(&ContextValue::Bool(true)));
+        live.clear("findBarOpen");
+        assert!(get_context(&live.snapshot(), "findBarOpen").is_none());
     }
 }

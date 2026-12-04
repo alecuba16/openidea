@@ -10,7 +10,7 @@ use ide_gpui::platform::actions;
 use ide_gpui::platform::context::ContextKeys;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::sample;
-use ide_gpui::platform::theme::{self, Palette};
+use ide_gpui::platform::theme::{self, Theme};
 use ide_gpui::platform::window;
 use parking_lot::Mutex;
 use std::path::Path;
@@ -82,7 +82,7 @@ fn main() {
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         window::init(cx);
-        theme::init(cx, Palette::light());
+        theme::init(cx, Theme::light());
         let sink_for = ipc::init(cx);
         actions::init(cx);
 
