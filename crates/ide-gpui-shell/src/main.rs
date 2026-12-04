@@ -119,7 +119,7 @@ impl TabDragGhost {
 }
 
 impl Render for TabDragGhost {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let ink = self.drag.ink;
