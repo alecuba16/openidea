@@ -10,12 +10,18 @@
 //! TS window is its own JS context with window-scoped handlers; the Rust
 //! port keys handlers by (window label, event tag) and delivers on the main
 //! thread through the [`EventSink`] wiring [`init`] returns.
+//!
+//! Streaming command arguments (`new Channel<T>(cb)` at the TS call sites,
+//! ids allocated with ipc.ts `nextRequestId`) become [`Stream`]: a handler
+//! registered under a channel id, delivered the same way on the main thread.
 
 use ide_core::{IdeEvent, IdeResult, RequestId, SharedSink};
 use ide_host::Host;
 use ide_host::SinkFactory;
-use ide_host::rpc::{ChannelSignal, ChannelSink, Dispatcher};
+use ide_host::ops;
+use ide_host::rpc::{ChannelMessage, ChannelSignal, ChannelSink, Dispatcher};
 use parking_lot::Mutex;
+use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -87,13 +93,12 @@ impl CommandClient for InProcess {
     }
 
     async fn invoke(&self, window: &str, name: &str, args: Value) -> CommandResult {
-        // No stream is attached yet; streaming commands will pass their GPUI
-        // channel id through `channel_sink` when they get UI in wave 2+.
-        let sink: ChannelSink = Arc::new(|_: ChannelSignal| {});
+        let sink: ChannelSink = stream_channel_sink();
         self.dispatcher.invoke(self.host.clone(), window.to_string(), name, args, sink).await
     }
 
     fn cancel(&self, id: RequestId) {
+        cancel_streams(id);
         ide_host::ops::project::cancel_request(&self.host, id);
     }
 }
@@ -133,10 +138,161 @@ fn next_registration_id() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Handlers of one channel id, as registration ids so two subscriptions of the
+/// same closure unsubscribe independently (the same id discipline as
+/// [`Subscription`]).
+type StreamHandlers = Arc<Mutex<HashMap<u64, Vec<(u64, Arc<dyn Fn(&Value) + Send + Sync>)>>>>;
+
+/// The registry every [`Stream`] lives in: registered from the GPUI window
+/// (before the invoke, like the TS side builds its `Channel` first), read by
+/// the [`InProcess`] sink on host threads, dropped by the drain task on the
+/// main thread. Set once by [`init`] (`OnceLock::set` ignored on a re-install
+/// so tests can run after a real install) and read by `cancel_streams`, which
+/// only ever needs the live install's registry; a fallback never lands there.
+static STREAMS: OnceLock<StreamHandlers> = OnceLock::new();
+
+/// The streaming surface: the [`Stream`]s of the app live in one registry,
+/// reachable from any window's `App` handle. Subscribing is the Rust form of
+/// the TS `new Channel<T>((message) => { ... })` construction (bindings.ts),
+/// bound to the request id the command's streaming argument carries.
+pub struct StreamRegistry(StreamHandlers);
+
+impl Global for StreamRegistry {}
+
+impl StreamRegistry {
+    /// The registry to build [`Stream`]s from, or a shared process-wide one
+    /// before [`init`] installed it (tests, a second install). Registered
+    /// handlers stay separate per install because the registry instance is
+    /// captured per stream, not keyed by the static.
+    fn registry(cx: &App) -> StreamHandlers {
+        cx.try_global::<StreamRegistry>().map(|registry| registry.0.clone()).unwrap_or_else(|| stream_or_fallback())
+    }
+}
+
+/// The live registry, or a fresh one when [`init`] has not run (its
+/// `STREAMS.set` is `.ok()`, so a re-install never panics).
+fn stream_or_fallback() -> StreamHandlers {
+    STREAMS.get().cloned().unwrap_or_else(|| Arc::new(Mutex::new(HashMap::new())))
+}
+
+/// The GPUI replacement of the TS `Channel<T>` (bindings.ts): the id its
+/// streaming command argument carries, and the main-thread handler its
+/// values reach. `new` reuses the command's request id (ipc.ts call sites pass
+/// `nextRequestId()` and the channel together), so the same `cancel_request`
+/// that stops the producer stops delivery here too.
+#[derive(Clone)]
+pub struct Stream {
+    id: u64,
+    registry: StreamHandlers,
+}
+
+impl Stream {
+    /// One stream: `cx` for the registry (the window subscribes there),
+    /// `id` the command's `request` argument carries (allocated by
+    /// [`next_request_id`], the ipc.ts `nextRequestId` reuse). Cancelling that
+    /// id through the client stops delivery ([`cancel_streams`]).
+    pub fn new(cx: &App, id: RequestId) -> Stream {
+        Stream { id: id.0 as u64, registry: StreamRegistry::registry(cx) }
+    }
+
+    /// Registers `handler`, delivered on the main thread; dropping the token
+    /// unsubscribes, the TS side's analogue being the local handler going out
+    /// of scope. Registered up front so no value that races the registration
+    /// is missed.
+    pub fn subscribe(&self, handler: Arc<dyn Fn(&Value) + Send + Sync>) -> StreamSubscription {
+        let id = next_registration_id();
+        self.registry.lock().entry(self.id).or_default().push((id, handler));
+        StreamSubscription { channel: self.id, id, registry: self.registry.clone() }
+    }
+
+    /// The argument a streaming parameter takes: rpc.rs's
+    /// `{ "$channel": id }`, what `Call::channel` reads back out.
+    pub fn arg(&self) -> Value {
+        serde_json::json!({ "$channel": self.id })
+    }
+
+    /// The typed producer side for call sites that invoke ops directly (find's
+    /// `search_start`, run's `run_start`, terminal's `term_spawn`), the TS
+    /// `new Channel<T>(cb)` they would have passed there. Values serialize and
+    /// reach the registered handlers the same way the dispatcher sink's do;
+    /// a send on a stream whose handlers are gone (cancelled, dropped) drops
+    /// the value, matching ipc.ts, where a cancelled request's callback is
+    /// simply never invoked again.
+    pub fn ops_channel<T: Serialize + 'static>(&self) -> ops::Channel<T> {
+        let channel = self.id;
+        ops::Channel::new(move |value: T| {
+            let Ok(data) = serde_json::to_value(&value) else { return };
+            let Some(queue) = DELIVERY.get() else { return };
+            let _ = queue.send(Delivery::Stream(ChannelMessage { id: channel, data }));
+        })
+    }
+}
+
+/// A live stream registration; dropping it unsubscribes ([`Stream::subscribe`]).
+pub struct StreamSubscription {
+    channel: u64,
+    id: u64,
+    registry: StreamHandlers,
+}
+
+impl Drop for StreamSubscription {
+    fn drop(&mut self) {
+        let mut registry = self.registry.lock();
+        if let Some(handlers) = registry.get_mut(&self.channel) {
+            handlers.retain(|(id, _)| *id != self.id);
+            if handlers.is_empty() {
+                registry.remove(&self.channel);
+            }
+        }
+    }
+}
+
+/// The `ChannelSink` the in-process dispatcher sends a command's streaming
+/// values through: every producer send reaches the main-loop drain, which
+/// runs the handlers of that channel id (TS delivers each `channel.onmessage`
+/// to the JS callback; ipc.ts has no drop or buffering of its own). Queued, so
+/// a send never blocks a host worker.
+fn stream_channel_sink() -> ChannelSink {
+    Arc::new(move |signal: ChannelSignal| {
+        if let ChannelSignal::Data(message) = signal
+            && let Some(tx) = DELIVERY.get()
+        {
+            let _ = tx.send(Delivery::Stream(message));
+        }
+    })
+}
+
+/// Runs the handlers registered for `message`'s channel id on the main
+/// thread. No lock is held through a handler: one that registers or drops a
+/// [`StreamSubscription`] re-enters the registry instead of deadlocking (the
+/// same discipline as [`EventBus::dispatch`]).
+fn deliver_stream(registry: &StreamHandlers, message: &ChannelMessage) {
+    let handlers = registry.lock().get(&message.id).cloned().unwrap_or_default();
+    for (_, handler) in handlers {
+        handler(&message.data);
+    }
+}
+
+/// Stops delivering a cancelled request's stream values: both the direct
+/// `cancel_request` path and any client `cancel` go through here, before the
+/// host is asked (which is what tells the producer). The subscription then
+/// becomes a no-op until dropped; producers whose signature has no request id
+/// keep emitting, but nothing reaches the UI.
+fn cancel_streams(id: RequestId) {
+    if let Some(registry) = STREAMS.get() {
+        remove_stream(registry, id);
+    }
+}
+
+fn remove_stream(registry: &StreamHandlers, id: RequestId) {
+    registry.lock().remove(&(id.0 as u64));
+}
+
 /// The `onIdeEvent` registry: handlers per window, per event type tag, with
 /// `"*"` subscribing to everything of that window (ipc.ts `dispatch`).
 pub struct EventBus {
     handlers: Handlers,
+    streams: StreamHandlers,
     /// Backend threads push deliveries here; the main-loop task drains them.
     queue: mpsc::UnboundedSender<Delivery>,
 }
@@ -145,6 +301,7 @@ pub struct EventBus {
 /// or the built [`Host`] installing itself as the global backend.
 enum Delivery {
     Event(Box<QueuedEvent>),
+    Stream(ChannelMessage),
     Host(Arc<Host>),
 }
 
@@ -258,7 +415,16 @@ impl Drop for Subscription {
 pub fn init(cx: &mut App) -> SinkFactory {
     let (tx, mut rx) = mpsc::unbounded_channel::<Delivery>();
     DELIVERY.set(tx.clone()).expect("the event bus installs once");
-    cx.set_global(EventBus { handlers: Arc::new(Mutex::new(HashMap::new())), queue: tx.clone() });
+    let streams: StreamHandlers = Arc::new(Mutex::new(HashMap::new()));
+    // Not `get_or_init`: a second install (a test app after a real one) keeps
+    // its own registry; `OnceLock::set` is `.ok()` so this never panics.
+    STREAMS.set(streams.clone()).ok();
+    cx.set_global(EventBus {
+        handlers: Arc::new(Mutex::new(HashMap::new())),
+        streams: streams.clone(),
+        queue: tx.clone(),
+    });
+    cx.set_global(StreamRegistry(streams));
     // The bridge between backend threads and the main loop: deliveries queue
     // while the UI is busy and run in order on the next tick. The host built
     // on a worker thread arrives here too and becomes the global backend.
@@ -267,6 +433,9 @@ pub fn init(cx: &mut App) -> SinkFactory {
             match delivery {
                 Delivery::Event(queued) => cx.update(|cx| {
                     cx.global::<EventBus>().dispatch(&queued.window, queued.event);
+                }),
+                Delivery::Stream(message) => cx.update(|cx| {
+                    deliver_stream(&cx.global::<EventBus>().streams, &message);
                 }),
                 Delivery::Host(host) => cx.update(|cx| {
                     cx.set_global(IdeHost(host));
@@ -322,7 +491,11 @@ mod tests {
 
     fn bus() -> EventBus {
         let (tx, _rx) = mpsc::unbounded_channel();
-        EventBus { handlers: Arc::new(Mutex::new(HashMap::new())), queue: tx }
+        EventBus {
+            handlers: Arc::new(Mutex::new(HashMap::new())),
+            streams: Arc::new(Mutex::new(HashMap::new())),
+            queue: tx,
+        }
     }
 
     fn counting_handler(seen: &Arc<AtomicUsize>) -> Arc<dyn Fn(&IdeEvent) + Send + Sync> {
@@ -461,5 +634,156 @@ mod tests {
         assert_ne!(a, b);
         assert!(a.0 < b.0);
         assert!(a.0 >= 1 && a.0 < 0x7000_0001);
+    }
+
+    // Stream tests target the registry + dispatch pieces directly (no GPUI
+    // app here; `init` needs one). `Stream`'s `App` lookup and the sink are
+    // thin over the same pieces.
+    fn stream_registry() -> StreamHandlers {
+        Arc::new(Mutex::new(HashMap::new()))
+    }
+
+    fn stream_in(registry: &StreamHandlers, id: RequestId) -> Stream {
+        Stream { id: id.0 as u64, registry: registry.clone() }
+    }
+
+    fn counting_stream_handler(seen: &Arc<AtomicUsize>) -> Arc<dyn Fn(&Value) + Send + Sync> {
+        let seen = seen.clone();
+        Arc::new(move |_| {
+            seen.fetch_add(1, Ordering::Relaxed);
+        })
+    }
+
+    fn stream_message(id: RequestId, data: Value) -> ChannelMessage {
+        ChannelMessage { id: id.0 as u64, data }
+    }
+
+    #[test]
+    fn stream_delivers_its_messages_in_order() {
+        let registry = stream_registry();
+        let id = RequestId(11);
+        let stream = stream_in(&registry, id);
+        let seen = Arc::new(AtomicUsize::new(0));
+        let _sub = stream.subscribe(counting_stream_handler(&seen));
+
+        for i in 0..5 {
+            deliver_stream(&registry, &stream_message(id, Value::from(i)));
+        }
+        assert_eq!(seen.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
+    fn stream_arg_is_the_channel_marker_rpc_reads() {
+        let registry = stream_registry();
+        let stream = stream_in(&registry, RequestId(42));
+        assert_eq!(stream.arg(), serde_json::json!({ "$channel": 42 }));
+    }
+
+    #[test]
+    fn cancelling_a_request_stops_its_stream_delivery() {
+        let registry = stream_registry();
+        let id = RequestId(21);
+        let stream = stream_in(&registry, id);
+        let seen = Arc::new(AtomicUsize::new(0));
+        let _sub = stream.subscribe(counting_stream_handler(&seen));
+
+        deliver_stream(&registry, &stream_message(id, Value::Null));
+        assert_eq!(seen.load(Ordering::Relaxed), 1);
+
+        remove_stream(&registry, id);
+        deliver_stream(&registry, &stream_message(id, Value::Null));
+        assert_eq!(seen.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn dropping_a_stream_subscription_stops_delivery() {
+        let registry = stream_registry();
+        let id = RequestId(31);
+        let stream = stream_in(&registry, id);
+        let seen = Arc::new(AtomicUsize::new(0));
+        let sub = stream.subscribe(counting_stream_handler(&seen));
+        deliver_stream(&registry, &stream_message(id, Value::Null));
+        assert_eq!(seen.load(Ordering::Relaxed), 1);
+
+        drop(sub);
+        deliver_stream(&registry, &stream_message(id, Value::Null));
+        assert_eq!(seen.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn concurrent_streams_deliver_independently() {
+        let registry = stream_registry();
+        let a_id = RequestId(41);
+        let b_id = RequestId(43);
+        let a = stream_in(&registry, a_id);
+        let b = stream_in(&registry, b_id);
+        let a_seen = Arc::new(AtomicUsize::new(0));
+        let b_seen = Arc::new(AtomicUsize::new(0));
+        let _a_sub = a.subscribe(counting_stream_handler(&a_seen));
+        let _b_sub = b.subscribe(counting_stream_handler(&b_seen));
+
+        deliver_stream(&registry, &stream_message(a_id, Value::Null));
+        deliver_stream(&registry, &stream_message(a_id, Value::Null));
+        deliver_stream(&registry, &stream_message(b_id, Value::Null));
+        assert_eq!(a_seen.load(Ordering::Relaxed), 2);
+        assert_eq!(b_seen.load(Ordering::Relaxed), 1);
+
+        remove_stream(&registry, a_id);
+        deliver_stream(&registry, &stream_message(a_id, Value::Null));
+        deliver_stream(&registry, &stream_message(b_id, Value::Null));
+        assert_eq!(a_seen.load(Ordering::Relaxed), 2);
+        assert_eq!(b_seen.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_handler_subscribing_during_stream_dispatch_does_not_deadlock() {
+        let registry = stream_registry();
+        let id = RequestId(51);
+        let stream = stream_in(&registry, id);
+        let subscribed = Arc::new(AtomicUsize::new(0));
+        let registry_in_handler = registry.clone();
+        let subscribed_in_handler = subscribed.clone();
+        let reentrant: Arc<dyn Fn(&Value) + Send + Sync> = Arc::new(move |_: &Value| {
+            subscribed_in_handler.fetch_add(1, Ordering::Relaxed);
+            let hits = subscribed_in_handler.clone();
+            let _ = stream_in(&registry_in_handler, RequestId(53)).subscribe(counting_stream_handler(&hits));
+        });
+        let _sub = stream.subscribe(reentrant);
+        // Holding the registry lock through delivery would hang here forever.
+        deliver_stream(&registry, &stream_message(id, Value::Null));
+        assert_eq!(subscribed.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn typed_ops_channel_delivers_then_cancellation_drops_sends() {
+        let registry = stream_registry();
+        let id = RequestId(61);
+        let stream = stream_in(&registry, id);
+        let seen = Arc::new(Mutex::new(Vec::<i32>::new()));
+        let seen_in = seen.clone();
+        let _sub = stream.subscribe(Arc::new(move |value: &Value| {
+            seen_in.lock().push(value.as_i64().unwrap() as i32);
+        }));
+
+        // One DELIVERY set per process (it is a OnceLock): both typed-path
+        // phases run here so the test never depends on execution order.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        DELIVERY.set(tx).ok();
+        stream.ops_channel::<i32>().send(7).unwrap();
+        stream.ops_channel::<i32>().send(9).unwrap();
+        for _ in 0..2 {
+            let Delivery::Stream(message) = rx.blocking_recv().unwrap() else { panic!("wrong delivery") };
+            deliver_stream(&registry, &message);
+        }
+        assert_eq!(*seen.lock(), [7, 9]);
+
+        // Cancelled: the queued value reaches no handler (TS drops a cancelled
+        // request's callback the same way).
+        remove_stream(&registry, id);
+        stream.ops_channel::<i32>().send(1).unwrap();
+        if let Some(Delivery::Stream(message)) = rx.blocking_recv() {
+            deliver_stream(&registry, &message);
+        }
+        assert_eq!(*seen.lock(), [7, 9]);
     }
 }
