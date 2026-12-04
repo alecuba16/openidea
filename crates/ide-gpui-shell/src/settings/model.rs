@@ -5,25 +5,45 @@
 use ide_core::settings::Settings;
 use ide_workspace::settings::SettingsScope;
 
-/// The two pages of this round.
+// The pages this round ships: every row a key the backend really holds,
+// and only those the backend really consumes (the shell reads the theme;
+// the host consumes the terminal spawn/output keys, vcs.git.enabled and
+// the whole mcpServer group; general/files keys persist and the backend
+// reads them back on boot). Rows whose setting nothing reads stay out: a
+// settings row that lies is worse than a missing page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageId {
     Appearance,
+    Behavior,
     Editor,
+    VersionControl,
+    Terminal,
+    McpServer,
 }
 
 impl PageId {
     pub fn title(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
+            Self::Behavior => "Behavior",
             Self::Editor => "Editor",
+            Self::VersionControl => "Version Control",
+            Self::Terminal => "Terminal",
+            Self::McpServer => "MCP Server",
         }
     }
 }
 
 /// The page list the left pane shows: (id, title), in order.
 pub fn page_list() -> Vec<(PageId, &'static str)> {
-    vec![(PageId::Appearance, "Appearance"), (PageId::Editor, "Editor")]
+    vec![
+        (PageId::Appearance, "Appearance"),
+        (PageId::Behavior, "Behavior"),
+        (PageId::Editor, "Editor"),
+        (PageId::VersionControl, "Version Control"),
+        (PageId::Terminal, "Terminal"),
+        (PageId::McpServer, "MCP Server"),
+    ]
 }
 
 /// Filters the page list by a search query, case-insensitive, prefix-free
@@ -82,6 +102,37 @@ impl SettingsRow {
             "editor.tabSize" => settings.editor.tab_size.to_string(),
             "editor.insertSpaces" => bool_text(settings.editor.insert_spaces),
             "editor.softWrap" => bool_text(settings.editor.soft_wrap),
+            "general.openProjectIn" => settings.general.open_project_in.clone(),
+            "general.defaultProjectDirectory" => settings.general.default_project_directory.clone(),
+            "general.confirmExit" => bool_text(settings.general.confirm_exit),
+            "general.reopenLastProject" => bool_text(settings.general.reopen_last_project),
+            "general.closeWithoutWelcome" => bool_text(settings.general.close_without_welcome),
+            "general.closeTabsWithWindow" => bool_text(settings.general.close_tabs_with_window),
+            "general.saveOnIdle" => bool_text(settings.general.save_on_idle),
+            "general.idleSeconds" => settings.general.idle_seconds.to_string(),
+            "general.powerSaveMode" => bool_text(settings.general.power_save_mode),
+            "files.autoSave" => bool_text(settings.files.auto_save),
+            "files.syncOnFocus" => bool_text(settings.files.sync_on_focus),
+            "vcs.git.enabled" => bool_text(settings.vcs.git.enabled),
+            "vcs.git.executable" => settings.vcs.git.executable.clone(),
+            "terminal.startDirectory" => settings.terminal.start_directory.clone(),
+            "terminal.shellPath" => settings.terminal.shell_path.clone(),
+            "terminal.audibleBell" => bool_text(settings.terminal.audible_bell),
+            "terminal.mouseReporting" => bool_text(settings.terminal.mouse_reporting),
+            "terminal.copyOnSelection" => bool_text(settings.terminal.copy_on_selection),
+            "terminal.pasteOnMiddleClick" => bool_text(settings.terminal.paste_on_middle_click),
+            "terminal.rightClickPaste" => bool_text(settings.terminal.right_click_paste),
+            "terminal.cursorShape" => settings.terminal.cursor_shape.clone(),
+            "terminal.cursorBlink" => bool_text(settings.terminal.cursor_blink),
+            "terminal.maxFps" => settings.terminal.max_fps.clone(),
+            "mcpServer.enabled" => bool_text(settings.mcp_server.enabled),
+            "mcpServer.runWithoutConfirmation" => bool_text(settings.mcp_server.run_without_confirmation),
+            "mcpServer.agentTabLimit" => settings.mcp_server.agent_tab_limit.to_string(),
+            "mcpServer.agentArchiveLimit" => settings.mcp_server.agent_archive_limit.to_string(),
+            "mcpServer.address" => settings.mcp_server.address.clone(),
+            "mcpServer.fixedPort" => bool_text(settings.mcp_server.fixed_port),
+            "mcpServer.port" => settings.mcp_server.port.to_string(),
+            "mcpServer.fixedToken" => bool_text(settings.mcp_server.fixed_token),
             _ => "Default".to_string(),
         }
     }
@@ -303,8 +354,281 @@ pub fn editor_rows() -> Vec<SettingsRow> {
 pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
     match page {
         PageId::Appearance => appearance_rows(),
+        PageId::Behavior => behavior_rows(),
         PageId::Editor => editor_rows(),
+        PageId::VersionControl => version_control_rows(),
+        PageId::Terminal => terminal_rows(),
+        PageId::McpServer => mcp_server_rows(),
     }
+}
+
+/// The modes `general.openProjectIn` holds (behavior.tsx:620's enum).
+pub const OPEN_PROJECT_IN: &[&str] = &["ask", "new", "same", "attach"];
+
+/// The Behavior page rows. Only keys the backend persists and reads back;
+/// `general.openProjectIn` and `defaultProjectDirectory` shape the Open…
+/// dialog the host still owns, `saveOnIdle`/`autoSave`/`syncOnFocus` are
+/// the host's save loops, `powerSaveMode` gates its background features.
+/// Reference rows left out because nothing in this port reads them:
+/// `general.dateFormat.*`, `general.autoCheckUpdates`, `general.updateSource`,
+/// `general.showWhatsNewAfterUpdate`, `files.trimTrailingWhitespace`,
+/// `files.ensureFinalNewline`, `files.localHistoryDays/MaxMb`.
+pub fn behavior_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "general.reopenLastProject",
+            label: "Reopen projects on startup",
+            hint: "open the last project when the IDE starts",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "general.confirmExit",
+            label: "Confirm before exiting",
+            hint: "ask before the IDE quits",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "general.openProjectIn",
+            label: "Open project in",
+            hint: "ask, new window, same window or attach",
+            kind: RowKind::Enum(OPEN_PROJECT_IN),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "general.defaultProjectDirectory",
+            label: "Default project directory",
+            hint: "initial folder of the Open dialog; empty = OS default",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "files.autoSave",
+            label: "Autosave",
+            hint: "save files on focus loss and tab switch",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "files.syncOnFocus",
+            label: "Sync files on frame activation",
+            hint: "re-check open files against disk when the window gains focus",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "general.saveOnIdle",
+            label: "Save files on idle",
+            hint: "autosave after the idle seconds below",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "general.idleSeconds",
+            label: "Idle delay",
+            hint: "seconds without input before an idle save",
+            kind: RowKind::Number(1.0, 3600.0),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "general.closeWithoutWelcome",
+            label: "Close without Welcome screen",
+            hint: "closing the last window quits instead of showing Welcome",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "general.closeTabsWithWindow",
+            label: "Close tabs with window",
+            hint: "a closed window's editor tabs are not restored",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "general.powerSaveMode",
+            label: "Power save mode",
+            hint: "no automatic popups or background highlighting",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+    ]
+}
+
+/// The Version Control page rows. The shell's VCS pane and the host's git
+/// hook read `vcs.git.enabled`; `vcs.git.executable` picks the git the host
+/// runs (ide-host/src/lib.rs:865). The reference's other vcs.* rows map to
+/// features this port has no surface for (changelists, shelf, confirmations,
+/// history limits, issue navigation, mappings, svn) and would be lies.
+pub fn version_control_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "vcs.git.enabled",
+            label: "Enable Git integration",
+            hint: "off: no repositories found, no git run at all",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.executable",
+            label: "Git executable",
+            hint: "path to git; empty = auto-detect",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+    ]
+}
+
+/// The terminal cursor shapes the struct documents.
+pub const TERMINAL_CURSOR_SHAPES: &[&str] = &["block", "underline", "bar"];
+/// The output rates `terminal.maxFps` accepts (tools.tsx:290's options).
+pub const TERMINAL_MAX_FPS: &[&str] = &["unlimited", "60", "30", "15", "10"];
+
+/// The Terminal page rows: the keys the host's terminal spawn and output
+/// pump really read (ops/term.rs). Rows the PTY-side settings struct holds
+/// but this port's terminal pane does not apply stay out: fonts, cell
+/// metrics, `terminal.env`, `terminal.appTitleAsTabName`, `terminal.closeOnExit`,
+/// `terminal.optionAsMeta`, `terminal.escapeToEditor`, `terminal.shellIntegration`,
+/// `terminal.overrideIdeShortcuts`, `terminal.highlightHyperlinks`,
+/// `terminal.runCommandsUsingIde`, `terminal.osc52Clipboard`.
+pub fn terminal_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "terminal.startDirectory",
+            label: "Start directory",
+            hint: "empty = project root; relative paths resolve against it",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "terminal.shellPath",
+            label: "Shell path",
+            hint: "shell command line; empty = the login shell",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "terminal.cursorShape",
+            label: "Cursor shape",
+            hint: "block, underline or bar",
+            kind: RowKind::Enum(TERMINAL_CURSOR_SHAPES),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "terminal.cursorBlink",
+            label: "Cursor blink",
+            hint: "blink the cursor while the terminal is idle",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "terminal.maxFps",
+            label: "Maximum refresh rate",
+            hint: "caps fast output paint in terminal and Run consoles",
+            kind: RowKind::Enum(TERMINAL_MAX_FPS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "terminal.audibleBell",
+            label: "Audible bell",
+            hint: "ring the system bell on BEL",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "terminal.mouseReporting",
+            label: "Mouse reporting",
+            hint: "let programs track the mouse instead of the IDE",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "terminal.copyOnSelection",
+            label: "Copy on selection",
+            hint: "selecting text copies it to the clipboard",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "terminal.pasteOnMiddleClick",
+            label: "Paste on middle click",
+            hint: "middle-click pastes the primary selection",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "terminal.rightClickPaste",
+            label: "Right click pastes",
+            hint: "right-click pastes instead of the context menu",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The MCP Server page rows, Global only (`USER_ONLY` rejects a project
+/// file holding mcpServer keys). Every key here is consumed by the host's
+/// live apply (ide-host/src/mcp/service.rs). Background-project rows stay
+/// out until the port has a surface for them.
+pub fn mcp_server_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "mcpServer.enabled",
+            label: "Enable MCP server",
+            hint: "serve the IDE's built-in tools to agents while it runs",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "mcpServer.runWithoutConfirmation",
+            label: "Run without confirmation",
+            hint: "brave mode: changing tools no longer ask first",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "mcpServer.address",
+            label: "Listen address",
+            hint: "127.0.0.1 = this computer only; 0.0.0.0 = every address",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "mcpServer.fixedPort",
+            label: "Use fixed port",
+            hint: "keep the port across runs instead of a free one",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "mcpServer.port",
+            label: "Port",
+            hint: "the fixed port's number",
+            kind: RowKind::Number(1.0, 65535.0),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "mcpServer.fixedToken",
+            label: "Keep bearer token",
+            hint: "token stays on disk instead of a new one each run",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "mcpServer.agentTabLimit",
+            label: "Agent tab limit",
+            hint: "finished agent tabs the Run window shows",
+            kind: RowKind::Number(1.0, 999.0),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "mcpServer.agentArchiveLimit",
+            label: "Agent archive limit",
+            hint: "archived agent tabs kept before closing",
+            kind: RowKind::Number(0.0, 9999.0),
+            scope: SettingsScope::Global,
+        },
+    ]
 }
 
 #[cfg(test)]
@@ -312,27 +636,103 @@ mod tests {
     use super::*;
 
     #[test]
-    fn page_list_builds_both_pages_in_order_and_search_filters_by_title() {
+    fn page_list_builds_every_page_in_order_and_search_filters_by_title() {
         let all = page_list();
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 6, "Appearance, Behavior, Editor, Version Control, Terminal, MCP Server");
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
-        assert_eq!(all[1], (PageId::Editor, "Editor"));
+        assert_eq!(all[1], (PageId::Behavior, "Behavior"));
+        assert_eq!(all[2], (PageId::Editor, "Editor"));
+        assert_eq!(all[3], (PageId::VersionControl, "Version Control"));
+        assert_eq!(all[4], (PageId::Terminal, "Terminal"));
+        assert_eq!(all[5], (PageId::McpServer, "MCP Server"));
 
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
         assert_eq!(hits, vec![(PageId::Editor, "Editor")]);
+        assert_eq!(search_pages("version control"), vec![(PageId::VersionControl, "Version Control")]);
         assert_eq!(search_pages("zzz"), Vec::<(PageId, &str)>::new(), "no fake pages on no match");
         assert_eq!(search_pages("  appearance "), all[..1].to_vec(), "trimmed, case-insensitive");
     }
 
     #[test]
-    fn scope_choice_per_page_matches_the_react_pages() {
+    fn scope_choice_per_page_matches_the_pages_they_come_from() {
         assert!(appearance_rows().iter().all(|row| row.scope == SettingsScope::Global));
         assert!(editor_rows().iter().all(|row| row.scope == SettingsScope::Project));
-        for page in [PageId::Appearance, PageId::Editor] {
-            assert!(!active_page_rows(page).is_empty());
+        assert!(behavior_rows().iter().all(|row| row.scope == SettingsScope::Global));
+        assert!(mcp_server_rows().iter().all(|row| row.scope == SettingsScope::Global));
+        assert!(terminal_rows().iter().all(|row| row.scope == SettingsScope::Project));
+        for page in page_list().into_iter().map(|(id, _)| id) {
+            assert!(!active_page_rows(page).is_empty(), "{} has rows", page.title());
             assert!(active_page_rows(page).iter().all(|row| !row.key.is_empty()), "every row names a settings key");
         }
+    }
+
+    #[test]
+    fn every_new_row_maps_to_a_real_settings_key() {
+        // A row whose key nothing reads back is a lie; every new key must
+        // produce its own value, not the unknown-key "Default".
+        let mut settings = Settings::default();
+        settings.terminal.start_directory = "/tmp".into();
+        settings.terminal.max_fps = "30".into();
+        settings.mcp_server.port = 26371;
+        settings.vcs.git.enabled = false;
+        settings.general.idle_seconds = 20;
+        settings.files.auto_save = false;
+        let check = |rows: Vec<SettingsRow>, expect: &[(&str, &str)]| {
+            for (key, wanted) in expect {
+                let row = rows.iter().find(|r| r.key == *key).unwrap_or_else(|| panic!("missing {key}"));
+                assert_eq!(row.display_value(&settings), *wanted, "{}", key);
+            }
+        };
+        check(
+            behavior_rows(),
+            &[
+                ("general.reopenLastProject", "true"),
+                ("files.autoSave", "false"),
+                ("general.idleSeconds", "20"),
+                ("general.openProjectIn", "ask"),
+            ],
+        );
+        check(version_control_rows(), &[("vcs.git.enabled", "false"), ("vcs.git.executable", "")]);
+        check(
+            terminal_rows(),
+            &[
+                ("terminal.startDirectory", "/tmp"),
+                ("terminal.maxFps", "30"),
+                ("terminal.cursorShape", "block"),
+                ("terminal.copyOnSelection", "false"),
+            ],
+        );
+        check(
+            mcp_server_rows(),
+            &[
+                ("mcpServer.enabled", "false"),
+                ("mcpServer.address", "127.0.0.1"),
+                ("mcpServer.port", "26371"),
+                ("mcpServer.fixedToken", "false"),
+            ],
+        );
+    }
+
+    #[test]
+    fn enum_rows_take_only_documented_values() {
+        let rows = active_page_rows(PageId::Behavior);
+        let open_in = rows.iter().find(|r| r.key == "general.openProjectIn").unwrap();
+        assert_eq!(open_in.raw("attach").as_deref(), Some("\"attach\""));
+        assert_eq!(open_in.raw("elsewhere"), None);
+
+        let rows = active_page_rows(PageId::Terminal);
+        let shape = rows.iter().find(|r| r.key == "terminal.cursorShape").unwrap();
+        assert_eq!(shape.raw("bar").as_deref(), Some("\"bar\""));
+        assert_eq!(shape.raw("dotted"), None);
+        let fps = rows.iter().find(|r| r.key == "terminal.maxFps").unwrap();
+        assert_eq!(fps.raw("unlimited").as_deref(), Some("\"unlimited\""));
+        assert_eq!(fps.raw("120"), None, "only the documented rates");
+
+        let rows = active_page_rows(PageId::McpServer);
+        let port = rows.iter().find(|r| r.key == "mcpServer.port").unwrap();
+        assert_eq!(port.raw("0"), None, "a port below the range");
+        assert_eq!(port.raw("70000"), None, "above u16");
     }
 
     #[test]

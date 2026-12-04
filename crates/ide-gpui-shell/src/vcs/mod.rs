@@ -9,10 +9,10 @@ pub mod commit;
 
 use crate::diff::DiffSource;
 use crate::host::{HostHandle, MAIN_WINDOW};
-use crate::theme::IslandsTheme;
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use crate::theme::{Color, IslandsTheme};
+use gpui_kit::component::input::{Input, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::{Sizable, checkbox::Checkbox};
 use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
@@ -25,12 +25,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use commit::{Check, CommitPlan, CommitResult};
+use commit::{Check, CommitPlan, CommitResult, CommitSettings};
 
 use crate::workbench::statusbar::{BranchState, collect_branch};
 
-/// Result row height, the tree's 28px row rhythm (tree/mod.rs ROW_HEIGHT).
-pub const ROW_HEIGHT: f32 = 28.0;
+/// Result row height, --h-row (tokens.css:354, common.module.css:194 commitRow).
+pub const ROW_HEIGHT: f32 = 24.0;
 
 /// The change kinds the changes list shows, mirroring ide-vcs::ChangeKind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,6 +254,23 @@ impl VcsState {
             _ => None,
         }
     }
+
+    /// Every diffable row in display order, for the shell's diff chain
+    /// (set_chain takes the whole group's files): the loaded groups' rows
+    /// flat-mapped in order through the shared diff_source_of routing
+    /// (vcs/mod.rs, activate_row and Meta+D's rule); untracked/ignored rows
+    /// carry no diff and drop out. None when the status has not answered
+    /// (not Loaded), the honest empty for a shell with nothing to chain yet.
+    pub fn diff_sources(&self) -> Option<Vec<DiffSource>> {
+        self.loaded_groups().map(|groups| {
+            groups
+                .groups
+                .iter()
+                .flat_map(|(_, files)| files.iter())
+                .filter_map(|row| diff_source_of(Some(row)))
+                .collect()
+        })
+    }
 }
 
 /// A row's diff source, the shared routing of activate_row and Meta+D
@@ -353,6 +370,28 @@ pub struct VcsToolWindow {
     commit_note: Option<String>,
     /// Whether the note is an error (danger ink) or a success summary.
     commit_failed: bool,
+    /// The commit panel's options (CommitOptions.tsx / commitStore.ts:44-47):
+    /// Amend, Sign-off and the author fields.
+    settings: CommitSettings,
+    /// The message typed before Amend replaced it (amendData.before,
+    /// commitStore.ts:409-411), restored on uncheck.
+    draft_message: String,
+    /// HEAD's message while Amend is on (amendData.amend).
+    amend_head_message: String,
+    /// The amend preview: HEAD's id/summary while Amend is on (setAmend's
+    /// vcsLog read, commitStore.ts:470+); the loading state is the empty box.
+    amend_preview: Option<commit::AmendPreview>,
+    /// The author-input tasks' home; inputs are read at commit time.
+    author_input: gpui_kit::gpui::Entity<gpui_kit::component::input::InputState>,
+    author_date_input: gpui_kit::gpui::Entity<gpui_kit::component::input::InputState>,
+    /// Whether the before-commit checks' problems are shown and hold the
+    /// commit (checkResult, CommitCheckSummary): the next Commit press with
+    /// errors acts as the reference's Commit Anyway (changeOps.tsx:318-320
+    /// `onlyChecks || !previous?.blocked`).
+    checks_result: Option<Vec<commit::CommitProblem>>,
+    /// True after the user pressed Commit through errors once (Commit Anyway).
+    committed_anyway: bool,
+    _amend_load: Option<Task<()>>,
 }
 
 /// The reference's post-commit note (changeOps: "N files committed").
@@ -375,6 +414,13 @@ impl VcsToolWindow {
             }
         })
         .detach();
+        // CommitAuthorFields' two inputs (CommitAuthorFields.tsx:36-80): the
+        // author "Name <email>" and an ISO-8601 date; both read at commit time,
+        // blank keeps Git's configured user.
+        let author_input =
+            cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Name <mail@example.com>"));
+        let author_date_input =
+            cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Author date"));
         let mut this = Self {
             host,
             theme,
@@ -391,6 +437,15 @@ impl VcsToolWindow {
             _commit: None,
             commit_note: None,
             commit_failed: false,
+            settings: CommitSettings::default(),
+            draft_message: String::new(),
+            amend_head_message: String::new(),
+            amend_preview: None,
+            author_input,
+            author_date_input,
+            checks_result: None,
+            committed_anyway: false,
+            _amend_load: None,
         };
         let mut events = this.host.subscribe();
         let event_task = cx.spawn_in(window, async move |this, cx| {
@@ -479,6 +534,14 @@ impl VcsToolWindow {
         diff_source_of(self.selected_row.as_ref())
     }
 
+    /// Every diffable row in display order, for the shell's diff chain
+    /// (set_chain takes the whole group's files): delegates to the state's
+    /// diff_sources, the loaded groups' rows in display order through the
+    /// same routing as activate_row and Meta+D. None when not loaded.
+    pub fn diff_sources(&self) -> Option<Vec<DiffSource>> {
+        self.state.diff_sources()
+    }
+
     fn activate_row(&mut self, row: &FileRow, cx: &mut Context<Self>) {
         self.selected_row = Some(row.clone());
         match diff_source_of(Some(row)) {
@@ -532,19 +595,79 @@ impl VcsToolWindow {
         cx.notify();
     }
 
-    /// Runs the commit: the plan folded into `vcs_commit`, then a refresh and
-    /// the honest result note (runOp: error body or "N files committed").
+    /// Runs the commit: the plan folded into `vcs_commit` with the panel's
+    /// options, then a refresh and the honest result note (runOp: error body or
+    /// "N files committed"). First press runs the before-commit checks
+    /// (runCommitChecks, commitChecks.tsx) and errors hold the commit back
+    /// (checkResult); the next press commits anyway like the reference
+    /// (changeOps.tsx:318 `!previous?.blocked`).
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let plan = self.commit_plan();
         let message = self.message.read(cx).value().to_string();
-        if !commit::can_commit(&message, &plan, self._commit.is_some()) {
+        let busy = self._commit.is_some();
+        if !commit::can_commit(&message, &plan, busy, self.settings.amend) {
             return;
+        }
+        // The before-commit checks on the included rows (runCommitChecks over
+        // plan.included, changeOps.tsx:338-345). Detached/rebase state comes
+        // from the loaded branch label; file sizes and CRLF flags are read
+        // from disk here, standing in for the reference's backend ops until
+        // the panel calls them directly.
+        if !self.committed_anyway {
+            let repo = commit::CheckRepo {
+                head_branch: match self.branch {
+                    Some(BranchState::On(ref name)) => Some(name.clone()),
+                    Some(BranchState::Detached) => None,
+                    None => None,
+                },
+                operation: None,
+            };
+            let files: Vec<commit::CheckFile> = self
+                .rows()
+                .into_iter()
+                .filter(|row| self.check_of(row).is_on() && row.group().is_some())
+                .filter_map(|row| {
+                    let size = std::fs::metadata(&row.path).map(|m| m.len()).unwrap_or(0);
+                    let crlf =
+                        std::fs::read(&row.path).map(|bytes| bytes.windows(2).any(|w| w == b"\r\n")).unwrap_or(false);
+                    Some(commit::CheckFile {
+                        rel_path: row.rel_path.clone(),
+                        size,
+                        kind: row.effective_kind().unwrap_or(ChangeKind::Modified),
+                        crlf,
+                    })
+                })
+                .collect();
+            let root_label = self.project_root_label();
+            let problems = commit::run_commit_checks(&files, &root_label, &repo, commit::DEFAULTS);
+            if commit::checks_block(&problems) {
+                self.checks_result = Some(problems);
+                // The next press is the reference's Commit Anyway (changeOps.tsx
+                // :318-320: blocked checks show, the following run skips them).
+                self.committed_anyway = true;
+                cx.notify();
+                return;
+            }
+            self.checks_result = if problems.is_empty() { None } else { Some(problems) };
+        } else {
+            self.committed_anyway = false;
+            self.checks_result = None;
         }
         self.commit_note = None;
         cx.notify();
+        let settings = self.settings.clone();
+        let author = self.author_input.read(cx).value().to_string();
+        let author_date = self.author_date_input.read(cx).value().to_string();
+        let settings = CommitSettings {
+            author: commit::CommitAuthor {
+                author,
+                author_date: if author_date.trim().is_empty() { None } else { Some(author_date) },
+            },
+            ..settings
+        };
         let host = self.host.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let result = commit::run_commit(&host, message, &plan).await;
+            let result = commit::run_commit(&host, message, &plan, &settings).await;
             let _ = this.update_in(cx, |vcs, _window, cx| {
                 match result {
                     Ok(CommitResult::Committed { files, .. }) => {
@@ -555,6 +678,8 @@ impl VcsToolWindow {
                         });
                         vcs.commit_note = Some(commit_success_note(files));
                         vcs.commit_failed = false;
+                        vcs.checks_result = None;
+                        vcs.committed_anyway = false;
                         vcs.refresh(cx);
                     }
                     Ok(CommitResult::Failed(message)) => {
@@ -572,17 +697,112 @@ impl VcsToolWindow {
         self._commit = Some(task);
     }
 
+    /// The repo root as the checks' path prefix (badFileName relTo(root, p)):
+    /// rows carry absolute paths under it.
+    fn project_root_label(&self) -> String {
+        self.rows()
+            .first()
+            .and_then(|row| {
+                let rel = row.rel_path.rsplit('/').next()?;
+                let path = row.path.to_string_lossy().into_owned();
+                path.strip_suffix(rel)?.strip_suffix('/').map(str::to_string)
+            })
+            .unwrap_or_default()
+    }
+
+    /// The Amend checkbox (setAmend, commitStore.ts:415): checking loads
+    /// HEAD's message through vcs_log (the reference's single-root read) and
+    /// swaps it into the box, keeping the draft; unchecking restores the draft
+    /// unless the amend message was edited (amendData, :409-411).
+    fn toggle_amend(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.amend = on;
+        if !on {
+            let (message, _) = commit::amend_message_swap(
+                false,
+                &self.draft_message,
+                &self.amend_head_message,
+                &self.message.read(cx).value().to_string(),
+            );
+            self.amend_preview = None;
+            self.amend_head_message.clear();
+            self.message.update(cx, |state, cx| state.set_value(message, window, cx));
+            cx.notify();
+            return;
+        }
+        self.draft_message = self.message.read(cx).value().to_string();
+        cx.notify();
+        let host = self.host.clone();
+        let load = cx.spawn_in(window, async move |this, cx| {
+            let inner = host.host().clone();
+            let runtime = host.runtime().clone();
+            let head = runtime
+                .spawn(async move {
+                    let query = ide_vcs::LogQuery { branch: Some("HEAD".into()), limit: 1, ..Default::default() };
+                    ide_host::ops::vcs::vcs_log(&inner, MAIN_WINDOW, None, query).await
+                })
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .and_then(|commits| commits.into_iter().next());
+            let _ = this.update_in(cx, |vcs, window, cx| {
+                if !vcs.settings.amend {
+                    return; // unchecked while loading; the swap below would lie
+                }
+                if let Some(commit) = &head {
+                    vcs.amend_head_message = commit.message.clone();
+                    vcs.amend_preview = Some(commit::AmendPreview {
+                        head: commit.id.clone(),
+                        message: commit.message.clone(),
+                        summary: commit.summary.lines().next().unwrap_or("").to_string(),
+                    });
+                    vcs.message.update(cx, |state, cx| {
+                        state.set_value(commit.message.clone(), window, cx);
+                    });
+                } else {
+                    // No HEAD (empty repo): nothing to preview, the box keeps
+                    // the draft; the commit will fail honestly in the backend.
+                    vcs.amend_preview = None;
+                }
+                cx.notify();
+            });
+        });
+        self._amend_load = Some(load);
+    }
+
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, _cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
             window.prevent_default();
         }
     }
 
-    /// The badge a row shows for a change kind: the letter in its kind colour.
+    /// The kind letter in a radius-3 pill (the reference's kind badge, radius
+    /// 3 next to the 14px checkbox, CommitView.module.css:61-67): the letter
+    /// in its --vcs-* kind colour, fs-tiny.
     fn badge(&self, kind: ChangeKind, _cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
         let typography = IslandsTheme::TYPOGRAPHY;
-        let color = kind.token(&self.theme).hsla();
-        Label::new(kind.badge()).font_family(typography.font_ui).text_size(px(typography.fs_small)).text_color(color)
+        let color = kind.token(&theme);
+        let tint = Color::rgba8((color.rgba & 0xFFFFFF00) | 0x29).hsla(); // 16% alpha, the reference's color-mix 16%
+        let letter = color.hsla();
+        div()
+            .id(format!("vcs-badge-{}", kind.badge()))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .h(px(14.0))
+            .min_w(px(14.0))
+            .px(px(2.0))
+            .rounded(px(3.0))
+            // The band tint: 16% of the kind colour over transparent, the
+            // reference's .partial treatment (CommitView.module.css:112-117).
+            .bg(tint)
+            .child(
+                Label::new(kind.badge())
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_tiny))
+                    .text_color(letter),
+            )
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -663,6 +883,8 @@ impl VcsToolWindow {
                     .checked(checked)
                     .indeterminate(indeterminate)
                     .accessibility_label(group.label())
+                    // The reference's 14px check (CommitView.module.css:61-73).
+                    .with_size(px(14.))
                     .on_click(cx.listener(move |vcs, _: &bool, _, cx| vcs.toggle_group(move_group, cx))),
             )
             .child(
@@ -721,6 +943,8 @@ impl VcsToolWindow {
             Checkbox::new(SharedString::from(format!("vcs-row-check-{index}")))
                 .checked(self.check_of(row).is_on())
                 .accessibility_label(row.rel_path.clone())
+                // The reference's 14px check (CommitView.module.css:61-73).
+                .with_size(px(14.))
                 .on_click(cx.listener(move |vcs, _: &bool, _, cx| vcs.toggle_row(check_path.clone(), cx))),
         );
         if let Some(focus) = focus {
@@ -799,8 +1023,10 @@ impl VcsToolWindow {
     }
 
     /// The commit footer (CommitPanel, CommitView.tsx): the message box, the
-    /// honest result note, and the Commit button the reference disables when
-    /// there is nothing to commit or the message is blank.
+    /// Amend/sign-off/author options row (CommitOptions.tsx + CommitAuthorFields),
+    /// the checks summary strip (CommitCheckSummary), the honest result note,
+    /// and the Commit button the reference disables when there is nothing to
+    /// commit or the message is blank (canCommit).
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let spacing = IslandsTheme::SPACING;
@@ -808,7 +1034,7 @@ impl VcsToolWindow {
         let radius = IslandsTheme::RADIUS.toolbar_button;
         let message = self.message.read(cx).value().to_string();
         let busy = self._commit.is_some();
-        let enabled = commit::can_commit(&message, &self.commit_plan(), busy);
+        let enabled = commit::can_commit(&message, &self.commit_plan(), busy, self.settings.amend);
         let note_color = if self.commit_failed { theme.danger().hsla() } else { theme.ink_muted().hsla() };
         div()
             .id("vcs-commit")
@@ -818,7 +1044,98 @@ impl VcsToolWindow {
             .flex()
             .flex_col()
             .gap(px(spacing.one))
+            // The amend preview strip (amendPreviewNode, amendPreview.ts:38-51):
+            // HEAD's summary while Amend is on.
+            .when_some(self.amend_preview.clone(), |this, preview| {
+                this.child(
+                    div()
+                        .id("vcs-amend-preview")
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing.one))
+                        .child(
+                            Label::new(format!("Amend: {}", preview.summary))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_secondary().hsla()),
+                        )
+                        .child(
+                            Label::new(preview.head.chars().take(8).collect::<String>())
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_tiny))
+                                .text_color(theme.ink_faint().hsla()),
+                        ),
+                )
+            })
             .child(Textarea::new(&self.message).h(px(72.0)))
+            // The options row: Amend + Sign-off checkboxes and the author
+            // inputs (CommitOptions.tsx:158-184, CommitAuthorFields.tsx).
+            .child(
+                div()
+                    .id("vcs-commit-options")
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(spacing.one_half))
+                    .child(
+                        Checkbox::new(SharedString::from("vcs-amend-check"))
+                            .checked(self.settings.amend)
+                            .accessibility_label("Amend")
+                            // The reference's 14px check (CommitView.module.css:61-73).
+                            .with_size(px(14.))
+                            .on_click(cx.listener(|vcs, on: &bool, window, cx| vcs.toggle_amend(*on, window, cx))),
+                    )
+                    .child(
+                        Label::new("Amend")
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_secondary().hsla()),
+                    )
+                    .child(
+                        Checkbox::new(SharedString::from("vcs-signoff-check"))
+                            .checked(self.settings.sign_off)
+                            .accessibility_label("Sign-off commit")
+                            .with_size(px(14.))
+                            .on_click(cx.listener(|vcs, on: &bool, _, cx| {
+                                vcs.settings.sign_off = *on;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Label::new("Sign-off")
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_secondary().hsla()),
+                    )
+                    .child(Input::new(&self.author_input).aria_label("Author").h(px(SUMMARY_HEIGHT)).flex_1().min_w_0())
+                    .child(
+                        Input::new(&self.author_date_input).aria_label("Author date").h(px(SUMMARY_HEIGHT)).w(px(150.)),
+                    ),
+            )
+            // The checks summary strip (CommitCheckSummary.tsx:11-18): the
+            // passed note or the problems list, danger ink when blocked.
+            .when_some(self.checks_result.clone(), |this, problems| {
+                let blocked = commit::checks_block(&problems);
+                let color = if blocked { theme.danger().hsla() } else { theme.warning().hsla() };
+                let lines = if problems.is_empty() {
+                    vec!["Commit checks passed".to_string()]
+                } else {
+                    problems.iter().map(|p| format!("{} · {}", p.title, p.text)).collect()
+                };
+                this.child(
+                    div().id("vcs-check-summary").role(Role::Status).flex().flex_col().gap(px(spacing.half)).children(
+                        lines
+                            .into_iter()
+                            .map(|line| {
+                                Label::new(line)
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_tiny))
+                                    .text_color(color)
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+                )
+            })
             .when_some(self.commit_note.clone(), |this, note| {
                 this.child(
                     Label::new(note)
@@ -856,9 +1173,15 @@ impl VcsToolWindow {
                         }
                     }))
                     .child(
-                        Label::new(if busy { "Committing…" } else { "Commit" })
-                            .font_family(typography.font_ui)
-                            .text_size(px(typography.fs_small)),
+                        Label::new(if busy {
+                            "Committing…"
+                        } else if self.committed_anyway {
+                            "Commit Anyway"
+                        } else {
+                            "Commit"
+                        })
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small)),
                     ),
             )
     }
@@ -1103,5 +1426,27 @@ mod tests {
         let source = diff_source_of(Some(&both)).unwrap();
         assert!(source.staged);
         assert_eq!(source.path, PathBuf::from("/p/both.rs"));
+    }
+
+    #[test]
+    fn diff_sources_list_the_loaded_rows_in_display_order_and_filter_undiffable() {
+        // A loaded status: Changes rows in backend order, untracked and ignored
+        // rows present in the groups but carrying no diff.
+        let rows = vec![
+            row("a.rs", Some(ChangeKind::Modified), None),
+            row("edit.rs", None, Some(ChangeKind::Modified)),
+            row("fresh.txt", None, Some(ChangeKind::Untracked)),
+        ];
+        let groups = ChangeGroups::from_rows(&rows);
+        let state = VcsState::Loaded(groups);
+        let sources = state.diff_sources().unwrap();
+        let paths: Vec<String> = sources.iter().map(|s| s.path.to_string_lossy().to_string()).collect();
+        // Display order: the modified staged row, then the unstaged one;
+        // the unversioned row never reaches the chain.
+        assert_eq!(paths, ["/p/a.rs".to_string(), "/p/edit.rs".to_string()]);
+        assert!(sources.iter().all(|s| s.staged == (s.path.ends_with("a.rs"))));
+        // Not loaded: nothing to chain, the honest None.
+        assert!(VcsState::Loading.diff_sources().is_none());
+        assert!(VcsState::Failed("x".into()).diff_sources().is_none());
     }
 }

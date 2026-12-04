@@ -1,8 +1,10 @@
-//! Settings window: the SettingsWindow.tsx port, first two pages. A centered
-//! overlay panel entity over the workbench (the shell renders it), with a left
-//! page list (Appearance, Editor) and the page's rows. Rows edit one settings
-//! key each: value shown from the effective settings, Enter commits through
-//! `ops::project::settings_set` (D1, in-process), errors render inline.
+//! Settings window: the SettingsWindow.tsx port. A centered overlay panel
+//! entity over the workbench (the shell renders it), with a left page list
+//! and the page's rows. Rows edit one settings key each: value shown from
+//! the effective settings, Enter commits through `ops::project::settings_set`
+//! (D1, in-process), errors render inline. Only pages whose keys the
+//! backend really consumes ship; a settings row that lies is worse than
+//! a missing page.
 //!
 //! Theme mode changes also emit [`SettingsWindowEvent::ThemeModeChanged`]; the
 //! shell (main.rs) swaps the whole-app theme on it. The overlay itself keeps
@@ -62,8 +64,10 @@ pub struct SettingsWindow {
 const PANEL_WIDTH: f32 = 720.0;
 const PANEL_HEIGHT: f32 = 480.0;
 const LIST_WIDTH: f32 = 180.0;
-/// Row height, the find window's input rhythm.
-const ROW_INPUT_HEIGHT: f32 = 26.0;
+/// Field height, the reference's --h-field.
+const ROW_INPUT_HEIGHT: f32 = 28.0;
+/// Settings tree row height, the reference's --h-row.
+const PAGE_ROW_HEIGHT: f32 = 24.0;
 
 impl SettingsWindow {
     pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -77,7 +81,7 @@ impl SettingsWindow {
             error: None,
             focus_handle: cx.focus_handle(),
             close_focus_handle: cx.focus_handle(),
-            page_focus_handles: vec![cx.focus_handle(), cx.focus_handle()],
+            page_focus_handles: page_list().iter().map(|_| cx.focus_handle()).collect(),
         };
         this.build_rows(window, cx);
         this
@@ -245,23 +249,24 @@ impl SettingsWindow {
         let theme = self.theme;
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
-        let radius = IslandsTheme::RADIUS.toolbar_button;
         let mut list = div().id("settings-pages").flex().flex_col().gap(px(spacing.half)).p(px(spacing.one));
         for (idx, (id, title)) in page_list().iter().enumerate() {
             let selected = self.page == *id;
             let focus = self.page_focus_handles[idx].clone();
             let page = *id;
+            // The settings tree's selection (SD.css:37-43): solid
+            // bg_tree_selected, full width, radius 0; ink stays plain.
             let mut item = div()
                 .id(SharedString::from(*title))
                 .role(Role::Button)
                 .aria_label(*title)
                 .track_focus(&focus)
                 .tab_index(0)
-                .h(px(28.0))
+                .h(px(PAGE_ROW_HEIGHT))
                 .px(px(spacing.two))
                 .flex()
                 .items_center()
-                .rounded(px(radius))
+                .rounded(px(0.0))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.select_page(page, window, cx)))
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if key_activates(event) {
@@ -272,10 +277,10 @@ impl SettingsWindow {
                     Label::new(*title)
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(if selected { theme.accent().hsla() } else { theme.ink_secondary().hsla() }),
+                        .text_color(if selected { theme.ink().hsla() } else { theme.ink_secondary().hsla() }),
                 );
             item = if selected {
-                item.bg(theme.palette.bg_stripe_hover.hsla())
+                item.bg(theme.palette.bg_tree_selected.hsla())
                     .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
             } else {
                 item.hover(|s| s.bg(theme.palette.bg_tree_hover.hsla())).focus_visible(|s| {
@@ -312,7 +317,7 @@ impl Render for SettingsWindow {
             .h(px(PANEL_HEIGHT))
             .flex()
             .flex_col()
-            .bg(theme.island().hsla())
+            .bg(theme.palette.bg_dialog.hsla())
             .border_1()
             .border_color(theme.hairline().hsla())
             .rounded(px(IslandsTheme::RADIUS.island))

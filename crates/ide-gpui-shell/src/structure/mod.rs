@@ -17,11 +17,12 @@ use ide_core::{IdeEvent, OutlineItem};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Row height, the tree's 28px rhythm (tree/mod.rs ROW_HEIGHT).
-pub const ROW_HEIGHT: f32 = 28.0;
+/// Row height, --h-row (tokens.css), the same 24px rhythm as tree/mod.rs
+/// ROW_HEIGHT.
+pub const ROW_HEIGHT: f32 = 24.0;
 
-/// Indent per outline depth, one spacing unit (the reference's Tree gutter).
-const DEPTH_INDENT: f32 = 2.0;
+/// Indent per nesting level, --space-2 (StructureView.module.css tree rows).
+const DEPTH_INDENT: f32 = 8.0;
 
 /// One visible symbol row, StructureView's SymbolRow: kind label + name, the
 /// navigation target in the last three fields. Plain data, unit-testable.
@@ -316,29 +317,35 @@ impl StructureToolWindow {
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         match &self.state {
-            StructureState::NoFile => div().id("structure-empty").flex_1().p(px(spacing.two)).child(
-                Label::new("No file open")
-                    .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_ui))
-                    .text_color(theme.ink_muted().hsla()),
-            ),
-            StructureState::Loading(_) => div().id("structure-loading").flex_1().p(px(spacing.two)).child(
-                Label::new("Loading symbols…")
-                    .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_ui))
-                    .text_color(theme.ink_muted().hsla()),
-            ),
-            StructureState::Failed(_, e) => div().id("structure-error").flex_1().p(px(spacing.two)).child(
-                Label::new(e.clone())
-                    .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_ui))
-                    .text_color(theme.danger().hsla()),
-            ),
+            StructureState::NoFile => {
+                div().id("structure-empty").flex_1().py(px(spacing.two + spacing.half)).px(px(spacing.three)).child(
+                    Label::new("No file open")
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink_muted().hsla()),
+                )
+            }
+            StructureState::Loading(_) => {
+                div().id("structure-loading").flex_1().py(px(spacing.two + spacing.half)).px(px(spacing.three)).child(
+                    Label::new("Loading symbols…")
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink_muted().hsla()),
+                )
+            }
+            StructureState::Failed(_, e) => {
+                div().id("structure-error").flex_1().py(px(spacing.two + spacing.half)).px(px(spacing.three)).child(
+                    Label::new(e.clone())
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.danger().hsla()),
+                )
+            }
             StructureState::Loaded(path, rows) if rows.is_empty() => {
                 // The file exists but has no symbols: a config or plain text
                 // file, not an error. The path names the blank so the state is
                 // readable, not faked.
-                div().id("structure-none").flex_1().p(px(spacing.two)).child(
+                div().id("structure-none").flex_1().py(px(spacing.two + spacing.half)).px(px(spacing.three)).child(
                     Label::new(format!("No symbols in {}", path.display()))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))

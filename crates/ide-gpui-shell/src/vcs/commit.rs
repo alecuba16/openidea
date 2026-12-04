@@ -1,14 +1,46 @@
 //! The commit half of the Commit tool window (CommitView.tsx + changeOps.tsx):
 //! inclusion checkboxes with the reference's default rules, the commit plan
-//! (planCommit, changes.ts) folded into CommitOptions.stage/exclude, and the
-//! `vcs_commit` host call. Amend, author, sign-off and partial commits are
-//! non-goals this round.
+//! (planCommit, changes.ts) folded into CommitOptions.stage/exclude, the
+//! Amend toggle with its HEAD-message preview (setAmend, commitStore.ts),
+//! author fields and sign-off (CommitAuthorFields.tsx, CommitOptions.tsx),
+//! the commit checks' client-side half (commitChecks.tsx), and the
+//! `vcs_commit` host call. Partial hunks and amend-of-older-commits
+//! (amendTarget, AmendTargetMenu.tsx) are non-goals this round.
 
 use super::{ChangeKind, FileRow};
 use crate::host::{HostHandle, MAIN_WINDOW};
 use ide_core::ipc_path::IpcPath;
 use std::collections::HashMap;
 use std::path::PathBuf;
+
+/// The Git author override (CommitAuthor, CommitAuthorFields.tsx:20-23):
+/// `Name <email>` plus an optional ISO-8601 date; blank author keeps the
+/// configured user, blank date uses the current time (the input's titles).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitAuthor {
+    pub author: String,
+    pub author_date: Option<String>,
+}
+
+impl CommitAuthor {
+    pub fn is_set(&self) -> bool {
+        !self.author.trim().is_empty() || self.author_date.as_deref().is_some_and(|d| !d.trim().is_empty())
+    }
+}
+
+/// What the commit panel's options carry into CommitOptions (CommitOptions.tsx:
+/// the Sign-off checkbox :184, CommitAuthorFields' onChange into commitStore).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitSettings {
+    /// Amend the last commit instead of creating one (setAmend, commitStore.ts:415).
+    pub amend: bool,
+    /// `--signoff` (signOff, commitStore.ts:47).
+    pub sign_off: bool,
+    /// False skips the pre-commit and commit-msg hooks (`--no-verify`).
+    pub run_hooks: bool,
+    /// The author override, blank = Git's configured user.
+    pub author: CommitAuthor,
+}
 
 /// A file's inclusion state (CheckState, changes.ts): `All` commits both its
 /// sides, `None` keeps it out. The reference's `staged`/`hunks` are staging-area
@@ -145,9 +177,227 @@ pub fn plan_commit(rows: &[FileRow], checks: &HashMap<PathBuf, Check>) -> Commit
 }
 
 /// Whether the Commit button can run (canCommit, CommitView.tsx): a message,
-/// something included, not already committing.
-pub fn can_commit(message: &str, plan: &CommitPlan, busy: bool) -> bool {
-    !busy && !message.trim().is_empty() && plan.included > 0
+/// something included, not already committing. Amend is allowed to commit
+/// with nothing included only when it reuses HEAD's message (changeOps.tsx:
+/// `!message.trim() && !amend` blocks an empty non-amend message; the backend
+/// takes `--no-edit` for an empty amend message).
+pub fn can_commit(message: &str, plan: &CommitPlan, busy: bool, amend: bool) -> bool {
+    if busy {
+        return false;
+    }
+    if amend {
+        return true;
+    }
+    !message.trim().is_empty() && plan.included > 0
+}
+
+/// The amend preview (setAmend, commitStore.ts:415-440 + AmendPreview,
+/// amendPreview.ts): checking Amend swaps the message for HEAD's and keeps
+/// the typed draft; unchecking restores the draft unless the amend message
+/// was edited meanwhile (amendData, commitStore.ts:409-411). A single
+/// commit's subject stands in for the commit-summary strip the reference
+/// builds from its full preview node; files list and committer-differs
+/// warning are honest non-goals (they need the file-diff surface).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AmendPreview {
+    /// HEAD's commit id, what the amend would rewrite.
+    pub head: String,
+    /// HEAD's full message, shown in the box.
+    pub message: String,
+    /// The first line of it, the summary label.
+    pub summary: String,
+}
+
+/// What toggling Amend does to the message state (setAmend on/off,
+/// commitStore.ts:425-456): on -> HEAD's message with the draft kept, off ->
+/// the draft back unless the amend message was edited (the reference compares
+/// against amendData.amend). Pure; the HEAD read is the caller's job.
+pub fn amend_message_swap(on: bool, draft: &str, amend_message: &str, edited_amend: &str) -> (String, bool) {
+    if on {
+        (amend_message.to_string(), true)
+    } else if amend_message == edited_amend {
+        (draft.to_string(), false)
+    } else {
+        // Edited while amending: the edit wins, like the reference's
+        // `state.message === data.amend` guard on restore.
+        (edited_amend.to_string(), false)
+    }
+}
+
+/// One before-commit problem the panel shows (CommitProblem,
+/// commitChecks.tsx:458-465): errors hold the commit back, warnings show
+/// without stopping it (the Commit button keeps working for warnings).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitProblem {
+    /// The check's name (vcs.rebase, vcs.detachedHead, vcs.fileNames,
+    /// vcs.largeFiles, vcs.crlf).
+    pub title: &'static str,
+    /// The message body, already formatted.
+    pub text: String,
+    /// An error holds the commit back; the panel's Commit turns into the
+    /// reference's "Commit Anyway" path on the next press.
+    pub severity: CheckSeverity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckSeverity {
+    Error,
+    Warning,
+}
+
+/// The reference's default limits and toggles (workflowSettings.ts:333-344,
+/// defaults at :343 largeFileMb 50, warnCrlf/warnDetachedHead/warnLargeFiles/
+/// warnBadFileNames all true). The port has no settings page, so these are
+/// the fixed defaults, documented instead of faked configurability.
+pub const DEFAULTS: CheckDefaults = CheckDefaults { large_file_mb: 50 };
+
+#[derive(Clone, Copy, Debug)]
+pub struct CheckDefaults {
+    pub large_file_mb: u64,
+}
+
+impl CheckDefaults {
+    fn large_file_limit(self) -> u64 {
+        self.large_file_mb.saturating_mul(1024 * 1024)
+    }
+}
+
+/// IDEA's Windows filename rules (commitChecks.tsx:469-491): the reserved
+/// device names plus the characters NTFS rejects, tested per path segment.
+const WINDOWS_RESERVED: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2",
+    "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+fn windows_invalid(name: &str) -> bool {
+    name.bytes().any(|b| b < 0x20) || name.chars().any(|c| matches!(c, '<' | '>' | ':' | '"' | '\\' | '|' | '?' | '*'))
+}
+
+/// The first path segment below `root` Windows rejects (badFileName,
+/// commitChecks.tsx:473-491). Plain data, unit-testable.
+pub fn bad_file_name(paths: &[String], root: &str) -> Option<(String, bool)> {
+    for path in paths {
+        let rel = path.strip_prefix(root).unwrap_or(path);
+        for name in rel.trim_start_matches('/').split('/') {
+            if name.is_empty() {
+                continue;
+            }
+            let stem = name.split('.').next().unwrap_or(name);
+            if WINDOWS_RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
+                return Some((name.to_string(), true));
+            }
+            if windows_invalid(name) {
+                return Some((name.to_string(), false));
+            }
+        }
+    }
+    None
+}
+
+/// A file about to be committed with its working-tree size (the check inputs;
+/// the reference asks the backend for the size via vcsCommitLargeFiles).
+pub struct CheckFile {
+    /// Repo-relative path, the label in problem texts (baseName).
+    pub rel_path: String,
+    pub size: u64,
+    /// Effective change kind: only Added/Untracked/Renamed rows matter for
+    /// the filename check (new paths only, commitChecks.tsx:560).
+    pub kind: ChangeKind,
+    /// True when the file's content carries CRLF endings (vcsCommitCrlfPaths).
+    pub crlf: bool,
+}
+
+/// The repository state the head checks read (useVcs heads/operations,
+/// commitChecks.tsx:502-551): detached HEAD and in-progress rebase.
+pub struct CheckRepo {
+    /// None = detached HEAD (BranchInfo.head).
+    pub head_branch: Option<String>,
+    /// Some("rebase"/"merge"/"cherry-pick") = the operation in progress.
+    pub operation: Option<String>,
+}
+
+/// Runs the built-in client-side checks in the reference's order (builtinChecks,
+/// commitChecks.tsx:523-660): rebase, detached HEAD, file names, large files,
+/// CRLF. The reformat/import-optimize/LSP-analyze and TODO checks need
+/// editor-service surfaces this panel has no reach into; they stay honest
+/// non-goals here, not fake passes. Errors block, warnings only show.
+pub fn run_commit_checks(
+    files: &[CheckFile],
+    root: &str,
+    repo: &CheckRepo,
+    defaults: CheckDefaults,
+) -> Vec<CommitProblem> {
+    let mut problems = Vec::new();
+    if repo.operation.as_deref() == Some("rebase") {
+        problems.push(CommitProblem {
+            title: "Commit during rebase",
+            text: "A rebase is in progress. A commit created during this rebase may be lost.".into(),
+            severity: CheckSeverity::Error,
+        });
+    }
+    if repo.head_branch.is_none() && repo.operation.is_none() {
+        problems.push(CommitProblem {
+            title: "Commit in detached HEAD",
+            text: "The repository is in detached HEAD. Create a branch to keep new commits.".into(),
+            severity: CheckSeverity::Error,
+        });
+    }
+    let added: Vec<String> = files
+        .iter()
+        .filter(|f| matches!(f.kind, ChangeKind::Added | ChangeKind::Untracked | ChangeKind::Renamed))
+        .map(|f| f.rel_path.clone())
+        .collect();
+    if let Some((name, reserved)) = bad_file_name(&added, root) {
+        problems.push(CommitProblem {
+            title: "File names",
+            text: if reserved {
+                format!("Some files use reserved names that are not allowed on Windows: '{name}'.")
+            } else {
+                format!("Some of the file names contain characters that are not allowed on Windows: '{name}'.")
+            },
+            severity: CheckSeverity::Error,
+        });
+    }
+    let limit = defaults.large_file_limit();
+    let large: Vec<&CheckFile> = files.iter().filter(|f| f.size > limit).collect();
+    if !large.is_empty() {
+        let mb = large.iter().map(|f| f.size).sum::<u64>() / (1024 * 1024);
+        problems.push(CommitProblem {
+            title: "Large files",
+            text: if large.len() == 1 {
+                let name = large[0].rel_path.rsplit('/').next().unwrap_or(&large[0].rel_path);
+                format!("You are about to commit a large file into the repository: {name} ({mb} MB). Consider using Git LFS.")
+            } else {
+                format!("You are about to commit {} large files into the repository with the total size of {mb} MB.", large.len())
+            },
+            severity: CheckSeverity::Error,
+        });
+    }
+    let crlf: Vec<&CheckFile> = files.iter().filter(|f| f.crlf).collect();
+    if !crlf.is_empty() {
+        let names: Vec<String> =
+            crlf.iter().take(5).map(|f| f.rel_path.rsplit('/').next().unwrap_or(&f.rel_path).to_string()).collect();
+        let mut list = names.join(", ");
+        if crlf.len() > 5 {
+            list.push_str(", …");
+        }
+        problems.push(CommitProblem {
+            title: "Line separators",
+            text: if crlf.len() == 1 {
+                format!("1 selected file has CRLF ({list}).")
+            } else {
+                format!("{} selected files have CRLF ({list}).", crlf.len())
+            },
+            severity: CheckSeverity::Error,
+        });
+    }
+    problems
+}
+
+/// Whether the problems hold the commit back (CommitCheckRun.blocked,
+/// commitChecks.tsx:690: any error blocks).
+pub fn checks_block(problems: &[CommitProblem]) -> bool {
+    problems.iter().any(|p| p.severity == CheckSeverity::Error)
 }
 
 /// One commit's honest result for the panel to show (runOp, ops.ts: the error
@@ -162,13 +412,21 @@ pub enum CommitResult {
 
 /// Runs the commit on the host runtime like the other VCS ops: `vcs_commit`
 /// with the plan folded into the options (selectionOf, commitSelection.ts),
-/// the primary repository's root as the repo (the port opens one project).
-///
-/// Amend, author, sign-off, hooks-off and partial hunks are reference features
-/// this slice leaves out; the options carry the defaults.
-pub async fn run_commit(host: &HostHandle, message: String, plan: &CommitPlan) -> ide_core::IdeResult<CommitResult> {
+/// the primary repository's root as the repo (the port opens one project),
+/// and the panel's Amend/sign-off/author settings (changeOps.tsx:250-262
+/// options.author/authorDate/signOff/runHooks).
+/// Partial hunks and amend-of-older-commits are reference features this
+/// slice leaves out.
+pub async fn run_commit(
+    host: &HostHandle,
+    message: String,
+    plan: &CommitPlan,
+    settings: &CommitSettings,
+) -> ide_core::IdeResult<CommitResult> {
     let message = message.trim().to_owned();
-    if message.is_empty() {
+    // changeOps.tsx:272: an empty message is an amend reusing HEAD's; the
+    // backend applies `--no-edit` for that case (ide-vcs write.rs).
+    if message.is_empty() && !settings.amend {
         return Err(ide_core::IdeError::invalid("commit message is empty"));
     }
     let inner = host.host().clone();
@@ -182,9 +440,15 @@ pub async fn run_commit(host: &HostHandle, message: String, plan: &CommitPlan) -
         })
         .await
         .unwrap_or(None);
+    let author = &settings.author;
     let options = ide_vcs::CommitOptions {
         stage: plan.stage.iter().map(|p| IpcPath::from(p.as_str())).collect(),
         exclude: plan.exclude.iter().map(|p| IpcPath::from(p.as_str())).collect(),
+        amend: settings.amend,
+        sign_off: settings.sign_off,
+        run_hooks: settings.run_hooks,
+        author: author.is_set().then(|| author.author.clone()).filter(|a| !a.trim().is_empty()),
+        author_date: author.author_date.clone().filter(|d| !d.trim().is_empty()),
         ..Default::default()
     };
     let files = plan.included;
@@ -269,10 +533,102 @@ mod tests {
     #[test]
     fn can_commit_needs_message_and_inclusion() {
         let plan = CommitPlan { included: 2, ..Default::default() };
-        assert!(can_commit("fix: thing", &plan, false));
-        assert!(!can_commit("fix: thing", &plan, true), "busy disables");
-        assert!(!can_commit("   ", &plan, false), "blank message disables");
-        assert!(!can_commit("fix", &CommitPlan::default(), false), "nothing included disables");
+        assert!(can_commit("fix: thing", &plan, false, false));
+        assert!(!can_commit("fix: thing", &plan, true, false), "busy disables");
+        assert!(!can_commit("   ", &plan, false, false), "blank message disables");
+        assert!(!can_commit("fix", &CommitPlan::default(), false, false), "nothing included disables");
+    }
+
+    #[test]
+    fn amend_commits_even_with_an_empty_plan() {
+        // setAmend + the backend's `--no-edit`: amend rewrites HEAD without
+        // needing a fresh message or new files.
+        assert!(can_commit("", &CommitPlan::default(), false, true));
+        assert!(can_commit("   ", &CommitPlan::default(), false, true));
+        assert!(!can_commit("x", &CommitPlan::default(), true, true), "busy still disables amend");
+    }
+
+    #[test]
+    fn amend_message_swap_keeps_the_draft_and_restores_it() {
+        // setAmend on: HEAD's message replaces the typed draft (commitStore.ts:425-432).
+        let (shown, amending) = amend_message_swap(true, "my draft", "head message", "");
+        assert!(amending);
+        assert_eq!(shown, "head message");
+        // Off again: the draft comes back (amendData guard, :447-452).
+        let (shown, amending) = amend_message_swap(false, "my draft", "head message", "head message");
+        assert!(!amending);
+        assert_eq!(shown, "my draft");
+        // Edited while amending: the edit survives unchecking (state.message
+        // !== data.amend in the reference).
+        let (shown, _) = amend_message_swap(false, "my draft", "head message", "edited");
+        assert_eq!(shown, "edited");
+    }
+
+    #[test]
+    fn bad_file_names_follow_ideas_windows_rules() {
+        // badFileName, commitChecks.tsx:473-491: reserved stems with or without
+        // an extension, invalid characters, per path segment below the root.
+        assert_eq!(bad_file_name(&["/repo/src/con.rs".into()], "/repo"), Some(("con.rs".into(), true)));
+        assert_eq!(bad_file_name(&["/repo/src/LPT5.txt".into()], "/repo"), Some(("LPT5.txt".into(), true)));
+        assert_eq!(bad_file_name(&["/repo/a<b.rs".into()], "/repo"), Some(("a<b.rs".into(), false)));
+        assert_eq!(bad_file_name(&["/repo/src/ok.rs".into()], "/repo"), None, "a fine name passes");
+        // Already-tracked names are not the commit's problem: the caller
+        // filters to Added/Untracked/Renamed before asking.
+    }
+
+    fn check_file(rel: &str, size: u64, kind: ChangeKind, crlf: bool) -> CheckFile {
+        CheckFile { rel_path: rel.into(), size, kind, crlf }
+    }
+
+    #[test]
+    fn commit_checks_report_each_problem_in_the_reference_order() {
+        let repo = CheckRepo { head_branch: None, operation: Some("rebase".into()) };
+        let files = vec![
+            check_file("src/huge.bin", DEFAULTS.large_file_limit() + 1, ChangeKind::Added, false),
+            check_file("src/crlf.txt", 10, ChangeKind::Modified, true),
+        ];
+        let problems = run_commit_checks(&files, "/repo", &repo, DEFAULTS);
+        let titles: Vec<&str> = problems.iter().map(|p| p.title).collect();
+        // builtinChecks order (commitChecks.tsx:523): rebase first, detached
+        // HEAD is suppressed while a rebase runs (commitHeadProblem :505-516).
+        assert_eq!(titles, ["Commit during rebase", "Large files", "Line separators"]);
+    }
+
+    #[test]
+    fn commit_checks_flag_windows_names_large_files_and_crlf() {
+        let repo = CheckRepo { head_branch: Some("main".into()), operation: None };
+        let files = vec![
+            check_file("src/con.rs", 10, ChangeKind::Added, false),
+            check_file("big.bin", 51 * 1024 * 1024, ChangeKind::Added, false),
+            check_file("crlf.txt", 10, ChangeKind::Modified, true),
+            check_file("fine.rs", 10, ChangeKind::Modified, false),
+        ];
+        let problems = run_commit_checks(&files, "/repo", &repo, DEFAULTS);
+        let titles: Vec<&str> = problems.iter().map(|p| p.title).collect();
+        assert_eq!(titles, ["File names", "Large files", "Line separators"]);
+        assert!(checks_block(&problems), "all built-ins are errors");
+        let large = problems.iter().find(|p| p.title == "Large files").unwrap();
+        assert_eq!(
+            large.text,
+            "You are about to commit a large file into the repository: big.bin (51 MB). Consider using Git LFS."
+        );
+        let crlf = problems.iter().find(|p| p.title == "Line separators").unwrap();
+        assert_eq!(crlf.text, "1 selected file has CRLF (crlf.txt).");
+    }
+
+    #[test]
+    fn detached_head_reports_when_no_rebase_runs() {
+        let repo = CheckRepo { head_branch: None, operation: None };
+        let problems = run_commit_checks(&[], "/repo", &repo, DEFAULTS);
+        let titles: Vec<&str> = problems.iter().map(|p| p.title).collect();
+        assert_eq!(titles, ["Commit in detached HEAD"]);
+    }
+
+    #[test]
+    fn a_clean_commit_has_no_problems() {
+        let repo = CheckRepo { head_branch: Some("main".into()), operation: None };
+        let files = vec![check_file("src/ok.rs", 100, ChangeKind::Modified, false)];
+        assert!(run_commit_checks(&files, "/repo", &repo, DEFAULTS).is_empty());
     }
 
     #[test]
@@ -293,7 +649,10 @@ mod tests {
         assert_eq!(plan.included, 1);
         assert_eq!(plan.stage, [root.join("committed.txt").to_string_lossy().to_string()]);
 
-        let result = host.runtime().block_on(run_commit(&host, "second commit".into(), &plan)).unwrap();
+        let result = host
+            .runtime()
+            .block_on(run_commit(&host, "second commit".into(), &plan, &CommitSettings::default()))
+            .unwrap();
         let CommitResult::Committed { files, .. } = result else { panic!("expected a commit, got {result:?}") };
         assert_eq!(files, 1);
         // The commit is real: the log's subject is the message.
@@ -314,7 +673,7 @@ mod tests {
         let host = super::super::tests::open_host(&root);
         std::fs::write(root.join("committed.txt"), "one\ntwo\n").unwrap();
         let plan = CommitPlan { included: 1, ..Default::default() };
-        assert!(host.runtime().block_on(run_commit(&host, "   ".into(), &plan)).is_err());
+        assert!(host.runtime().block_on(run_commit(&host, "   ".into(), &plan, &CommitSettings::default())).is_err());
         host.shutdown();
         drop(base);
     }

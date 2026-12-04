@@ -1,6 +1,8 @@
 //! Find in Files tool window: the FindToolWindow.tsx port. Query input with
 //! case/word/regex toggles, streamed per-file results, summary, cancel, and
-//! `OpenFile` events routed to the shell like the project tree's.
+//! `OpenFile` events routed to the shell like the project tree's. Replace mode
+//! with Replace Selected / Replace All + confirm, per FindInFiles.tsx /
+//! replaceFlow.ts.
 
 use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
@@ -15,13 +17,14 @@ use gpui_kit::{
 };
 use ide_core::{IdeError, RequestId};
 use ide_host::ops::Channel;
+use ide_host::ops::search::commands::{replace_in_files, replace_preview};
 use ide_host::ops::search::{SearchEvent, search_start};
-use ide_search::{FileMatches, SearchQuery, SearchScope, SearchSummary};
+use ide_search::{FileMatches, ReplaceEvent, ReplaceSummary, ReplaceTarget, SearchQuery, SearchScope, SearchSummary};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-/// Result row height, the tree's 28px row rhythm (tree/mod.rs ROW_HEIGHT).
-pub const ROW_HEIGHT: f32 = 28.0;
+/// Result row height, the reference --h-row (tokens.css:354).
+pub const ROW_HEIGHT: f32 = 24.0;
 /// Summary strip min-height, FindToolWindow.module.css .summary (26px).
 const SUMMARY_HEIGHT: f32 = 26.0;
 
@@ -158,12 +161,178 @@ impl SearchResults {
     }
 }
 
+/// One usage of the search, replaceFlow.ts Usage: path + 0-based line/col.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Usage {
+    pub path: std::path::PathBuf,
+    pub line: u32,
+    pub col: u32,
+}
+
+impl Usage {
+    /// replaceFlow.ts usageKey: `${path}:${line}:${col}`.
+    pub fn key(&self) -> String {
+        format!("{}:{}:{}", self.path.display(), self.line, self.col)
+    }
+}
+
+/// Excluded (⌫) and already-replaced usages, replaceFlow.ts ReplaceMarks.
+/// This port has no multi-row selection yet, so `excluded` only feeds the
+/// skip-list and the excluded count in the confirm.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReplaceMarks {
+    pub excluded: std::collections::HashSet<String>,
+    pub done: std::collections::HashSet<String>,
+}
+
+/// Every usage folded out of the streamed groups.
+fn usages_of(groups: &[FileGroup]) -> Vec<Usage> {
+    groups
+        .iter()
+        .flat_map(|g| g.matches.iter().map(|m| Usage { path: g.path.clone(), line: m.line, col: m.range.0 }))
+        .collect()
+}
+
+/// Usages still to replace: not excluded, not done (replaceFlow.ts pendingUsages).
+pub fn pending_usages(groups: &[FileGroup], marks: &ReplaceMarks) -> Vec<Usage> {
+    usages_of(groups)
+        .into_iter()
+        .filter(|u| !marks.excluded.contains(&u.key()) && !marks.done.contains(&u.key()))
+        .collect()
+}
+
+/// replaceFlow.ts replaceTargets: one target per file, first-seen order, only=positions.
+pub fn replace_targets(usages: &[Usage]) -> Vec<ReplaceTarget> {
+    let mut order: Vec<std::path::PathBuf> = Vec::new();
+    let mut by_file: std::collections::HashMap<std::path::PathBuf, Vec<ide_core::Pos>> =
+        std::collections::HashMap::new();
+    for u in usages {
+        let list = by_file.entry(u.path.clone()).or_insert_with(|| {
+            order.push(u.path.clone());
+            Vec::new()
+        });
+        list.push(ide_core::Pos { line: u.line, col: u.col });
+    }
+    order
+        .into_iter()
+        .map(|path| {
+            let only = by_file.remove(&path).unwrap_or_default();
+            ReplaceTarget { path: path.into(), only: Some(only), skip: None }
+        })
+        .collect()
+}
+
+/// replaceFlow.ts skipTargets: skip=positions of excluded/done usages, for all_in_scope.
+pub fn skip_targets(groups: &[FileGroup], marks: &ReplaceMarks) -> Vec<ReplaceTarget> {
+    let kept: Vec<Usage> = usages_of(groups)
+        .into_iter()
+        .filter(|u| marks.excluded.contains(&u.key()) || marks.done.contains(&u.key()))
+        .collect();
+    let mut order: Vec<std::path::PathBuf> = Vec::new();
+    let mut by_file: std::collections::HashMap<std::path::PathBuf, Vec<ide_core::Pos>> =
+        std::collections::HashMap::new();
+    for u in kept {
+        let list = by_file.entry(u.path.clone()).or_insert_with(|| {
+            order.push(u.path.clone());
+            Vec::new()
+        });
+        list.push(ide_core::Pos { line: u.line, col: u.col });
+    }
+    order
+        .into_iter()
+        .map(|path| {
+            let skip = by_file.remove(&path).unwrap_or_default();
+            ReplaceTarget { path: path.into(), only: None, skip: Some(skip) }
+        })
+        .collect()
+}
+
+/// replaceFlow.ts countUsages, for the confirm dialog line.
+pub fn count_usages(usages: &[Usage]) -> (u32, u32) {
+    let files = usages.iter().map(|u| u.path.clone()).collect::<std::collections::HashSet<_>>().len();
+    (usages.len() as u32, files as u32)
+}
+
+/// replaceFlow.ts confirmText: "Replace N occurrences in M files?".
+pub fn confirm_text(usages: u32, files: u32) -> String {
+    if usages == 1 {
+        "Replace 1 occurrence in 1 file?".into()
+    } else if files == 1 {
+        format!("Replace {usages} occurrences in 1 file?")
+    } else {
+        format!("Replace {usages} occurrences in {files} files?")
+    }
+}
+
+/// replaceFlow.ts summaryText for the replace outcome line.
+pub fn summary_text(s: &ReplaceSummary) -> String {
+    let files = format!("{} file{}", s.files, s_plural(s.files));
+    let head = if s.cancelled { "Stopped after replacing" } else { "Replaced" };
+    let mut out = format!("{head} {} occurrence{} in {files}", s.replacements, s_plural(s.replacements));
+    if s.unsaved > 0 {
+        out.push_str(&format!(" ({} not saved: changed on disk)", s.unsaved));
+    }
+    if s.failed > 0 {
+        out = format!("{out} ({} failed)", s.failed);
+    }
+    out
+}
+
+/// Whether replacing may move lines (replaceFlow.ts mayMatchLineBreak), so
+/// the positions shown are stale and a re-search is needed after the run.
+pub fn may_match_line_break(pattern: &str, regex: bool) -> bool {
+    if !regex {
+        return pattern.contains('\n');
+    }
+    // \\[nrsSWD] class and negated classes both match line breaks.
+    pattern.contains('\n') || {
+        let bytes = pattern.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' if i + 1 < bytes.len() => {
+                    if matches!(bytes[i + 1], b'n' | b'r' | b's' | b'S' | b'W' | b'D') {
+                        return true;
+                    }
+                    i += 2;
+                }
+                b'[' if bytes[i..].starts_with(b"[^") => return true,
+                _ => i += 1,
+            }
+        }
+        false
+    }
+}
+
+/// Result of a replace run once its Done event lands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplaceOutcome {
+    /// summaryText(summary) + the re-search flag the caller needs.
+    Done { text: String, rerun: bool },
+    /// The op failed before Done.
+    Failed(String),
+}
+
 /// What the tool window tells the shell about; the shell opens the file at
 /// the match, like the tree's OpenFile plus the position `openLocation`
 /// sends in the reference (0-based line/col).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FindToolWindowEvent {
-    OpenFile { path: PathBuf, line: u32, col: u32 },
+    OpenFile {
+        path: PathBuf,
+        line: u32,
+        col: u32,
+    },
+    /// Replace › Preview, FindToolWindow.tsx previewReplace: the lead row's
+    /// file with the replacement applied. The shell routes it to its
+    /// compare-texts diff (the reference's diff.compareTexts); the payload is
+    /// the replace_preview op's result.
+    ReplacePreview {
+        path: PathBuf,
+        before: String,
+        after: String,
+        line: u32,
+    },
 }
 
 impl EventEmitter<FindToolWindowEvent> for FindToolWindow {}
@@ -193,8 +362,87 @@ pub fn spawn_search(
     })
 }
 
+/// Events a running replace folds into the UI entity, drained like the
+/// search queue.
+#[derive(Default)]
+pub struct ReplaceEvents {
+    /// ReplaceEvent::File/Failed, for the "Replacing… done/total" line.
+    pub done: u32,
+    pub total: u32,
+    pub replacements: u32,
+    pub failed: u32,
+    pub summary: Option<ReplaceSummary>,
+}
+
+impl ReplaceEvents {
+    pub fn fold(&mut self, event: &ReplaceEvent) {
+        match event {
+            ReplaceEvent::File { replacements, done, total, .. } => {
+                self.done = *done;
+                self.total = *total;
+                self.replacements += replacements;
+            }
+            ReplaceEvent::Failed { done, total, .. } => {
+                self.done = *done;
+                self.total = *total;
+                self.failed += 1;
+            }
+            ReplaceEvent::Done { summary } => self.summary = Some(summary.clone()),
+        }
+    }
+
+    /// FindToolWindow.tsx: `Replacing… ${progress.done}/${progress.total} files`.
+    pub fn progress_text(&self) -> String {
+        format!("Replacing… {}/{} files", self.done, self.total)
+    }
+}
+
+/// Replace event queue, the Channel bridge of spawn_search.
+type ReplaceEventQueue = Arc<Mutex<Vec<ReplaceEvent>>>;
+
+/// Spawns `replace_in_files` on the host runtime, replaceFlow.ts startReplace:
+/// events stream into `queue`, the summary arrives as the Done event.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_replace(
+    host: &HostHandle,
+    request: RequestId,
+    query: SearchQuery,
+    replacement: String,
+    preserve_case: bool,
+    targets: Vec<ReplaceTarget>,
+    all_in_scope: bool,
+    queue: ReplaceEventQueue,
+) -> tokio::task::JoinHandle<ide_core::IdeResult<()>> {
+    let runtime = host.runtime().clone();
+    let host = host.host().clone();
+    runtime.spawn(async move {
+        let events = queue.clone();
+        let channel = Channel::new(move |event: ReplaceEvent| {
+            events.lock().unwrap().push(event);
+        });
+        replace_in_files(&host, MAIN_WINDOW, request, query, replacement, preserve_case, targets, all_in_scope, channel)
+            .await
+    })
+}
+
+/// Before/after text of one file, replaceFlow.ts loadReplacePreview.
+pub fn spawn_replace_preview(
+    host: &HostHandle,
+    query: SearchQuery,
+    replacement: String,
+    preserve_case: bool,
+    path: PathBuf,
+    only: Option<Vec<ide_core::Pos>>,
+) -> tokio::task::JoinHandle<ide_core::IdeResult<ide_search::ReplacePreview>> {
+    let runtime = host.runtime().clone();
+    let host = host.host().clone();
+    runtime
+        .spawn(async move { replace_preview(&host, MAIN_WINDOW, query, replacement, preserve_case, path, only).await })
+}
+
 /// Find in Files tool window: header input + toggles, streamed results,
-/// summary/cancel/error/loading states, match rows that open the file.
+/// summary/cancel/error/loading states, match rows that open the file, and
+/// replace mode (Replace Selected / Replace All + confirm) per FindToolWindow.tsx.
 pub struct FindToolWindow {
     host: Arc<HostHandle>,
     theme: IslandsTheme,
@@ -210,6 +458,28 @@ pub struct FindToolWindow {
     /// One per SearchToggle, the stripe-button focus pattern.
     toggle_focus_handles: [FocusHandle; 3],
     cancel_focus_handle: FocusHandle,
+    /// Replace mode, FindInFiles.tsx s.replace: the Replace field only shows in it.
+    replace_mode: bool,
+    replace_input: Entity<InputState>,
+    /// FindInFiles.tsx s.preserveCase (the replace field's Aa toggle, Alt+E).
+    preserve_case: bool,
+    /// Lead row, the reference's `selected`: what Replace Selected acts on.
+    selected: Option<(usize, usize)>,
+    /// replaceFlow.ts ReplaceMarks: excluded (⌫) and already-replaced usages.
+    marks: ReplaceMarks,
+    replace_running: Option<RequestId>,
+    _replace_drain: Option<Task<()>>,
+    /// Replacing… done/total while a replace runs, FindToolWindow.tsx progress.
+    replace_progress: Option<String>,
+    /// The replace run's outcome, shown instead of the search summary.
+    replace_outcome: Option<ReplaceOutcome>,
+    /// Replace All confirmation, ReplaceAllConfirmation.tsx: set before
+    /// replacing, cleared by Replace / Cancel.
+    confirm_replace_all: bool,
+    replace_focus_handles: [FocusHandle; 4],
+    preserve_case_focus_handle: FocusHandle,
+    confirm_replace_focus_handle: FocusHandle,
+    confirm_cancel_focus_handle: FocusHandle,
 }
 
 impl FindToolWindow {
@@ -228,6 +498,13 @@ impl FindToolWindow {
             }
         })
         .detach();
+        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
+        cx.subscribe(&replace_input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             host,
             theme,
@@ -241,6 +518,20 @@ impl FindToolWindow {
             focus_handle: cx.focus_handle(),
             toggle_focus_handles: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             cancel_focus_handle: cx.focus_handle(),
+            replace_mode: false,
+            replace_input,
+            preserve_case: false,
+            selected: None,
+            marks: ReplaceMarks::default(),
+            replace_running: None,
+            _replace_drain: None,
+            replace_progress: None,
+            replace_outcome: None,
+            confirm_replace_all: false,
+            replace_focus_handles: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
+            preserve_case_focus_handle: cx.focus_handle(),
+            confirm_replace_focus_handle: cx.focus_handle(),
+            confirm_cancel_focus_handle: cx.focus_handle(),
         }
     }
 
@@ -321,13 +612,223 @@ impl FindToolWindow {
         cx.notify();
     }
 
+    fn replacement(&self, cx: &Context<Self>) -> String {
+        self.replace_input.read(cx).value().to_string()
+    }
+
+    /// Whether every listed usage still shows: false once the search hit its
+    /// limit (st.markCount capped), the reference's `allInScope` gate.
+    fn all_in_scope(&self) -> bool {
+        matches!(&self.results.outcome, Some(SearchOutcome::Complete { matches, files })
+            if *matches > 0 && *files > 0)
+            && self.results.running_total < self.results.total_matches()
+    }
+
+    /// The replace request's query half, rebuilt from the current toggles so
+    /// the run uses what the results show.
+    fn current_query(&self, cx: &Context<Self>) -> SearchQuery {
+        build_query(&self.pattern(cx), self.case_sensitive, self.whole_word, self.is_regex)
+    }
+
+    /// Replace Selected / Replace All's shared runner, FindInFiles.tsx
+    /// replaceUsages: runs the op, folds progress, marks usages done and
+    /// re-searches when positions may have moved.
+    fn replace_usages(&mut self, usages: &[Usage], all_in_scope: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if usages.is_empty() || self.replace_running.is_some() {
+            return;
+        }
+        self.cancel_running();
+        self.replace_outcome = None;
+        let request = RequestId::next();
+        self.replace_running = Some(request);
+        self.replace_progress = Some("Replacing… 0/0 files".into());
+        cx.notify();
+
+        let query = self.current_query(cx);
+        let replacement = self.replacement(cx);
+        let preserve_case = self.preserve_case;
+        let pattern = query.pattern.clone();
+        let is_regex = query.is_regex;
+        let targets =
+            if all_in_scope { skip_targets(&self.results.groups, &self.marks) } else { replace_targets(usages) };
+        let requested = usages.len() as u32;
+        // Owned copy for the 'static drain closure; the borrow can't escape.
+        let usages: Vec<Usage> = usages.to_vec();
+        let queue: ReplaceEventQueue = Arc::default();
+        let run = spawn_replace(
+            &self.host,
+            request,
+            query,
+            replacement.clone(),
+            preserve_case,
+            targets,
+            all_in_scope,
+            queue.clone(),
+        );
+        let drain = cx.spawn_in(window, async move |this, cx| {
+            let result = run.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
+            let events: Vec<ReplaceEvent> = std::mem::take(&mut *queue.lock().unwrap());
+            let _ = this.update_in(cx, move |find, window, cx| {
+                if find.replace_running != Some(request) {
+                    return;
+                }
+                find.replace_running = None;
+                find.replace_progress = None;
+                let mut folded = ReplaceEvents::default();
+                for event in &events {
+                    folded.fold(event);
+                }
+                match folded.summary {
+                    Some(summary) => {
+                        // FindInFiles.tsx: lines may have moved (multi-line
+                        // replacement or match, run stopped, a target no longer
+                        // matched): search again instead of trusting stale rows.
+                        let rerun = summary.cancelled
+                            || replacement.contains('\n')
+                            || replacement.contains("\\n")
+                            || may_match_line_break(&pattern, is_regex)
+                            || summary.replacements < requested;
+                        find.replace_outcome = Some(ReplaceOutcome::Done { text: summary_text(&summary), rerun });
+                        if !rerun {
+                            for u in usages {
+                                find.marks.done.insert(u.key());
+                            }
+                        }
+                    }
+                    None => {
+                        let failed = match result {
+                            Ok(()) => "replace ended without a result".to_string(),
+                            Err(e) => e.to_string(),
+                        };
+                        find.replace_outcome = Some(ReplaceOutcome::Failed(failed));
+                    }
+                }
+                // Post-replace state: replaced usages disappear from the view
+                // (FindToolWindow.tsx rerunFindTab after the run).
+                find.run_search(window, cx);
+                cx.notify();
+            });
+        });
+        self._replace_drain = Some(drain);
+    }
+
+    /// Replace Selected, FindToolWindow.tsx: the lead row's pending usages.
+    fn replace_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let groups = &self.results.groups;
+        let Some((group_idx, row_idx)) = self.selected else { return };
+        let Some(group) = groups.get(group_idx) else { return };
+        let Some(row) = group.matches.get(row_idx) else { return };
+        let usage = Usage { path: group.path.clone(), line: row.line, col: row.range.0 };
+        if self.marks.excluded.contains(&usage.key()) || self.marks.done.contains(&usage.key()) {
+            return;
+        }
+        self.replace_usages(std::slice::from_ref(&usage), false, window, cx);
+    }
+
+    /// Replace All, FindToolWindow.tsx confirmReplaceAll: every pending usage,
+    /// or every match in the scope past the search's limit. IDEA asks first
+    /// when the results span more than one file (FindInFiles.tsx:323).
+    fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = pending_usages(&self.results.groups, &self.marks);
+        if pending.is_empty() || self.replace_running.is_some() {
+            return;
+        }
+        let all_in_scope = self.all_in_scope();
+        let (_, files) = count_usages(&pending);
+        if all_in_scope || files > 1 {
+            self.confirm_replace_all = true;
+            cx.notify();
+        } else {
+            self.replace_usages(&pending, false, window, cx);
+        }
+    }
+
+    /// The confirm's Replace button, ReplaceAllConfirmation.tsx ok: "Replace".
+    fn confirm_replace_all_ok(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_replace_all = false;
+        let pending = pending_usages(&self.results.groups, &self.marks);
+        self.replace_usages(&pending, self.all_in_scope(), window, cx);
+    }
+
+    fn toggle_replace_mode(&mut self, cx: &mut Context<Self>) {
+        self.replace_mode = !self.replace_mode;
+        cx.notify();
+    }
+
+    fn toggle_preserve_case(&mut self, cx: &mut Context<Self>) {
+        self.preserve_case = !self.preserve_case;
+        cx.notify();
+    }
+
+    /// ⌫ on the lead row, FindToolWindow.tsx exclude (⌫): toggle its exclusion.
+    fn exclude_selected(&mut self, cx: &mut Context<Self>) {
+        let Some((group_idx, row_idx)) = self.selected else { return };
+        let Some(group) = self.results.groups.get(group_idx) else { return };
+        let Some(row) = group.matches.get(row_idx) else { return };
+        let key = Usage { path: group.path.clone(), line: row.line, col: row.range.0 }.key();
+        if !self.marks.excluded.remove(&key) {
+            self.marks.excluded.insert(key);
+        }
+        cx.notify();
+    }
+
+    /// Replace › Preview, FindToolWindow.tsx previewReplace: loads the lead
+    /// row's before/after through the replace_preview op and emits it for the
+    /// shell's diff surface (not in this file).
+    fn preview_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((group_idx, row_idx)) = self.selected else { return };
+        let Some(group) = self.results.groups.get(group_idx) else { return };
+        let Some(row) = group.matches.get(row_idx) else { return };
+        let path = group.path.clone();
+        let line = row.line;
+        // The preview shows the lead row's file with its pending usages
+        // replaced (replaceFlow.ts loadReplacePreview's `only`).
+        let usages = pending_usages(std::slice::from_ref(group), &self.marks);
+        let only = if usages.is_empty() {
+            None
+        } else {
+            Some(replace_targets(&usages).first().and_then(|t| t.only.clone()).unwrap_or_default())
+        };
+        let query = self.current_query(cx);
+        let replacement = self.replacement(cx);
+        let preserve_case = self.preserve_case;
+        let preview = spawn_replace_preview(&self.host, query, replacement, preserve_case, path.clone(), only);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = preview.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
+            let _ = this.update_in(cx, move |find, _window, cx| match result {
+                Ok(p) => cx.emit(FindToolWindowEvent::ReplacePreview { path, before: p.before, after: p.after, line }),
+                Err(e) => {
+                    // The reference notifies "Preview failed"; the summary
+                    // line is this port's notification surface.
+                    find.replace_outcome = Some(ReplaceOutcome::Failed(format!("Preview failed: {e}")));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn activate_match(&mut self, path: &std::path::Path, line: u32, col: u32, cx: &mut Context<Self>) {
         cx.emit(FindToolWindowEvent::OpenFile { path: path.to_path_buf(), line, col });
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" && self.running.is_some() {
-            self.cancel_search(cx);
+        if event.keystroke.key == "escape" {
+            if self.confirm_replace_all {
+                // The confirm's Cancel, ReplaceAllConfirmation.tsx cancel.
+                self.confirm_replace_all = false;
+                cx.notify();
+            } else if let Some(request) = self.replace_running.take() {
+                // Replace is cancellable between files, replaceFlow.ts cancel.
+                self.host.host().cancel_request(request);
+                cx.notify();
+            } else if self.running.is_some() {
+                self.cancel_search(cx);
+            }
+            return;
+        }
+        if event.keystroke.key == "backspace" && self.replace_mode {
+            self.exclude_selected(cx);
         }
     }
 
@@ -432,6 +933,7 @@ impl FindToolWindow {
         let theme = self.theme;
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
+        let radius = IslandsTheme::RADIUS.toolbar_button;
         div()
             .id("find-header")
             .flex()
@@ -460,6 +962,105 @@ impl FindToolWindow {
                     ),
             )
             .child(self.toggles(cx))
+            .child(
+                div()
+                    .id("find-replace-mode-toggle")
+                    .role(Role::Switch)
+                    .aria_label("Toggle Replace mode")
+                    .track_focus(&self.replace_focus_handles[0])
+                    .tab_index(0)
+                    .h(px(SUMMARY_HEIGHT))
+                    .px(px(spacing.two))
+                    .flex()
+                    .items_center()
+                    .rounded(px(radius))
+                    .text_color(theme.ink_secondary().hsla())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                    .on_click(cx.listener(|find, _: &ClickEvent, _, cx| find.toggle_replace_mode(cx)))
+                    .on_key_down(cx.listener(|find, event: &KeyDownEvent, _, cx| {
+                        if key_activates(event) {
+                            find.toggle_replace_mode(cx);
+                        }
+                    }))
+                    .focus_visible(|s| {
+                        s.bg(theme.palette.bg_stripe_hover.hsla()).border_1().border_color(theme.focus_ring().hsla())
+                    })
+                    .child(Label::new("Replace").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+            )
+    }
+
+    /// The Replace field row, FindInFiles.tsx s.replace block: the replace
+    /// input plus its preserve-case toggle (the reference's Aa on the second
+    /// field, Alt+E).
+    fn replace_field(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let radius = IslandsTheme::RADIUS.toolbar_button;
+        let on = self.preserve_case;
+        let mut button = div()
+            .id("find-preserve-case")
+            .role(Role::Switch)
+            .aria_label("Preserve case (Alt+E)")
+            .track_focus(&self.preserve_case_focus_handle)
+            .tab_index(0)
+            .w(px(SUMMARY_HEIGHT))
+            .h(px(SUMMARY_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(radius))
+            .on_click(cx.listener(|find, _: &ClickEvent, _, cx| find.toggle_preserve_case(cx)))
+            .on_key_down(cx.listener(|find, event: &KeyDownEvent, _, cx| {
+                if key_activates(event) {
+                    find.toggle_preserve_case(cx);
+                }
+            }))
+            .child(Label::new("Aa").font_family(typography.font_ui).text_size(px(typography.fs_small)));
+        button = if on {
+            button
+                .bg(theme.accent().hsla())
+                .text_color(theme.island().hsla())
+                .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+        } else {
+            button
+                .text_color(theme.ink_muted().hsla())
+                .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink_secondary().hsla()))
+                .focus_visible(|s| {
+                    s.bg(theme.palette.bg_stripe_hover.hsla())
+                        .text_color(theme.ink().hsla())
+                        .border_1()
+                        .border_color(theme.focus_ring().hsla())
+                })
+        };
+        div()
+            .id("find-replace-field")
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .py(px(spacing.half))
+            .border_b_1()
+            .border_color(theme.hairline().hsla())
+            .child(
+                div()
+                    .id("find-replace-input")
+                    .flex_1()
+                    .min_w_0()
+                    .on_key_down(cx.listener(|find, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "enter" && find.replace_mode {
+                            find.replace_selected(window, cx);
+                        }
+                    }))
+                    .child(
+                        Input::new(&self.replace_input)
+                            .h(px(SUMMARY_HEIGHT + spacing.two))
+                            .bordered(true)
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui)),
+                    ),
+            )
+            .child(button)
     }
 
     fn summary_row(&self) -> impl IntoElement {
@@ -473,17 +1074,39 @@ impl FindToolWindow {
             .min_h(px(SUMMARY_HEIGHT))
             .px(px(spacing.two))
             .gap(px(spacing.two))
+            // ftw css .summary: fs-ui 13, not the small 12 (FTW.module.css:41).
             .font_family(typography.font_ui)
             .text_size(px(typography.fs_ui));
-        let text_color = match &self.results.outcome {
-            Some(SearchOutcome::Failed(_)) => theme.danger().hsla(),
-            Some(SearchOutcome::Complete { matches, files }) if *matches == 0 && *files == 0 => {
-                theme.ink_faint().hsla()
+        let (text, text_color) = if let Some(progress) = &self.replace_progress {
+            (Some(progress.clone()), theme.ink_muted().hsla())
+        } else if let Some(outcome) = &self.replace_outcome {
+            match outcome {
+                // A warning when files failed or stayed unsaved, like the
+                // reference notification level.
+                ReplaceOutcome::Done { text, .. } => (Some(text.clone()), theme.ink_muted().hsla()),
+                ReplaceOutcome::Failed(message) => (Some(format!("Replace failed: {message}")), theme.danger().hsla()),
             }
-            _ => theme.ink_muted().hsla(),
+        } else {
+            let text_color = match &self.results.outcome {
+                Some(SearchOutcome::Failed(_)) => theme.danger().hsla(),
+                Some(SearchOutcome::Complete { matches, files }) if *matches == 0 && *files == 0 => {
+                    theme.ink_faint().hsla()
+                }
+                _ => theme.ink_muted().hsla(),
+            };
+            (self.summary_line(), text_color)
         };
-        if let Some(text) = self.summary_line() {
+        if let Some(text) = text {
             row = row.text_color(text_color).child(Label::new(text));
+        }
+        // FindToolWindow.tsx: `· N excluded` while usages are excluded.
+        if !self.marks.excluded.is_empty() {
+            row = row.child(
+                Label::new(format!("· {} excluded", self.marks.excluded.len()))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink_faint().hsla()),
+            );
         }
         row
     }
@@ -521,18 +1144,37 @@ impl FindToolWindow {
         let text = row.text.as_str();
         let (before, rest) = text.split_at(start_char.min(text.len()));
         let (matched, after) = rest.split_at((end_char - start_char).min(rest.len()));
+        // The lead row, the reference's `selected`: Replace Selected acts on it
+        // and it takes the selection wash (FTW.module.css .tree selection).
+        let is_selected = self.selected == Some((group_idx, row_idx));
+        let excluded =
+            self.marks.excluded.contains(&Usage { path: group.path.clone(), line: row.line, col: row.range.0 }.key());
+        let done =
+            self.marks.done.contains(&Usage { path: group.path.clone(), line: row.line, col: row.range.0 }.key());
         div()
             .id(SharedString::from(format!("find-match-{group_idx}-{row_idx}")))
             .h(px(ROW_HEIGHT))
-            .pl(px(spacing.four))
+            // ftw css .tree rows sit at the tree's base padding (--space-2),
+            // not an indented 16px; the line number leads the row.
+            .pl(px(spacing.two))
             .pr(px(spacing.two))
             .flex()
             .items_center()
             .gap(px(spacing.one_half))
             .overflow_hidden()
-            .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
-            .on_click(cx.listener(move |find, _: &ClickEvent, _, cx| {
-                find.activate_match(&path, line, col, cx);
+            .when(is_selected, |el| el.bg(theme.palette.bg_stripe_selected.hsla()))
+            .when(!is_selected, |el| el.hover(|s| s.bg(theme.palette.bg_tree_hover.hsla())))
+            // Excluded usages show struck through and dimmed, FTW styles.excluded;
+            // replaced ones fade out until the re-search lands.
+            .when(excluded || done, |el| el.opacity(0.5))
+            .on_click(cx.listener(move |find, event: &ClickEvent, _window, cx| {
+                find.selected = Some((group_idx, row_idx));
+                // Cmd-click only selects (the tree's modifier click); a plain
+                // click still opens the file.
+                let cmd = matches!(event, ClickEvent::Mouse(m) if m.up.modifiers.platform);
+                if !cmd {
+                    find.activate_match(&path, line, col, cx);
+                }
             }))
             .child(
                 Label::new(row.display_line().to_string())
@@ -558,7 +1200,8 @@ impl FindToolWindow {
                         Label::new(matched.to_owned())
                             .font_family(typography.font_mono)
                             .text_size(px(typography.fs_code))
-                            .text_color(theme.accent().hsla()),
+                            .text_color(theme.accent().hsla())
+                            .when(excluded, |el| el.line_through()),
                     )
                     .child(
                         Label::new(after.to_owned())
@@ -604,6 +1247,12 @@ impl FindToolWindow {
             )
             .children((0..group.matches.len()).map(|row_idx| self.match_row(group_idx, row_idx, cx)))
     }
+}
+
+/// "s" plural for file/occurrence; the search line's "matches" uses the
+/// "es" one (replaceFlow.ts summaryText).
+fn s_plural(n: u32) -> &'static str {
+    if n == 1 { "" } else { "s" }
 }
 
 fn plural(n: u32) -> &'static str {
@@ -659,6 +1308,13 @@ impl Render for FindToolWindow {
                 .children((0..self.results.groups.len()).map(|idx| self.group_rows(idx, cx)))
                 .into_any_element()
         };
+        // The replace action bar, FindToolWindow.tsx styles.replaceActions:
+        // only in replace mode; Replace All stays disabled while the search
+        // streams in.
+        let actions = self.replace_actions(cx);
+        // The Replace All confirmation, ReplaceAllConfirmation.tsx: an island
+        // panel over the results, ok=Replace / cancel.
+        let confirm = self.confirm_replace_all_element(cx);
         div()
             .id("find-tool-window")
             .track_focus(&self.focus_handle)
@@ -668,22 +1324,370 @@ impl Render for FindToolWindow {
             .flex_col()
             .bg(theme.island().hsla())
             .child(self.header(cx))
+            .when(self.replace_mode, |el| el.child(self.replace_field(cx)))
             .child(self.summary_row())
             .child(body)
+            .when(self.replace_mode, |el| el.child(actions))
+            .when(self.confirm_replace_all, |el| el.child(confirm))
+    }
+}
+
+impl FindToolWindow {
+    /// Small ghost button on the action bar, FindToolWindow.tsx Button small.
+    fn action_button(
+        &self,
+        id: &str,
+        label: &str,
+        focus: gpui_kit::gpui::FocusHandle,
+        disabled: bool,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let radius = IslandsTheme::RADIUS.toolbar_button;
+        let mut button = div()
+            .id(SharedString::from(id.to_string()))
+            .role(Role::Button)
+            .aria_label(label)
+            .track_focus(&focus)
+            .tab_index(0)
+            .h(px(SUMMARY_HEIGHT))
+            .px(px(spacing.two))
+            .flex()
+            .items_center()
+            .rounded(px(radius))
+            .on_key_down(cx.listener({
+                let on_click = on_click.clone();
+                move |find, event: &KeyDownEvent, window, cx| {
+                    if key_activates(event) {
+                        (on_click)(find, window, cx);
+                    }
+                }
+            }))
+            .on_click(cx.listener(move |find, _: &ClickEvent, window, cx| (on_click)(find, window, cx)))
+            .focus_visible(|s| {
+                s.bg(theme.palette.bg_stripe_hover.hsla()).border_1().border_color(theme.focus_ring().hsla())
+            })
+            .child(Label::new(label).font_family(typography.font_ui).text_size(px(typography.fs_small)));
+        if disabled {
+            button = button.text_color(theme.ink_faint().hsla());
+        } else {
+            button =
+                button.text_color(theme.ink_secondary().hsla()).hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()));
+        }
+        button
+    }
+
+    /// Replace-mode action bar, FindToolWindow.tsx replaceActions: Stop while
+    /// a run is on, then Replace Selected (the lead row) and Replace All
+    /// (after the confirm).
+    fn replace_actions(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let spacing = IslandsTheme::SPACING;
+        let mut bar = div()
+            .id("find-replace-actions")
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .py(px(spacing.one))
+            .border_t_1()
+            .border_color(theme.hairline().hsla());
+        let busy = self.replace_running.is_some();
+        if busy {
+            // Stop cancels between files, replaceFlow.ts run.cancel.
+            let focus = self.replace_focus_handles[1].clone();
+            bar = bar.child(self.action_button(
+                "find-replace-stop",
+                "Stop",
+                focus,
+                false,
+                move |find, _window, cx| {
+                    if let Some(request) = find.replace_running.take() {
+                        find.host.host().cancel_request(request);
+                        cx.notify();
+                    }
+                },
+                cx,
+            ));
+        }
+        let selected_pending = self.selected.map(|(g, r)| {
+            let group = &self.results.groups[g];
+            let row = &group.matches[r];
+            Usage { path: group.path.clone(), line: row.line, col: row.range.0 }
+        });
+        let selected_disabled = busy
+            || selected_pending
+                .as_ref()
+                .is_none_or(|u| self.marks.excluded.contains(&u.key()) || self.marks.done.contains(&u.key()));
+        // Preview opens the diff, FindToolWindow.tsx Preview (ghost, before
+        // Replace Selected); the event's consumer lives in the shell.
+        bar = bar.child(self.action_button(
+            "find-replace-preview",
+            "Preview",
+            self.confirm_replace_focus_handle.clone(),
+            busy || self.selected.is_none(),
+            move |find, window, cx| find.preview_replace(window, cx),
+            cx,
+        ));
+        bar = bar.child(self.action_button(
+            "find-replace-selected",
+            "Replace Selected",
+            self.replace_focus_handles[2].clone(),
+            selected_disabled,
+            move |find, window, cx| find.replace_selected(window, cx),
+            cx,
+        ));
+        // Replace All waits for the search to finish (FindToolWindow.tsx:
+        // st.status === "searching" disables it).
+        let all_pending = pending_usages(&self.results.groups, &self.marks);
+        let all_disabled = busy || all_pending.is_empty() || self.running.is_some();
+        bar = bar.child(self.action_button(
+            "find-replace-all",
+            "Replace All",
+            self.replace_focus_handles[3].clone(),
+            all_disabled,
+            move |find, window, cx| find.replace_all(window, cx),
+            cx,
+        ));
+        bar
+    }
+
+    /// The Replace All confirm, ReplaceAllConfirmation.tsx: the counts line,
+    /// the pattern/replacement values, and the notes; ok=Replace.
+    fn confirm_replace_all_element(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let radius = IslandsTheme::RADIUS.dialog;
+        let pending = pending_usages(&self.results.groups, &self.marks);
+        let (usages, files) = count_usages(&pending);
+        let all_in_scope = self.all_in_scope();
+        let question = if all_in_scope {
+            // Past the limit the backend replaces every match in the scope,
+            // listed or not (ReplaceAllConfirmation.tsx note).
+            "Replace every occurrence in the scope?".to_string()
+        } else {
+            confirm_text(usages, files)
+        };
+        let pattern = self.pattern(cx);
+        let replacement = self.replacement(cx);
+        let label = |text: String, mono: bool| {
+            Label::new(if text.is_empty() { "(empty)".to_string() } else { text })
+                .font_family(if mono { typography.font_mono } else { typography.font_ui })
+                .text_size(px(if mono { typography.fs_code } else { typography.fs_ui }))
+        };
+        div()
+            .id("find-replace-confirm")
+            .role(Role::Dialog)
+            .aria_label("Replace All")
+            .absolute()
+            .size_full()
+            .top_0()
+            .left_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.palette.bg_scrim.hsla())
+            .child(
+                div()
+                    .id("find-replace-confirm-panel")
+                    .w(px(360.0))
+                    .p(px(spacing.four))
+                    .flex()
+                    .flex_col()
+                    .gap(px(spacing.two))
+                    .rounded(px(radius))
+                    .bg(theme.island().hsla())
+                    .border_1()
+                    .border_color(theme.hairline().hsla())
+                    .shadow_md()
+                    .child(
+                        Label::new("Replace All")
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink().hsla()),
+                    )
+                    .child(label(question, false).text_color(theme.ink().hsla()))
+                    .child(
+                        div()
+                            .id("find-replace-confirm-values")
+                            .flex()
+                            .flex_col()
+                            .gap(px(spacing.one))
+                            .py(px(spacing.two))
+                            .px(px(spacing.three))
+                            .rounded(px(IslandsTheme::RADIUS.small))
+                            .bg(theme.palette.bg_stripe_hover.hsla())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        Label::new("Text to find")
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_tiny))
+                                            .text_color(theme.ink_faint().hsla()),
+                                    )
+                                    .child(label(pattern.clone(), true).text_color(theme.ink().hsla())),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        Label::new("Replace with")
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_tiny))
+                                            .text_color(theme.ink_faint().hsla()),
+                                    )
+                                    .child(label(replacement.clone(), true).text_color(theme.ink().hsla())),
+                            ),
+                    )
+                    .when(all_in_scope, |el| {
+                        el.child(
+                            Label::new("The search hit its limit, so it runs again to find any additional matches.")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_faint().hsla()),
+                        )
+                    })
+                    .when(!self.marks.excluded.is_empty(), |el| {
+                        el.child(
+                            Label::new("Excluded usages are skipped.")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_faint().hsla()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(spacing.one))
+                            .child(self.action_button(
+                                "find-replace-confirm-cancel",
+                                "Cancel",
+                                self.confirm_cancel_focus_handle.clone(),
+                                false,
+                                move |find, _window, cx| {
+                                    find.confirm_replace_all = false;
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                            .child(self.action_button(
+                                "find-replace-confirm-ok",
+                                "Replace",
+                                self.confirm_replace_focus_handle.clone(),
+                                false,
+                                move |find, window, cx| find.confirm_replace_all_ok(window, cx),
+                                cx,
+                            )),
+                    ),
+            )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        FileGroup, HostHandle, MatchRow, SearchOutcome, SearchResults, SearchToggle, build_query, spawn_search,
+        FileGroup, HostHandle, MatchRow, SearchOutcome, SearchResults, SearchToggle, Usage, build_query, confirm_text,
+        count_usages, may_match_line_break, pending_usages, replace_targets, skip_targets, spawn_search, summary_text,
     };
     use ide_core::RequestId;
     use ide_host::ops::search::SearchEvent;
-    use ide_search::{FileMatches, LineMatch, SearchScope, SearchSummary};
+    use ide_search::{FileMatches, LineMatch, ReplaceSummary, SearchScope, SearchSummary};
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
+
+    fn group(path: &str, starts: &[(u32, u32)]) -> FileGroup {
+        FileGroup {
+            path: PathBuf::from(path),
+            rel_path: path.to_string(),
+            matches: starts
+                .iter()
+                .map(|&(line, col)| MatchRow { line, text: String::new(), range: (col, col + 5) })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn pending_usages_skip_excluded_and_done_marks() {
+        // replaceFlow.ts pendingUsages.
+        let groups = [group("/p/a.rs", &[(0, 3), (2, 3)]), group("/p/b.rs", &[(1, 0)])];
+        let marks = super::ReplaceMarks::default();
+        assert_eq!(pending_usages(&groups, &marks).len(), 3);
+        let first = Usage { path: PathBuf::from("/p/a.rs"), line: 0, col: 3 };
+        let mut marks = super::ReplaceMarks::default();
+        marks.excluded.insert(first.key());
+        let pending = pending_usages(&groups, &marks);
+        assert_eq!(pending.len(), 2, "excluded usages drop out");
+        assert!(!pending.contains(&first));
+        marks.done.insert(Usage { path: PathBuf::from("/p/b.rs"), line: 1, col: 0 }.key());
+        assert_eq!(pending_usages(&groups, &marks).len(), 1);
+    }
+
+    #[test]
+    fn replace_targets_group_by_file_in_first_seen_order_with_only_positions() {
+        // replaceFlow.ts replaceTargets.
+        let usages = [
+            Usage { path: PathBuf::from("/p/a.rs"), line: 0, col: 3 },
+            Usage { path: PathBuf::from("/p/b.rs"), line: 1, col: 0 },
+            Usage { path: PathBuf::from("/p/a.rs"), line: 2, col: 3 },
+        ];
+        let targets = replace_targets(&usages);
+        assert_eq!(targets.len(), 2, "one target per file");
+        assert_eq!(targets[0].path, ide_core::IpcPath::from(PathBuf::from("/p/a.rs")));
+        assert_eq!(targets[0].only.as_deref(), Some(&[ide_core::Pos::new(0, 3), ide_core::Pos::new(2, 3)][..]));
+        assert_eq!(targets[1].only.as_deref(), Some(&[ide_core::Pos::new(1, 0)][..]));
+        assert!(targets[0].skip.is_none());
+    }
+
+    #[test]
+    fn skip_targets_carry_excluded_and_done_positions() {
+        // replaceFlow.ts skipTargets, the all_in_scope skip list.
+        let groups = [group("/p/a.rs", &[(0, 3), (2, 3)])];
+        let mut marks = super::ReplaceMarks::default();
+        marks.excluded.insert(Usage { path: PathBuf::from("/p/a.rs"), line: 0, col: 3 }.key());
+        marks.done.insert(Usage { path: PathBuf::from("/p/a.rs"), line: 2, col: 3 }.key());
+        let targets = skip_targets(&groups, &marks);
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].only.is_none());
+        assert_eq!(targets[0].skip.as_deref(), Some(&[ide_core::Pos::new(0, 3), ide_core::Pos::new(2, 3)][..]));
+    }
+
+    #[test]
+    fn confirm_and_summary_texts_match_the_reference_words() {
+        // replaceFlow.ts confirmText / summaryText.
+        assert_eq!(confirm_text(1, 1), "Replace 1 occurrence in 1 file?");
+        assert_eq!(confirm_text(3, 1), "Replace 3 occurrences in 1 file?");
+        assert_eq!(confirm_text(3, 2), "Replace 3 occurrences in 2 files?");
+        let groups = [group("/p/a.rs", &[(0, 3), (2, 3)]), group("/p/b.rs", &[(1, 0)])];
+        assert_eq!(count_usages(&pending_usages(&groups, &super::ReplaceMarks::default())), (3, 2));
+        let summary =
+            ReplaceSummary { files: 2, replacements: 3, failed: 1, unsaved: 1, cancelled: false, elapsed_ms: 5 };
+        assert_eq!(
+            summary_text(&summary),
+            "Replaced 3 occurrences in 2 files (1 not saved: changed on disk) (1 failed)"
+        );
+        let cancelled = ReplaceSummary { cancelled: true, files: 1, replacements: 1, ..Default::default() };
+        assert_eq!(summary_text(&cancelled), "Stopped after replacing 1 occurrence in 1 file");
+    }
+
+    #[test]
+    fn line_break_detection_covers_plain_regex_and_negated_classes() {
+        // replaceFlow.ts mayMatchLineBreak.
+        assert!(may_match_line_break("a\nb", false));
+        assert!(!may_match_line_break("ab", false));
+        assert!(may_match_line_break("a\\sb", true));
+        assert!(may_match_line_break("[^x]", true));
+        assert!(!may_match_line_break("a.b", true));
+        assert!(!may_match_line_break("\\d+", true));
+    }
 
     fn temp_project() -> (tempfile::TempDir, std::path::PathBuf) {
         let base = tempfile::tempdir().unwrap();

@@ -19,6 +19,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeError, RequestId, SymbolKind};
+use ide_host::ops::fs::fs_read_text;
 use ide_host::ops::nav::{find_files, find_symbols, recent_files};
 use ide_host::ops::search::SearchEvent;
 use ide_index::{SymbolFilter, SymbolMatch};
@@ -31,8 +32,16 @@ use std::time::Duration;
 /// caps: files first, symbols fewer, SearchEverywhere.tsx limits.
 const FILE_LIMIT: u32 = 50;
 const SYMBOL_LIMIT: u32 = 20;
+/// Recents cap, model.ts RECENT_LIMIT (15). "Show more" steps it further in the
+/// reference; the port has no more-row yet, so the overflow goes to a note.
+const RECENT_LIMIT: usize = 15;
 
-const PANEL_WIDTH: f32 = 560.0;
+/// Panel size: the reference min is SE_MIN_WIDTH 480 / SE_MIN_HEIGHT 240
+/// (store.ts:35-36), the dialog body capped at max-height min(600px, 80vh)
+/// (SearchEverywhere.module.css:3-5). 480x360 sits inside both, the long side
+/// matches a comfortable default; gpui-kit's Dialog carries no interactive
+/// resize in the version the port uses, so the panel stays fixed at it.
+const PANEL_WIDTH: f32 = 480.0;
 const PANEL_HEIGHT: f32 = 360.0;
 const INPUT_HEIGHT: f32 = 26.0;
 /// Header/footer chrome, SearchEverywhere.tsx's 44px tab header and 30px
@@ -42,6 +51,13 @@ const TAB_HEIGHT: f32 = 26.0;
 const FOOTER_HEIGHT: f32 = 30.0;
 /// PageUp/PageDown step, the reference's visible-rows page.
 const PAGE_STEP: usize = 5;
+/// Preview context, SearchEverywhere.tsx's preview pane ballpark: the number
+/// of lines the match line in the middle plus padding shows, CodePreview's
+/// window with the result roughly centered.
+const PREVIEW_CONTEXT: usize = 12;
+const PREVIEW_PAD: usize = 5;
+/// Preview line cap, the honest guard for one-line Label rendering.
+const PREVIEW_LINE_CAP: usize = 256;
 /// How long a second Shift stays remembered, IDEA's double-tap window. Only
 /// the timeout's expiry is checked per key event, no wall clock in tests.
 const DOUBLE_SHIFT_WINDOW: Duration = Duration::from_millis(700);
@@ -103,6 +119,34 @@ pub fn search_query(pattern: &str) -> ide_search::SearchQuery {
     build_query(pattern, false, false, false)
 }
 
+/// The query with the In-files funnel mask baked in, `!glob` -> exclude
+/// (SearchQuery::include/exclude, ide-search lib.rs:42-45).
+pub fn search_query_with_masks(pattern: &str, mask: &str) -> ide_search::SearchQuery {
+    let mut query = build_query(pattern, false, false, false);
+    let (include, exclude) = text_masks(mask);
+    query.include = include;
+    query.exclude = exclude;
+    query
+}
+
+/// Spawns `nav::recent_files` for the emptied query, the reference's `recent`
+/// section: the index already bounds the list, no limit asked.
+pub fn spawn_recent_files(host: &HostHandle) -> tokio::task::JoinHandle<ide_core::IdeResult<Vec<ide_core::IpcPath>>> {
+    let runtime = host.runtime().clone();
+    let host = host.host().clone();
+    runtime.spawn(async move { recent_files(&host, MAIN_WINDOW) })
+}
+
+/// Spawns `fs::fs_read_text` for the preview pane, SearchEverywhere.tsx's
+/// CodePreview feed (parts.tsx:113 reads the file the selected row points at).
+/// Same spawn pattern as the nav lookups: result dropped at fold time when
+/// the selection moved on.
+pub fn spawn_read_text(host: &HostHandle, path: PathBuf) -> tokio::task::JoinHandle<ide_core::IdeResult<String>> {
+    let runtime = host.runtime().clone();
+    let host = host.host().clone();
+    runtime.spawn(async move { fs_read_text(&host, MAIN_WINDOW, path).await })
+}
+
 /// Spawns `nav::find_files` on the host runtime, find/mod.rs spawn pattern:
 /// the nav ops take no RequestId, so the caller drops stale results by
 /// comparing the query string at fold time.
@@ -126,14 +170,6 @@ pub fn spawn_find_symbols(
     runtime.spawn(async move { find_symbols(&host, MAIN_WINDOW, query, SymbolFilter::All, SYMBOL_LIMIT).await })
 }
 
-/// Spawns `nav::recent_files` for the emptied query, the reference's `recent`
-/// section: the index already bounds the list, no limit asked.
-pub fn spawn_recent_files(host: &HostHandle) -> tokio::task::JoinHandle<ide_core::IdeResult<Vec<ide_core::IpcPath>>> {
-    let runtime = host.runtime().clone();
-    let host = host.host().clone();
-    runtime.spawn(async move { recent_files(&host, MAIN_WINDOW) })
-}
-
 pub struct SearchEverywhereOverlay {
     host: Arc<HostHandle>,
     theme: IslandsTheme,
@@ -153,9 +189,24 @@ pub struct SearchEverywhereOverlay {
     selected: usize,
     /// The in-flight recents lookup behind an emptied query.
     recents_running: bool,
+    /// The recents lookup found more than RECENT_LIMIT files, controller.ts's
+    /// `paths.length > limit` hasMore (the more-row it drives).
+    recents_has_more: bool,
+    /// The preview pane's folded text, SearchEverywhere.tsx's CodePreview column
+    /// (the list and the preview split the panel, module.css .withPreview).
+    /// Ok(None) = not loaded yet, Err = read failed.
+    preview: Result<Option<String>, String>,
+    /// The match line the preview centers on, the row Enter would open at.
+    preview_line: u32,
+    /// The path the preview fold belongs to; a different selection's fold is stale.
+    preview_path: PathBuf,
+    preview_running: bool,
     /// The category tab picked in the header, SearchEverywhere.tsx's tabs;
     /// All is the default, the others filter the groups the backend fills.
     category: SeCategory,
+    /// The funnel filters, FilterPopup.tsx's state; masking is applied at
+    /// fold time like the reference's controller does (filters.ts:159-165).
+    filters: SeFilters,
     /// The field is empty, SearchEverywhere.tsx's empty-query state: only the
     /// Files group renders, fed by nav::recent_files.
     recents_mode: bool,
@@ -390,6 +441,68 @@ pub fn kind_label(kind: SymbolKind) -> &'static str {
     }
 }
 
+/// Per-tab result filters, the reference filters.ts SeFilters port: excluded
+/// extension-based file types on Files, excluded symbol kinds on Symbols, an
+/// include mask on In files. Stored as exclusions so new types show by default
+/// (filters.ts:4-5). The reference excludes language ids; the port's rows
+/// carry no language, so Files filters by extension groups and Symbols by
+/// kind, the same masking effect on results.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SeFilters {
+    /// Excluded extensions (lower case, no dot), Files tab.
+    pub files: Vec<String>,
+    /// Excluded symbol kinds, Symbols tab.
+    pub symbols: Vec<SymbolKind>,
+    /// Comma-separated include globs (`*.rs, !*.test.*`), empty = every file,
+    /// In files tab (filters.ts:16-17).
+    pub text_mask: String,
+}
+
+/// Whether a filter is on, filterActive's port (filters.ts:47-59).
+pub fn filter_active(filters: &SeFilters, category: SeCategory) -> bool {
+    match category {
+        SeCategory::Files => !filters.files.is_empty(),
+        SeCategory::Symbols => !filters.symbols.is_empty(),
+        SeCategory::Content => !filters.text_mask.trim().is_empty(),
+        SeCategory::All => false,
+    }
+}
+
+/// Whether a file row passes the Files filter: extension lower-cased, no dot
+/// (the reference's languageOf + excludedLanguages, filters.ts:154-165).
+pub fn passes_file_filter(filters: &SeFilters, path: &std::path::Path) -> bool {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+    match ext {
+        Some(ext) => !filters.files.iter().any(|f| f.eq_ignore_ascii_case(&ext)),
+        None => true,
+    }
+}
+
+/// Whether a symbol row passes the Symbols filter (filters.ts:159-165
+/// passesFilter's kind arm).
+pub fn passes_symbol_filter(filters: &SeFilters, kind: SymbolKind) -> bool {
+    !filters.symbols.contains(&kind)
+}
+
+/// The In-files filter as SearchQuery masks: each comma-separated glob is one
+/// include entry, `!glob` lands in exclude, the reference's `*.ts, !*.test.*`
+/// shape (filters.ts:16-17) mapping to ide-search's include/exclude
+/// (SearchQuery, ide-search lib.rs:42-45).
+pub fn text_masks(mask: &str) -> (Vec<String>, Vec<String>) {
+    let mut include = Vec::new();
+    let mut exclude = Vec::new();
+    for glob in mask.split(',').map(str::trim).filter(|g| !g.is_empty()) {
+        if let Some(rest) = glob.strip_prefix('!') {
+            if !rest.trim().is_empty() {
+                exclude.push(rest.trim().to_owned());
+            }
+        } else {
+            include.push(glob.to_owned());
+        }
+    }
+    (include, exclude)
+}
+
 /// Folds nav::find_files results into rows; None means the fold is stale
 /// (a newer query ran since) and the caller keeps the current list.
 pub fn fold_file_matches(query: &str, live: &str, matches: Vec<ide_index::FileMatch>) -> Option<Vec<FileRow>> {
@@ -416,11 +529,14 @@ pub fn fold_symbol_matches(query: &str, live: &str, matches: Vec<SymbolMatch>) -
 
 /// Folds nav::recent_files into rows for the emptied query: the index hands
 /// absolute paths, so rel_path is the tail after the last root-separator the
-/// project knows, virtual URIs kept whole. `root` is the project root, what
-/// nav::recent_files' caller gets from `host.project(window).root`.
-/// Plain data, unit-testable.
-pub fn fold_recent_files(root: &std::path::Path, paths: Vec<ide_core::IpcPath>) -> Vec<FileRow> {
-    paths
+/// project knows, virtual URIs kept whole. The list is capped at RECENT_LIMIT
+/// with a has-more flag, the reference's slice + `paths.length > limit`
+/// (model.ts:86 RECENT_LIMIT, controller.ts:305-312). Host order is kept, the
+/// index's recency order is authoritative (no local re-rank). `root` is the
+/// project root, what nav::recent_files' caller gets from
+/// `host.project(window).root`. Plain data, unit-testable.
+pub fn fold_recent_files(root: &std::path::Path, paths: Vec<ide_core::IpcPath>) -> (Vec<FileRow>, bool) {
+    let mut rows: Vec<FileRow> = paths
         .into_iter()
         .map(|p| {
             let path = p.into_path_buf();
@@ -432,7 +548,62 @@ pub fn fold_recent_files(root: &std::path::Path, paths: Vec<ide_core::IpcPath>) 
                 .unwrap_or_else(|| path.to_string_lossy().into_owned());
             FileRow { path, rel_path }
         })
-        .collect()
+        .collect();
+    let has_more = rows.len() > RECENT_LIMIT;
+    rows.truncate(RECENT_LIMIT);
+    (rows, has_more)
+}
+
+/// The emptied query's flat list: recents under their own "Recent Files"
+/// header (model.ts:54 SECTION_TITLES.recent), never the query-mode group
+/// headers. Empty and error states land in `notes` like the query-mode
+/// groups do. Plain data, unit-testable.
+pub fn build_recents_rows(
+    files: &Result<Vec<FileRow>, String>,
+    has_more: bool,
+    notes: &mut Vec<String>,
+) -> Vec<FlatRow> {
+    let mut out = Vec::new();
+    match files {
+        Ok(rows) if !rows.is_empty() => {
+            out.push(FlatRow::Header("Recent Files"));
+            out.extend(rows.iter().cloned().map(FlatRow::File));
+            if has_more {
+                // No more-row in the port yet; the note keeps the state honest.
+                notes.push(format!("showing {RECENT_LIMIT}, more in the index"));
+            }
+        }
+        Ok(_) => notes.push("No recent files".to_owned()),
+        Err(e) => notes.push(format!("Recent Files: {e}")),
+    }
+    out
+}
+
+/// The preview pane's window, CodePreview's excerpt: the match line with
+/// PREVIEW_CONTEXT lines around it, each capped for one-line Labels, 1-based
+/// line numbers in front. `preview_of` decides center and highlights (file rows
+/// carry line 0, SearchEverywhere.tsx:897-912 previewOf). Plain data, unit-testable.
+pub fn preview_lines(text: &str, line: u32) -> Vec<(u32, String)> {
+    // SourcePreview.tsx:128-129 clamps its window into the file (start at 0,
+    // end at lines.length); a past-EOF center clamps onto the last line so a
+    // short file still shows whole (defensive: a real match line is always in
+    // range).
+    let total = text.lines().count();
+    let center = (line as usize).min(total.saturating_sub(1));
+    let start = center.saturating_sub(PREVIEW_PAD);
+    let end = (center + PREVIEW_CONTEXT - PREVIEW_PAD).min(center.saturating_add(PREVIEW_PAD + 1));
+    let mut out = Vec::new();
+    for (idx, raw) in text.lines().enumerate() {
+        if idx < start {
+            continue;
+        }
+        if idx > end {
+            break;
+        }
+        let shown: String = raw.chars().take(PREVIEW_LINE_CAP).collect();
+        out.push((idx as u32 + 1, shown));
+    }
+    out
 }
 
 /// Rebuilds the flat row list from folded results, keeping `results` as the
@@ -486,7 +657,13 @@ impl SearchEverywhereOverlay {
             notes: Vec::new(),
             selected: 0,
             recents_running: false,
+            recents_has_more: false,
+            preview: Ok(None),
+            preview_line: 0,
+            preview_path: PathBuf::new(),
+            preview_running: false,
             category: SeCategory::All,
+            filters: SeFilters::default(),
             recents_mode: true,
             _drains: Vec::new(),
             focus_handle: cx.focus_handle(),
@@ -510,15 +687,18 @@ impl SearchEverywhereOverlay {
     }
 
     /// The emptied query's state, SearchEverywhere.tsx's `recent` section:
-    /// nav::recent_files feeds the Files group, symbols and content stay out.
+    /// nav::recent_files feeds a Recent Files list, symbols and content stay
+    /// out (controller.ts:302 only fills the recent section for it).
     fn show_recents(&mut self, cx: &mut Context<Self>) {
         self.cancel_running();
         self.results = SearchResults::default();
         self.symbol_rows = Ok(Vec::new());
+        self.file_rows = Ok(Vec::new());
+        self.recents_has_more = false;
         self.live_query = String::new();
         self.recents_mode = true;
         self.recents_running = true;
-        self.rebuild_rows();
+        self.rebuild_rows(cx);
         cx.notify();
 
         let root = self.host.host().project(MAIN_WINDOW).map(|p| p.root.clone()).unwrap_or_default();
@@ -531,8 +711,14 @@ impl SearchEverywhereOverlay {
                 if !this.pattern(cx).trim().is_empty() {
                     return;
                 }
-                this.file_rows = result.map(|paths| fold_recent_files(&root, paths)).map_err(|e| e.to_string());
-                this.rebuild_rows();
+                this.file_rows = result
+                    .map(|paths| {
+                        let (rows, has_more) = fold_recent_files(&root, paths);
+                        this.recents_has_more = has_more;
+                        rows
+                    })
+                    .map_err(|e| e.to_string());
+                this.rebuild_rows(cx);
                 cx.notify();
             });
         });
@@ -552,7 +738,7 @@ impl SearchEverywhereOverlay {
         self.running = Some(request);
         cx.notify();
 
-        let query = search_query(pattern);
+        let query = search_query_with_masks(pattern, &self.filters.text_mask);
         let queue: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
         let search = spawn_search(&self.host, request, query, queue.clone());
         let drain = cx.spawn(async move |this, cx| {
@@ -595,16 +781,28 @@ impl SearchEverywhereOverlay {
         let stale = query != self.live_query;
         match outcome {
             NavOutcome::Files(Ok(v)) if !stale => {
-                self.file_rows = Ok(fold_file_matches(&query, &self.live_query, v).unwrap_or_default());
+                // The Files funnel masks folded rows, the reference's `keep`
+                // filter (controller.ts:330-351, filters.ts:159-165).
+                self.file_rows = Ok(fold_file_matches(&query, &self.live_query, v)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|row| passes_file_filter(&self.filters, &row.path))
+                    .collect());
             }
             NavOutcome::Symbols(Ok(v)) if !stale => {
-                self.symbol_rows = Ok(fold_symbol_matches(&query, &self.live_query, v).unwrap_or_default());
+                // The Symbols funnel: excluded kinds drop at fold time
+                // (controller.ts startSymbols' keep, filters.ts:160).
+                self.symbol_rows = Ok(fold_symbol_matches(&query, &self.live_query, v)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|row| passes_symbol_filter(&self.filters, row.kind))
+                    .collect());
             }
             NavOutcome::Files(Ok(_)) | NavOutcome::Symbols(Ok(_)) => {}
             NavOutcome::Files(Err(e)) => self.file_rows = Err(e.to_string()),
             NavOutcome::Symbols(Err(e)) => self.symbol_rows = Err(e.to_string()),
         }
-        self.rebuild_rows();
+        self.rebuild_rows(cx);
         cx.notify();
     }
 
@@ -627,7 +825,7 @@ impl SearchEverywhereOverlay {
             };
             self.results.outcome = Some(SearchOutcome::Failed(failed));
         }
-        self.rebuild_rows();
+        self.rebuild_rows(cx);
         cx.notify();
     }
 
@@ -638,10 +836,16 @@ impl SearchEverywhereOverlay {
     }
 
     /// Rebuilds the flat list from the folded state and clamps the selection.
-    fn rebuild_rows(&mut self) {
+    fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
         let mut notes = Vec::new();
-        let content = collect_rows(&self.results);
-        self.rows = build_flat_rows(&self.file_rows, &self.symbol_rows, &content, &mut notes);
+        if self.recents_mode {
+            // Empty query: the recent section only, its own header and notes,
+            // never the query-mode group headers (sectionsFor model.ts:65-77).
+            self.rows = build_recents_rows(&self.file_rows, self.recents_has_more, &mut notes);
+        } else {
+            let content = collect_rows(&self.results);
+            self.rows = build_flat_rows(&self.file_rows, &self.symbol_rows, &content, &mut notes);
+        }
         self.notes = notes;
         if self.selected >= self.rows.len() {
             self.selected = self.rows.len().saturating_sub(1);
@@ -651,6 +855,7 @@ impl SearchEverywhereOverlay {
         while self.rows.get(self.selected).is_some_and(|row| row.is_header()) {
             self.selected += 1;
         }
+        self.load_preview(cx);
     }
 
     fn cancel_running(&mut self) {
@@ -683,7 +888,47 @@ impl SearchEverywhereOverlay {
     fn move_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
         if self.next_selectable(forward).is_some_and(|next| next != self.selected) {
             self.selected = self.next_selectable(forward).unwrap();
+            self.load_preview(cx);
             cx.notify();
+        }
+    }
+
+    /// Reads the selected row's file for the preview pane, the reference's
+    /// preview toggle's data path (SearchEverywhere.tsx:813-833 splits the
+    /// panel, CodePreview takes path + line). Stale folds drop on path.
+    fn load_preview(&mut self, cx: &mut Context<Self>) {
+        let Some((path, line)) = self.preview_target() else { return };
+        if self.preview_running && self.preview_path == path {
+            return;
+        }
+        self.preview_path = path.clone();
+        self.preview = Ok(None);
+        self.preview_running = true;
+        let spawn = spawn_read_text(&self.host, path.clone());
+        let drain = cx.spawn(async move |this, cx| {
+            let result = spawn.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
+            let _ = this.update(cx, move |this: &mut Self, cx| {
+                this.preview_running = false;
+                if this.preview_path != path {
+                    return;
+                }
+                this.preview = result.map(Some).map_err(|e| e.to_string());
+                this.preview_line = line;
+                cx.notify();
+            });
+        });
+        self._drains.push(drain);
+    }
+
+    /// The file and line the preview should show, previewOf's port
+    /// (SearchEverywhere.tsx:897-912): file/symbol/text rows only.
+    fn preview_target(&self) -> Option<(PathBuf, u32)> {
+        let visible = self.visible_rows();
+        match visible.get(self.selected)? {
+            FlatRow::Header(_) => None,
+            FlatRow::File(row) => Some((row.path.clone(), 0)),
+            FlatRow::Symbol(row) => Some((row.path.clone(), row.line)),
+            FlatRow::Content(row) => Some((row.path.clone(), row.line)),
         }
     }
 
@@ -707,13 +952,33 @@ impl SearchEverywhereOverlay {
     /// the filtered list, SearchEverywhere.tsx's tab filter.
     pub fn select_category(&mut self, category: SeCategory, cx: &mut Context<Self>) {
         self.category = category;
-        self.rebuild_rows();
+        self.rebuild_rows(cx);
         cx.notify();
     }
 
     /// The tab the header shows; tests assert preselect landed.
     pub fn current_category(&self) -> SeCategory {
         self.category
+    }
+
+    /// The current funnel filters; tests assert the state the caller set.
+    pub fn current_filters(&self) -> &SeFilters {
+        &self.filters
+    }
+
+    /// Sets the funnel filters and re-runs whatever the query needs, the
+    /// reference's controller re-run on filter change (SearchEverywhere.tsx
+    /// effect depends on `filter`). Files and Symbols mask the folded rows,
+    /// In files goes into the query's masks.
+    pub fn set_filters(&mut self, filters: SeFilters, cx: &mut Context<Self>) {
+        self.filters = filters;
+        let pattern = self.pattern(cx);
+        if pattern.trim().is_empty() {
+            self.rebuild_rows(cx);
+            cx.notify();
+            return;
+        }
+        self.run_search(&pattern, cx);
     }
 
     /// The shell's preselect hook, the reference's `showSearchEverywhere(tab)`
@@ -806,12 +1071,9 @@ impl SearchEverywhereOverlay {
             return Some("Loading…".to_owned());
         }
         if self.recents_mode {
-            // Empty query: no recents yet is the honest state, no fake rows.
-            return Some(if self.notes.is_empty() {
-                "No recent files".to_owned()
-            } else {
-                self.notes.join("  \u{b7}  ")
-            });
+            // Empty query: the recents notes carry the whole story, no fake
+            // query-mode group states.
+            return Some(self.notes.join("  \u{b7}  "));
         }
         if !self.notes.is_empty() {
             return Some(self.notes.join("  \u{b7}  "));
@@ -842,6 +1104,9 @@ impl SearchEverywhereOverlay {
             .gap(px(spacing.one))
             .px(px(spacing.two))
             .border_b_1()
+            // The 44px band's own background: --bg-frame
+            // (SearchEverywhere.module.css:2, :28), not the popup body's.
+            .bg(theme.frame().hsla())
             .border_color(theme.hairline().hsla());
         for category in SeCategory::TABS {
             let active = category == self.category;
@@ -852,14 +1117,17 @@ impl SearchEverywhereOverlay {
                 .items_center()
                 .h(px(TAB_HEIGHT))
                 .px(px(spacing.two))
-                .rounded(px(IslandsTheme::RADIUS.tab))
+                .rounded(px(IslandsTheme::RADIUS.small))
                 .text_color(if active { theme.ink() } else { theme.ink_secondary() }.hsla())
+                // .tabActive: bg-tab-selected + border (SearchEverywhere.module.css:55-59).
                 .when(active, |el| {
                     el.bg(theme.palette.bg_tab_selected.hsla())
                         .border_1()
                         .border_color(theme.palette.border_tab_selected.hsla())
                 })
-                .when(!active, |el| el.hover(|s| s.bg(theme.palette.bg_tab_hover.hsla())))
+                // .tab hover is bg-toolbar-hover (SearchEverywhere.module.css:49),
+                // not the tree/tab hover token.
+                .when(!active, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla())))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.select_category(category, cx);
                 }))
@@ -893,7 +1161,7 @@ impl SearchEverywhereOverlay {
                 Label::new("Up/Down navigate \u{b7} PageUp/PageDown page \u{b7} cmd+Up/Down group \u{b7} Enter open \u{b7} Esc close")
                     .id("se-footer-hints")
                     .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_small))
+                    .text_size(px(typography.fs_ui))
                     .text_color(theme.ink_secondary().hsla()),
             )
     }
@@ -996,6 +1264,7 @@ impl SearchEverywhereOverlay {
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let error = matches!(&self.results.outcome, Some(SearchOutcome::Failed(_)));
+        let preview_pane = self.preview().map(|pane| pane.into_any_element());
         let mut body = if self.rows.is_empty() {
             let note = self.note().unwrap_or_default();
             let color = if error { theme.danger().hsla() } else { theme.ink_muted().hsla() };
@@ -1056,10 +1325,12 @@ impl SearchEverywhereOverlay {
             .h(px(PANEL_HEIGHT))
             .flex()
             .flex_col()
-            .bg(theme.island().hsla())
+            .bg(theme.palette.bg_popup.hsla())
             .border_1()
             .border_color(theme.hairline().hsla())
-            .rounded(px(IslandsTheme::RADIUS.island))
+            // --radius-popup, the dialog's 8px (SearchEverywhere.module.css:6
+            // .dialog on --radius-popup, not the island's 10).
+            .rounded(px(IslandsTheme::RADIUS.popup))
             .overflow_hidden()
             .shadow_lg()
             .child(self.category_tabs(cx))
@@ -1073,7 +1344,80 @@ impl SearchEverywhereOverlay {
                 ),
             )
             .child(body)
+            // The preview column, SearchEverywhere.tsx:813-833: results and
+            // the preview split the panel with a hairline between
+            // (module.css .withPreview). Text-only excerpt: no kit read-only
+            // editor embeds, CodePreview's window port (preview.ts scope).
+            .children(preview_pane)
             .child(self.footer())
+    }
+
+    /// The preview pane's element: the match line's window with 1-based line
+    /// numbers, the center line ink-strong (CodePreview's highlight row).
+    fn preview(&self) -> Option<impl IntoElement> {
+        let theme = self.theme;
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let text = match &self.preview {
+            Ok(Some(text)) => text,
+            Ok(None) => return None, // nothing loaded yet, the list is the pane
+            Err(e) => {
+                return Some(
+                    div()
+                        .id("se-preview")
+                        .flex_none()
+                        .h(px(120.0))
+                        .border_t_1()
+                        .border_color(theme.hairline().hsla())
+                        .p(px(spacing.two))
+                        .child(
+                            Label::new(e.clone())
+                                .id("se-preview-error")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.danger().hsla()),
+                        ),
+                );
+            }
+        };
+        let rows = preview_lines(text, self.preview_line);
+        if rows.is_empty() {
+            return None;
+        }
+        let pane = div()
+            .id("se-preview")
+            .flex_none()
+            .h(px(120.0))
+            .overflow_y_scroll()
+            .border_t_1()
+            .border_color(theme.hairline().hsla())
+            .px(px(spacing.two))
+            .py(px(spacing.one))
+            .flex()
+            .flex_col()
+            .children(rows.into_iter().map(|(no, line)| {
+                let center = no == self.preview_line + 1;
+                div()
+                    .id(SharedString::from(format!("se-preview-line-{no}")))
+                    .flex()
+                    .gap(px(spacing.one_half))
+                    .overflow_hidden()
+                    .child(
+                        Label::new(no.to_string())
+                            .id(SharedString::from(format!("se-preview-no-{no}")))
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint().hsla()),
+                    )
+                    .child(
+                        Label::new(line)
+                            .id(SharedString::from(format!("se-preview-text-{no}")))
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_small))
+                            .text_color(if center { theme.ink().hsla() } else { theme.ink_secondary().hsla() }),
+                    )
+            }));
+        Some(pane)
     }
 }
 
@@ -1102,9 +1446,10 @@ impl Render for SearchEverywhereOverlay {
 #[cfg(test)]
 mod tests {
     use super::{
-        DoubleShift, FileRow, FlatRow, SeCategory, SearchRow, SymbolRow, build_flat_rows, collect_rows, filter_rows,
-        fold_events, fold_file_matches, fold_recent_files, fold_symbol_matches, group_jump, kind_label, page_move,
-        search_query,
+        DoubleShift, FileRow, FlatRow, SeCategory, SeFilters, SearchRow, SymbolRow, build_flat_rows,
+        build_recents_rows, collect_rows, filter_active, filter_rows, fold_events, fold_file_matches,
+        fold_recent_files, fold_symbol_matches, group_jump, kind_label, page_move, passes_file_filter,
+        passes_symbol_filter, preview_lines, search_query, search_query_with_masks, text_masks,
     };
     use crate::find::SearchOutcome;
     use crate::find::SearchResults;
@@ -1355,9 +1700,9 @@ mod tests {
     }
 
     #[test]
-    fn recents_fold_into_file_rows_with_rel_paths() {
+    fn recents_fold_into_file_rows_with_rel_paths_and_the_reference_cap() {
         let root = PathBuf::from("/p");
-        let rows = fold_recent_files(
+        let (rows, has_more) = fold_recent_files(
             &root,
             vec![
                 ide_core::IpcPath::from(PathBuf::from("/p/src/a.rs")),
@@ -1366,32 +1711,61 @@ mod tests {
         );
         assert_eq!(rows[0].rel_path, "src/a.rs", "inside the root: rel path");
         assert_eq!(rows[1].rel_path, "/q/outside.rs", "outside: absolute kept");
+        assert!(!has_more, "two files is under the cap");
+
+        // model.ts RECENT_LIMIT: 15 render, the overflow flags hasMore
+        // (controller.ts:305 paths.slice(0, limit), :312 paths.length > limit).
+        let many: Vec<ide_core::IpcPath> =
+            (0..20).map(|i| ide_core::IpcPath::from(PathBuf::from(format!("/p/src/f{i}.rs")))).collect();
+        let (rows, has_more) = fold_recent_files(&root, many);
+        assert_eq!(rows.len(), 15, "capped at RECENT_LIMIT");
+        assert!(has_more, "index had more than the cap");
+        // Host order kept: the index's recency order is authoritative.
+        assert_eq!(rows[0].rel_path, "src/f0.rs");
     }
 
     #[test]
     fn empty_recents_list_stays_out_of_the_flat_list() {
-        // Empty query with no recents: no Files header, the placeholder note
-        // carries the state, no fake rows.
+        // Empty query with no recents: no header, the placeholder note carries
+        // the state, no fake rows.
         let mut notes = Vec::new();
-        let rows = build_flat_rows(&Ok(Vec::new()), &Ok(Vec::new()), &[], &mut notes);
+        let rows = build_recents_rows(&Ok(Vec::new()), false, &mut notes);
         assert!(rows.is_empty());
-        assert_eq!(notes, vec!["Files: no files".to_owned(), "Symbols: no symbols".to_owned()]);
+        assert_eq!(notes, vec!["No recent files".to_owned()]);
     }
 
     #[test]
-    fn recents_render_as_the_files_group_only() {
-        // The empty-query list: recents under Files, symbols and content empty
-        // keep their groups out.
+    fn recents_render_under_their_own_header_not_the_files_group() {
+        // model.ts:54: the section is titled "Recent Files", and the
+        // empty-query list is its own thing (controller.ts:302), never the
+        // query-mode Files group.
         let files = Ok(vec![FileRow { path: PathBuf::from("/p/src/a.rs"), rel_path: "src/a.rs".into() }]);
         let mut notes = Vec::new();
-        let rows = build_flat_rows(&files, &Ok(Vec::new()), &[], &mut notes);
+        let rows = build_recents_rows(&files, false, &mut notes);
         assert_eq!(
             rows,
             vec![
-                FlatRow::Header("Files"),
+                FlatRow::Header("Recent Files"),
                 FlatRow::File(FileRow { path: PathBuf::from("/p/src/a.rs"), rel_path: "src/a.rs".into() }),
             ]
         );
+        assert!(notes.is_empty(), "a filled list reports nothing");
+    }
+
+    #[test]
+    fn recents_overflow_reports_has_more_and_errors_report_themselves() {
+        let many: Vec<FileRow> = (0..15)
+            .map(|i| FileRow { path: PathBuf::from(format!("/p/f{i}.rs")), rel_path: format!("f{i}.rs") })
+            .collect();
+        let mut notes = Vec::new();
+        let rows = build_recents_rows(&Ok(many), true, &mut notes);
+        assert_eq!(rows.len(), 16, "header plus the capped list");
+        assert_eq!(notes, vec!["showing 15, more in the index".to_owned()]);
+
+        let mut notes = Vec::new();
+        let rows = build_recents_rows(&Err("index not ready".to_owned()), false, &mut notes);
+        assert!(rows.is_empty());
+        assert_eq!(notes, vec!["Recent Files: index not ready".to_owned()]);
     }
 
     #[test]
@@ -1400,6 +1774,61 @@ mod tests {
         assert_eq!(query.pattern, "alpha");
         assert!(!query.is_regex && !query.case_sensitive && !query.whole_word);
         assert!(matches!(query.scope, SearchScope::Project));
+    }
+
+    #[test]
+    fn text_mask_splits_into_include_and_exclude_globs() {
+        // filters.ts:16-17: `*.ts, !*.test.*`; `!glob` excludes, blanks skip.
+        let (include, exclude) = text_masks("*.rs, !*.test.rs, ,*.toml");
+        assert_eq!(include, vec!["*.rs".to_owned(), "*.toml".to_owned()]);
+        assert_eq!(exclude, vec!["*.test.rs".to_owned()]);
+        assert!(text_masks("").0.is_empty() && text_masks("").1.is_empty(), "empty mask = every file");
+    }
+
+    #[test]
+    fn masked_query_carries_the_in_files_filter() {
+        // The reference's text tab filter rides the search query itself
+        // (controller.ts scopeFilter/keep on req.filter for text).
+        let query = search_query_with_masks("alpha", "*.rs, !target/*");
+        assert_eq!(query.include, vec!["*.rs".to_owned()]);
+        assert_eq!(query.exclude, vec!["target/*".to_owned()]);
+    }
+
+    #[test]
+    fn file_filter_masks_by_extension_and_unknown_extensions_pass() {
+        // Exclusions, filters.ts:4-5: a file whose extension is not excluded
+        // shows, and no extension at all is never filtered.
+        let filters = SeFilters { files: vec!["rs".into()], ..Default::default() };
+        assert!(!passes_file_filter(&filters, &PathBuf::from("/p/src/a.rs")));
+        assert!(passes_file_filter(&filters, &PathBuf::from("/p/b.toml")));
+        assert!(passes_file_filter(&filters, &PathBuf::from("/p/Dockerfile")));
+        assert!(filter_active(&filters, SeCategory::Files));
+        assert!(!filter_active(&filters, SeCategory::All));
+    }
+
+    #[test]
+    fn symbol_filter_masks_excluded_kinds() {
+        let filters =
+            SeFilters { symbols: vec![ide_core::SymbolKind::Struct, ide_core::SymbolKind::Enum], ..Default::default() };
+        assert!(!passes_symbol_filter(&filters, ide_core::SymbolKind::Struct));
+        assert!(passes_symbol_filter(&filters, ide_core::SymbolKind::Function));
+        assert!(filter_active(&filters, SeCategory::Symbols));
+        let text = SeFilters { text_mask: "*.rs".into(), ..Default::default() };
+        assert!(filter_active(&text, SeCategory::Content));
+        assert!(!filter_active(&SeFilters::default(), SeCategory::Content), "off by default");
+    }
+
+    #[test]
+    fn preview_window_centers_the_match_line_with_1_based_numbers() {
+        let text = (0..30).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        let rows = preview_lines(&text, 9);
+        // 12 lines around the match, the match (1-based 10) in the window.
+        assert_eq!(rows.len(), super::PREVIEW_CONTEXT);
+        assert_eq!(rows[0].0, 5, "starts 5 lines above the match");
+        assert_eq!(rows[5], (10, "line 9".to_owned()), "0-based line 9 shows as 10");
+        let short = "one\ntwo";
+        assert_eq!(preview_lines(short, 50), vec![(1, "one".into()), (2, "two".into())], "a short file shows whole");
+        assert_eq!(preview_lines("", 0), Vec::<(u32, String)>::new(), "empty file, nothing to show");
     }
 
     fn sample_rows() -> Vec<FlatRow> {

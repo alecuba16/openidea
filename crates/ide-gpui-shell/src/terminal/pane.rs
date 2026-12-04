@@ -3,9 +3,10 @@
 //! lifecycle (spawn, kill, spawn error, exited). React reference:
 //! src/features/terminal/; layout follows the find tool window.
 //!
-//! Deferred this round, honestly: text selection/copy, IME composition,
-//! OSC 52 clipboard and OSC 133 prompt marks (parsed then dropped by the
-//! grid), Sixel/images.
+//! Deferred this round, honestly: IME composition, OSC 133 prompt marks
+//! (parsed then dropped by the grid), Sixel/images. Selection/copy (drag,
+//! double/triple-click, drag auto-scroll) and OSC 52 landed (see pane.rs);
+//! the right-click context menu stays xterm-only for now.
 
 use super::grid::{AnsiSlot, Attrs, Bg, Cell, Fg, Row};
 use super::session::{
@@ -14,12 +15,13 @@ use super::session::{
 use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
+use gpui_kit::gpui::ClipboardItem;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Render, ScrollEvent, StatefulInteractiveElement, Styled, Task, TextAlign,
-    TextRun, Window, canvas, div, font, point, px,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollEvent,
+    StatefulInteractiveElement, Styled, Task, TextAlign, TextRun, Window, canvas, div, font, point, px,
 };
 use ide_core::{IdeEvent, TerminalId};
 use std::path::PathBuf;
@@ -57,6 +59,23 @@ pub struct TerminalPane {
     exit_code: Option<Option<i32>>,
     /// Scroll offset in lines above the screen, 0 pinned at the bottom.
     scroll: f32,
+    /// Drag-select state: anchor cell and head cell, absolute (row, col),
+    /// as long as the button is held or the range is non-empty. xterm keeps
+    /// its selection in buffer coords so output above doesn't shift it.
+    selection: Option<SelRange>,
+    /// True while the left button is held over the grid (mouse-down started
+    /// a drag-select, mouse-move extends the head).
+    selecting: bool,
+    /// Double-click extends word by word, triple-click line by line.
+    sel_mode: SelMode,
+    /// Lines per 50ms tick while dragging past the pane's top/bottom edge
+    /// (xterm's _dragScrollAmount ramp), None inside the pane.
+    drag_scroll: Option<i32>,
+    /// Repeating 50ms tick that applies `drag_scroll` while selecting.
+    _drag_scroll_task: Option<Task<()>>,
+    /// The canvas bounds of the last paint, window coords, so mouse events
+    /// can map position to a cell.
+    grid_bounds: Option<Bounds<Pixels>>,
     /// Cell geometry of the last layout, none until the first paint.
     geometry: Option<Geometry>,
     /// Drains the output queue periodically while a session runs.
@@ -68,6 +87,32 @@ pub struct TerminalPane {
     new_focus_handle: FocusHandle,
     kill_focus_handle: FocusHandle,
 }
+
+/// Drag-select range in absolute grid coords: anchor where the button went
+/// down, head where it moved. Either order, normalized on read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SelRange {
+    anchor: (usize, usize),
+    head: (usize, usize),
+}
+
+/// What a drag extends through: plain cells, whole words (double-click) or
+/// whole lines (triple-click), xterm's SelectionMode (SelectionService.ts:585-599).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelMode {
+    Normal,
+    Word,
+    Line,
+}
+
+/// xterm's default word separators (OptionsService.ts:55); the reference
+/// never overrides `wordSeparator`.
+const WORD_SEPARATORS: &str = " ()[]{}'\",`";
+/// xterm's drag-scroll tuning (SelectionService.ts:26-34): a tick every
+/// 50ms, speed ramping over the first 50px past the edge, topping at 15.
+const DRAG_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
+const DRAG_SCROLL_MAX_THRESHOLD: f32 = 50.0;
+const DRAG_SCROLL_MAX_SPEED: f32 = 15.0;
 
 /// Cell geometry the pane's bounds imply: cols/rows for the PTY resize and
 /// the pixel metrics rows paint at.
@@ -97,6 +142,12 @@ impl TerminalPane {
             session: None,
             exit_code: None,
             scroll: 0.0,
+            selection: None,
+            selecting: false,
+            sel_mode: SelMode::Normal,
+            drag_scroll: None,
+            _drag_scroll_task: None,
+            grid_bounds: None,
             geometry: None,
             _drain: None,
             _exit_watch: None,
@@ -128,6 +179,8 @@ impl TerminalPane {
         self.session = None;
         self.exit_code = None;
         self.scroll = 0.0;
+        self.selection = None;
+        self.sel_mode = SelMode::Normal;
         cx.notify();
 
         let host = self.host.host().clone();
@@ -186,6 +239,11 @@ impl TerminalPane {
                     if !chunks.is_empty() {
                         for chunk in &chunks {
                             session.grid.feed(chunk.as_bytes());
+                        }
+                        // OSC 52: a program put text on the clipboard
+                        // (session.ts:484 writes it, writes only).
+                        if let Some(text) = session.grid.take_osc52() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
                         }
                         // Live output pins the view to the bottom unless the
                         // user scrolled up in history.
@@ -327,7 +385,12 @@ impl TerminalPane {
 
     /// One row as text plus its style runs: cells merge into a run while
     /// fg/bg/attrs stay equal; spacer cells fold into their wide char.
-    fn row_runs(&self, session: &TerminalSession, idx: usize) -> (String, Vec<RowRun>) {
+    fn row_runs(
+        &self,
+        session: &TerminalSession,
+        idx: usize,
+        sel: Option<((usize, usize), (usize, usize))>,
+    ) -> (String, Vec<RowRun>) {
         let row: &Row = session.grid.row(idx).expect("row within total_rows");
         let mut text = String::new();
         let mut runs: Vec<RowRun> = Vec::new();
@@ -336,7 +399,13 @@ impl TerminalPane {
                 continue;
             }
             let cell = self.cursor_cell(session, idx, col, cell);
-            let (fg, bg, attrs) = if cell.attrs.reverse {
+            let selected = sel.is_some_and(|((y0, x0), (y1, x1))| (idx, col) >= (y0, x0) && (idx, col) <= (y1, x1));
+            let (fg, bg, attrs) = if selected {
+                // Selection highlight paints over the run's bg
+                // (Terminal.module.css --terminal-selection-background).
+                let fg = self.fg_color(cell.fg);
+                (fg, Some(self.theme.selection_wash().hsla()), cell.attrs)
+            } else if cell.attrs.reverse {
                 // Reverse video: the cell's bg drives the run's fg, the
                 // island surface pairs with it so the cursor is always a
                 // visible block.
@@ -357,10 +426,207 @@ impl TerminalPane {
         (text, runs)
     }
 
+    /// Normalized selection span, anchor/head order fixed, when non-empty.
+    fn sel_span(&self) -> Option<((usize, usize), (usize, usize))> {
+        let s = self.selection?;
+        let (start, end) = if s.head < s.anchor { (s.head, s.anchor) } else { (s.anchor, s.head) };
+        (start != end).then_some((start, end))
+    }
+
+    /// The selected text via the shared flatten (sel_text), xterm's
+    /// getSelection shape.
+    fn selection_text(&self, session: &TerminalSession) -> Option<String> {
+        sel_text(&session.grid, self.selection?)
+    }
+
+    /// Copies the selection to the clipboard; false (nothing copied) when
+    /// there is none, matching copySelection returning false and leaving
+    /// cmd+C to the IDE (session.ts:1107, keys.ts:200).
+    fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(session) = &self.session else { return false };
+        let Some(text) = self.selection_text(session) else { return false };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        true
+    }
+
+    /// xterm's _getMouseEventScrollAmount (SelectionService.ts:417-430):
+    /// outside the pane, 1 line/tick at the edge ramping to 15 at 50px past.
+    fn drag_scroll_amount(&self, position: gpui_kit::Point<Pixels>) -> Option<i32> {
+        let bounds = self.grid_bounds?;
+        let height = bounds.size.height.as_f32();
+        let offset = (position.y - bounds.origin.y).as_f32();
+        if (0.0..=height).contains(&offset) {
+            return None;
+        }
+        let offset = if offset > height { offset - height } else { offset };
+        let offset = offset.clamp(-DRAG_SCROLL_MAX_THRESHOLD, DRAG_SCROLL_MAX_THRESHOLD) / DRAG_SCROLL_MAX_THRESHOLD;
+        Some((offset / offset.abs() + (offset * (DRAG_SCROLL_MAX_SPEED - 1.0)).round()) as i32)
+    }
+
+    /// xterm's 50ms _dragScroll tick (SelectionService.ts:511,692-697):
+    /// scroll by the ramped amount and pin the head to the viewport edge.
+    fn drag_scroll_tick(&mut self, cx: &mut Context<Self>) {
+        let Some(lines) = self.drag_scroll else { return };
+        let Some(session) = self.session.as_ref() else { return };
+        self.scroll = session.grid.clamp_scroll(self.scroll - lines as f32);
+        if let Some(sel) = self.selection {
+            let total = session.grid.total_rows();
+            let end = total.saturating_sub(self.scroll.round() as usize);
+            let start = end.saturating_sub(session.grid.rows());
+            let head = if lines > 0 { (end.saturating_sub(1), session.grid.cols() - 1) } else { (start, 0) };
+            self.selection = Some(SelRange { anchor: sel.anchor, head });
+            self.sel_mode = SelMode::Normal;
+        }
+        cx.notify();
+    }
+
+    /// Spawns the repeating drag-scroll tick while the button is held.
+    fn start_drag_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self._drag_scroll_task.is_some() {
+            return;
+        }
+        let tick = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(DRAG_SCROLL_INTERVAL).await;
+                let stop = this
+                    .update_in(cx, |pane, _window, cx| {
+                        if pane.drag_scroll.is_none() || !pane.selecting {
+                            return true;
+                        }
+                        pane.drag_scroll_tick(cx);
+                        false
+                    })
+                    .unwrap_or(true);
+                if stop {
+                    break;
+                }
+            }
+        });
+        self._drag_scroll_task = Some(tick);
+    }
+
+    /// The word around (row, col) per xterm's _getWordAt (SelectionService.ts:843-921):
+    /// spaces expand through spaces, other chars until a word separator.
+    /// Wide-char column bookkeeping is not needed; the grid's cells are 1:1
+    /// and spacers never hold separators.
+    fn word_span(&self, session: &TerminalSession, row_idx: usize, col: usize) -> Option<SelRange> {
+        let row = session.grid.row(row_idx)?;
+        let is_sep = |c: char| WORD_SEPARATORS.contains(c);
+        let ch = row.cells.get(col)?.ch;
+        let mut start = col;
+        let mut end = col;
+        if ch == ' ' {
+            while start > 0 && row.cells[start - 1].ch == ' ' {
+                start -= 1;
+            }
+            while end + 1 < row.cells.len() && row.cells[end + 1].ch == ' ' {
+                end += 1;
+            }
+        } else {
+            while start > 0 && !is_sep(row.cells[start - 1].ch) {
+                start -= 1;
+            }
+            while end + 1 < row.cells.len() && !is_sep(row.cells[end + 1].ch) {
+                end += 1;
+            }
+        }
+        Some(SelRange { anchor: (row_idx, start), head: (row_idx, end) })
+    }
+
+    /// Mouse-down fold: single click anchors a plain drag (SelectionService.ts:547),
+    /// double-click grabs the word (ts:584), triple-click the line (ts:595).
+    fn handle_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+        let Some(session) = self.session.as_ref() else { return };
+        let Some(cell) = self.cell_at(session, event.position) else { return };
+        match event.click_count {
+            2 => {
+                self.sel_mode = SelMode::Word;
+                self.selection = self.word_span(session, cell.0, cell.1);
+                self.selecting = true;
+            }
+            3.. => {
+                self.sel_mode = SelMode::Line;
+                self.selection = Some(SelRange { anchor: (cell.0, 0), head: (cell.0, session.grid.cols() - 1) });
+                self.selecting = true;
+            }
+            _ => {
+                self.sel_mode = SelMode::Normal;
+                self.selection = Some(SelRange { anchor: cell, head: cell });
+                self.selecting = true;
+            }
+        }
+        self.drag_scroll = None;
+        self.start_drag_scroll(window, cx);
+        cx.notify();
+    }
+
+    /// Mouse-move while selecting: Normal drags the head cell, Word snaps to
+    /// the head cell's word (SelectionService.ts:649 _selectToWordAt), Line
+    /// pins the head column to 0 or the last col (ts:636-641). Past the
+    /// pane's edge the ramp starts (ts:654).
+    fn handle_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        self.drag_scroll = self.drag_scroll_amount(event.position);
+        if self.drag_scroll.is_none() {
+            let Some(session) = self.session.as_ref() else { return };
+            let Some(cell) = self.cell_at(session, event.position) else { return };
+            let head = match self.sel_mode {
+                SelMode::Word => match self.word_span(session, cell.0, cell.1) {
+                    Some(word) => word.head,
+                    None => cell,
+                },
+                SelMode::Line => {
+                    let Some(sel) = self.selection else { return };
+                    if cell.0 < sel.anchor.0 { (cell.0, 0) } else { (cell.0, session.grid.cols() - 1) }
+                }
+                SelMode::Normal => cell,
+            };
+            if let Some(sel) = self.selection {
+                if sel.head != head {
+                    self.selection = Some(SelRange { anchor: sel.anchor, head });
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// Window position to the absolute (row, col) under it, the visible
+    /// range paint_rows walks. Out-of-grid positions clamp to the edges.
+    fn cell_at(&self, session: &TerminalSession, position: gpui_kit::Point<Pixels>) -> Option<(usize, usize)> {
+        let bounds = self.grid_bounds?;
+        let geo = self.geometry?;
+        let cell_width = IslandsTheme::TYPOGRAPHY.fs_code * 0.6;
+        let col = ((position.x - bounds.origin.x).as_f32() / cell_width).floor().max(0.0) as usize;
+        let col = col.min(geo.cols as usize - 1);
+        let row_vis = ((position.y - bounds.origin.y).as_f32() / geo.row_height.max(1.0)).floor().max(0.0) as usize;
+        let total = session.grid.total_rows();
+        let end = total.saturating_sub(self.scroll.round() as usize);
+        let start = end.saturating_sub(session.grid.rows());
+        let row = (start + row_vis).min(end.saturating_sub(1));
+        Some((row, col))
+    }
+
     /// Typed keys go to the PTY as the bytes a shell expects.
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         if !matches!(self.state, TerminalSessionState::Running) {
+            return;
+        }
+        // cmd+C copies the selection when there is one, otherwise falls back
+        // to the IDE's copy action (keys.ts:68 routes the same on mac).
+        if event.keystroke.modifiers.platform && !event.keystroke.modifiers.shift && event.keystroke.key == "c" {
+            self.copy_selection(cx);
+            cx.notify();
+            return;
+        }
+        // Escape with a selection clears it without sending the byte
+        // (keys.ts:86, IDEA's Terminal.Escape).
+        if event.keystroke.key == "escape" && self.sel_span().is_some() && !event.keystroke.modifiers.shift {
+            self.selection = None;
+            cx.notify();
             return;
         }
         let app_cursor_keys = session.grid.cursor_key_mode();
@@ -369,6 +635,9 @@ impl TerminalPane {
             write_terminal(self.host.host(), &self.runtime(), session.id, data);
             // Typing during a history scroll snaps back to the bottom.
             self.scroll = 0.0;
+            // xterm drops the selection when input arrives; simplest parity.
+            self.selection = None;
+            self.sel_mode = SelMode::Normal;
             cx.notify();
         }
     }
@@ -495,10 +764,22 @@ impl TerminalPane {
             .on_scroll(cx.listener(|pane, event: &ScrollEvent, _window, cx| pane.handle_scroll(event, cx)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|pane, _event: &gpui_kit::MouseDownEvent, window, cx| {
-                    pane.focus_handle.focus(window, cx);
+                cx.listener(|pane, event: &MouseDownEvent, window, cx| pane.handle_mouse_down(event, window, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|pane, _event: &MouseUpEvent, _window, cx| {
+                    pane.selecting = false;
+                    pane.drag_scroll = None;
+                    // A click without a move leaves an empty range: clear it,
+                    // xterm keeps no selection on a plain click.
+                    if pane.sel_span().is_none() && pane.sel_mode == SelMode::Normal {
+                        pane.selection = None;
+                    }
+                    cx.notify();
                 }),
             )
+            .on_mouse_move(cx.listener(|pane, event: &MouseMoveEvent, window, cx| pane.handle_mouse_move(event, window, cx)))
             .child(
                 canvas(
                     {
@@ -541,14 +822,17 @@ impl TerminalPane {
 
     /// Paints the visible rows: the last `rows` lines of the combined
     /// scrollback + screen view, shifted up by the scroll offset.
-    fn paint_rows(&self, bounds: Bounds<Pixels>, geo: Geometry, window: &mut Window, cx: &mut App) {
+    fn paint_rows(&mut self, bounds: Bounds<Pixels>, geo: Geometry, window: &mut Window, cx: &mut App) {
+        // Mouse-to-cell mapping inverts this same rect; keep it after the paint.
+        self.grid_bounds = Some(bounds);
         let Some(session) = &self.session else { return };
+        let sel = self.sel_span();
         let total = session.grid.total_rows();
         let end = total.saturating_sub(self.scroll.round() as usize);
         let start = end.saturating_sub(session.grid.rows());
         let fs_code = IslandsTheme::TYPOGRAPHY.fs_code;
         for (i, idx) in (start..end).enumerate() {
-            let (text, runs) = self.row_runs(session, idx);
+            let (text, runs) = self.row_runs(session, idx, sel);
             if text.is_empty() {
                 continue;
             }
@@ -572,6 +856,73 @@ impl TerminalPane {
             let _ = shaped.paint(origin, px(geo.row_height), TextAlign::Left, None, window, cx);
         }
     }
+}
+
+/// The selection's text, one line per grid row, trailing blanks trimmed
+/// (xterm's getSelection). A collapsed range copies nothing. Wrapped-line
+/// joins aren't tracked by the grid yet, so a soft-wrapped line copies as
+/// two lines.
+fn sel_text(grid: &super::grid::Grid, sel: SelRange) -> Option<String> {
+    let (start, end) = if sel.head < sel.anchor { (sel.head, sel.anchor) } else { (sel.anchor, sel.head) };
+    if start == end {
+        return None;
+    }
+    let ((y0, x0), (y1, x1)) = (start, end);
+    let mut lines = Vec::new();
+    for y in y0..=y1 {
+        let row = grid.row(y)?;
+        let from = if y == y0 { x0 } else { 0 };
+        let to = if y == y1 { x1 + 1 } else { row.cells.len() };
+        let mut line = String::new();
+        for cell in row.cells.iter().take(to).skip(from) {
+            if !cell.spacer {
+                line.push(cell.ch);
+            }
+        }
+        lines.push(line.trim_end().to_string());
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Test-visible core of `word_span`, plain data over the grid (the pane
+/// method needs a constructed pane).
+#[cfg(test)]
+fn word_span_of(grid: &super::grid::Grid, row_idx: usize, col: usize) -> Option<SelRange> {
+    let row = grid.row(row_idx)?;
+    let is_sep = |c: char| WORD_SEPARATORS.contains(c);
+    let ch = row.cells.get(col)?.ch;
+    let mut start = col;
+    let mut end = col;
+    if ch == ' ' {
+        while start > 0 && row.cells[start - 1].ch == ' ' {
+            start -= 1;
+        }
+        while end + 1 < row.cells.len() && row.cells[end + 1].ch == ' ' {
+            end += 1;
+        }
+    } else {
+        while start > 0 && !is_sep(row.cells[start - 1].ch) {
+            start -= 1;
+        }
+        while end + 1 < row.cells.len() && !is_sep(row.cells[end + 1].ch) {
+            end += 1;
+        }
+    }
+    Some(SelRange { anchor: (row_idx, start), head: (row_idx, end) })
+}
+
+/// Test-visible core of `drag_scroll_amount`: pane top/height in window px,
+/// pointer y; the ramp xterm runs every 50ms tick.
+#[cfg(test)]
+fn drag_scroll_amount_of(bounds: Option<(f32, f32)>, y: f32) -> Option<i32> {
+    let (top, height) = bounds?;
+    let offset = y - top;
+    if (0.0..=height).contains(&offset) {
+        return None;
+    }
+    let offset = if offset > height { offset - height } else { offset };
+    let offset = offset.clamp(-DRAG_SCROLL_MAX_THRESHOLD, DRAG_SCROLL_MAX_THRESHOLD) / DRAG_SCROLL_MAX_THRESHOLD;
+    Some((offset / offset.abs() + (offset * (DRAG_SCROLL_MAX_SPEED - 1.0)).round()) as i32)
 }
 
 /// The exited-state text: exit code when the shell reported one.
@@ -703,8 +1054,8 @@ impl Render for TerminalPane {
 #[cfg(test)]
 mod tests {
     use super::{
-        Geometry, HostHandle, TerminalSessionState, arrow, cursor_visible, geometry_from_bounds, keystroke_to_bytes,
-        pane_exit_text,
+        Geometry, HostHandle, SelRange, TerminalSessionState, arrow, cursor_visible, drag_scroll_amount_of,
+        geometry_from_bounds, keystroke_to_bytes, pane_exit_text, sel_text, word_span_of,
     };
     use crate::terminal::session::{OutputQueue, spawn_terminal, write_terminal};
     use gpui_kit::{Bounds, Keystroke, Modifiers, Pixels, Point, Size, px};
@@ -889,5 +1240,116 @@ mod tests {
         assert!(!cursor_visible(&TerminalSessionState::Spawning));
         assert!(!cursor_visible(&TerminalSessionState::Exited));
         assert!(!cursor_visible(&TerminalSessionState::Failed("no pty".to_string())));
+    }
+
+    #[test]
+    fn sel_range_normalizes_anchor_and_head() {
+        // xterm allows dragging up as well as down; the span reads the same
+        // either way (session.ts getSelection).
+        let down = SelRange { anchor: (2, 3), head: (5, 1) };
+        let up = SelRange { anchor: (5, 1), head: (2, 3) };
+        let span = |s: SelRange| {
+            let (a, b) = if s.head < s.anchor { (s.head, s.anchor) } else { (s.anchor, s.head) };
+            (a != b).then_some((a, b))
+        };
+        assert_eq!(span(down), Some(((2, 3), (5, 1))));
+        assert_eq!(span(up), Some(((2, 3), (5, 1))));
+        assert_eq!(span(SelRange { anchor: (1, 1), head: (1, 1) }), None, "a click is no selection");
+    }
+
+    #[test]
+    fn selection_text_flattens_rows_with_newlines() {
+        // The same flatten the reference's getSelection does: one line per
+        // row, trailing blanks trimmed. selection_text is plain data over
+        // the grid; drive it through a spawned session's rows.
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let host = open_host(&root);
+        let queue = Arc::new(OutputQueue::default());
+        let runtime = host.runtime().clone();
+        let host_inner = host.host().clone();
+        let mut session = host
+            .runtime()
+            .block_on(spawn_terminal(&host_inner, &runtime, &root, 40, 10, queue.clone()))
+            .expect("spawn failed");
+        session.grid.feed(b"alpha  beta \r\ngamma\r\n");
+        // Backward drag (1,5) -> (0,2): row 0 from col 2 to its end (11 chars,
+        // trailing blank trimmed), then row 1 whole.
+        let lines = sel_text(&session.grid, SelRange { anchor: (1, 5), head: (0, 2) });
+        assert_eq!(lines, Some("pha  beta\ngamma".to_string()));
+        crate::terminal::session::kill_terminal(&host_inner, &runtime, session.id);
+        host.shutdown();
+        drop(base);
+    }
+
+    #[test]
+    fn double_click_grabs_the_word_triple_the_line() {
+        // xterm word select: expand until a wordSeparator (default
+        // ' ()[]{}'",`' in OptionsService.ts:55); spaces expand through spaces
+        // (SelectionService.ts:857-865). Line select is whole-row.
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let host = open_host(&root);
+        let queue = Arc::new(OutputQueue::default());
+        let runtime = host.runtime().clone();
+        let host_inner = host.host().clone();
+        let mut session = host
+            .runtime()
+            .block_on(spawn_terminal(&host_inner, &runtime, &root, 40, 10, queue.clone()))
+            .expect("spawn failed");
+        session.grid.feed(b"foo bar(baz) quux");
+        assert_eq!(
+            word_span_of(&session.grid, 0, 5),
+            Some(SelRange { anchor: (0, 4), head: (0, 6) }),
+            "mid-word grabs the whole word"
+        );
+        assert_eq!(
+            word_span_of(&session.grid, 0, 8),
+            Some(SelRange { anchor: (0, 8), head: (0, 10) }),
+            "parenthesis is its own word (default separator)"
+        );
+        session.grid.feed(b"  two  ");
+        assert_eq!(
+            word_span_of(&session.grid, 1, 1),
+            Some(SelRange { anchor: (1, 0), head: (1, 3) }),
+            "space click expands through the spaces"
+        );
+        crate::terminal::session::kill_terminal(&host_inner, &runtime, session.id);
+        host.shutdown();
+        drop(base);
+    }
+
+    #[test]
+    fn drag_past_the_edge_ramps_the_scroll() {
+        // xterm's ramp (SelectionService.ts:417-430): 1 line/tick just past
+        // the edge, 15 at 50px out, sign flips below the top.
+        assert_eq!(drag_scroll_amount_of(Some((0.0, 100.0)), 102.0), Some(1));
+        assert_eq!(drag_scroll_amount_of(Some((0.0, 100.0)), 150.0), Some(15));
+        assert_eq!(drag_scroll_amount_of(Some((0.0, 100.0)), -25.0), Some(-1));
+        assert_eq!(drag_scroll_amount_of(Some((0.0, 100.0)), -60.0), Some(-15));
+        assert_eq!(drag_scroll_amount_of(Some((0.0, 100.0)), 50.0), None, "inside the pane");
+    }
+
+    #[test]
+    fn cmd_c_without_a_selection_copies_nothing() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let host = open_host(&root);
+        let queue = Arc::new(OutputQueue::default());
+        let runtime = host.runtime().clone();
+        let host_inner = host.host().clone();
+        let mut session = host
+            .runtime()
+            .block_on(spawn_terminal(&host_inner, &runtime, &root, 40, 10, queue.clone()))
+            .expect("spawn failed");
+        session.grid.feed(b"hello");
+        assert_eq!(sel_text(&session.grid, SelRange { anchor: (0, 0), head: (0, 0) }), None);
+        assert_eq!(sel_text(&session.grid, SelRange { anchor: (0, 1), head: (0, 3) }), Some("ell".to_string()));
+        crate::terminal::session::kill_terminal(&host_inner, &runtime, session.id);
+        host.shutdown();
+        drop(base);
     }
 }

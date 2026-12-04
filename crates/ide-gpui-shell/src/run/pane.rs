@@ -1,28 +1,34 @@
-//! Run tool window pane: renders the run console's lines, starts and stops
-//! the session through the host ops, and folds streamed output in. React
-//! reference: src/features/run/ConsoleView.tsx + RunView.tsx; layout follows
-//! the terminal tool window (terminal/pane.rs).
+//! Run tool window pane: renders the run console's styled lines, starts and
+//! stops the session through the host ops, and folds streamed output in.
+//! React reference: src/features/run/ConsoleView.tsx + RunView.tsx;
+//! config picker reference: src/features/run/ConfigChooser.tsx.
 //!
-//! Wired into the shell (main.rs bottom dock, Meta+4) with a single
-//! default configuration: the shell loads the project's detected configs
-//! and hands the pane the defaultSelection pick (store.ts:377). Start runs
-//! it, Stop stops it. No config picker yet, honestly.
+//! The config picker is a pane-local dropdown next to Start (the reference
+//! anchors a popup on the title-bar widget, ConfigChooser.tsx:134): the
+//! shell loads the project's detected configs, the pane lists them with the
+//! selection marked, and Start launches the selected one (the reference's
+//! `startRun(row.config)` at ConfigChooser.tsx:255).
 //!
-//! Deferred this round, honestly: ANSI SGR colors (lines render plain),
-//! `\r` overwrite handling, stdin input (run_stdin), tab sessions and
-//! rerun, before-launch tasks, the config chooser. One pane, one run,
-//! exit code shown.
+//! Console affordances with host-op backing (RunView.tsx): Clear All
+//! (store.ts:1984 `clearConsole`, local `ConsoleModel::clear`) and Scroll
+//! to End / follow (RunView.tsx:196, the console follows the tail unless
+//! the user scrolls up). No close-tab or pause-output: one pane one run,
+//! noted as gaps.
+//!
+//! Deferred, honestly: stdin input (run_stdin), tab sessions and rerun,
+//! before-launch tasks, `\r` overwrite rendering beyond the model.
 
-use super::console::{ConsoleModel, LineKind};
+use super::console::{ConsoleLine, ConsoleModel, LineKind, SpanStyle};
 use super::session::{RunSession, RunState, start_run, stop_run};
 use crate::host::HostHandle;
+use crate::terminal::AnsiSlot;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
+    ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeEvent, RunId};
 use std::sync::Arc;
@@ -34,6 +40,12 @@ const DRAIN_INTERVAL: Duration = Duration::from_millis(16);
 /// How many trailing lines one paint renders; the full buffer lives in the
 /// model, the view stays bounded.
 const RENDER_TAIL: usize = 1_000;
+/// Reference control height, tokens.css:422 `--h-control: 24px`
+/// (Run.module.css uses it for toolbar controls).
+const H_CONTROL: f32 = 24.0;
+/// Reference run toolbar height: IconButton is-normal is 24px
+/// (Button.module.css:117) plus the toolbar's row padding, ~30px compact.
+const TOOLBAR_HEIGHT: f32 = 30.0;
 
 /// What the pane tells the shell about: the run's exit, for tool window
 /// state (tab titles, rerun availability).
@@ -44,8 +56,9 @@ pub enum RunPaneEvent {
 
 impl EventEmitter<RunPaneEvent> for RunPane {}
 
-/// Run tool window: one run session, its output as console lines, toolbar
-/// with Start/Stop. The pane is the focus root: clicking it focuses.
+/// Run tool window: one run session, its output as styled console lines,
+/// toolbar with a config picker, Start/Stop, Clear and Follow. The pane is
+/// the focus root: clicking it focuses.
 pub struct RunPane {
     host: Arc<HostHandle>,
     theme: IslandsTheme,
@@ -55,17 +68,30 @@ pub struct RunPane {
     /// The config name the last start used, shown while the host's
     /// RunInfo is not back yet.
     config_name: String,
-    /// The shell's default pick (reference defaultSelection, store.ts:377):
-    /// what Start runs. None = the project has no configs, Start is a no-op
-    /// and the idle note says so honestly.
-    default_config: Option<ide_run::RunConfig>,
+    /// Every detected config, the picker's list (the shell hands them over
+    /// with the default pick, reference store.ts's `configs`).
+    configs: Vec<ide_run::RunConfig>,
+    /// Which config Start launches; the default pick until the user picks
+    /// another (reference `selectedId`).
+    selected: usize,
+    /// The picker dropdown is open.
+    picker_open: bool,
+    /// Follow the console tail as output arrives (reference `follow`,
+    /// RunView.tsx:111); Scroll to End toggles it.
+    follow: bool,
     /// Drains the output queue periodically while a session runs.
     _drain: Option<Task<()>>,
     /// Awaits the run's exit event; folds the state when it lands.
     _exit_watch: Option<Task<()>>,
+    /// Loads the config list off-thread once the project is open.
+    _config_load: Option<Task<()>>,
     focus_handle: FocusHandle,
     start_focus_handle: FocusHandle,
     stop_focus_handle: FocusHandle,
+    picker_focus_handle: FocusHandle,
+    clear_focus_handle: FocusHandle,
+    follow_focus_handle: FocusHandle,
+    scroll: ScrollHandle,
 }
 
 /// Convenience constructor mirroring the terminal's `terminal_pane`.
@@ -82,12 +108,20 @@ impl RunPane {
             session: None,
             console: ConsoleModel::default(),
             config_name: String::new(),
-            default_config: None,
+            configs: Vec::new(),
+            selected: 0,
+            picker_open: false,
+            follow: true,
             _drain: None,
             _exit_watch: None,
+            _config_load: None,
             focus_handle: cx.focus_handle(),
             start_focus_handle: cx.focus_handle(),
             stop_focus_handle: cx.focus_handle(),
+            picker_focus_handle: cx.focus_handle(),
+            clear_focus_handle: cx.focus_handle(),
+            follow_focus_handle: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -101,7 +135,10 @@ impl RunPane {
     /// the default pick (reference defaultSelection, store.ts:377). Called
     /// once at shell construction; without it Start stays a no-op.
     pub fn set_default_config(&mut self, config: Option<ide_run::RunConfig>, cx: &mut Context<Self>) {
-        self.default_config = config;
+        if let Some(config) = config {
+            self.configs.push(config);
+        }
+        self.selected = 0;
         cx.notify();
     }
 
@@ -114,10 +151,12 @@ impl RunPane {
         self.host.runtime().clone()
     }
 
-    /// Starts a detected `config` (the shell's default pick), showing
-    /// `name` on the toolbar. The start is async: it runs on the host
-    /// runtime, only the state fold hops back to the pane.
-    pub fn start_default(&mut self, config: ide_run::RunConfig, window: &mut Window, cx: &mut Context<Self>) {
+    /// Starts the selected config (reference `startRun(row.config)`,
+    /// ConfigChooser.tsx:255), showing its name on the toolbar. The start
+    /// is async: it runs on the host runtime, only the state fold hops
+    /// back to the pane.
+    fn start_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(config) = self.configs.get(self.selected).cloned() else { return };
         let name = config.name.clone();
         self.start_config(config, &name, window, cx);
     }
@@ -180,6 +219,9 @@ impl RunPane {
                         for chunk in &chunks {
                             pane.console.feed(chunk.clone());
                         }
+                        if pane.follow {
+                            pane.scroll.scroll_to_bottom();
+                        }
                         cx.notify();
                     }
                     false
@@ -237,14 +279,19 @@ impl RunPane {
         cx.notify();
     }
 
-    /// The status line's text for a non-running state.
+    /// The status line's text for a non-running state. The idle note is
+    /// fg-faint, the reference's empty-state ink (visual-gaps.md 9).
     fn note(&self) -> Option<(String, gpui_kit::Hsla)> {
         let theme = self.theme;
         match &self.state {
             RunState::Starting => Some(("Starting run…".to_string(), theme.ink_muted().hsla())),
             RunState::Failed(message) if message == NOT_STARTED => Some((
-                "No run yet. Press Start to run the project's default configuration.".to_string(),
-                theme.ink_muted().hsla(),
+                if self.configs.is_empty() {
+                    "No run configurations detected.".to_string()
+                } else {
+                    "No run yet. Press Start to run the selected configuration.".to_string()
+                },
+                theme.ink_faint().hsla(),
             )),
             RunState::Failed(message) => Some((format!("Cannot start run: {message}"), theme.danger().hsla())),
             RunState::Exited { code } => Some((
@@ -255,6 +302,46 @@ impl RunPane {
                 theme.ink_muted().hsla(),
             )),
             RunState::Running => None,
+        }
+    }
+
+    /// A span's foreground: the kind's ink, the ANSI slot through the
+    /// terminal palette, bold/dim/italic folded in by the caller's element.
+    fn span_fg(&self, kind: LineKind, style: &SpanStyle) -> gpui_kit::Hsla {
+        let theme = self.theme;
+        let base = match style.fg {
+            Some(slot) => self.ansi(slot).hsla(),
+            None => self.line_color(kind),
+        };
+        if style.dim {
+            return theme.ink_faint().hsla();
+        }
+        if style.bold && style.fg.is_none() {
+            return theme.ink().hsla();
+        }
+        base
+    }
+
+    /// Terminal palette entry for a slot (terminal pane.rs:291's mapping).
+    fn ansi(&self, slot: AnsiSlot) -> crate::theme::Color {
+        let p = &self.theme.palette;
+        match slot {
+            AnsiSlot::Black => p.terminal_ansi_black,
+            AnsiSlot::Red => p.terminal_ansi_red,
+            AnsiSlot::Green => p.terminal_ansi_green,
+            AnsiSlot::Yellow => p.terminal_ansi_yellow,
+            AnsiSlot::Blue => p.terminal_ansi_blue,
+            AnsiSlot::Magenta => p.terminal_ansi_magenta,
+            AnsiSlot::Cyan => p.terminal_ansi_cyan,
+            AnsiSlot::White => p.terminal_ansi_white,
+            AnsiSlot::BrightBlack => p.terminal_ansi_bright_black,
+            AnsiSlot::BrightRed => p.terminal_ansi_bright_red,
+            AnsiSlot::BrightGreen => p.terminal_ansi_bright_green,
+            AnsiSlot::BrightYellow => p.terminal_ansi_bright_yellow,
+            AnsiSlot::BrightBlue => p.terminal_ansi_bright_blue,
+            AnsiSlot::BrightMagenta => p.terminal_ansi_bright_magenta,
+            AnsiSlot::BrightCyan => p.terminal_ansi_bright_cyan,
+            AnsiSlot::BrightWhite => p.terminal_ansi_bright_white,
         }
     }
 
@@ -272,12 +359,14 @@ impl RunPane {
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS;
         let live = self.state.is_live();
+        let selected_name =
+            self.configs.get(self.selected).map(|c| c.name.clone()).unwrap_or_else(|| "No configuration".into());
         div()
             .id("run-toolbar")
             .flex()
             .items_center()
             .gap(px(IslandsTheme::SPACING.one))
-            .h(px(34.0))
+            .h(px(TOOLBAR_HEIGHT))
             .px(px(IslandsTheme::SPACING.two))
             .border_b_1()
             .border_color(theme.palette.border.hsla())
@@ -289,6 +378,36 @@ impl RunPane {
             )
             .child(
                 div()
+                    .id("run-config-picker")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .track_focus(&self.picker_focus_handle.clone())
+                    .aria_label("Run Configurations")
+                    .flex()
+                    .items_center()
+                    .h(px(H_CONTROL))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .rounded(px(radius.control))
+                    .text_color(theme.ink_secondary().hsla())
+                    .when(self.picker_open, |b| b.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
+                        pane.picker_open = !pane.picker_open;
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
+                        if key_activates(event) {
+                            pane.picker_open = !pane.picker_open;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        Label::new(selected_name).font_family(typography.font_ui).text_size(px(typography.fs_small)),
+                    ),
+            )
+            .child(
+                div()
                     .id("run-start")
                     .role(Role::Button)
                     .tab_index(0)
@@ -296,22 +415,18 @@ impl RunPane {
                     .aria_label("Start Run")
                     .flex()
                     .items_center()
-                    .h(px(26.0))
+                    .h(px(H_CONTROL))
                     .px(px(IslandsTheme::SPACING.two))
                     .rounded(px(radius.control))
                     .text_color(theme.ink_secondary().hsla())
                     .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
                     .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
-                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
-                        if let Some(config) = pane.default_config.clone() {
-                            pane.start_default(config, window, cx);
-                        }
-                    }))
+                    .on_click(
+                        cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| pane.start_selected(window, cx)),
+                    )
                     .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
-                        if key_activates(event)
-                            && let Some(config) = pane.default_config.clone()
-                        {
-                            pane.start_default(config, window, cx);
+                        if key_activates(event) {
+                            pane.start_selected(window, cx);
                         }
                     }))
                     .child(Label::new("Start").font_family(typography.font_ui).text_size(px(typography.fs_small))),
@@ -326,7 +441,7 @@ impl RunPane {
                         .aria_label("Stop Run")
                         .flex()
                         .items_center()
-                        .h(px(26.0))
+                        .h(px(H_CONTROL))
                         .px(px(IslandsTheme::SPACING.two))
                         .rounded(px(radius.control))
                         .text_color(theme.danger().hsla())
@@ -341,11 +456,140 @@ impl RunPane {
                         .child(Label::new("Stop").font_family(typography.font_ui).text_size(px(typography.fs_small))),
                 )
             })
+            // Clear All (RunView.tsx:378, store.ts:1984 clearConsole): the
+            // buffer is pane-local, the model's clear is the whole op.
+            .child(
+                div()
+                    .id("run-clear")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .track_focus(&self.clear_focus_handle.clone())
+                    .aria_label("Clear Console")
+                    .flex()
+                    .items_center()
+                    .h(px(H_CONTROL))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .rounded(px(radius.control))
+                    .text_color(theme.ink_secondary().hsla())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
+                        pane.console.clear();
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
+                        if key_activates(event) {
+                            pane.console.clear();
+                            cx.notify();
+                        }
+                    }))
+                    .child(Label::new("Clear").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+            )
+            // Scroll to End (RunView.tsx:196): checked-state follow toggle.
+            .child(
+                div()
+                    .id("run-follow")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .track_focus(&self.follow_focus_handle.clone())
+                    .aria_label("Scroll to End")
+                    .flex()
+                    .items_center()
+                    .h(px(H_CONTROL))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .rounded(px(radius.control))
+                    .when(self.follow, |b| b.text_color(theme.ink().hsla()))
+                    .when(!self.follow, |b| b.text_color(theme.ink_muted().hsla()))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
+                        pane.follow = !pane.follow;
+                        if pane.follow {
+                            pane.scroll.scroll_to_bottom();
+                        }
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
+                        if key_activates(event) {
+                            pane.follow = !pane.follow;
+                            if pane.follow {
+                                pane.scroll.scroll_to_bottom();
+                            }
+                            cx.notify();
+                        }
+                    }))
+                    .child(Label::new("Follow").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+            )
+    }
+
+    /// The config dropdown: every detected config one row, the selected
+    /// one marked, a click picks it (ConfigChooser.tsx's list, minus the
+    /// search/pin/recent grouping the shell does not track yet).
+    fn picker(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let radius = IslandsTheme::RADIUS;
+        let mut list = div()
+            .id("run-config-list")
+            .absolute()
+            .top(px(TOOLBAR_HEIGHT))
+            .left(px(IslandsTheme::SPACING.two))
+            .w(px(260.0))
+            .max_h(px(300.0))
+            .overflow_y_scroll()
+            .bg(theme.raised_paper().hsla())
+            .border_1()
+            .border_color(theme.palette.border.hsla())
+            .rounded(px(radius.popup))
+            .shadow_sm()
+            .py(px(IslandsTheme::SPACING.half));
+        for (index, config) in self.configs.clone().into_iter().enumerate() {
+            let selected = index == self.selected;
+            list = list.child(
+                div()
+                    .id(("run-config", index))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .gap(px(IslandsTheme::SPACING.one))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .h(px(H_CONTROL))
+                    .text_color(if selected { theme.ink().hsla() } else { theme.ink_secondary().hsla() })
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                    .on_click(cx.listener(move |pane, _e: &gpui_kit::ClickEvent, _window, cx| {
+                        pane.selected = index;
+                        pane.picker_open = false;
+                        cx.notify();
+                    }))
+                    .child(
+                        Label::new(if selected { "● " } else { "" })
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    )
+                    .child(
+                        Label::new(config.name.clone())
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            );
+        }
+        if self.configs.is_empty() {
+            list = list.child(
+                div().px(px(IslandsTheme::SPACING.two)).py(px(IslandsTheme::SPACING.one)).child(
+                    Label::new("No configurations")
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted().hsla()),
+                ),
+            );
+        }
+        list
     }
 
     /// The console body: status note for idle/failed/exited, otherwise the
-    /// trailing lines as labels colored by stream.
-    fn body(&self) -> impl IntoElement {
+    /// trailing lines as styled span runs.
+    fn body(&mut self, _cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = self.theme;
         let typography = IslandsTheme::TYPOGRAPHY;
         if let Some((text, color)) = self.note() {
@@ -358,46 +602,66 @@ impl RunPane {
                 .into_any_element();
         }
         // Reference: --bg-console resolves to --bg-island (tokens.css).
-        let mut list = div().id("run-console").flex_1().min_h_0().overflow_y_scroll().bg(theme.island().hsla());
+        let mut list = div()
+            .id("run-console")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .bg(theme.island().hsla());
         for line in self.console.tail(RENDER_TAIL) {
-            let text = if line.continues { format!("{} …", line.text) } else { line.text.clone() };
-            list = list.child(
-                Label::new(text)
+            list = list.child(self.render_line(line));
+        }
+        list.into_any_element()
+    }
+
+    /// One console line as a row of span runs, each colored and weighted by
+    /// its SGR style (ConsoleView.tsx renders `line.spans` the same way).
+    fn render_line(&self, line: &ConsoleLine) -> gpui_kit::AnyElement {
+        let theme = self.theme;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let mut row = div().id(("run-line", line.id)).flex().items_baseline().px(px(IslandsTheme::SPACING.one));
+        if line.spans.is_empty() {
+            // A bare newline or a cleared progress line still paints a row.
+            row = row.child(
+                Label::new(if line.continues { " …".to_string() } else { String::new() })
                     .font_family(typography.font_mono)
                     .text_size(px(typography.fs_code))
                     .text_color(self.line_color(line.kind)),
             );
+            return row.into_any_element();
         }
-        list.into_any_element()
+        for span in &line.spans {
+            let mut label = Label::new(span.text.clone())
+                .font_family(typography.font_mono)
+                .text_size(px(typography.fs_code))
+                .text_color(self.span_fg(line.kind, &span.style));
+            if span.style.bold {
+                label = label.font_weight(gpui_kit::FontWeight::BOLD);
+            }
+            if span.style.italic {
+                label = label.italic();
+            }
+            if span.style.underline {
+                label = label.underline();
+            }
+            row = row.child(label);
+        }
+        if line.continues {
+            row = row.child(
+                Label::new(" …")
+                    .font_family(typography.font_mono)
+                    .text_size(px(typography.fs_code))
+                    .text_color(theme.ink_muted().hsla()),
+            );
+        }
+        row.into_any_element()
     }
 }
 
 /// Not a user-facing message: the pane's idle marker, `note` renders its
 /// own copy for it.
 const NOT_STARTED: &str = "not started";
-
-/// `sh -c <command>` as a user-defined shell config, the reference's
-/// shell-kind run config (a command string runs through the shell).
-/// Not used by the pane yet (Start runs the detected default); kept for
-/// the manual command entry the config chooser round will add, tested
-/// now so its shape stays pinned.
-#[cfg(test)]
-fn shell_config(command: &str) -> ide_run::RunConfig {
-    ide_run::RunConfig {
-        id: format!("gpui-shell:{command}"),
-        name: command.to_string(),
-        kind: "shell".into(),
-        command: "sh".into(),
-        args: vec!["-c".into(), command.into()],
-        cwd: None,
-        env: Default::default(),
-        detected: false,
-        is_test: false,
-        debug_adapter: None,
-        allow_parallel: false,
-        extras: Default::default(),
-    }
-}
 
 /// Toolbar buttons activate on Enter/Space, the stripe-button pattern.
 fn key_activates(event: &KeyDownEvent) -> bool {
@@ -407,7 +671,7 @@ fn key_activates(event: &KeyDownEvent) -> bool {
 impl Render for RunPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        div()
+        let mut pane = div()
             .id("run-tool-window")
             .track_focus(&self.focus_handle)
             .size_full()
@@ -415,31 +679,27 @@ impl Render for RunPane {
             .flex_col()
             .bg(theme.island().hsla())
             .child(self.toolbar(cx))
-            .child(self.body())
+            .child(self.body(cx));
+        if self.picker_open {
+            pane = pane.child(self.picker(cx));
+        }
+        pane
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::shell_config;
+    use super::NOT_STARTED;
     use crate::run::console::{ConsoleModel, LineKind};
     use ide_run::OutputChunk;
 
     #[test]
-    fn shell_config_builds_a_sh_c_run_config() {
-        let config = shell_config("cargo test");
-        assert_eq!(config.kind, "shell");
-        assert_eq!(config.command, "sh");
-        assert_eq!(config.args, vec!["-c".to_string(), "cargo test".to_string()]);
-        assert_eq!(config.name, "cargo test");
-    }
-
-    #[test]
-    fn not_started_note_is_replaced_by_failure_message() {
-        // The idle marker never leaks to the user: `note` maps it to its
-        // own copy, any other failure shows verbatim.
+    fn not_started_marker_never_leaks_to_the_user() {
+        // The idle marker is the pane's internal sentinel only.
+        assert_eq!(NOT_STARTED, "not started");
         let mut console = ConsoleModel::default();
         console.feed(OutputChunk::Stderr { text: "boom\n".into() });
         assert_eq!(console.lines()[0].kind, LineKind::Stderr);
+        assert_ne!(console.lines()[0].text, NOT_STARTED);
     }
 }

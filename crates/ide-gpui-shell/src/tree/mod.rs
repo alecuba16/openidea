@@ -6,7 +6,9 @@
 use crate::host::{HostHandle, ProjectSnapshot};
 use crate::theme::{Color, IslandsTheme};
 use gpui_kit::component::label::Label;
-use gpui_kit::gpui::{AnyElement, IntoElement, prelude::FluentBuilder};
+use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::gpui::{AnyElement, IntoElement, ScrollHandle, prelude::FluentBuilder, relative};
 use gpui_kit::{
     ClickEvent, Context, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, px,
@@ -21,6 +23,33 @@ const ROW_HEIGHT: f32 = 24.0;
 
 /// Indent per nesting level, --space-2.
 const INDENT: f32 = 8.0;
+
+/// Row radius, --radius-selection (Tree.module.css row).
+const ROW_RADIUS: f32 = 5.0;
+
+/// Row inset, --tree-inset 6px plus the island gap 6px the reference walks
+/// down to (Tree.module.css .tree padding).
+const TREE_INSET: f32 = 12.0;
+
+/// Icon size, Tree.module.css .icon / .chevron 16px.
+const ICON_SIZE: f32 = 16.0;
+
+/// Chevrons, Tree.module.css .chevron: lucide chevron-right / chevron-down at
+/// fg-muted. Embedded as SVG data (`Icon::data`), because the app registers no
+/// asset source, so the kit's `IconName` path lookup would render blank.
+const CHEVRON_RIGHT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#;
+const CHEVRON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#;
+
+/// Kind icons, Tree.module.css .icon: folder / file-text at fg-muted. Same
+/// kind-based stand-in as the chevrons; the reference's full file-type icon
+/// set (`iconNode.tsx`) is out of scope for this lane.
+const FOLDER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>"#;
+const FILE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>"#;
+
+/// Spinner for the loading row, Tree.tsx's `<Spinner size={12}/> Loading…`;
+/// lucide loader, faint ink like the reference's `.loading` fg-faint. Static
+/// glyph, no rotation animation in this slice.
+const SPINNER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>"#;
 
 /// A dir row is a directory entry, a symlink to one counts too (`folderKind.ts`).
 pub fn is_dir_entry(entry: &FileEntry) -> bool {
@@ -96,7 +125,8 @@ impl TreeModel {
 
     /// Visible rows top to bottom: the project root, then children of every
     /// expanded dir. Rows exist only for dirs whose children are cached, so an
-    /// expanded-but-loading dir renders through the entity's loading state.
+    /// expanded-but-loading dir renders through the tree's transient rows
+    /// (loading, error) instead of fabricating entries.
     pub fn visible_rows(&self) -> Vec<Row> {
         let root_name = self
             .root
@@ -255,11 +285,17 @@ pub struct ProjectTree {
     selected: Option<PathBuf>,
     /// Dirs whose listing is in flight; render a loading row under them.
     loading: HashSet<PathBuf>,
-    /// Listing failures keyed by dir; render an inline error row under the dir.
+    /// Listing failures keyed by dir; render an error row under the dir so the
+    /// tree can recover by re-clicking the dir (reference `load` failures drop
+    /// the subtree and console.warn, the root gets an empty listing and a
+    /// dimmed row; this port has no dimming, so it states the failure in the
+    /// row instead of hiding it).
     errors: HashMap<PathBuf, String>,
     /// Type-ahead state, the reference's SpeedSearch; empty = not started, the
     /// full list renders.
     speed: SpeedSearch,
+    /// Scroll position of the row list; the themed scrollbar overlays it.
+    scroll_handle: ScrollHandle,
     focus_handle: FocusHandle,
 }
 
@@ -283,6 +319,7 @@ impl ProjectTree {
             loading: HashSet::new(),
             errors: HashMap::new(),
             speed: SpeedSearch::default(),
+            scroll_handle: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         };
         let root = tree.model.root().to_path_buf();
@@ -368,7 +405,10 @@ impl ProjectTree {
                         tree.model.set_children(target, entries);
                     }
                     Err(e) => {
-                        tree.model.collapse(&target);
+                        // Keep the dir expanded so the error row has a place to
+                        // render under it; the model's children stay unloaded,
+                        // so the row list never shows stale rows.
+                        tree.model.expand(target.clone());
                         tree.errors.insert(target, e.to_string());
                     }
                 }
@@ -548,28 +588,84 @@ impl ProjectTree {
         }
     }
 
+    /// Loading row under an expanded dir whose listing is in flight
+    /// (Tree.tsx's synthetic loading row, `.loading` fg-faint).
+    fn render_loading_row(&self, depth: usize, idx: usize) -> impl IntoElement {
+        let theme = self.theme;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        div()
+            .id(("loading-row", idx))
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .pl(px(depth as f32 * INDENT + TREE_INSET))
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.one))
+            .child(Icon::default().data(SPINNER_SVG).with_size(px(12.)).text_color(theme.ink_faint().hsla()))
+            .child(
+                Label::new("Loading…")
+                    .id(("loading-label", idx))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink_faint().hsla()),
+            )
+    }
+
+    /// Error row under a dir whose listing failed, danger ink (the port has
+    /// no toast channel and no dimmed-unavailable rendering; stating the
+    /// failure in the row is the honest stand-in).
+    fn render_error_row(
+        &self,
+        dir: &Path,
+        message: &str,
+        depth: usize,
+        idx: usize,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let dir = dir.to_path_buf();
+        div()
+            .id(("error-row", idx))
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .pl(px(depth as f32 * INDENT + TREE_INSET))
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.one))
+            .overflow_hidden()
+            .child(
+                Label::new(format!("Cannot read the folder: {message}"))
+                    .id(("error-label", idx))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.danger().hsla()),
+            )
+            // Click re-fetches: the reference's reload affordance for failed
+            // listings lives in refresh actions, not the tree row; this keeps
+            // recovery one click away without inventing a toolbar.
+            .on_click(cx.listener(move |tree, _: &ClickEvent, _, cx| {
+                tree.errors.remove(&dir);
+                tree.fetch(dir.clone(), cx);
+            }))
+    }
+
     fn render_row(&self, row: Row, focused: bool, idx: usize, cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let spacing = IslandsTheme::SPACING;
-        let typography = IslandsTheme::TYPOGRAPHY;
         let selected = Some(&row.path) == self.selected.as_ref();
         let chevron = if row.is_dir {
-            let glyph = if self.model.is_expanded(&row.path) { "▾" } else { "▸" };
+            let data = if self.model.is_expanded(&row.path) { CHEVRON_DOWN_SVG } else { CHEVRON_RIGHT_SVG };
             div()
-                .ml(px(spacing.one))
-                .mr(px(spacing.half))
-                .flex()
-                .items_center()
-                .text_color(theme.ink_faint().hsla())
-                .child(
-                    Label::new(glyph)
-                        .id(("chevron", idx))
-                        .font_family(typography.font_ui)
-                        .text_size(px(typography.fs_ui)),
-                )
+                .flex_none()
+                .child(Icon::default().data(data).with_size(px(ICON_SIZE)).text_color(theme.ink_muted().hsla()))
         } else {
-            div().ml(px(spacing.one + spacing.half + spacing.one))
+            div().flex_none()
         };
+        let kind_icon = Icon::default()
+            .data(if row.is_dir { FOLDER_SVG } else { FILE_SVG })
+            .with_size(px(ICON_SIZE))
+            .text_color(theme.ink_muted().hsla());
         div()
             .id(("row", idx))
             .h(px(ROW_HEIGHT))
@@ -578,10 +674,12 @@ impl ProjectTree {
             // more entries than fit; the scroll container must overflow
             // instead (Tree.tsx rows keep line-height under overflow auto).
             .flex_none()
+            .rounded(px(ROW_RADIUS))
             .pl(px(row.depth as f32 * INDENT))
             .pr(px(spacing.two))
             .flex()
             .items_center()
+            .gap(px(spacing.one))
             .overflow_hidden()
             .when_some(self.row_bg(&row, focused), |el, bg| el.bg(bg.hsla()))
             .hover(|s| if selected { s } else { s.bg(theme.palette.bg_tree_hover.hsla()) })
@@ -589,6 +687,7 @@ impl ProjectTree {
                 tree.activate_row(&row.path.clone(), cx);
             }))
             .child(chevron)
+            .child(kind_icon)
             .child(self.render_name(&row.name, idx))
     }
 
@@ -601,7 +700,7 @@ impl ProjectTree {
                 .id(("label", idx))
                 .font_family(typography.font_ui)
                 .text_size(px(typography.fs_ui))
-                .text_color(self.theme.ink().hsla())
+                .text_color(self.theme.palette.fg_strong.hsla())
                 .into_any_element(),
             Some((before, hit, after)) => div()
                 .id(("label-hl", idx))
@@ -614,7 +713,7 @@ impl ProjectTree {
                         .id(("label-pre", idx))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(self.theme.ink().hsla()),
+                        .text_color(self.theme.palette.fg_strong.hsla()),
                 )
                 .child(
                     Label::new(hit)
@@ -628,7 +727,7 @@ impl ProjectTree {
                         .id(("label-post", idx))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(self.theme.ink().hsla()),
+                        .text_color(self.theme.palette.fg_strong.hsla()),
                 )
                 .into_any_element(),
         }
@@ -642,6 +741,24 @@ impl Render for ProjectTree {
         let typography = IslandsTheme::TYPOGRAPHY;
         let focused = self.focus_handle.contains_focused(window, cx);
         let root_loading = self.loading.contains(self.model.root());
+
+        // Transient rows: a loading row under every expanded dir whose
+        // listing is in flight, an error row under every dir whose listing
+        // failed, each directly under its dir row. Tree.tsx walks pending
+        // children this way, its synthetic loading row; the error row is this
+        // port's honest failure state.
+        let transient_under = |dir: &Path, depth: usize| -> Option<AnyElement> {
+            if !self.model.is_expanded(dir) || self.model.children_loaded(dir) {
+                return None;
+            }
+            if self.loading.contains(dir) {
+                Some(self.render_loading_row(depth + 1, depth).into_any_element())
+            } else {
+                self.errors
+                    .get(dir)
+                    .map(|message| self.render_error_row(dir, message, depth + 1, depth, cx).into_any_element())
+            }
+        };
 
         let body: AnyElement = if root_loading {
             div()
@@ -683,16 +800,33 @@ impl Render for ProjectTree {
             } else {
                 div()
                     .id("project-tree-body")
+                    .track_scroll(&self.scroll_handle)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
+                    // --tree-inset 6px plus the island gap 6px: rows float
+                    // inside the island, the rounded selection no longer
+                    // touches the island border (Tree.module.css .tree
+                    // padding + Tree.border 4,12,4,12).
+                    .py(px(spacing.half))
+                    .px(px(TREE_INSET))
                     .children(
                         filtered
                             .into_iter()
                             .enumerate()
-                            .map(|(idx, row)| self.render_row(row, focused, idx, cx).into_any_element()),
+                            .flat_map(|(idx, row)| {
+                                let mut elements =
+                                    vec![self.render_row(row.clone(), focused, idx, cx).into_any_element()];
+                                if row.is_dir
+                                    && let Some(transient) = transient_under(&row.path, row.depth)
+                                {
+                                    elements.push(transient);
+                                }
+                                elements
+                            })
+                            .collect::<Vec<AnyElement>>(),
                     )
                     .into_any_element()
             }
@@ -704,50 +838,73 @@ impl Render for ProjectTree {
             .key_context("ProjectTree")
             .on_key_down(cx.listener(Self::handle_key))
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .when(focused, |el| {
                 el.border_1().border_color(theme.palette.focus_ring_soft.hsla()).rounded(px(IslandsTheme::RADIUS.small))
             })
-            // The SpeedSearch chip rides above the rows, the reference's
-            // type-ahead overlay; keeps the tree's own layout, no floating
-            // windows in this slice.
+            .child(body)
+            // The SpeedSearch chip floats over the rows top-left, the
+            // reference's absolute popup (Tree.module.css .speedSearch):
+            // bg-popup, popup border, radius 4. Declared after the body so
+            // it paints on top of the rows.
             .when(self.speed.is_active(), |el| {
                 el.child(
                     div()
                         .id("tree-speed-search")
-                        .flex_none()
-                        .h(px(ROW_HEIGHT))
+                        .absolute()
+                        .top(px(0.))
+                        .left(px(spacing.two))
                         .flex()
                         .items_center()
-                        .gap(px(spacing.one))
-                        .px(px(spacing.two))
-                        .border_t_1()
-                        .border_color(theme.hairline().hsla())
+                        .gap(px(spacing.one_half))
+                        .h(px(26.))
+                        .max_w(relative(1.0))
+                        .px(px(spacing.two + spacing.half))
+                        .rounded(px(IslandsTheme::RADIUS.control))
+                        .bg(theme.palette.bg_popup.hsla())
+                        .border_1()
+                        .border_color(theme.palette.border_popup.hsla())
+                        .shadow_sm()
+                        .overflow_hidden()
                         .child(
                             Label::new("Search")
                                 .id("tree-speed-label")
                                 .font_family(typography.font_ui)
-                                .text_size(px(typography.fs_small))
-                                .text_color(theme.ink_faint().hsla()),
+                                .text_size(px(typography.fs_ui))
+                                .text_color(theme.ink_muted().hsla()),
                         )
                         .child(
                             Label::new(self.speed.query().to_owned())
                                 .id("tree-speed-query")
                                 .font_family(typography.font_mono)
-                                .text_size(px(typography.fs_small))
+                                .text_size(px(typography.fs_ui))
                                 .text_color(theme.ink().hsla()),
-                        )
-                        .child(
-                            Label::new("Esc to cancel")
-                                .id("tree-speed-hint")
-                                .font_family(typography.font_ui)
-                                .text_size(px(typography.fs_small))
-                                .text_color(theme.ink_faint().hsla()),
                         ),
                 )
             })
-            .child(body)
+            // Themed scrollbar over the row list, Tree.module.css:22-34:
+            // 10px track, transparent background (the island shows through),
+            // thumb inset 2px so its 2px transparent border reads, radius 5.
+            // The kit scrollbar is an overlay child of the scroll container's
+            // parent, replacing the default kit chrome.
+            .child(
+                div().id("tree-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                    Scrollbar::vertical(&self.scroll_handle)
+                        .id("tree-scrollbar-thumb")
+                        .styles(|styles| {
+                            styles
+                                .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                .thumb(|thumb| {
+                                    thumb.inset(px(2.)).radius(px(5.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                })
+                                .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                        })
+                        .viewport_from_layout(),
+                ),
+            )
     }
 }
 #[cfg(test)]
@@ -878,6 +1035,23 @@ mod tests {
         let dark = IslandsTheme::dark();
         assert_ne!(light.frame(), dark.frame());
         assert_ne!(light.island(), dark.island());
+    }
+
+    #[test]
+    fn expanded_but_unloaded_dir_adds_no_rows() {
+        // The transient rows (loading, error) own that slot in the renderer;
+        // the model itself must never fabricate entries for a dir whose
+        // listing has not landed (or failed).
+        let (tmp, mut model) = model_with_root_children();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let alpha = root.join("alpha");
+        model.expand(alpha.clone());
+        let rows = model.visible_rows();
+        assert!(
+            !rows.iter().any(|r| r.path.starts_with(&alpha) && r.path != alpha),
+            "no child rows before the listing lands"
+        );
+        assert!(rows.iter().any(|r| r.path == alpha), "the dir row itself stays");
     }
 
     #[test]

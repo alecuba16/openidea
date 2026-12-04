@@ -157,6 +157,9 @@ pub struct Grid {
     g1: Charset,
     shift_out: bool,
     osc7_cwd: Option<String>,
+    /// OSC 52 text a program asked to put on the clipboard, writes only
+    /// (osc52.ts); the pane drains it on the next output tick.
+    osc52: Option<String>,
     parser: vte::Parser,
 }
 
@@ -191,6 +194,7 @@ impl Grid {
             g1: Charset::Ascii,
             shift_out: false,
             osc7_cwd: None,
+            osc52: None,
             parser: vte::Parser::new(),
         }
     }
@@ -210,6 +214,12 @@ impl Grid {
     /// Working directory the shell reported via OSC 7, if any.
     pub fn osc7_cwd(&self) -> Option<&str> {
         self.osc7_cwd.as_deref()
+    }
+
+    /// OSC 52 clipboard text waiting to be written, taken once.
+    /// Read requests (`?`) and invalid payloads never land (osc52.ts).
+    pub fn take_osc52(&mut self) -> Option<String> {
+        self.osc52.take()
     }
 
     /// DECCKM state, so the pane's key encoder can switch sequences.
@@ -793,12 +803,75 @@ impl vte::Perform for Performer<'_> {
                     self.grid.osc7_cwd = path;
                 }
             }
-            // OSC 133: prompt marks (A/B/C/D command regions), OSC 52
-            // clipboard, OSC 0/2 title, OSC 8 hyperlinks, Sixel images:
-            // ignored this round, noted honestly in the module docs.
+            // OSC 52: a program that can't reach the clipboard (tmux over
+            // ssh) asks the terminal to set it; writes only, 1 MiB cap,
+            // read requests and cut buffers ignored (osc52.ts).
+            Some(osc) if *osc == b"52" => {
+                // vte splits the payload's own ';' into params; rejoin them
+                // with the separators back (52;c;base64 -> "c;base64").
+                let mut joined = Vec::new();
+                for (i, p) in params[1..].iter().enumerate() {
+                    if i > 0 {
+                        joined.push(b';');
+                    }
+                    joined.extend_from_slice(p);
+                }
+                if let Some(text) = osc52_text(&joined) {
+                    self.grid.osc52 = Some(text);
+                }
+            }
+            // OSC 133: prompt marks (A/B/C/D command regions), OSC 0/2
+            // title, OSC 8 hyperlinks, Sixel images: ignored this round,
+            // noted honestly in the module docs.
             _ => {}
         }
     }
+}
+
+/// OSC 52 payload -> the clipboard text, or none for a read request,
+/// cut buffers, an invalid or oversized (>1 MiB) payload (osc52.ts).
+/// Inline base64 decode, the only place the crate would need it.
+fn osc52_text(data: &[u8]) -> Option<String> {
+    let data = String::from_utf8_lossy(data);
+    let text = data.trim();
+    let (selections, payload) = text.split_once(';')?;
+    let payload: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
+    // A read request would hand the clipboard to whatever runs in the
+    // terminal; never answered (osc52.ts).
+    if payload.is_empty() || payload == "?" {
+        return None;
+    }
+    // s0 / c / p all map to the one clipboard; digits alone are cut
+    // buffers, which the reference never answers (osc52.ts).
+    if !selections.is_empty() && !selections.chars().any(|c| matches!(c, 'c' | 'p' | 's')) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(payload.len() / 4 * 3);
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    for ch in payload.chars() {
+        if ch == '=' {
+            break;
+        }
+        let v = match ch {
+            'A'..='Z' => ch as u32 - 'A' as u32,
+            'a'..='z' => ch as u32 - 'a' as u32 + 26,
+            '0'..='9' => ch as u32 - '0' as u32 + 52,
+            '+' => 62,
+            '/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((acc >> bits) as u8);
+        }
+    }
+    if bytes.len() > 1 << 20 {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// Nearest palette slot for a 256-color index: the 16 base slots, then the
@@ -1008,10 +1081,32 @@ mod tests {
     }
 
     #[test]
-    fn osc52_and_133_are_ignored_gracefully() {
+    fn osc52_writes_only_and_133_stays_dropped() {
         let mut grid = Grid::new(20, 5);
         grid_feed(&mut grid, "\x1b]52;c;aGVsbG8=\x07\x1b]133;A\x07ok");
         assert_eq!(grid.text_of(0), "ok", "unknown OSC does not corrupt the grid");
+        assert_eq!(grid.take_osc52(), Some("hello".to_string()));
+        assert_eq!(grid.take_osc52(), None, "taken once");
+    }
+
+    #[test]
+    fn osc52_read_requests_and_cut_buffers_are_never_answered() {
+        let mut grid = Grid::new(20, 5);
+        // Reads (?) would hand the clipboard to the program; 4-7 are cut
+        // buffers (osc52.ts).
+        grid_feed(&mut grid, "\x1b]52;c;?\x07\x1b]52;4;aGVsbG8=\x07");
+        assert_eq!(grid.take_osc52(), None);
+    }
+
+    #[test]
+    fn osc52_rejects_invalid_and_oversized_payloads() {
+        let mut grid = Grid::new(20, 5);
+        grid_feed(&mut grid, "\x1b]52;c;aGV!sbG8=\x07");
+        assert_eq!(grid.take_osc52(), None, "bad base64");
+        // >1 MiB decoded: ~349525 chars of / (all-zero bits, 3/4 ratio).
+        let huge = "/".repeat(349526);
+        grid_feed(&mut grid, &format!("\x1b]52;c;{huge}\x07"));
+        assert_eq!(grid.take_osc52(), None, "over the osc52.ts cap");
     }
 
     #[test]
