@@ -196,10 +196,13 @@ impl DiffMode {
     }
 }
 
-/// The view's whitespace policy, the reference's IgnorePolicy trimmed to
-/// what a line diff can express without regex hacks (diffOptions.ts:14:
-/// none | trim | whitespace | whitespaceAndLines; trim and whitespace apply
-/// here, whitespaceAndLines needs the reference's chunk trimming).
+/// The view's whitespace policy, the reference's IgnorePolicy (diffOptions.ts:14:
+/// none | trim | whitespace | whitespaceAndLines). Trim and Whitespace
+/// normalize before diffing (COMPARISON_POLICY, diffOptions.ts:101-105);
+/// WhitespaceAndLines also drops hunks whose changed lines are all blank
+/// (trimChunks, diffOptions.ts:109: the reference trims a block's
+/// whitespace-equal leading/trailing fragments, comparison/index.ts:211-218,
+/// so a hunk left with nothing vanishes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WhitespacePolicy {
     #[default]
@@ -209,12 +212,20 @@ pub enum WhitespacePolicy {
     Trim,
     /// `whitespace`: all blank runs collapse (COMPARISON_POLICY ignore).
     Whitespace,
+    /// `whitespaceAndLines`: the ignore comparison plus blank-line chunk
+    /// trimming (trimChunks, diffOptions.ts:109).
+    WhitespaceAndLines,
 }
 
 /// The settings key of the diff viewer's layout, the reference's
 /// localStorage mode entry (openidea.vcs.diffOptions, diffOptions.ts:66-72)
 /// as this shell's settings-store key.
 const VIEWER_MODE_KEY: &str = "vcs.diff.viewerMode";
+
+/// The settings key of the diff viewer's whitespace policy, the reference's
+/// localStorage ignore entry (openidea.vcs.diffOptions, diffOptions.ts:66-72)
+/// as this shell's settings-store key.
+const IGNORE_WHITESPACE_KEY: &str = "vcs.diff.ignoreWhitespace";
 
 /// The layout the settings store names, mapped to the enum. Unknown
 /// values fall back to the reference default, split (diffOptions.ts:41),
@@ -223,14 +234,37 @@ fn mode_from_setting(raw: &str) -> DiffMode {
     if raw == "unified" { DiffMode::Unified } else { DiffMode::Split }
 }
 
+/// The ignore policy the settings store names, mapped to the enum. Unknown
+/// values fall back to the reference default, none (diffOptions.ts:43),
+/// like parseDiffOptions' one-of (diffOptions.ts:53-66).
+fn whitespace_from_setting(raw: &str) -> WhitespacePolicy {
+    match raw {
+        "trim" => WhitespacePolicy::Trim,
+        "whitespace" => WhitespacePolicy::Whitespace,
+        "whitespaceAndLines" => WhitespacePolicy::WhitespaceAndLines,
+        _ => WhitespacePolicy::None,
+    }
+}
+
+/// The policy's settings-store spelling (IGNORE_OPTIONS values,
+/// diffOptions.ts:33-38).
+fn whitespace_setting(policy: WhitespacePolicy) -> &'static str {
+    match policy {
+        WhitespacePolicy::None => "none",
+        WhitespacePolicy::Trim => "trim",
+        WhitespacePolicy::Whitespace => "whitespace",
+        WhitespacePolicy::WhitespaceAndLines => "whitespaceAndLines",
+    }
+}
+
 impl EventEmitter<DiffViewEvent> for DiffView {}
 
 impl DiffView {
     pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, cx: &mut Context<Self>) -> Self {
-        // The stored layout wins on creation (loadDiffOptions,
-        // diffOptions.ts:74-79); settings_get is a cheap read the shell
-        // runs on menu builds too.
-        let stored = settings_get_global(host.host()).vcs.diff.viewer_mode;
+        // The stored layout and ignore policy win on creation
+        // (loadDiffOptions, diffOptions.ts:74-79); settings_get is a cheap
+        // read the shell runs on menu builds too.
+        let stored = settings_get_global(host.host()).vcs.diff;
         Self {
             host,
             theme,
@@ -241,8 +275,8 @@ impl DiffView {
             scroll: ScrollHandle::new(),
             current_hunk: None,
             pending_file: 0,
-            whitespace: WhitespacePolicy::None,
-            mode: mode_from_setting(&stored),
+            whitespace: whitespace_from_setting(&stored.ignore_whitespace),
+            mode: mode_from_setting(&stored.viewer_mode),
             stageable: false,
             hunk_popup: None,
             staging: false,
@@ -347,12 +381,26 @@ impl DiffView {
 
     /// The whitespace option (the gear menu); a change reloads with the
     /// policy applied, like the reference's options patch + reload
-    /// (diffOptions.ts:588-591 saveDiffOptions).
+    /// (diffOptions.ts:588-591 saveDiffOptions). The choice persists
+    /// through the settings store, the same detached write set_mode uses.
     pub fn set_whitespace(&mut self, policy: WhitespacePolicy, cx: &mut Context<Self>) {
         if policy == self.whitespace {
             return;
         }
         self.whitespace = policy;
+        let inner = self.host.host().clone();
+        let runtime = self.host.runtime().clone();
+        // Detached: the write runs on the host runtime's blocking pool,
+        // never the render thread (ADR-001 D1).
+        runtime.spawn_blocking(move || {
+            let _ = settings_set(
+                &inner,
+                MAIN_WINDOW,
+                SettingsScope::Global,
+                IGNORE_WHITESPACE_KEY.to_string(),
+                serde_json::json!(whitespace_setting(policy)).to_string(),
+            );
+        });
         if let Some(input) = self.source.clone() {
             self.load_input(input, cx);
         }
@@ -618,6 +666,7 @@ impl DiffView {
             .child(row("Do not ignore", WhitespacePolicy::None, cx))
             .child(row("Trim spaces", WhitespacePolicy::Trim, cx))
             .child(row("Ignore whitespace", WhitespacePolicy::Whitespace, cx))
+            .child(row("Ignore whitespace and empty lines", WhitespacePolicy::WhitespaceAndLines, cx))
     }
 
     /// The stage button of one row's hunk, the reference's hunk gutter
@@ -895,21 +944,40 @@ pub async fn load_input(host: &HostHandle, input: &DiffInput, policy: Whitespace
             let text =
                 ide_host::ops::vcs::vcs_diff_text(host.host(), MAIN_WINDOW, source.path.clone(), source.staged).await;
             match text {
-                Ok(text) => DiffState::Diff(parser::parse_diff(&text)),
+                // The Git variant's hunks come from the backend; only the
+                // blank-hunk drop is view-side (the backend text has no
+                // policy knob, the reference re-compares client-side).
+                Ok(text) => {
+                    let mut parsed = parser::parse_diff(&text);
+                    if policy == WhitespacePolicy::WhitespaceAndLines {
+                        drop_blank_hunks(&mut parsed);
+                    }
+                    DiffState::Diff(parsed)
+                }
                 Err(e) => DiffState::Failed(e.to_string()),
             }
         }
-        DiffInput::CompareTexts { before, after, .. } => DiffState::Diff(parser::parse_diff(&unified_diff(
-            &apply_policy(before, policy),
-            &apply_policy(after, policy),
-        ))),
+        DiffInput::CompareTexts { before, after, .. } => {
+            let mut parsed =
+                parser::parse_diff(&unified_diff(&apply_policy(before, policy), &apply_policy(after, policy)));
+            // whitespaceAndLines' extra step: the parsed hunks whose changes
+            // are all blank vanish (trimChunks, diffOptions.ts:109 — the
+            // reference's block-edge trimming leaves nothing of such a
+            // block, comparison/index.ts:211-218).
+            if policy == WhitespacePolicy::WhitespaceAndLines {
+                drop_blank_hunks(&mut parsed);
+            }
+            DiffState::Diff(parsed)
+        }
     }
 }
 
 /// One text under a whitespace policy: Trim cuts each line's blanks at both
 /// ends, Whitespace also collapses inner blank runs (COMPARISON_POLICY,
-/// diffOptions.ts:101-105). Applied before diffing so the hunks reflect
-/// what the user asked to ignore.
+/// diffOptions.ts:101-105), WhitespaceAndLines compares like Whitespace
+/// (the same "ignore" policy, diffOptions.ts:101) — its extra blank-hunk
+/// drop happens after the diff, in [load_input]. Applied before diffing so
+/// the hunks reflect what the user asked to ignore.
 fn apply_policy(text: &str, policy: WhitespacePolicy) -> String {
     if policy == WhitespacePolicy::None {
         return text.to_owned();
@@ -920,7 +988,7 @@ fn apply_policy(text: &str, policy: WhitespacePolicy) -> String {
     let mut out = match policy {
         WhitespacePolicy::None => unreachable!(),
         WhitespacePolicy::Trim => text.lines().map(str::trim).collect::<Vec<_>>().join("\n"),
-        WhitespacePolicy::Whitespace => text
+        WhitespacePolicy::Whitespace | WhitespacePolicy::WhitespaceAndLines => text
             .lines()
             .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect::<Vec<_>>()
@@ -930,6 +998,47 @@ fn apply_policy(text: &str, policy: WhitespacePolicy) -> String {
         out.push('\n');
     }
     out
+}
+
+/// WhitespaceAndLines' hunk drop: a hunk whose every changed line is blank
+/// (stripSpaces-equal sides, comparison/index.ts:211-218's ignorable rule at
+/// hunk granularity) leaves nothing to show once its block is trimmed. Runs
+/// over the parsed rows; context rows never disqualify a hunk (the reference
+/// trims block edges, hunks in between keep their context).
+fn drop_blank_hunks(parsed: &mut ParsedDiff) {
+    let mut rows = std::mem::take(&mut parsed.rows);
+    let mut out: Vec<parser::DiffRow> = Vec::with_capacity(rows.len());
+    let mut i = 0;
+    while i < rows.len() {
+        if rows[i].kind == RowKind::HunkHeader {
+            // The hunk's rows until the next header; changed rows decide.
+            let mut j = i + 1;
+            let mut changed_any = false;
+            let mut changed_real = false;
+            while j < rows.len() && rows[j].kind != RowKind::HunkHeader {
+                let blank = rows[j].text.trim().is_empty();
+                match rows[j].kind {
+                    RowKind::Added | RowKind::Removed => {
+                        changed_any = true;
+                        changed_real |= !blank;
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            // A hunk with any non-blank change stays; one whose changes are
+            // all blank vanishes (trimChunks' leftover), and a hunk with no
+            // changes at all stays too (a parse artifact, not ours to drop).
+            if !changed_any || changed_real {
+                out.extend_from_slice(&rows[i..j]);
+            }
+            i = j;
+        } else {
+            out.push(rows[i].clone());
+            i += 1;
+        }
+    }
+    parsed.rows = out;
 }
 
 /// A git-style unified diff of two texts: Myers over the lines, `@@` headers
@@ -1400,6 +1509,76 @@ index 111..222 100644
         assert_eq!(mode_from_setting(""), DiffMode::Split);
         // The enum's own default matches the reference's (diffOptions.ts:41).
         assert_eq!(DiffMode::default(), DiffMode::Split);
+    }
+
+    #[test]
+    fn whitespace_and_lines_drops_all_blank_hunks_and_only_there() {
+        // One real change plus one blank-only change (a dropped hunk's
+        // shape under trimChunks, diffOptions.ts:109).
+        let before = "a\n\n\nb\n";
+        let after = "a\nb\n";
+        let load = |policy| {
+            let mut parsed = parser::parse_diff(&unified_diff(
+                &apply_policy(before, policy),
+                &apply_policy(after, policy),
+            ));
+            if policy == WhitespacePolicy::WhitespaceAndLines {
+                drop_blank_hunks(&mut parsed);
+            }
+            parsed
+        };
+        let kinds = |parsed: ParsedDiff| {
+            parsed.rows.iter().filter(|r| r.kind == RowKind::HunkHeader).count()
+        };
+        // Under Whitespace the hunk still shows (whitespace runs are
+        // normalized but the blank lines are their own change); under
+        // WhitespaceAndLines the whole thing vanishes: the reference's
+        // ignorable rule is stripSpaces equality of the block's sides
+        // (comparison/index.ts:211-218), and an all-blank block is that.
+        assert!(kinds(load(WhitespacePolicy::Whitespace)) >= 1, "the plain ignore still shows hunks");
+        let dropped = load(WhitespacePolicy::WhitespaceAndLines);
+        assert_eq!(kinds(dropped), 0, "every hunk was blank-only here");
+        // A hunk with a real change stays under WhitespaceAndLines.
+        let before2 = "x\ny\n";
+        let after2 = "x\nY\n";
+        let mut parsed =
+            parser::parse_diff(&unified_diff(&apply_policy(before2, WhitespacePolicy::WhitespaceAndLines), &apply_policy(after2, WhitespacePolicy::WhitespaceAndLines)));
+        drop_blank_hunks(&mut parsed);
+        assert_eq!(parsed.rows.iter().filter(|r| r.kind == RowKind::HunkHeader).count(), 1);
+        assert!(parsed.rows.iter().any(|r| r.kind == RowKind::Added && r.text == "Y"));
+        // None and Trim never drop (the filter runs only for the one
+        // policy; the load path gates it, pinned here at the unit level).
+        assert!(kinds(load(WhitespacePolicy::None)) >= 1);
+        assert!(kinds(load(WhitespacePolicy::Trim)) >= 1);
+    }
+
+    #[test]
+    fn drop_blank_hunks_keeps_mixed_hunks_and_context() {
+        // A hunk with one real change and one blank change stays whole,
+        // context rows and the file header keep their place.
+        let text = "--- a/f\n+++ b/f\n@@ -1,5 +1,4 @@\n a\n\n-b\n \n+c\n d\n";
+        let mut parsed = parser::parse_diff(text);
+        drop_blank_hunks(&mut parsed);
+        assert_eq!(parsed.rows.iter().filter(|r| r.kind == RowKind::HunkHeader).count(), 1, "mixed hunk stays");
+        assert!(parsed.rows.iter().any(|r| r.kind == RowKind::Removed && r.text == "b"));
+        assert!(parsed.rows.iter().any(|r| r.kind == RowKind::Added && r.text == "c"));
+        // The header block rows survive the walk untouched.
+        assert!(parsed.rows[0].kind == RowKind::Meta);
+    }
+
+    #[test]
+    fn ignore_policies_round_trip_the_settings_spelling() {
+        // The store's IGNORE_OPTIONS spellings (diffOptions.ts:33-38) map
+        // back and forth, unknown values fall back to none (diffOptions.ts:43).
+        for policy in [
+            WhitespacePolicy::None,
+            WhitespacePolicy::Trim,
+            WhitespacePolicy::Whitespace,
+            WhitespacePolicy::WhitespaceAndLines,
+        ] {
+            assert_eq!(whitespace_from_setting(whitespace_setting(policy)), policy);
+        }
+        assert_eq!(whitespace_from_setting("ignoreAll"), WhitespacePolicy::None);
     }
 
     #[test]
