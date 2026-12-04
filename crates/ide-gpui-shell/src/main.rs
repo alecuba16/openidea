@@ -1122,11 +1122,26 @@ impl Shell {
 
     /// R8-17: whether the open editor finished loading (kit editor exists),
     /// so editor_type can run; the runner polls this before dispatching.
+    /// editor_type's precondition: an editor pane must be open and its kit
+    /// editor must exist (there is nothing to type into otherwise).
     fn uitest_editor_ready(&self, cx: &Context<Self>) -> bool {
         if let ShellState::Ready { editor: Some(pane), .. } = &self.state {
             pane.read_with(cx, |pane, _| pane.kit_editor().is_some())
         } else {
             false
+        }
+    }
+
+    /// key/dump_png wait out only a pane stuck in Loading (30s cap, main.rs
+    /// runner loop). With no pane at all — the placeholder after cmd+w
+    /// closed the last tab — there is nothing to wait for: the screen is
+    /// dumpable and keys go to whatever holds focus, same semantics as
+    /// uitest_caret_settled below.
+    fn uitest_screen_ready(&self, cx: &Context<Self>) -> bool {
+        if let ShellState::Ready { editor: Some(pane), .. } = &self.state {
+            pane.read_with(cx, |pane, _| pane.kit_editor().is_some())
+        } else {
+            true
         }
     }
 
@@ -2177,12 +2192,38 @@ fn main() {
                         // Actions touching the editor need its doc loaded; the
                         // doc open is async on the host runtime. Poll until the
                         // kit editor exists, bounded so a failed load still ends
-                        // the run with a clear error.
-                        if matches!(action, Action::EditorType(_) | Action::Key(_) | Action::DumpPng(_)) {
+                        // the run with a clear error. editor_type keeps the
+                        // strict gate (typing needs a live editor, editor:None
+                        // errors immediately in dispatch); key/dump_png accept
+                        // the placeholder screen — cmd+w closes the last tab
+                        // and the next dump must still capture it.
+                        if matches!(action, Action::EditorType(_)) {
                             let mut waited = 0u32;
                             let loaded = loop {
                                 let ok = matches!(
                                     shell.update_in(cx, |shell, _window, cx| shell.uitest_editor_ready(cx)),
+                                    Ok(true)
+                                );
+                                if ok {
+                                    break true;
+                                }
+                                waited += 1;
+                                if waited > 600 {
+                                    break false;
+                                }
+                                _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                            };
+                            if !loaded {
+                                eprintln!("uitest: editor never finished loading before {}", action.name());
+                                cx.update(|cx| cx.quit());
+                                return;
+                            }
+                        }
+                        if matches!(action, Action::Key(_) | Action::DumpPng(_)) {
+                            let mut waited = 0u32;
+                            let loaded = loop {
+                                let ok = matches!(
+                                    shell.update_in(cx, |shell, _window, cx| shell.uitest_screen_ready(cx)),
                                     Ok(true)
                                 );
                                 if ok {
