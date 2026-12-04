@@ -27,6 +27,9 @@ pub struct Palette {
     pub border_window: Color,
     pub control_off: Color,
 
+    // shadows
+    pub shadow_popup: Color,
+
     // text
     pub fg_strong: Color,
     pub fg_emphasis: Color,
@@ -287,6 +290,10 @@ impl Palette {
         border_window: Color::opaque(0xd1d3d9),
         control_off: Color::opaque(0xc3c5cb),
 
+        // --shadow-popup: 0 6px 20px rgba(0, 0, 0, 0.12); alpha is the
+        // last byte, round(a*255) like bg_scrim (0.16 -> 0x29).
+        shadow_popup: Color::rgba8(0x0000001f),
+
         fg_strong: Color::opaque(0x000000),
         fg_emphasis: Color::opaque(0x000000),
         fg: Color::opaque(0x000000),
@@ -534,6 +541,9 @@ impl Palette {
         border_strong: Color::opaque(0x40434a),
         border_window: Color::opaque(0x40434a),
         control_off: Color::opaque(0x5f6269),
+
+        // --shadow-popup: 0 6px 20px rgba(0, 0, 0, 0.45)
+        shadow_popup: Color::rgba8(0x00000073),
 
         fg_strong: Color::opaque(0xdfe1e5),
         fg_emphasis: Color::opaque(0xd1d3d9),

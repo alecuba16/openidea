@@ -34,7 +34,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    App, BoxShadow, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use gpui_kit::component::scroll::Scrollbar;
@@ -863,11 +863,14 @@ impl RunPane {
             .max_h(px(300.0))
             .flex()
             .flex_col()
-            .bg(theme.raised_paper().hsla())
+            .bg(theme.palette.bg_popup.hsla())
             .border_1()
-            .border_color(theme.palette.border.hsla())
-            .rounded(px(radius.popup))
-            .shadow_sm()
+            .border_color(theme.palette.border_popup.hsla())
+            .rounded(px(radius.popup_large))
+            // --shadow-popup: 0 6px 20px, one layer, alpha varies by theme
+            // (light 0.12, dark 0.45; tokens.css:801/:388). No stock preset
+            // matches the single-layer reference, so build it directly.
+            .shadow(vec![BoxShadow::new(px(0.), px(6.), theme.shadow_popup().hsla()).blur_radius(px(20.))])
             .track_focus(&self.picker_focus_handle.clone())
             // trapFocus (ConfigChooser.tsx:352): the shared Popup keeps Tab
             // inside the popup (Popup.tsx:235-236 trapTab). The kit's

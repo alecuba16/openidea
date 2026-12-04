@@ -229,6 +229,12 @@ impl IslandsTheme {
         self.palette.bg_elev
     }
 
+    /// Popup surface ink for the --shadow-popup single-layer box shadow
+    /// (0 6px 20px, alpha varies by theme): --shadow-popup.
+    pub fn shadow_popup(&self) -> Color {
+        self.palette.shadow_popup
+    }
+
     /// Primary text ink: --fg.
     pub fn ink(&self) -> Color {
         self.palette.fg

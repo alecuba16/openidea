@@ -2177,10 +2177,17 @@ fn main() {
             // there is no external-input route). Parses now, aborts the run on
             // parse errors; execution starts once the project reaches Ready.
             if let Some(script_path) = uitest_script {
-                let script_text = std::fs::read_to_string(&script_path)
-                    .unwrap_or_else(|e| panic!("cannot read uitest script {script_path}: {e}"));
-                let actions = ide_gpui_shell::uitest::parse(&script_text)
-                    .unwrap_or_else(|e| panic!("uitest script {script_path}: {e}"));
+                // Same fail-fast class as the load/caret timeouts below
+                // (:2260/:2284/:2314): a mistyped script path is a failed
+                // run, not a panic (A9-f1).
+                let Ok(script_text) = std::fs::read_to_string(&script_path) else {
+                    eprintln!("uitest: cannot read script {script_path}");
+                    std::process::exit(1);
+                };
+                let Ok(actions) = ide_gpui_shell::uitest::parse(&script_text) else {
+                    eprintln!("uitest: cannot parse script {script_path}");
+                    std::process::exit(1);
+                };
                 let project_root = project.clone();
                 let shell =
                     shell_slot.lock().unwrap().clone().expect("shell entity missing after open_window").downgrade();
