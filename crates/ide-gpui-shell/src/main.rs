@@ -1,7 +1,8 @@
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::{
-    AnyElement, AnyWindowHandle, AsyncApp, FocusHandle, FontWeight, Hsla, IntoElement, TitlebarOptions,
-    WindowAppearance, WindowBounds, prelude::FluentBuilder, size,
+    AnyElement, AnyWindowHandle, AsyncApp, DragMoveEvent, FocusHandle, FontWeight, Hsla, IntoElement, Pixels,
+    Point, TitlebarOptions, WindowAppearance, WindowBounds, prelude::FluentBuilder, size,
 };
 use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, ParentElement, Render,
@@ -87,6 +88,58 @@ struct Shell {
     /// the close X renders on the hovered tab (and always on the active
     /// one). usize = strip index.
     hovered_tab: Option<usize>,
+    /// The tab a reorder drag last hovered, the strip's drop target;
+    /// consumed by the strip's on_drop (move_entry final-index semantics).
+    drop_target_tab: Option<usize>,
+}
+
+/// Tab reorder drag payload: the strip index the tab started from
+/// (EditorArea.tsx:344-357 strip dnd payload id) and the ghost's look,
+/// so the drag ghost keeps the strip's pill (Tabs.tsx ghostContext
+/// stripClass).
+#[derive(Clone)]
+struct TabDrag {
+    from: usize,
+    label: SharedString,
+    ink: Hsla,
+    bg: Hsla,
+}
+
+/// The drag ghost: a pill shaped like the dragged tab. gpui requires a
+/// Render entity for the drag view (Div::on_drag constructor).
+struct TabDragGhost {
+    drag: Arc<TabDrag>,
+}
+
+impl TabDragGhost {
+    fn view(drag: &TabDrag, _offset: Point<Pixels>, _window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let drag: TabDrag = TabDrag::clone(drag);
+        cx.new(|_| Self { drag: Arc::new(drag) })
+    }
+}
+
+impl Render for TabDragGhost {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let ink = self.drag.ink;
+        let bg = self.drag.bg;
+        let label = self.drag.label.clone();
+        div()
+            .flex()
+            .items_center()
+            .h(px(Shell::TAB_PILL_HEIGHT))
+            .px(px(spacing.two))
+            .rounded(px(IslandsTheme::RADIUS.tab))
+            .bg(bg)
+            .child(
+                Label::new(label)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(ink),
+            )
+            .into_any_element()
+    }
 }
 
 enum ShellState {
@@ -128,6 +181,10 @@ const HISTORY_WIDTH: f32 = 300.0;
 /// Structure dock height, left side under VCS (the reference anchors
 /// structure "left" secondary, layouts.test.ts:38).
 const STRUCTURE_HEIGHT: f32 = 260.0;
+/// Tab strip icons, lucide pin/close at the sizes the reference IconButton
+/// draws them (Tabs.tsx:542, :577 iconSize 14 / 11); the exact lucide svg.
+const PIN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>"#;
+const CLOSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"#;
 
 impl Shell {
     /// Refocuses the project tree after an overlay closes. GPUI drops key
@@ -907,7 +964,20 @@ impl Shell {
             // the overflow dropdown is a later lane, scrolling is the r9 part.
             .overflow_x_scroll()
             .border_b_1()
-            .border_color(theme.hairline().hsla());
+            .border_color(theme.hairline().hsla())
+            // Tab reordering drag: the reference's strip accepts the tab dnd
+            // type (EditorArea.tsx:444-475 startPointerDrag); the payload is
+            // the strip index, the drop moves the entry to the index it
+            // landed on (move_entry final-index semantics, tabs.ts).
+            .on_drop::<TabDrag>(cx.listener(move |shell, drag: &TabDrag, _window, cx| {
+                if let Some(to) = shell.drop_target_tab
+                    && let ShellState::Ready { tabs, .. } = &mut shell.state
+                {
+                    tabs.move_entry(drag.from, to);
+                    shell.drop_target_tab = None;
+                    cx.notify();
+                }
+            }));
         for (idx, entry) in tabs.entries().iter().enumerate() {
             let path = entry.path.clone();
             let close_path = entry.path.clone();
@@ -915,6 +985,19 @@ impl Shell {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            // The tab's vcs colour, EditorArea.tsx:302 `color: colors[i]` off
+            // useFileDecorations: a modified file paints its label in
+            // --vcs-modified, added in --vcs-added (Tabs.tsx:527 style color).
+            let row_kind = match &self.state {
+                ShellState::Ready { vcs, .. } => vcs.read(cx).row_kind(&path),
+                _ => None,
+            };
+            // label colour: the vcs decoration wins, else active ink vs
+            // secondary (Tabs.tsx:527 style={item.color}, EditorArea
+            // colors[i] off useFileDecorations).
+            let ink_color = row_kind
+                .map(|kind| kind.token(&theme))
+                .unwrap_or_else(|| if entry.active { theme.ink() } else { theme.ink_secondary() });
             let mut tab = div()
                 .id(("tab", idx))
                 .flex()
@@ -924,7 +1007,10 @@ impl Shell {
                 .px(px(spacing.two))
                 // --radius-tab 6px, not the 5px selection radius (Tabs.module.css:47).
                 .rounded(px(IslandsTheme::RADIUS.tab))
-                .text_color(if entry.active { theme.ink() } else { theme.ink_secondary() }.hsla())
+                // label colour: the vcs decoration wins, else active ink vs
+                // secondary (Tabs.tsx:527 style={item.color}, EditorArea
+                // colors[i] off useFileDecorations).
+                .text_color(ink_color.hsla())
                 // .selected: --bg-tab-selected with a 1px inset --border-tab-selected
                 // ring, its own colors not the tree selection wash
                 // (Tabs.module.css:58-62, tokens.css:450-451).
@@ -942,6 +1028,30 @@ impl Shell {
                     shell.hovered_tab = hovered.then_some(idx);
                     cx.notify();
                 }))
+                // Hovering with a drag in flight marks this tab as the drop
+                // target: the reference's ghost drops onto the hovered tab
+                // slot (Tabs.tsx dropAfter, EditorArea.tsx:344-357 strip
+                // index math).
+                .on_drag_move(cx.listener(move |shell, _: &DragMoveEvent<TabDrag>, _, cx| {
+                    shell.drop_target_tab = Some(idx);
+                    cx.notify();
+                }))
+                // The drag payload + ghost: the payload carries the strip
+                // index and the pill's look, the ghost renders it (gpui's
+                // drag view requirement, Div::on_drag).
+                .on_drag(
+                    TabDrag {
+                        from: idx,
+                        label: label.clone().into(),
+                        ink: ink_color.hsla(),
+                        bg: if entry.active {
+                            theme.palette.bg_tab_selected.hsla()
+                        } else {
+                            theme.island().hsla()
+                        },
+                    },
+                    TabDragGhost::view as fn(&TabDrag, Point<Pixels>, &mut Window, &mut App) -> Entity<TabDragGhost>,
+                )
                 .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
                     let host = shell.host.clone();
                     shell.open_editor(&host, path.clone(), window, cx);
@@ -950,12 +1060,51 @@ impl Shell {
                     Label::new(label)
                         .id(("tab-label", idx))
                         .font_family(typography.font_ui)
-                        .text_size(px(typography.fs_ui)),
+                        .text_size(px(typography.fs_ui))
+                // Tabs.tsx:533 styles.italic, item.italic = t.preview
+                // (EditorArea.tsx:309): preview tabs render italic. Text
+                // style flows to the label child.
+                .when(entry.preview, |el| el.italic())
                 );
+            // The pin slot replaces the close X on pinned tabs (Tabs.tsx:538-
+            // 552: pinned && <span className={styles.closeSlot}> IconButton
+            // "pin" title="Unpin Tab"), shown the same way: hover or active.
+            // Unpinned tabs without the slot keep the reference's no-close-on-
+            // pin (showClose = closable && !pinned, Tabs.tsx:433).
+            if entry.pinned && close_x_visible(entry.active, self.hovered_tab == Some(idx)) {
+                let pin_path = entry.path.clone();
+                tab = tab.child(
+                    div()
+                        .id(("tab-pin", idx))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(spacing.four))
+                        .ml(px(spacing.one))
+                        .rounded(px(IslandsTheme::RADIUS.selection))
+                        .hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla()))
+                        .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| {
+                            // Claim the click: unpinning must not fall through
+                            // to the row's activate handler.
+                            cx.stop_propagation();
+                            if let ShellState::Ready { tabs, .. } = &mut shell.state {
+                                tabs.toggle_pin(&pin_path.clone());
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            Icon::default()
+                                .data(PIN_SVG)
+                                .with_size(px(spacing.four))
+                                .text_color(theme.ink_faint().hsla()),
+                        ),
+                );
+            }
             // The close X, Tabs.module.css .closeSlot/.close: a 16px slot with
             // the glyph, hidden until the row hovers or the tab is the
             // selected one; the click closes this tab whatever its state.
-            if close_x_visible(entry.active, self.hovered_tab == Some(idx)) {
+            if !entry.pinned && close_x_visible(entry.active, self.hovered_tab == Some(idx)) {
                 tab = tab.child(
                     div()
                         .id(("tab-close", idx))
@@ -1676,6 +1825,7 @@ fn main() {
                         theme_mode: "light".to_string(),
                         stripe_focus: cx.focus_handle(),
                         hovered_tab: None,
+                        drop_target_tab: None,
                     };
                     // Live system-mode follow: registered once the shell entity
                     // exists (the observer callback only receives the App, so it
