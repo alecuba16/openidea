@@ -59,7 +59,9 @@ Backend reuse (no changes needed for the core path):
   (`src-tauri/src/state.rs:7` already proves it). The GPUI app holds them
   directly and calls `ide_host::ops` fns.
 - `Host::new` needs a Tokio runtime handle. The GPUI entry point creates the
-  Tokio runtime first, keeps a `Handle` in a global, and runs GPUI on top.
+  Tokio runtime first, leaks it (dropping a multi-thread runtime blocks on its
+  pool, which the main thread must never do) and stores the built `Host` in a
+  GPUI global; GPUI owns the UI thread.
   GPUI's executor is used for UI async; backend work stays on Tokio, bridged
   with `spawn_blocking`-style handoffs exactly like Tauri does today.
 - Window identity: every op takes `window: &str`. GPUI windows register stable

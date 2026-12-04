@@ -1,2 +1,9 @@
+pub mod actions;
+pub mod context;
+pub mod i18n;
+pub mod ipc;
+pub mod keymap;
+pub mod keymaps;
+pub mod sample;
 pub mod theme;
 pub mod window;

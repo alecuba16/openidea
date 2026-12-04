@@ -31,14 +31,19 @@ impl WindowRegistry {
         self.windows.lock().insert(Self::MAIN.to_string(), handle);
     }
 
+    /// The label of `window`; unregistered windows are a bug (its project
+    /// keying and events would land on the main window), so it warns instead
+    /// of silently mis-keying (they read "main" while unfixed).
     pub fn label_for(&self, window: &Window) -> String {
         let handle = window.window_handle();
         let windows = self.windows.lock();
-        windows
-            .iter()
-            .find(|(_, h)| **h == handle)
-            .map(|(label, _)| label.clone())
-            .unwrap_or_else(|| Self::MAIN.to_string())
+        match windows.iter().find(|(_, h)| **h == handle) {
+            Some((label, _)) => label.clone(),
+            None => {
+                tracing::warn!("window {:?} never registered; treating as main", handle);
+                Self::MAIN.to_string()
+            }
+        }
     }
 
     pub fn remove(&self, label: &str) {

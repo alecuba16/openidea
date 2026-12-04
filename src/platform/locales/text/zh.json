@@ -12258,5 +12258,7 @@
   "Select Service Item": "选择服务项",
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat 未确认 {name} 的部署变更。",
   "Next line / next suggestion": "下一行 / 下一个建议",
-  "Previous line / previous suggestion": "上一行 / 上一个建议"
+  "Previous line / previous suggestion": "上一行 / 上一个建议",
+  "OpenIDEA GPUI · clicks: {count}": "OpenIDEA GPUI · 点击次数：{count}",
+  "Wave 1": "第 1 波"
 }
