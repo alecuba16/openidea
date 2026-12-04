@@ -20,10 +20,10 @@ ide-host = { path = "../ide-host" }
 ide-run = { path = "../ide-run" }
 ide-language = { path = "../ide-language" }
 lsp-types.workspace = true
-ropey.workspace = true
 ide-search = { path = "../ide-search" }
 ide-terminal = { path = "../ide-terminal" }
 ide-vcs = { path = "../ide-vcs" }
+similar = { version = "2.7", default-features = false }
 anyhow = "1"
 vte = "0.15.0"
 unicode-width = "0.2"

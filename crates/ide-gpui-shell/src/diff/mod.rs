@@ -6,17 +6,23 @@
 //! main.rs yet.
 
 pub mod parser;
+mod split;
+
+pub use split::{SplitCell, SplitRow};
 
 use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
+use ide_host::ops::project::{settings_get_global, settings_set};
+use ide_workspace::settings::SettingsScope;
 use gpui_kit::component::label::Label;
-use gpui_kit::gpui::{FocusHandle, Task};
+use gpui_kit::gpui::{AnyElement, FocusHandle, ScrollHandle, SharedString, Task};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, EventEmitter, InteractiveElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div,
-    px,
+    Context, EventEmitter, InteractiveElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Window, div, px, relative,
 };
 use parser::{ParsedDiff, RowKind};
+use split::split_rows;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -25,11 +31,65 @@ pub use parser::{DiffRow, MAX_ROWS};
 
 /// The diff's source: the working tree against the index (staged false) or
 /// the index against HEAD (staged true), the two inputs the reference's
-/// diffInput builds from (diffInput.ts).
+/// diffInput builds from (diffInput.ts). Kept a struct: vcs/ and main.rs
+/// construct it as one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffSource {
     pub path: PathBuf,
     pub staged: bool,
+}
+
+/// What a load feeds the view. The Git pair wraps DiffSource (the reference
+/// chains them, diffInput.ts:203-207); the before/after pair is Replace ›
+/// Preview's texts (diffViewer.ts compareTexts, ReplacePreview's fields),
+/// with the lead row's 0-based line in the after text to start at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiffInput {
+    Source(DiffSource),
+    CompareTexts {
+        before: String,
+        after: String,
+        initial_line: Option<u32>,
+        /// The tab's title when the caller has one (diffTitle's data.title
+        /// branch, diffInput.ts:195); None keeps the default label.
+        title: Option<String>,
+    },
+}
+
+impl DiffInput {
+    /// The before/after pair the replace preview flow opens.
+    pub fn compare_texts(before: String, after: String, initial_line: Option<u32>) -> Self {
+        Self::CompareTexts { before, after, initial_line, title: None }
+    }
+
+    /// Same pair with a caller's title, the history commit diff's
+    /// "name (parent <-> shortId)" style (diffTitle, diffInput.ts:195).
+    pub fn compare_texts_titled(before: String, after: String, initial_line: Option<u32>, title: String) -> Self {
+        Self::CompareTexts { before, after, initial_line, title: Some(title) }
+    }
+
+    /// The Git pair's file name when the input has a path; a compare pair
+    /// has none, the caller's tab title carries it.
+    pub fn file_name(&self) -> Option<String> {
+        match self {
+            Self::Source(source) => source
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .or_else(|| Some(source.path.to_string_lossy().into_owned())),
+            Self::CompareTexts { .. } => None,
+        }
+    }
+
+    /// The title the view shows (diffTitle, diffInput.ts:193-199): the
+    /// compare pair's caller title, else its default label. Git sources
+    /// carry no title here, the view composes their staged/local suffix.
+    pub fn title_str(&self) -> Option<String> {
+        match self {
+            Self::CompareTexts { title, .. } => Some(title.clone().unwrap_or_else(|| "Replace preview".into())),
+            Self::Source(_) => None,
+        }
+    }
 }
 
 /// What the view shows, the load's honest states.
@@ -70,11 +130,40 @@ impl DiffState {
 pub struct DiffView {
     host: Arc<HostHandle>,
     theme: IslandsTheme,
-    source: Option<DiffSource>,
+    source: Option<DiffInput>,
     state: DiffState,
     /// The load task while `vcs_diff_text` runs, so it is not dropped.
     _load: Option<Task<()>>,
     focus_handle: FocusHandle,
+    /// The rows scroller, so hunk navigation can scroll to a row.
+    scroll: ScrollHandle,
+    /// Which chunk F7/Shift+F7 sits on, None before the first jump (the
+    /// reference's chunkInfo.current starts -1, DiffEditor.tsx:552).
+    current_hunk: Option<usize>,
+    /// Past the last chunk the reference arms "press again for the next
+    /// file" (pendingFile, DiffEditor.tsx:1329); the armed press loads the
+    /// chain neighbour (set_chain), or re-arms when there is no chain.
+    pending_file: i8,
+    /// Whitespace policy the next load applies (the gear menu's option,
+    /// diffOptions.ts ignore).
+    whitespace: WhitespacePolicy,
+    /// The layout (diffOptions.ts mode); in-memory here, the reference
+    /// persists it via saveDiffOptions (localStorage, diffOptions.ts:66-72)
+    /// which this shell has no counterpart of yet.
+    mode: DiffMode,
+    /// Whether staging actions run for the current diff: only the Git
+    /// unstaged variant has hunks to stage (staged shows index-vs-HEAD,
+    /// there is nothing to move into the index).
+    stageable: bool,
+    /// Row index under an open hunk popup, None when closed.
+    hunk_popup: Option<usize>,
+    /// A staging action is in flight (the popup's buttons disable).
+    staging: bool,
+    /// The diff chain, the change's files (withChain, diffInput.ts:179-182,
+    /// the vcs group's sources, current included). F7/Shift+F7 past the
+    /// end arms, the next press loads the neighbour (chainNeighbour,
+    /// diffInput.ts:185-191, no wrap).
+    chain: Vec<DiffSource>,
 }
 
 /// What the view tells the shell about.
@@ -82,45 +171,295 @@ pub struct DiffView {
 pub enum DiffViewEvent {
     /// The diff finished loading (or failed); the shell can update tab titles.
     Loaded,
+    /// Open the diff's file at a 0-based line (F4 jumpToSource, the
+    /// reference's editorService openFile with a selection).
+    JumpToSource { path: PathBuf, line: u32, column: u32 },
+}
+
+/// The viewer's layout (DiffMode, diffOptions.ts:9): split is the
+/// side-by-side pair, unified the single-column flow. The reference's
+/// default is split (DEFAULT_DIFF_OPTIONS, diffOptions.ts:41); a one-sided
+/// diff (added or deleted file) shows unified regardless, its empty side
+/// is exactly that layout (DiffEditor.tsx:546-548).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiffMode {
+    #[default]
+    Split,
+    Unified,
+}
+
+impl DiffMode {
+    /// The toolbar's pressed state (the reference toggles are pressed on
+    /// the active mode, DiffEditor.tsx:1946-1962).
+    pub fn is_split(self) -> bool {
+        self == Self::Split
+    }
+}
+
+/// The view's whitespace policy, the reference's IgnorePolicy trimmed to
+/// what a line diff can express without regex hacks (diffOptions.ts:14:
+/// none | trim | whitespace | whitespaceAndLines; trim and whitespace apply
+/// here, whitespaceAndLines needs the reference's chunk trimming).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WhitespacePolicy {
+    #[default]
+    None,
+    /// `trim`: leading and trailing blanks of each compared line are cut
+    /// before diffing (COMPARISON_POLICY trim, diffOptions.ts:101-105).
+    Trim,
+    /// `whitespace`: all blank runs collapse (COMPARISON_POLICY ignore).
+    Whitespace,
+}
+
+/// The settings key of the diff viewer's layout, the reference's
+/// localStorage mode entry (openidea.vcs.diffOptions, diffOptions.ts:66-72)
+/// as this shell's settings-store key.
+const VIEWER_MODE_KEY: &str = "vcs.diff.viewerMode";
+
+/// The layout the settings store names, mapped to the enum. Unknown
+/// values fall back to the reference default, split (diffOptions.ts:41),
+/// like the reference's parseDiffOptions one-of fallback.
+fn mode_from_setting(raw: &str) -> DiffMode {
+    if raw == "unified" { DiffMode::Unified } else { DiffMode::Split }
 }
 
 impl EventEmitter<DiffViewEvent> for DiffView {}
 
 impl DiffView {
     pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, cx: &mut Context<Self>) -> Self {
-        Self { host, theme, source: None, state: DiffState::NoFile, _load: None, focus_handle: cx.focus_handle() }
+        // The stored layout wins on creation (loadDiffOptions,
+        // diffOptions.ts:74-79); settings_get is a cheap read the shell
+        // runs on menu builds too.
+        let stored = settings_get_global(host.host()).vcs.diff.viewer_mode;
+        Self {
+            host,
+            theme,
+            source: None,
+            state: DiffState::NoFile,
+            _load: None,
+            focus_handle: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            current_hunk: None,
+            pending_file: 0,
+            whitespace: WhitespacePolicy::None,
+            mode: mode_from_setting(&stored),
+            stageable: false,
+            hunk_popup: None,
+            staging: false,
+            chain: Vec::new(),
+        }
     }
 
     /// The view's title, the reference's diffTitle: the file name and the
-    /// staged/local suffix.
+    /// staged/local suffix; a compare pair is titled by its after state's
+    /// name-less label.
     pub fn title(&self) -> Option<String> {
-        self.source.as_ref().map(|source| {
-            let name = source
-                .path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| source.path.to_string_lossy().into_owned());
-            if source.staged { format!("{name} (staged)") } else { name }
+        self.source.as_ref().and_then(|source| match source {
+            DiffInput::Source(DiffSource { path, staged }) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                if *staged { Some(format!("{name} (staged)")) } else { Some(name) }
+            }
+            DiffInput::CompareTexts { title, .. } => Some(title.clone().unwrap_or_else(|| "Replace preview".into())),
         })
     }
 
-    /// Loads the source's diff: `vcs_diff_text` on the host runtime, then
-    /// parse. A running load is replaced, the state goes Loading first.
+    /// Loads the source's diff. Git runs `vcs_diff_text` on the host runtime
+    /// (ide-host/src/ops/vcs/commands.rs) then parses; a compare pair is
+    /// diffed locally (the host op hands back raw text) and parsed. A running
+    /// load is replaced, the state goes Loading first. The chunk position
+    /// resets: it belonged to the old diff's chunks.
     pub fn load(&mut self, source: DiffSource, cx: &mut Context<Self>) {
-        self.source = Some(source.clone());
+        self.load_input(DiffInput::Source(source), cx);
+    }
+
+    /// Same, for any input: the compare pair runs through this (main.rs's
+    /// replace route calls it with `DiffInput::compare_texts`).
+    pub fn load_input(&mut self, input: DiffInput, cx: &mut Context<Self>) {
+        self.source = Some(input.clone());
         self.state = DiffState::Loading;
+        self.current_hunk = None;
+        self.pending_file = 0;
         cx.notify();
         let host = self.host.clone();
+        let policy = self.whitespace;
         let task = cx.spawn(async move |this, cx| {
-            let result = load_diff(&host, &source).await;
+            let result = load_input(&host, &input, policy).await;
             let _ = this.update(cx, |view, cx| {
                 view.state = result;
                 view._load = None;
+                // A compare pair starts at its lead row when it has one:
+                // the row whose after-side line matches, else the first hunk.
+                view.jump_to_initial_position();
                 cx.emit(DiffViewEvent::Loaded);
                 cx.notify();
             });
         });
         self._load = Some(task);
+    }
+
+    /// After a load, land on the source's initial line: the first row whose
+    /// new-side number is `initial_line + 1` (the parser's numbers are
+    /// 1-based, the find dock's line is 0-based), else the first chunk when
+    /// the pair carries no position. Cheap text lookup, the scroller can be
+    /// offscreen: the scroll lands when the element prepaints next.
+    fn jump_to_initial_position(&mut self) {
+        let initial = match self.source.as_ref() {
+            Some(DiffInput::CompareTexts { initial_line: Some(line), .. }) => Some(*line + 1),
+            _ => None,
+        };
+        let target = match initial
+            .and_then(|line| {
+                self.state.rows()?.iter().position(|row| row.new_line == Some(line) && row.kind != RowKind::Meta)
+            })
+            .or_else(|| self.hunk_starts().first().copied())
+        {
+            Some(row) => row,
+            None => return,
+        };
+        self.scroll.scroll_to_top_of_item(target);
+    }
+
+    /// The diff chain, the change's whole file group (withChain,
+    /// diffInput.ts:179-182); the view finds the current source in it by
+    /// path+staged and steps ±1. A chain shorter than two files is no
+    /// chain, like the reference's `items.length > 1` guard.
+    pub fn set_chain(&mut self, chain: Vec<DiffSource>, cx: &mut Context<Self>) {
+        self.chain = chain;
+        if self.chain.len() < 2 {
+            self.chain.clear();
+        }
+        cx.notify();
+    }
+
+    /// The chain's neighbour of the current source (chainNeighbour,
+    /// diffInput.ts:185-191): ±1 in the group, None at the ends and when
+    /// the current is not in the chain.
+    fn chain_neighbour(&self, forward: bool) -> Option<DiffSource> {
+        let source = self.source.as_ref()?;
+        let DiffInput::Source(current) = source else { return None };
+        let index = self.chain.iter().position(|s| s.path == current.path && s.staged == current.staged)?;
+        let next = if forward { index + 1 } else { index.checked_sub(1)? };
+        self.chain.get(next).cloned()
+    }
+
+    /// The whitespace option (the gear menu); a change reloads with the
+    /// policy applied, like the reference's options patch + reload
+    /// (diffOptions.ts:588-591 saveDiffOptions).
+    pub fn set_whitespace(&mut self, policy: WhitespacePolicy, cx: &mut Context<Self>) {
+        if policy == self.whitespace {
+            return;
+        }
+        self.whitespace = policy;
+        if let Some(input) = self.source.clone() {
+            self.load_input(input, cx);
+        }
+    }
+
+    /// Which whitespace policy is active.
+    pub fn whitespace(&self) -> WhitespacePolicy {
+        self.whitespace
+    }
+
+    /// The viewer's layout (diffOptions.ts mode). Switching costs no
+    /// reload: both layouts read the same parsed rows, only the body's
+    /// render changes (the reference swaps MergeView/unifiedMergeView).
+    /// The choice persists through the settings store (saveDiffOptions,
+    /// diffOptions.ts:66-72): a detached blocking write off the render
+    /// thread, the same pattern as the status bar's widget toggles.
+    pub fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
+        if mode == self.mode {
+            return;
+        }
+        self.mode = mode;
+        let inner = self.host.host().clone();
+        let runtime = self.host.runtime().clone();
+        // Detached: the write runs on the host runtime's blocking pool,
+        // never the render thread (ADR-001 D1).
+        runtime.spawn_blocking(move || {
+            let raw = match mode { DiffMode::Split => "split", DiffMode::Unified => "unified" };
+            let _ = settings_set(
+                &inner,
+                MAIN_WINDOW,
+                SettingsScope::Global,
+                VIEWER_MODE_KEY.to_string(),
+                serde_json::json!(raw).to_string(),
+            );
+        });
+        cx.notify();
+    }
+
+    /// Which layout is active.
+    pub fn mode(&self) -> DiffMode {
+        self.mode
+    }
+
+    /// The hunk index a row belongs to (the same chunks F7 walks), None for
+    /// rows outside any hunk.
+    fn hunk_of_row(&self, row_index: usize) -> Option<usize> {
+        self.hunk_starts().iter().rposition(|&start| start <= row_index)
+    }
+
+    /// `vcs_stage_hunks` for one hunk of the current unstaged Git diff
+    /// (ide-host/src/ops/vcs/commands.rs:2189; indices refer to
+    /// vcs_diff_hunks(index_text, worktree_text), which is hunk order here).
+    /// On success the diff reloads: the staged hunk left the
+    /// working-tree-vs-index diff. Unstaging a hunk has no host op (only
+    /// whole-file vcs_unstage exists), so the popup offers staging only.
+    fn stage_hunk(&mut self, hunk: usize, cx: &mut Context<Self>) {
+        let Some(DiffInput::Source(source)) = self.source.clone() else { return };
+        if self.staging || source.staged {
+            return;
+        }
+        self.staging = true;
+        self.hunk_popup = None;
+        cx.notify();
+        let host = self.host.clone();
+        let path = source.path.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result =
+                ide_host::ops::vcs::vcs_stage_hunks(host.host(), MAIN_WINDOW, path.clone(), vec![hunk as u32]).await;
+            let _ = this.update(cx, |view, cx| {
+                view.staging = false;
+                match result {
+                    Ok(()) => {
+                        let input = view.source.clone();
+                        if let Some(input) = input {
+                            view.load_input(input, cx);
+                        }
+                    }
+                    Err(e) => {
+                        view.state = DiffState::Failed(e.to_string());
+                        cx.emit(DiffViewEvent::Loaded);
+                        cx.notify();
+                    }
+                }
+            });
+        });
+        self._load = Some(task);
+    }
+
+    /// `diff.jumpToSource`: F4 (intellij-macos.ts:451) opens the diff's own
+    /// file at the chunk's first new-side line (the reference opens the
+    /// focused side's file with a selection, DiffEditor.tsx:1403-1410; the
+    /// port has no per-side files, so the worktree file).
+    fn jump_to_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(DiffInput::Source(source)) = self.source.clone() else { return };
+        let line = self
+            .current_hunk
+            .and_then(|hunk| {
+                self.hunk_starts()
+                    .get(hunk)
+                    .and_then(|&row| self.state.rows()?.iter().skip(row + 1).find(|r| r.new_line.is_some()))
+            })
+            .and_then(|row| row.new_line)
+            .unwrap_or(0)
+            .saturating_sub(1);
+        cx.emit(DiffViewEvent::JumpToSource { path: source.path.clone(), line, column: 0 });
+        window.prevent_default();
+        cx.stop_propagation();
     }
 
     /// The parsed rows, for callers and tests.
@@ -143,9 +482,185 @@ impl DiffView {
         self.focus_handle.clone()
     }
 
+    /// The row indices of the hunk headers: the chunks F7 walks, one change
+    /// per chunk like the reference's counter (DiffEditor.tsx:552 chunkInfo,
+    /// goToNextChunk/goToPreviousChunk at DiffEditor.tsx:1340).
+    fn hunk_starts(&self) -> Vec<usize> {
+        self.state
+            .rows()
+            .map(|rows| {
+                rows.iter().enumerate().filter(|(_, r)| r.kind == RowKind::HunkHeader).map(|(i, _)| i).collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// `diff.nextDifference` / `diff.prevDifference`: F7 / Shift+F7, the
+    /// same keys in the IntelliJ and VS Code keymaps (intellij-macos.ts:449-450,
+    /// vscode-macos.ts:485,492). First press starts at the first/last chunk,
+    /// further presses walk the list and scroll the chunk header to the top
+    /// (the reference centres the caret; top-of-item is the closest port).
+    /// Past the last chunk the reference arms "press again for the next
+    /// file" (pendingFile, DiffEditor.tsx:1327-1334); the armed press loads
+    /// the chain neighbour when a chain is set (set_chain), else re-arms.
+    fn navigate_hunk(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let starts = self.hunk_starts();
+        let next = match self.current_hunk {
+            None if !starts.is_empty() => Some(if forward { 0 } else { starts.len() - 1 }),
+            Some(i) => {
+                let target = if forward { i + 1 } else { i.saturating_sub(1) };
+                if target < starts.len() {
+                    self.pending_file = 0;
+                    Some(target)
+                } else {
+                    self.pending_file = if forward { 1 } else { -1 };
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(hunk) = next {
+            self.current_hunk = Some(hunk);
+            self.scroll.scroll_to_top_of_item(starts[hunk]);
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        // Past the last chunk (or none at all): the armed press loads the
+        // chain neighbour (the reference opens the next file's diff and
+        // reveals its first/last difference, DiffEditor.tsx:1327-1334).
+        if self.pending_file != 0 {
+            let dir = self.pending_file;
+            if let Some(neighbour) = self.chain_neighbour(dir == 1) {
+                self.load(neighbour, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The focused diff's keys: F7 / Shift+F7 (diffNavigator.ts:6-7's
+    /// next/prev behind the reference's focusedDiffNavigator).
+    fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key: &str = event.keystroke.key.as_ref();
+        let m = &event.keystroke.modifiers;
+        if !m.platform && !m.control && !m.alt {
+            if key == "f7" {
+                self.navigate_hunk(!m.shift, window, cx);
+            } else if key == "f4" {
+                // diff.jumpToSource: F4 (intellij-macos.ts:451).
+                self.jump_to_source(window, cx);
+            }
+        }
+    }
+
+    /// The header's chunk counter, the reference's `count` element
+    /// (DiffEditor.module.css:48-56: fg-subtle, fs-small, tabular, after the
+    /// title). "1/3" while navigating, "…" marks the armed file-chain press.
+    fn chunk_counter(&self) -> Option<String> {
+        let starts = self.hunk_starts();
+        if starts.is_empty() {
+            return None;
+        }
+        Some(match self.current_hunk {
+            Some(i) if self.pending_file != 0 => format!("{}/{} …", i + 1, starts.len()),
+            Some(i) => format!("{}/{}", i + 1, starts.len()),
+            None => format!("{}/{}", 0, starts.len()),
+        })
+    }
+
+    /// The whitespace option's three rows, the gear popup the reference
+    /// opens with ⇧⌘D (diff.showSettings, intellij-macos.ts:456; its options
+    /// are diffOptions.ts IGNORE_OPTIONS:33-38). Rendered as a small menu
+    /// under a header button here; clicking a row applies and reloads.
+    fn whitespace_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let current = self.whitespace;
+        let row = |label: &str, policy: WhitespacePolicy, cx: &mut Context<Self>| {
+            let selected = policy == current;
+            div()
+                .id(SharedString::from(format!("ws-{policy:?}")))
+                .px(px(IslandsTheme::SPACING.two))
+                .py(px(IslandsTheme::SPACING.one))
+                .cursor_pointer()
+                .when(selected, |s| s.bg(theme.palette.bg_elev.hsla()))
+                .child(
+                    Label::new(label)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(if selected { theme.ink().hsla() } else { theme.ink_muted().hsla() }),
+                )
+                .on_click(cx.listener(move |view, _event, _window, cx| {
+                    view.set_whitespace(policy, cx);
+                    view.hunk_popup = None;
+                    cx.notify();
+                }))
+        };
+        div()
+            .id("diff-whitespace-menu")
+            .absolute()
+            .top_4()
+            .right_2()
+            .w(px(180.0))
+            .flex()
+            .flex_col()
+            .py(px(IslandsTheme::SPACING.one))
+            .rounded_md()
+            .bg(theme.island().hsla())
+            .border_1()
+            .border_color(theme.hairline().hsla())
+            .shadow_md()
+            .child(row("Do not ignore", WhitespacePolicy::None, cx))
+            .child(row("Trim spaces", WhitespacePolicy::Trim, cx))
+            .child(row("Ignore whitespace", WhitespacePolicy::Whitespace, cx))
+    }
+
+    /// The stage button of one row's hunk, the reference's hunk gutter
+    /// action (HunkPopup.tsx "Stage hunk", stagingRange.ts), one click one
+    /// hunk via vcs_stage_hunks; no unstage counterpart in the host ops
+    /// (only whole-file vcs_unstage), so the popup offers staging only.
+    fn stage_button(&self, hunk: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let disabled = self.staging;
+        div()
+            .id(SharedString::from(format!("stage-hunk-{hunk}")))
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.one))
+            .px(px(IslandsTheme::SPACING.one))
+            .py(px(IslandsTheme::SPACING.half))
+            .rounded_md()
+            .when(disabled, |s| s.opacity(0.5))
+            .when(!disabled, |s| {
+                s.cursor_pointer().hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla())).on_click(cx.listener(
+                    move |view, _event, _window, cx| {
+                        view.stage_hunk(hunk, cx);
+                    },
+                ))
+            })
+            .child(
+                Label::new("Stage hunk")
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_tiny))
+                    .text_color(theme.ink_muted().hsla()),
+            )
+    }
+
     /// One row's render: gutter numbers both sides (the unified gutters'
     /// matching numbers), the text in the mono font, and the row's band color
     /// (DiffEditor.module.css: --diff-inserted, --diff-deleted, separators).
+    /// Code and numbers render at --fs-code 13 / --lh-code 22 like the
+    /// reference viewer, whose editor font is --fs-code (cm.ts:407) and whose
+    /// gutters inherit it; each number column is 24px + 4/8px padding
+    /// (DiffEditor.module.css:313-316). Added/removed rows carry the 1px
+    /// gutter stripe (--gutter-added/-deleted, DiffEditor.module.css:433-442),
+    /// drawn as a leading 1px band on the row here.
     fn row(&self, row: &DiffRow) -> impl IntoElement {
         let theme = self.theme;
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -155,49 +670,194 @@ impl DiffView {
             RowKind::HunkHeader => (theme.palette.diff_modified.hsla(), theme.ink().hsla()),
             _ => (gpui_kit::gpui::Hsla::default(), theme.ink().hsla()),
         };
+        // --gutter-added on `+`, --gutter-deleted on `-` (tokens.css:120-121,
+        // both palettes carry the pair).
+        let stripe = match row.kind {
+            RowKind::Added => Some(theme.palette.gutter_added.hsla()),
+            RowKind::Removed => Some(theme.palette.gutter_deleted.hsla()),
+            _ => None,
+        };
         let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+        let number = |text: String| {
+            div().w(px(36.0)).flex_none().flex().justify_end().pr(px(typography.fs_code / 2.0)).child(
+                Label::new(text)
+                    .font_family(typography.font_mono)
+                    .text_size(px(typography.fs_code))
+                    .text_color(theme.palette.fg_line_number.hsla()),
+            )
+        };
+        let text = div().flex_1().overflow_hidden().child(
+            Label::new(row.text.clone())
+                .font_family(typography.font_mono)
+                .text_size(px(typography.fs_code))
+                .line_height(relative(typography.lh_code / typography.fs_code))
+                .text_color(fg),
+        );
         div()
             .flex()
+            .h(px(typography.lh_code))
             .when(row.kind != RowKind::Meta, |s| s.bg(bg))
+            .when_some(stripe, |s, color| s.child(div().w(px(1.0)).flex_none().bg(color)))
+            .child(number(num(row.old_line)))
+            .child(number(num(row.new_line)))
+            .child(text)
+    }
+
+    /// One split cell: its side's number column, the row's band, and the
+    /// 1px gutter stripe (same tokens as the unified rows). A filler cell
+    /// keeps its height but paints nothing (the padded short side of a
+    /// change block, PaddedPanes, DiffEditor.tsx:929).
+    fn split_cell(&self, cell: &SplitCell, side_old: bool) -> impl IntoElement {
+        let theme = self.theme;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let empty = div().h(px(typography.lh_code));
+        let Some(row) = cell.row.as_ref() else { return empty.into_any_element() };
+        let (bg, fg) = match row.kind {
+            RowKind::Added => (theme.palette.diff_inserted.hsla(), theme.ink().hsla()),
+            RowKind::Removed => (theme.palette.diff_deleted.hsla(), theme.ink().hsla()),
+            _ => (gpui_kit::gpui::Hsla::default(), theme.ink().hsla()),
+        };
+        let stripe = match row.kind {
+            RowKind::Added => Some(theme.palette.gutter_added.hsla()),
+            RowKind::Removed => Some(theme.palette.gutter_deleted.hsla()),
+            _ => None,
+        };
+        let number = side_old.then(|| row.old_line).flatten().or(row.new_line);
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h(px(typography.lh_code))
+            .bg(bg)
+            .when_some(stripe, |s, color| s.child(div().w(px(1.0)).flex_none().bg(color)))
             .child(
-                div().w(px(40.0)).flex_none().child(
-                    Label::new(num(row.old_line))
+                div().w(px(36.0)).flex_none().flex().justify_end().pr(px(typography.fs_code / 2.0)).child(
+                    Label::new(number.map(|n| n.to_string()).unwrap_or_default())
                         .font_family(typography.font_mono)
-                        .text_size(px(typography.fs_tiny))
-                        .text_color(theme.ink_faint().hsla()),
+                        .text_size(px(typography.fs_code))
+                        .text_color(theme.palette.fg_line_number.hsla()),
                 ),
             )
             .child(
-                div().w(px(40.0)).flex_none().child(
-                    Label::new(num(row.new_line))
-                        .font_family(typography.font_mono)
-                        .text_size(px(typography.fs_tiny))
-                        .text_color(theme.ink_faint().hsla()),
-                ),
-            )
-            .child(
-                div().flex_1().overflow_hidden().child(
+                div().flex_1().min_w_0().overflow_hidden().child(
                     Label::new(row.text.clone())
                         .font_family(typography.font_mono)
-                        .text_size(px(typography.fs_tiny))
+                        .text_size(px(typography.fs_code))
+                        .line_height(relative(typography.lh_code / typography.fs_code))
                         .text_color(fg),
                 ),
             )
+            .into_any_element()
+    }
+
+    /// The split body: one hunk-header band per chunk (full width, the
+    /// same row the stage popup and F7's scroll anchor use), then aligned
+    /// left/right pairs (side-by-side MergeView, DiffEditor.tsx:910-985).
+    /// The two sides live in one row element each, so they scroll together
+    /// by construction (the reference's syncScroll default, diffOptions.ts:42).
+    fn split_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let stageable = self.stageable;
+        let popup = self.hunk_popup;
+        let Some(rows) = self.state.rows() else { return div().into_any_element() };
+        div()
+            .id("diff-rows-split")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_key_down(cx.listener(Self::handle_key))
+            .flex()
+            .flex_col()
+            .children(split_rows(rows).into_iter().enumerate().map(|(i, line)| {
+                match line {
+                    SplitRow::Header { index, row } => {
+                        let mut element = div()
+                            .id(SharedString::from(format!("split-hunk-{i}")))
+                            .flex()
+                            .h(px(typography.lh_code))
+                            .bg(theme.palette.diff_modified.hsla())
+                            .child(
+                                Label::new(row.text.clone())
+                                    .font_family(typography.font_mono)
+                                    .text_size(px(typography.fs_code))
+                                    .line_height(relative(typography.lh_code / typography.fs_code))
+                                    .text_color(theme.ink().hsla()),
+                            )
+                            .into_any_element();
+                        // The stage action rides the header band like the
+                        // unified mode's hunk row (HunkPopup.tsx anchor).
+                        if stageable {
+                            if let Some(hunk) = self.hunk_of_row(index) {
+                                element = div()
+                                    .id(SharedString::from(format!("split-hunk-row-{i}")))
+                                    .when(popup == Some(index), |s| s.child(self.stage_button(hunk, cx)))
+                                    .child(element)
+                                    .on_click(cx.listener(move |view, _event, _window, cx| {
+                                        view.hunk_popup = if view.hunk_popup == Some(index) {
+                                            None
+                                        } else {
+                                            Some(index)
+                                        };
+                                        cx.notify();
+                                    }))
+                                    .into_any_element();
+                            }
+                        }
+                        element
+                    }
+                    SplitRow::Pair { left, right } => div()
+                        .id(SharedString::from(format!("split-pair-{i}")))
+                        .flex()
+                        .child(self.split_cell(&left, true))
+                        // The center divider, the panes' hairline
+                        // (DiffEditor.module.css split separators).
+                        .child(div().w(px(1.0)).flex_none().bg(theme.hairline().hsla()))
+                        .child(self.split_cell(&right, false))
+                        .into_any_element(),
+                }
+            }))
+            .into_any_element()
     }
 
     /// The body: rows, or the honest note.
-    fn body(&self) -> impl IntoElement {
+    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let typography = IslandsTheme::TYPOGRAPHY;
+        let stageable = self.stageable;
+        let popup = self.hunk_popup;
         match self.state.rows() {
             Some(rows) if !rows.is_empty() => div()
                 .id("diff-rows")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .on_key_down(cx.listener(Self::handle_key))
                 .flex()
                 .flex_col()
-                .children(rows.iter().map(|row| self.row(row)))
+                .children(rows.iter().enumerate().map(|(i, row)| {
+                    let mut element = self.row(row).into_any_element();
+                    // The stage action rides the hunk header row, like the
+                    // reference's hunk gutter popup on the first row of a
+                    // change (HunkPopup.tsx on the chunk's start line).
+                    if stageable && row.kind == RowKind::HunkHeader {
+                        let hunk = self.hunk_of_row(i);
+                        if let Some(hunk) = hunk {
+                            element = div()
+                                .id(SharedString::from(format!("hunk-row-{i}")))
+                                .when(popup == Some(i), |s| s.child(self.stage_button(hunk, cx)))
+                                .child(element)
+                                .on_click(cx.listener(move |view, _event, _window, cx| {
+                                    view.hunk_popup = if view.hunk_popup == Some(i) { None } else { Some(i) };
+                                    cx.notify();
+                                }))
+                                .into_any_element();
+                        }
+                    }
+                    element
+                }))
                 .into_any_element(),
             _ => {
                 let note = self.state.empty_note().unwrap_or_else(|| "No changes".to_string());
@@ -220,21 +880,202 @@ impl DiffView {
     }
 }
 
-/// Runs `vcs_diff_text` for one source and parses it. The op is the
-/// file-vs-index or index-vs-HEAD text (ide-host/src/ops/vcs/commands.rs).
+/// Runs the input's diff and parses it. Git: `vcs_diff_text` on the host
+/// runtime (ide-host/src/ops/vcs/commands.rs). A compare pair: the raw
+/// before/after texts (replace_preview's ReplacePreview) run through Myers
+/// and format as git's unified diff, then the same parser reads it.
 pub async fn load_diff(host: &HostHandle, source: &DiffSource) -> DiffState {
-    let text = ide_host::ops::vcs::vcs_diff_text(host.host(), MAIN_WINDOW, source.path.clone(), source.staged).await;
-    match text {
-        Ok(text) => DiffState::Diff(parser::parse_diff(&text)),
-        Err(e) => DiffState::Failed(e.to_string()),
+    load_input(host, &DiffInput::Source(source.clone()), WhitespacePolicy::None).await
+}
+
+/// Same, for any input (the view's load_input runs this).
+pub async fn load_input(host: &HostHandle, input: &DiffInput, policy: WhitespacePolicy) -> DiffState {
+    match input {
+        DiffInput::Source(source) => {
+            let text =
+                ide_host::ops::vcs::vcs_diff_text(host.host(), MAIN_WINDOW, source.path.clone(), source.staged).await;
+            match text {
+                Ok(text) => DiffState::Diff(parser::parse_diff(&text)),
+                Err(e) => DiffState::Failed(e.to_string()),
+            }
+        }
+        DiffInput::CompareTexts { before, after, .. } => DiffState::Diff(parser::parse_diff(&unified_diff(
+            &apply_policy(before, policy),
+            &apply_policy(after, policy),
+        ))),
     }
 }
 
+/// One text under a whitespace policy: Trim cuts each line's blanks at both
+/// ends, Whitespace also collapses inner blank runs (COMPARISON_POLICY,
+/// diffOptions.ts:101-105). Applied before diffing so the hunks reflect
+/// what the user asked to ignore.
+fn apply_policy(text: &str, policy: WhitespacePolicy) -> String {
+    if policy == WhitespacePolicy::None {
+        return text.to_owned();
+    }
+    // Keep the trailing-newline state: unified_diff's "no newline" note
+    // must reflect the real file, not the policy-normalized text.
+    let ends_newline = text.ends_with('\n');
+    let mut out = match policy {
+        WhitespacePolicy::None => unreachable!(),
+        WhitespacePolicy::Trim => text.lines().map(str::trim).collect::<Vec<_>>().join("\n"),
+        WhitespacePolicy::Whitespace => text
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    if ends_newline {
+        out.push('\n');
+    }
+    out
+}
+
+/// A git-style unified diff of two texts: Myers over the lines, `@@` headers
+/// with 1-based start/count per side, space/`+`/`-` markers, trailing
+/// newline note when the after text lacks one. 3 context lines like git's
+/// default, so hunks read the same as the Git variant's.
+pub fn unified_diff(before: &str, after: &str) -> String {
+    const CONTEXT: usize = 3;
+    let old: Vec<&str> = before.lines().collect();
+    let new: Vec<&str> = after.lines().collect();
+    let mut out = String::new();
+    // one unified hunk per equal-gap group, git's 3-context default
+    for group in
+        similar::TextDiff::configure().algorithm(similar::Algorithm::Myers).diff_slices(&old, &new).grouped_ops(CONTEXT)
+    {
+        let mut old_start = 0;
+        let mut new_start = 0;
+        if let Some(op) = group.first() {
+            old_start = op.old_range().start;
+            new_start = op.new_range().start;
+        }
+        let old_len: usize = group.iter().map(|op| op.old_range().len()).sum();
+        let new_len: usize = group.iter().map(|op| op.new_range().len()).sum();
+        // git's header numbers are 1-based; an empty side keeps the raw
+        // start (@@ -0,0 +2,3 @@ for a pure insertion at the top).
+        let old_head = if old_len > 0 { old_start + 1 } else { old_start };
+        let new_head = if new_len > 0 { new_start + 1 } else { new_start };
+        out.push_str(&format!("@@ -{},{} +{},{} @@\n", old_head, old_len, new_head, new_len));
+        for op in &group {
+            for change in op.iter_changes(&old, &new) {
+                let (prefix, line) = match change.tag() {
+                    similar::ChangeTag::Equal => (' ', change.value()),
+                    similar::ChangeTag::Delete => ('-', change.value()),
+                    similar::ChangeTag::Insert => ('+', change.value()),
+                };
+                out.push(prefix);
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    if !after.ends_with('\n') && !after.is_empty() {
+        out.push_str("\\ No newline at end of file\n");
+    }
+    out
+}
+
+/// One layout toggle button, the reference toolbar's pressed-state icon
+/// buttons (DiffEditor.tsx:1946-1962): the active mode is pressed, a click
+/// switches (setOpts({ mode }) there, set_mode here, no reload needed).
+fn mode_button(
+    label: &str,
+    mode: DiffMode,
+    current: DiffMode,
+    theme: IslandsTheme,
+    typography: crate::theme::Typography,
+    cx: &mut Context<DiffView>,
+) -> impl IntoElement {
+    let pressed = mode == current;
+    div()
+        .id(SharedString::from(format!("diff-mode-{mode:?}")))
+        .px(px(IslandsTheme::SPACING.one))
+        .py(px(IslandsTheme::SPACING.half))
+        .rounded_md()
+        .cursor_pointer()
+        .when(pressed, |s| s.bg(theme.palette.bg_elev.hsla()))
+        .hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla()))
+        .child(
+            Label::new(label)
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_small))
+                .text_color(if pressed { theme.ink().hsla() } else { theme.ink_muted().hsla() }),
+        )
+        .on_click(cx.listener(move |view, _event, _window, cx| {
+            view.set_mode(mode, cx);
+        }))
+}
+
 impl Render for DiffView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let title = self.title().unwrap_or_else(|| "Diff".to_string());
+        let counter = self.chunk_counter();
+        // hunk_popup doubles as the gear-menu flag: Some(usize::MAX) means the
+        // whitespace menu is open, the row popups never reach MAX_ROWS.
+        let menu_open = self.hunk_popup == Some(usize::MAX);
         let typography = IslandsTheme::TYPOGRAPHY;
+        // --h-header 40px, the reference toolbar's min-height
+        // (DiffEditor.module.css:16); padding --space-0-5 --space-1-5 like it.
+        let header = div()
+            .id("diff-title")
+            .min_h(px(40.0))
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.two))
+            .px(px(IslandsTheme::SPACING.one_half))
+            .py(px(IslandsTheme::SPACING.half))
+            .border_b_1()
+            .border_color(theme.hairline().hsla())
+            .child(
+                Label::new(title)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_secondary().hsla()),
+            )
+            .when_some(counter, |h, count| {
+                // The chunk counter, margin-inline-start auto in the
+                // reference's status tools (DiffEditor.module.css:40-45).
+                h.child(
+                    div().ml_auto().child(
+                        Label::new(count)
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_muted().hsla()),
+                    ),
+                )
+            })
+            // The layout toggles, the reference toolbar's two pressed-state
+            // buttons "Side-by-side Viewer" / "Unified Viewer"
+            // (DiffEditor.tsx:1946-1962).
+            .child(mode_button("Side-by-side", DiffMode::Split, self.mode, theme, typography, cx))
+            .child(mode_button("Unified", DiffMode::Unified, self.mode, theme, typography, cx))
+            // The gear, diff.showSettings's trigger in the reference's
+            // toolbar (intellij-macos.ts:456); here it opens the whitespace
+            // menu, the options that live in the header.
+            .child(
+                div()
+                    .id("diff-options")
+                    .ml_2()
+                    .px(px(IslandsTheme::SPACING.one))
+                    .py(px(IslandsTheme::SPACING.half))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla()))
+                    .child(
+                        Label::new("⚙")
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_muted().hsla()),
+                    )
+                    .on_click(cx.listener(|view, _event, _window, cx| {
+                        view.hunk_popup = if view.hunk_popup == Some(usize::MAX) { None } else { Some(usize::MAX) };
+                        cx.notify();
+                    })),
+            );
+        let menu = menu_open.then(|| self.whitespace_menu(cx));
         div()
             .id("diff-view")
             .track_focus(&self.focus_handle)
@@ -242,20 +1083,14 @@ impl Render for DiffView {
             .flex()
             .flex_col()
             .bg(theme.island().hsla())
-            .child(
-                div()
-                    .id("diff-title")
-                    .p(px(IslandsTheme::SPACING.two))
-                    .border_b_1()
-                    .border_color(theme.hairline().hsla())
-                    .child(
-                        Label::new(title)
-                            .font_family(typography.font_ui)
-                            .text_size(px(typography.fs_small))
-                            .text_color(theme.ink_secondary().hsla()),
-                    ),
-            )
-            .child(self.body())
+            .child(header)
+            .children(menu)
+            .child(match self.mode {
+                // Split renders the parsed rows as aligned pairs; the honest
+                // note states (no rows) keep the unified body's note cell.
+                DiffMode::Split if self.state.rows().is_some_and(|r| !r.is_empty()) => self.split_body(cx),
+                _ => self.body(cx),
+            })
     }
 }
 
@@ -397,5 +1232,195 @@ index 111..222 100644
         };
         assert_eq!(title(&source), "mod.rs");
         assert_eq!(title(&staged), "mod.rs (staged)");
+        // The compare pair's label (load_input's title branch).
+        assert_eq!(
+            DiffInput::compare_texts(String::new(), String::new(), None).file_name(),
+            None,
+            "a compare pair has no file name"
+        );
+        // The titled variant wins the title, the untitled one the default
+        // (diffTitle's data.title branch, diffInput.ts:195).
+        let title_of = |input: &DiffInput| input.clone().title_str();
+        assert_eq!(
+            title_of(&DiffInput::compare_texts(String::new(), String::new(), None)).as_deref(),
+            Some("Replace preview")
+        );
+        assert_eq!(
+            title_of(&DiffInput::compare_texts_titled(
+                String::new(),
+                String::new(),
+                None,
+                "mod.rs (12345678 <-> abc1234)".into()
+            ))
+            .as_deref(),
+            Some("mod.rs (12345678 <-> abc1234)")
+        );
+    }
+
+    #[test]
+    fn a_compare_pair_diffs_and_parses_like_a_git_patch() {
+        // compareTexts path: raw before/after through Myers into unified
+        // rows, the same kinds the Git variant parses.
+        let before = "one\ntwo\nthree\nfour\nfive\n";
+        let after = "one\ntwo\nTWO\nfour\nfive\nsix\n";
+        let parsed = parser::parse_diff(&unified_diff(before, after));
+        let changed: Vec<&DiffRow> =
+            parsed.rows.iter().filter(|r| matches!(r.kind, RowKind::Added | RowKind::Removed)).collect();
+        assert_eq!(changed[0].kind, RowKind::Removed);
+        assert_eq!(changed[0].text, "three");
+        assert_eq!(changed[0].old_line, Some(3));
+        assert_eq!(changed[1].kind, RowKind::Added);
+        assert_eq!(changed[1].text, "TWO");
+        assert_eq!(changed[1].new_line, Some(3));
+        // The inserted tail line is its own change.
+        assert!(changed.iter().any(|r| r.kind == RowKind::Added && r.text == "six"));
+        // Context rows keep both numbers.
+        let ctx = parsed.rows.iter().find(|r| r.text == "one").unwrap();
+        assert_eq!((ctx.old_line, ctx.new_line), (Some(1), Some(1)));
+    }
+
+    #[test]
+    fn an_identical_pair_shows_no_changes() {
+        let text = "same\nlines\n";
+        let parsed = parser::parse_diff(&unified_diff(text, text));
+        assert!(parsed.rows.is_empty() && !parsed.truncated);
+    }
+
+    #[test]
+    fn hunk_walk_is_the_reference_chunk_rule() {
+        // F7 walks one change per chunk (goToNextChunk, DiffEditor.tsx:1340):
+        // the pure step over the parsed rows, no entities needed.
+        let text = "\
+--- a/f
++++ b/f
+@@ -1 +1 @@
+-a
++b
+@@ -5 +5 @@
+-c
++d
+@@ -9 +9 @@
+-e
++f
+";
+        let parsed = parser::parse_diff(text);
+        let starts: Vec<usize> =
+            parsed.rows.iter().enumerate().filter(|(_, r)| r.kind == RowKind::HunkHeader).map(|(i, _)| i).collect();
+        assert_eq!(starts.len(), 3);
+        // next from None -> 0, then 1, 2, then past the end arms the
+        // file-chain press (pendingFile, DiffEditor.tsx:1327-1334).
+        let step = |current: Option<usize>, forward: bool| -> (Option<usize>, bool) {
+            match current {
+                None => (Some(if forward { 0 } else { starts.len() - 1 }), false),
+                Some(i) => {
+                    let target = if forward { i + 1 } else { i.saturating_sub(1) };
+                    if target < starts.len() { (Some(target), false) } else { (None, true) }
+                }
+            }
+        };
+        assert_eq!(step(None, true), (Some(0), false));
+        assert_eq!(step(Some(0), true), (Some(1), false));
+        assert_eq!(step(Some(1), false), (Some(0), false));
+        assert_eq!(step(Some(2), true), (None, true));
+        assert_eq!(step(None, false), (Some(2), false));
+    }
+
+    #[test]
+    fn the_chunk_counter_reads_like_the_reference_count() {
+        // 0/N before a jump (chunkInfo.current -1, DiffEditor.tsx:552),
+        // 1-based after, "…" while the next-file press is armed.
+        let counter = |current: Option<usize>, pending: i8, total: usize| -> String {
+            match current {
+                Some(i) if pending != 0 => format!("{}/{} …", i + 1, total),
+                Some(i) => format!("{}/{}", i + 1, total),
+                None => format!("{}/{}", 0, total),
+            }
+        };
+        assert_eq!(counter(None, 0, 3), "0/3");
+        assert_eq!(counter(Some(0), 0, 3), "1/3");
+        assert_eq!(counter(Some(2), 0, 3), "3/3");
+        assert_eq!(counter(Some(2), 1, 3), "3/3 …");
+    }
+
+    #[test]
+    fn no_chunks_means_no_counter() {
+        let text = "--- a/f\n+++ b/f\n";
+        let parsed = parser::parse_diff(text);
+        let starts: Vec<usize> =
+            parsed.rows.iter().enumerate().filter(|(_, r)| r.kind == RowKind::HunkHeader).map(|(i, _)| i).collect();
+        assert!(starts.is_empty());
+    }
+
+    #[test]
+    fn whitespace_policies_apply_the_reference_comparison_rules() {
+        // Trim cuts line edges (COMPARISON_POLICY trim, diffOptions.ts:101),
+        // Whitespace collapses inner runs too ("ignore").
+        let text = "  a  b  \n c d \n";
+        assert_eq!(apply_policy(text, WhitespacePolicy::None), text);
+        assert_eq!(apply_policy(text, WhitespacePolicy::Trim), "a  b\nc d\n");
+        assert_eq!(apply_policy(text, WhitespacePolicy::Whitespace), "a b\nc d\n");
+        // A text without the trailing newline keeps that state.
+        assert_eq!(apply_policy("  x \n y", WhitespacePolicy::Trim), "x\ny");
+    }
+
+    #[test]
+    fn trim_policy_collapses_whitespace_only_changes() {
+        // A reindent shows as a change under None, vanishes under Trim.
+        let before = "fn a() {\n    1;\n}\n";
+        let after = "fn a() {\n        1;\n}\n";
+        let plain = parser::parse_diff(&unified_diff(before, after));
+        assert!(plain.rows.iter().any(|r| matches!(r.kind, RowKind::Added | RowKind::Removed)));
+        let trimmed = parser::parse_diff(&unified_diff(
+            &apply_policy(before, WhitespacePolicy::Trim),
+            &apply_policy(after, WhitespacePolicy::Trim),
+        ));
+        assert!(trimmed.rows.is_empty());
+    }
+
+    #[test]
+    fn a_row_maps_to_the_chunk_navigation_walks() {
+        let text = "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n@@ -5 +5 @@\n-c\n+d\n";
+        let parsed = parser::parse_diff(text);
+        let starts: Vec<usize> =
+            parsed.rows.iter().enumerate().filter(|(_, r)| r.kind == RowKind::HunkHeader).map(|(i, _)| i).collect();
+        let hunk_of_row = |row: usize| starts.iter().rposition(|&start| start <= row);
+        assert_eq!(hunk_of_row(0), None, "the header block is no hunk");
+        assert_eq!(hunk_of_row(2), Some(0));
+        assert_eq!(hunk_of_row(5), Some(1));
+        assert_eq!(hunk_of_row(8), Some(1));
+    }
+
+    #[test]
+    fn the_stored_layout_maps_with_the_reference_fallback() {
+        // parseDiffOptions keeps the default for unknown values
+        // (diffOptions.ts:53-66); only "unified" names the unified layout.
+        assert_eq!(mode_from_setting("unified"), DiffMode::Unified);
+        assert_eq!(mode_from_setting("split"), DiffMode::Split);
+        assert_eq!(mode_from_setting("side-by-side"), DiffMode::Split, "unknown falls back");
+        assert_eq!(mode_from_setting(""), DiffMode::Split);
+        // The enum's own default matches the reference's (diffOptions.ts:41).
+        assert_eq!(DiffMode::default(), DiffMode::Split);
+    }
+
+    #[test]
+    fn the_chain_walks_files_without_wrapping() {
+        // chainNeighbour semantics (diffInput.ts:185-191): step to the
+        // sibling file, no wrap at the ends. Pure walk over the chain
+        // list, the same lookup chain_neighbour runs.
+        let source = |name: &str| DiffSource { path: PathBuf::from(format!("/repo/{name}")), staged: false };
+        // The chain the view stores: the whole group, current included.
+        let chain = vec![source("a.rs"), source("b.rs"), source("c.rs"), source("d.rs")];
+        let neighbour = |current: &DiffSource, chain: &[DiffSource], forward: bool| -> Option<DiffSource> {
+            let index = chain.iter().position(|s| s.path == current.path && s.staged == current.staged)?;
+            let next = if forward { index + 1 } else { index.checked_sub(1)? };
+            chain.get(next).cloned()
+        };
+        let a = source("a.rs");
+        assert_eq!(neighbour(&a, &chain, true).unwrap().path, PathBuf::from("/repo/b.rs"));
+        assert_eq!(neighbour(&source("b.rs"), &chain, true).unwrap().path, PathBuf::from("/repo/c.rs"));
+        assert_eq!(neighbour(&source("d.rs"), &chain, true), None, "no wrap past the last");
+        assert_eq!(neighbour(&source("d.rs"), &chain, false).unwrap().path, PathBuf::from("/repo/c.rs"));
+        assert_eq!(neighbour(&source("b.rs"), &chain, false).unwrap().path, PathBuf::from("/repo/a.rs"));
+        assert_eq!(neighbour(&a, &chain, false), None, "no wrap before the first");
     }
 }
