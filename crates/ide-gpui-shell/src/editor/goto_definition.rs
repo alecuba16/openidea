@@ -149,6 +149,9 @@ impl Render for DefinitionChooser {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
+                    // Same as the goto dialog's esc: closing consumes the key
+                    // so dispatch reports it handled.
+                    cx.stop_propagation();
                     cx.emit(DefinitionChooserEvent::Closed);
                 }
             }))

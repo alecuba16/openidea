@@ -103,6 +103,11 @@ impl GotoLineDialog {
 
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
+            // The dialog owns the key: it closes and consumes it, the same
+            // stop the settings overlay's esc handler does. Without this the
+            // keystroke reports unhandled through real dispatch after the
+            // dialog is already gone.
+            cx.stop_propagation();
             cx.emit(GotoLineDialogEvent::Closed);
         }
     }

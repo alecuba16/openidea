@@ -813,26 +813,25 @@ impl EditorPane {
         // "key cmd-g: unhandled" abort in the A-2 uitest).
         editor.update(cx, |state, cx| {
             // FindBar.tsx:263-269 findAgain: with a usable query it jumps to
-            // the next match directly; only without one it opens the find bar.
-            // An empty query is not usable (cm/find.ts findNext usableQuery
-            // gate): the kit's own cmd-f binding fires inside the editor first
-            // and open_search only copies the selection, so after typing a
-            // word with no selection the retained query is empty. Seed from
-            // the selection, else the word at the caret (FindBar.tsx
-            // openFindBar / cm/find.ts getSearchQuery word fallback), then
-            // advance from the caret. Only when nothing can be seeded does
-            // the find bar open.
+            // the next match directly; only without one it opens the find
+            // bar. An empty query is not usable (cm/find.ts findNext
+            // usableQuery gate). The bar's own seeding is seedFind
+            // (FindBar.tsx:209-258): the selection, else nothing; the word
+            // at the caret is a separate findWordAtCaret command the
+            // reference leaves unbound (FindBar.tsx:294-321, keymap
+            // find.wordAtCaret: []), so cmd+g never reads it. Only a real
+            // selection seeds a jump here; anything else opens the bar.
             let retained = state.search_session().query.clone();
             if !state.search_session().is_active() || retained.trim().is_empty() {
                 let selected = state.selected_range();
                 let query = if selected.is_empty() {
-                    word_at_caret(&state.value().to_string(), state.cursor())
+                    String::new()
                 } else {
                     state.value()[selected].to_string()
                 };
-                let query = if query.is_empty() { retained } else { query };
                 if query.is_empty() {
-                    // FindBar.tsx:268: no usable query anywhere, open the bar.
+                    // FindBar.tsx:268: no usable query, open the bar; seedFind
+                    // fills it from the selection when one exists.
                     state.open_search(false, cx);
                 } else {
                     state.set_search_query(query, true, cx);
@@ -994,30 +993,10 @@ impl Render for EditorPane {
     }
 }
 
-/// FindBar.tsx openFindBar: the seed query when the selection is empty is
-/// the word at the caret (cm/find.ts getSearchQuery word fallback). Simple
-/// word chars plus `_`, the identifier set the editor's own word navigation
-/// uses.
-fn word_at_caret(text: &str, cursor: usize) -> String {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    let mut start = cursor.min(text.len());
-    while start > 0 {
-        let prev = text[..start].chars().next_back().unwrap_or('\0');
-        if !is_word(prev) {
-            break;
-        }
-        start -= prev.len_utf8();
-    }
-    let mut end = cursor.min(text.len());
-    while end < text.len() {
-        let next = text[end..].chars().next().unwrap_or('\0');
-        if !is_word(next) {
-            break;
-        }
-        end += next.len_utf8();
-    }
-    text[start..end].to_string()
-}
+/// FindBar.tsx:294-321 findWordAtCaret reads the identifier at the caret,
+/// but the reference keymap leaves it unbound (find.wordAtCaret: []), so
+/// the port ships no binding either; removed from cmd+g's seeding at the
+/// A2 review's finding.
 
 #[cfg(test)]
 mod tests {
