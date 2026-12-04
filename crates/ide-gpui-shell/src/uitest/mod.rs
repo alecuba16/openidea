@@ -178,7 +178,7 @@ pub fn known_key(name: &str) -> bool {
                         | "end"
                         | "pageup"
                         | "pagedown"
-                )
+                ) || mac_function_key(k)
             } else {
                 !k.chars().next().is_some_and(|c| c.is_whitespace() || c.is_control())
             }
@@ -188,6 +188,16 @@ pub fn known_key(name: &str) -> bool {
         None => false,
     }
 }
+/// The mac function keys a script may press. gpui's parser takes the
+/// whole f1..f35 set (keystroke.rs is_printable_key) but the reference
+/// keymap binds through f12 only (intellij-macos.ts, e.g. alt-f12
+/// terminal), so the validator stops at the physical mac keyboard.
+fn mac_function_key(k: &str) -> bool {
+    k.strip_prefix('f')
+        .and_then(|rest| rest.parse::<u8>().ok())
+        .is_some_and(|n| (1..=12).contains(&n))
+}
+
 /// Resolves a script path against the project root. Absolute paths pass
 /// through untouched.
 pub fn resolve_path(root: &std::path::Path, script_path: &str) -> PathBuf {
@@ -266,8 +276,11 @@ mod tests {
         assert!(known_key("enter"));
         assert!(known_key("a"));
         assert!(known_key("="));
+        assert!(known_key("alt+f12"));
         assert!(!known_key("ctrl x"));
         assert!(!known_key(""));
+        assert!(!known_key("f13"));
+        assert!(!known_key("f0"));
     }
 
     #[test]
