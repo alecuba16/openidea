@@ -12,11 +12,12 @@ use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::gpui::SharedString;
+use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::gpui::{MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
+    AnyElement, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, InteractiveElement,
+    KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeError, RequestId, SymbolKind};
 use ide_host::ops::fs::fs_read_text;
@@ -27,7 +28,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Panel size, the React SE_MIN_WIDTH/SE_MIN_HEIGHT ballpark for v1.
 /// How many nav rows each group asks the host for, the reference's section
 /// caps: files first, symbols fewer, SearchEverywhere.tsx limits.
 const FILE_LIMIT: u32 = 50;
@@ -36,13 +36,25 @@ const SYMBOL_LIMIT: u32 = 20;
 /// reference; the port has no more-row yet, so the overflow goes to a note.
 const RECENT_LIMIT: usize = 15;
 
-/// Panel size: the reference min is SE_MIN_WIDTH 480 / SE_MIN_HEIGHT 240
-/// (store.ts:35-36), the dialog body capped at max-height min(600px, 80vh)
-/// (SearchEverywhere.module.css:3-5). 480x360 sits inside both, the long side
-/// matches a comfortable default; gpui-kit's Dialog carries no interactive
-/// resize in the version the port uses, so the panel stays fixed at it.
+/// Panel bounds: SE_MIN_WIDTH 480 / SE_MIN_HEIGHT 240, the reference dialog's
+/// minWidth/minHeight (store.ts:35-36, SearchEverywhere.tsx:652-653). The
+/// 600px/80vh body cap (SearchEverywhere.module.css:3-5) bounds only the
+/// pre-resize dialog; once resized the cap lifts to 100vh - 24px
+/// (SearchEverywhere.module.css:156-158 .dialog[data-resized]).
+const PANEL_MIN_WIDTH: f32 = 480.0;
+const PANEL_MIN_HEIGHT: f32 = 240.0;
+/// Default panel bounds: 480x360 opens inside the reference's min/max band.
 const PANEL_WIDTH: f32 = 480.0;
 const PANEL_HEIGHT: f32 = 360.0;
+/// Resize band geometry, Dialog.module.css:73-117: 4px edges inset 10px
+/// from the corners, 10px corner squares; the e/s bands stop 16px short of
+/// the bottom-right corner so the grip owns it.
+const BAND_EDGE: f32 = 4.0;
+const BAND_INSET: f32 = 10.0;
+const BAND_CORNER: f32 = 10.0;
+/// The reference's minTop, startResize's floor for the top edge
+/// (Dialog.tsx:453-456): max(12, the overlay's top padding).
+const BAND_MIN_TOP: f32 = 12.0;
 const INPUT_HEIGHT: f32 = 26.0;
 /// Header/footer chrome, SearchEverywhere.tsx's 44px tab header and 30px
 /// hint footer ballpark.
@@ -58,6 +70,61 @@ const PREVIEW_CONTEXT: usize = 12;
 const PREVIEW_PAD: usize = 5;
 /// Preview line cap, the honest guard for one-line Label rendering.
 const PREVIEW_LINE_CAP: usize = 256;
+
+/// The reference Dialog's eight resize zones, Dialog.tsx:512-529's dx/dy
+/// signs per band: N (0,-1), S (0,1), W (-1,0), E (1,0), NW (-1,-1),
+/// NE (1,-1), SW (-1,1), SE grip (1,1).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SeBand {
+    N,
+    S,
+    W,
+    E,
+    Nw,
+    Ne,
+    Sw,
+    Se,
+}
+
+impl SeBand {
+    /// (dx_sign, dy_sign), startResize's arguments (Dialog.tsx:441).
+    fn signs(self) -> (f32, f32) {
+        match self {
+            Self::N => (0.0, -1.0),
+            Self::S => (0.0, 1.0),
+            Self::W => (-1.0, 0.0),
+            Self::E => (1.0, 0.0),
+            Self::Nw => (-1.0, -1.0),
+            Self::Ne => (1.0, -1.0),
+            Self::Sw => (-1.0, 1.0),
+            Self::Se => (1.0, 1.0),
+        }
+    }
+}
+
+/// Resize-drag payload: the pointer press the drag started from plus the
+/// panel's size and offset then, so each drag move recomputes start size +
+/// signed pointer travel and start offset + the reference's shift. Values,
+/// not an Entity: gpui starts a drag on press-and-move and routes
+/// DragMoveEvent while the button holds.
+#[derive(Clone, Copy)]
+struct SeResizeDrag {
+    origin: Point<Pixels>,
+    offset: Point<Pixels>,
+    width: f32,
+    height: f32,
+}
+
+/// The drag ghost gpui requires (Div::on_drag Render entity). A transparent
+/// nothing: the resize shows as the panel itself growing live, no ghost rides
+/// the cursor.
+struct SeResizeGhost;
+
+impl Render for SeResizeGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().id("se-resize-ghost").size_0()
+    }
+}
 /// How long a second Shift stays remembered, IDEA's double-tap window. Only
 /// the timeout's expiry is checked per key event, no wall clock in tests.
 const DOUBLE_SHIFT_WINDOW: Duration = Duration::from_millis(700);
@@ -174,6 +241,24 @@ pub struct SearchEverywhereOverlay {
     host: Arc<HostHandle>,
     theme: IslandsTheme,
     query_input: Entity<InputState>,
+    /// Live panel bounds: the resize drag sets them, the render clamps to
+    /// SE_MIN_WIDTH/SE_MIN_HEIGHT (store.ts:35-36,
+    /// SearchEverywhere.tsx:652-653); the upper bounds are viewport-relative
+    /// and applied at drag time, the reference's maxW/maxH math.
+    panel_width: f32,
+    panel_height: f32,
+    /// The resize translate, Dialog.tsx's offset state (543-548): horizontal
+    /// bands shift x by dxSign*dW/2 (the centered dialog re-centers, 484),
+    /// n-bands shift y by -dH (the top edge rises, 509), position="top"
+    /// keeps s-bands' y put (493).
+    panel_offset: Point<Pixels>,
+    /// Last left press, the origin the resize drag measures pointer travel
+    /// from.
+    resize_origin: Point<Pixels>,
+    /// Overlay scroll handles, the tree's themed-scrollbar pattern
+    /// (tree/mod.rs:887-903) for the results list and the preview pane.
+    results_scroll: ScrollHandle,
+    preview_scroll: ScrollHandle,
     /// The query the three running lookups belong to; nav ops carry no
     /// RequestId, so stale folds are dropped by comparing this.
     live_query: String,
@@ -647,6 +732,12 @@ impl SearchEverywhereOverlay {
             host,
             theme,
             query_input,
+            panel_width: PANEL_WIDTH,
+            panel_height: PANEL_HEIGHT,
+            panel_offset: Point::default(),
+            resize_origin: Point::default(),
+            results_scroll: ScrollHandle::new(),
+            preview_scroll: ScrollHandle::new(),
             live_query: String::new(),
             running: None,
             nav_running: 0,
@@ -1259,10 +1350,12 @@ impl SearchEverywhereOverlay {
         )
     }
 
-    fn panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn panel(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
+        let width = self.panel_width.max(PANEL_MIN_WIDTH);
+        let height = self.panel_height.max(PANEL_MIN_HEIGHT);
         let error = matches!(&self.results.outcome, Some(SearchOutcome::Failed(_)));
         let preview_pane = self.preview().map(|pane| pane.into_any_element());
         let mut body = if self.rows.is_empty() {
@@ -1278,17 +1371,45 @@ impl SearchEverywhereOverlay {
                 .into_any_element()
         } else {
             let visible = self.visible_rows();
+            // Relative wrapper so the overlay scrollbar (the tree's pattern,
+            // tree/mod.rs:887-903) hangs off the list's box, not the panel.
             div()
-                .id("se-results")
+                .id("se-results-wrap")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .relative()
                 .flex()
                 .flex_col()
-                .children(visible.iter().enumerate().map(|(idx, row)| match row {
-                    FlatRow::Header(name) => self.header(name).into_any_element(),
-                    _ => self.row(idx, &visible, cx).into_any_element(),
-                }))
+                .child(
+                    div()
+                        .id("se-results")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.results_scroll)
+                        .flex()
+                        .flex_col()
+                        .children(visible.iter().enumerate().map(|(idx, row)| match row {
+                            FlatRow::Header(name) => self.header(name).into_any_element(),
+                            _ => self.row(idx, &visible, cx).into_any_element(),
+                        })),
+                )
+                // Themed scrollbar over the results list, the tree's overlay
+                // pattern (tree/mod.rs:887-903). Metrics per the reference:
+                // SearchEverywhere.module.css carries no own
+                // ::-webkit-scrollbar for the results list, so the global
+                // one applies (styles/global.css:280-298): 10px transparent
+                // track, thumb var(--scrollbar-thumb) with a 2px transparent
+                // border (inset), radius 6, hover var(--scrollbar-thumb-hover).
+                .child(
+                    div()
+                        .id("se-results-scrollbar")
+                        .absolute()
+                        .top(px(0.))
+                        .right(px(0.))
+                        .bottom(px(0.))
+                        .child(self.results_scrollbar()),
+                )
                 .into_any_element()
         };
         // Running indicator while events stream into a filled list; the
@@ -1321,8 +1442,12 @@ impl SearchEverywhereOverlay {
         }
         div()
             .id("se-panel")
-            .w(px(PANEL_WIDTH))
-            .h(px(PANEL_HEIGHT))
+            .absolute()
+            .left(pos.x)
+            .top(pos.y)
+            .relative()
+            .w(px(width))
+            .h(px(height))
             .flex()
             .flex_col()
             .bg(theme.palette.bg_popup.hsla())
@@ -1350,6 +1475,152 @@ impl SearchEverywhereOverlay {
             // editor embeds, CodePreview's window port (preview.ts scope).
             .children(preview_pane)
             .child(self.footer())
+            // Interactive resize, the reference Dialog's full band set
+            // (SearchEverywhere.tsx:651 resizable="both" over Dialog.tsx
+            // 512-529 + 611-629): n/s/w/e edges plus nw/ne/sw/se corners
+            // with the bottom-right grip painted last so it wins overlaps.
+            .children(self.resize_bands(cx))
+    }
+
+    /// The reference Dialog's resize bands, ported 1:1 from Dialog.tsx
+    /// 512-529 and Dialog.module.css:73-117: 4px edges inset 10px from the
+    /// corners, 10px corner squares, e/s edges stopping 16px short of the
+    /// bottom-right so the grip (Dialog.module.css:43-54, 16x16) owns it.
+    fn resize_bands(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let drag = SeResizeDrag {
+            origin: self.resize_origin,
+            offset: self.panel_offset,
+            width: self.panel_width,
+            height: self.panel_height,
+        };
+        let geometry: [(&str, SeBand, f32, f32, f32, f32, gpui_kit::gpui::CursorStyle); 8] = [
+            // (id, band, left, top, w, h, cursor) in px from the panel box.
+            // Dialog.module.css:78-81 .resizeN.
+            ("se-band-n", SeBand::N, BAND_INSET, 0.0, 1.0, BAND_EDGE, gpui_kit::gpui::CursorStyle::ResizeUpDown),
+            // Dialog.module.css:85-88 .resizeS (right stops 16px for the grip).
+            ("se-band-s", SeBand::S, BAND_INSET, 1.0, 1.0, BAND_EDGE, gpui_kit::gpui::CursorStyle::ResizeUpDown),
+            // Dialog.module.css:90-93 .resizeW.
+            ("se-band-w", SeBand::W, 0.0, BAND_INSET, BAND_EDGE, 1.0, gpui_kit::gpui::CursorStyle::ResizeLeftRight),
+            // Dialog.module.css:95-98 .resizeE (bottom stops 16px).
+            ("se-band-e", SeBand::E, 1.0, BAND_INSET, BAND_EDGE, 1.0, gpui_kit::gpui::CursorStyle::ResizeLeftRight),
+            // Dialog.module.css:100-103 .resizeNW (nwse-resize).
+            ("se-band-nw", SeBand::Nw, 0.0, 0.0, BAND_CORNER, BAND_CORNER, gpui_kit::gpui::CursorStyle::ResizeUpRightDownLeft),
+            // Dialog.module.css:105-108 .resizeNE (nesw-resize).
+            ("se-band-ne", SeBand::Ne, 1.0, 0.0, BAND_CORNER, BAND_CORNER, gpui_kit::gpui::CursorStyle::ResizeUpLeftDownRight),
+            // Dialog.module.css:110-113 .resizeSW (nesw-resize).
+            ("se-band-sw", SeBand::Sw, 0.0, 1.0, BAND_CORNER, BAND_CORNER, gpui_kit::gpui::CursorStyle::ResizeUpLeftDownRight),
+            // data-resize="se" grip, Dialog.tsx:622-629 + module.css:43-54
+            // (nwse-resize).
+            ("se-resize-corner", SeBand::Se, 1.0, 1.0, 16.0, 16.0, gpui_kit::gpui::CursorStyle::ResizeUpRightDownLeft),
+        ];
+        geometry
+            .into_iter()
+            .map(|(id, band, lf, tp, w, h, cursor)| {
+                let mut el = div()
+                    .id(id)
+                    .absolute()
+                    .cursor(cursor)
+                    .occlude()
+                    .when(lf == 1.0, |el| el.right(px(0.)))
+                    .when(lf != 1.0, |el| el.left(px(lf)))
+                    .when(tp == 1.0, |el| el.bottom(px(0.)))
+                    .when(tp != 1.0, |el| el.top(px(tp)))
+                    // stretch edges between insets, fixed corner squares
+                    .when(w == 1.0, |el| el.left(px(BAND_INSET)).right(px(BAND_INSET)))
+                    .when(w != 1.0, |el| el.w(px(w)))
+                    .when(h == 1.0, |el| {
+                        if id == "se-band-n" || id == "se-band-s" {
+                            el.h(px(BAND_EDGE))
+                        } else {
+                            el.top(px(BAND_INSET)).bottom(px(BAND_INSET))
+                        }
+                    })
+                    .when(h != 1.0, |el| el.h(px(h)))
+                    // the se grip keeps its visible fill, the bands are
+                    // invisible hit areas like the reference's (bg comes
+                    // from .resizeGrip only)
+                    .when(id == "se-resize-corner", |el| {
+                        el.rounded_br(px(IslandsTheme::RADIUS.popup))
+                            .bg(self.theme.ink_faint().hsla().opacity(0.55))
+                            .hover(|s| s.bg(self.theme.ink_faint().hsla().opacity(1.0)))
+                    })
+                    .on_drag(drag, |_drag, _, _, cx| cx.new(|_| SeResizeGhost))
+                    .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<SeResizeDrag>, window, cx| {
+                        this.apply_resize(band, ev, window, cx);
+                    }));
+                if id == "se-band-e" {
+                    // Dialog.module.css:95-98: bottom: 10px gives way to the
+                    // grip's 16px.
+                    el = el.bottom(px(16.0));
+                }
+                if id == "se-band-s" {
+                    // Dialog.module.css:85-88: right: 16px likewise.
+                    el = el.right(px(16.0));
+                }
+                el.into_any_element()
+            })
+            .collect()
+    }
+
+    /// One drag move of band `band`, the reference startResize's move
+    /// handler (Dialog.tsx:460-505) ported line by line: size = start size +
+    /// signed pointer travel clamped to [min, viewport max], the centered
+    /// dialog's offset re-centers on width change (484: origin.x +
+    /// dxSign*dW/2), the top edge rises by the height change (509:
+    /// origin.y - dH; position="top" keeps y put on south growth, 493).
+    fn apply_resize(
+        &mut self,
+        band: SeBand,
+        ev: &DragMoveEvent<SeResizeDrag>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let drag = ev.drag(cx);
+        let (dx_sign, dy_sign) = band.signs();
+        let travel = ev.event.position - drag.origin;
+        let viewport = window.viewport_size();
+        let vw = viewport.width.as_f32();
+        let vh = viewport.height.as_f32();
+        let overlay_top = IslandsTheme::SPACING.four;
+
+        // Width: Dialog.tsx:465-485. dxSign 0 keeps the width; else
+        // w = start + sign*travel clamped to [SE_MIN_WIDTH, maxW], the
+        // maxW the centered dialog's available room (innerWidth - 24,
+        // lines 466-472: the whole viewport minus margins, the centered
+        // origin means both e and w growth share it).
+        let (w, next_x) = if dx_sign != 0.0 {
+            let max_w = (vw - 24.0).max(PANEL_MIN_WIDTH);
+            let w = (drag.width + dx_sign * travel.x.as_f32()).clamp(PANEL_MIN_WIDTH, max_w);
+            (w, drag.offset.x + px(dx_sign * (w - drag.width) / 2.0))
+        } else {
+            (drag.width, drag.offset.x)
+        };
+
+        // Height: Dialog.tsx:476-504. South growth is capped by the floor
+        // (position="top" keeps vh - top - 12, 478-479; the port's y origin
+        // is the overlay padding), north by the ceiling (vh - 24 capped by
+        // bottom - minTop, 497-499 with minTop from 453-456).
+        let (h, next_y) = if dy_sign == 1.0 {
+            let max_h = (vh - overlay_top - 12.0).max(PANEL_MIN_HEIGHT);
+            let h = (drag.height + travel.y.as_f32()).clamp(PANEL_MIN_HEIGHT, max_h);
+            (h, drag.offset.y)
+        } else if dy_sign == -1.0 {
+            // maxH = min(innerHeight - 24, panel_bottom - minTop), the
+            // reference's ceiling (Dialog.tsx:497-499 with minTop from
+            // 453-456); the panel's bottom is the slot top + offset + start
+            // height, so the top edge cannot drag the panel under minTop.
+            let panel_bottom = overlay_top + drag.offset.y.as_f32() + drag.height;
+            let max_h = ((vh - 24.0).min(panel_bottom - BAND_MIN_TOP)).max(PANEL_MIN_HEIGHT);
+            let h = (drag.height - travel.y.as_f32()).clamp(PANEL_MIN_HEIGHT, max_h);
+            (h, drag.offset.y - px(h - drag.height))
+        } else {
+            (drag.height, drag.offset.y)
+        };
+
+        self.panel_width = w;
+        self.panel_height = h;
+        self.panel_offset = Point::new(next_x, next_y);
+        cx.notify();
     }
 
     /// The preview pane's element: the match line's window with 1-based line
@@ -1384,72 +1655,140 @@ impl SearchEverywhereOverlay {
         if rows.is_empty() {
             return None;
         }
+        let theme2 = theme;
         let pane = div()
             .id("se-preview")
             .flex_none()
             .h(px(120.0))
-            .overflow_y_scroll()
             .border_t_1()
             .border_color(theme.hairline().hsla())
-            .px(px(spacing.two))
-            .py(px(spacing.one))
+            .relative()
             .flex()
-            .flex_col()
-            .children(rows.into_iter().map(|(no, line)| {
-                let center = no == self.preview_line + 1;
+            .child(
                 div()
-                    .id(SharedString::from(format!("se-preview-line-{no}")))
+                    .id("se-preview-rows")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.preview_scroll)
+                    .px(px(spacing.two))
+                    .py(px(spacing.one))
                     .flex()
-                    .gap(px(spacing.one_half))
-                    .overflow_hidden()
+                    .flex_col()
+                    .children(rows.into_iter().map(|(no, line)| {
+                        let center = no == self.preview_line + 1;
+                        div()
+                            .id(SharedString::from(format!("se-preview-line-{no}")))
+                            .flex()
+                            .gap(px(spacing.one_half))
+                            .overflow_hidden()
+                            .child(
+                                Label::new(no.to_string())
+                                    .id(SharedString::from(format!("se-preview-no-{no}")))
+                                    .font_family(typography.font_mono)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink_faint().hsla()),
+                            )
+                            .child(
+                                Label::new(line)
+                                    .id(SharedString::from(format!("se-preview-text-{no}")))
+                                    .font_family(typography.font_mono)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(if center { theme.ink().hsla() } else { theme.ink_secondary().hsla() }),
+                            )
+                    })),
+            )
+            // Themed scrollbar over the preview rows, same overlay pattern
+            // and same global metrics as the results list
+            // (styles/global.css:280-298, no private override in
+            // SearchEverywhere.module.css).
+            .child(
+                div()
+                    .id("se-preview-scrollbar")
+                    .absolute()
+                    .top(px(0.))
+                    .right(px(0.))
+                    .bottom(px(0.))
                     .child(
-                        Label::new(no.to_string())
-                            .id(SharedString::from(format!("se-preview-no-{no}")))
-                            .font_family(typography.font_mono)
-                            .text_size(px(typography.fs_small))
-                            .text_color(theme.ink_faint().hsla()),
-                    )
-                    .child(
-                        Label::new(line)
-                            .id(SharedString::from(format!("se-preview-text-{no}")))
-                            .font_family(typography.font_mono)
-                            .text_size(px(typography.fs_small))
-                            .text_color(if center { theme.ink().hsla() } else { theme.ink_secondary().hsla() }),
-                    )
-            }));
+                        Scrollbar::vertical(&self.preview_scroll)
+                            .id("se-preview-scrollbar-thumb")
+                            .styles(|styles| {
+                                styles
+                                    .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                    .thumb(|thumb| {
+                                        thumb.inset(px(2.)).radius(px(6.)).bg(theme2.palette.scrollbar_thumb.hsla())
+                                    })
+                                    .thumb_hover(|thumb| thumb.bg(theme2.palette.scrollbar_thumb_hover.hsla()))
+                                    .thumb_active(|thumb| thumb.bg(theme2.palette.scrollbar_thumb_hover.hsla()))
+                            })
+                            .viewport_from_layout(),
+                    ),
+            );
         Some(pane)
+    }
+
+    /// The results list's overlay scrollbar, the tree pattern's metrics
+    /// (tree/mod.rs:887-903) with the reference's global ::-webkit-scrollbar
+    /// values (styles/global.css:280-298: 10px track, 2px inset thumb,
+    /// radius 6, hover variant). IslandsTheme tokens, both themes.
+    fn results_scrollbar(&self) -> Scrollbar {
+        let theme = self.theme;
+        Scrollbar::vertical(&self.results_scroll)
+            .id("se-results-scrollbar-thumb")
+            .styles(|styles| {
+                styles
+                    .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                    .thumb(|thumb| thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla()))
+                    .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                    .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+            })
+            .viewport_from_layout()
     }
 }
 
 impl Render for SearchEverywhereOverlay {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        // Frame scrim, centered panel, the goto dialog's overlay pattern.
-        // Escape/arrows/enter are claimed here so the workbench never sees
-        // them while the dialog is up, SearchEverywhere.tsx's key claiming.
+        // Dialog.tsx:543-548: the resized dialog positions itself by explicit
+        // offset over its centered base. The base is the horizontally
+        // centered, top-padded slot (position="top",
+        // SearchEverywhere.tsx:657); the panel is placed absolutely at that
+        // slot plus panel_offset, so no layout reflow fights the drag.
+        let bounds = window.bounds();
+        let vw = bounds.size.width.as_f32();
+        let overlay_top = IslandsTheme::SPACING.four;
+        let pos = Point::new(
+            px((vw - self.panel_width) / 2.0) + self.panel_offset.x,
+            px(overlay_top) + self.panel_offset.y,
+        );
         div()
+            // Frame scrim, centered panel, the goto dialog's overlay pattern.
+            // Escape/arrows/enter are claimed here so the workbench never sees
+            // them while the dialog is up, SearchEverywhere.tsx's key claiming.
             .id("se-overlay")
             .track_focus(&self.focus_handle)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, _| {
+                // The resize drag's origin: the last press before the drag
+                // starts, kept fresh so each drag measures pointer travel
+                // from where the button went down.
+                this.resize_origin = event.position;
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_key(event, window, cx);
             }))
             .size_full()
-            .flex()
-            .items_start()
-            .justify_center()
-            .pt(px(IslandsTheme::SPACING.four))
             .bg(theme.frame().hsla().opacity(0.5))
-            .child(self.panel(cx))
+            .child(self.panel(pos, cx))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        DoubleShift, FileRow, FlatRow, SeCategory, SeFilters, SearchRow, SymbolRow, build_flat_rows,
-        build_recents_rows, collect_rows, filter_active, filter_rows, fold_events, fold_file_matches,
-        fold_recent_files, fold_symbol_matches, group_jump, kind_label, page_move, passes_file_filter,
-        passes_symbol_filter, preview_lines, search_query, search_query_with_masks, text_masks,
+        DoubleShift, FileRow, FlatRow, PANEL_MIN_HEIGHT, PANEL_MIN_WIDTH, SeBand, SeCategory, SeFilters, SeResizeDrag,
+        SearchRow, SymbolRow, build_flat_rows, build_recents_rows, collect_rows, filter_active, filter_rows,
+        fold_events, fold_file_matches, fold_recent_files, fold_symbol_matches, group_jump, kind_label, page_move,
+        passes_file_filter, passes_symbol_filter, preview_lines, search_query, search_query_with_masks, text_masks,
     };
     use crate::find::SearchOutcome;
     use crate::find::SearchResults;
@@ -1468,6 +1807,35 @@ mod tests {
                 matches: vec![LineMatch { line, text: text.into(), ranges: vec![(3, 8)], text_offset: 0 }],
             },
         }
+    }
+
+    #[test]
+    fn band_signs_match_the_reference_dialog_startresize_mapping() {
+        // Dialog.tsx:512-529's dx/dy per band; SeBand::signs must reproduce
+        // them, they drive which axis a band grows and which way the offset
+        // shifts (apply_resize, Dialog.tsx:484/493/509).
+        assert_eq!(SeBand::N.signs(), (0.0, -1.0));
+        assert_eq!(SeBand::S.signs(), (0.0, 1.0));
+        assert_eq!(SeBand::W.signs(), (-1.0, 0.0));
+        assert_eq!(SeBand::E.signs(), (1.0, 0.0));
+        assert_eq!(SeBand::Nw.signs(), (-1.0, -1.0));
+        assert_eq!(SeBand::Ne.signs(), (1.0, -1.0));
+        assert_eq!(SeBand::Sw.signs(), (-1.0, 1.0));
+        assert_eq!(SeBand::Se.signs(), (1.0, 1.0));
+    }
+
+    #[test]
+    fn band_mins_match_the_reference_store_constants() {
+        // store.ts:35-36 SE_MIN_WIDTH/SE_MIN_HEIGHT via
+        // SearchEverywhere.tsx:652-653 minWidth/minHeight.
+        assert_eq!(PANEL_MIN_WIDTH, 480.0);
+        assert_eq!(PANEL_MIN_HEIGHT, 240.0);
+        let _ = SeResizeDrag {
+            origin: Default::default(),
+            offset: Default::default(),
+            width: PANEL_MIN_WIDTH,
+            height: PANEL_MIN_HEIGHT,
+        };
     }
 
     #[test]
