@@ -10,12 +10,25 @@ pub use palette::Palette;
 pub struct IslandsTheme {
     pub mode: ThemeMode,
     pub palette: Palette,
+    /// Settings › Appearance › Compact mode: `:root[data-compact]` in tokens.css,
+    /// `useCompactMode` in the reference's ui/density.ts. Off by default there.
+    pub density: Density,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ThemeMode {
     Light,
     Dark,
+}
+
+/// ui/density.ts: compact mode is off unless the user turns it on; rows shrink by 2,
+/// chrome icons by 4. The tokens it changes live in `Density`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Density {
+    #[default]
+    Normal,
+    /// tokens.css:1590 `:root[data-compact]`.
+    Compact,
 }
 
 // Typography, from tokens.css --font-* / --fs-* / --lh-* and DESIGN.md.
@@ -91,6 +104,24 @@ pub struct Spacing {
     pub island_gap: f32,
 }
 
+// Sizes that change with Density: tokens.css `:root[data-compact]` (1590-1612)
+// overriding the normal values at 338, 353-356, 367 and 438.
+#[derive(Clone, Copy, Debug)]
+pub struct DensityTokens {
+    /// --h-tab: 28px (353) / 24px (1592)
+    pub h_tab: f32,
+    /// --h-row: 24px (354) / 22px (1593)
+    pub h_row: f32,
+    /// --h-statusbar: 30px (356) / 24px (1595)
+    pub h_statusbar: f32,
+    /// --island-radius: 10px (438) / 8px (1601)
+    pub island_radius: f32,
+    /// --radius-control: 4px (367) / 3px (1608)
+    pub radius_control: f32,
+    /// --fs-chrome = --fs-ui (338) / --fs-ui - 1px = 12px (1599)
+    pub fs_chrome: f32,
+}
+
 impl IslandsTheme {
     pub const TYPOGRAPHY: Typography = Typography {
         font_ui: "Inter Variable",
@@ -124,17 +155,57 @@ impl IslandsTheme {
         Spacing { half: 2.0, one: 4.0, one_half: 6.0, two: 8.0, three: 12.0, four: 16.0, island_gap: 6.0 };
 
     pub fn light() -> Self {
-        Self { mode: ThemeMode::Light, palette: Palette::LIGHT }
+        Self { mode: ThemeMode::Light, palette: Palette::LIGHT, density: Density::Normal }
     }
 
     pub fn dark() -> Self {
-        Self { mode: ThemeMode::Dark, palette: Palette::DARK }
+        Self { mode: ThemeMode::Dark, palette: Palette::DARK, density: Density::Normal }
     }
 
     pub fn new(mode: ThemeMode) -> Self {
+        Self::with_density(mode, Density::Normal)
+    }
+
+    /// The same palette and mode under another density, for the settings switch
+    /// that flips `:root[data-compact]`.
+    pub fn with_density(mode: ThemeMode, density: Density) -> Self {
+        let base = Self::new_densityless(mode);
+        Self { density, ..base }
+    }
+
+    /// Turns this theme's density on or off, keeping mode and palette; the switch
+    /// a later wave calls when the appearance setting changes.
+    pub fn set_density(&self, density: Density) -> Self {
+        Self { density, ..*self }
+    }
+
+    fn new_densityless(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::Light => Self::light(),
             ThemeMode::Dark => Self::dark(),
+        }
+    }
+
+    /// The size tokens under the theme's density (tokens.css normal block vs
+    /// `:root[data-compact]`).
+    pub fn density_tokens(&self) -> DensityTokens {
+        match self.density {
+            Density::Normal => DensityTokens {
+                h_tab: 28.0,
+                h_row: 24.0,
+                h_statusbar: 30.0,
+                island_radius: 10.0,
+                radius_control: 4.0,
+                fs_chrome: 13.0,
+            },
+            Density::Compact => DensityTokens {
+                h_tab: 24.0,
+                h_row: 22.0,
+                h_statusbar: 24.0,
+                island_radius: 8.0,
+                radius_control: 3.0,
+                fs_chrome: 12.0,
+            },
         }
     }
 
@@ -317,6 +388,59 @@ mod tests {
         let expected = gpui_kit::rgba(0x3871e1ff);
         for (got, want) in [(rgba.r, expected.r), (rgba.g, expected.g), (rgba.b, expected.b), (rgba.a, expected.a)] {
             assert!((got - want).abs() < 0.01, "channel drifted: {got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn density_defaults_to_normal_like_the_reference() {
+        // ui/density.ts: `create<boolean>(() => false)` — compact is off until
+        // the user turns it on.
+        assert_eq!(IslandsTheme::light().density, Density::Normal);
+        assert_eq!(IslandsTheme::dark().density, Density::Normal);
+        assert_eq!(IslandsTheme::new(ThemeMode::Light).density, Density::Normal);
+    }
+
+    #[test]
+    fn normal_density_tokens_match_tokens_css() {
+        // tokens.css: --h-tab 28 (353), --h-row 24 (354), --h-statusbar 30 (356),
+        // --island-radius 10 (438), --radius-control 4 (367), --fs-chrome = --fs-ui 13 (338).
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let t = IslandsTheme::new(mode).density_tokens();
+            assert_eq!(t.h_tab, 28.0);
+            assert_eq!(t.h_row, 24.0);
+            assert_eq!(t.h_statusbar, 30.0);
+            assert_eq!(t.island_radius, 10.0);
+            assert_eq!(t.radius_control, 4.0);
+            assert_eq!(t.fs_chrome, 13.0);
+        }
+    }
+
+    #[test]
+    fn compact_density_tokens_match_tokens_css() {
+        // tokens.css `:root[data-compact]`: --h-tab 24 (1592), --h-row 22 (1593),
+        // --h-statusbar 24 (1595), --island-radius 8 (1601), --radius-control 3 (1608),
+        // --fs-chrome = --fs-ui - 1px = 12 (1599).
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let t = IslandsTheme::with_density(mode, Density::Compact).density_tokens();
+            assert_eq!(t.h_tab, 24.0);
+            assert_eq!(t.h_row, 22.0);
+            assert_eq!(t.h_statusbar, 24.0);
+            assert_eq!(t.island_radius, 8.0);
+            assert_eq!(t.radius_control, 3.0);
+            assert_eq!(t.fs_chrome, 12.0);
+        }
+    }
+
+    #[test]
+    fn switching_density_keeps_mode_and_palette() {
+        for (mode, palette) in [(ThemeMode::Light, Palette::LIGHT), (ThemeMode::Dark, Palette::DARK)] {
+            let compact = IslandsTheme::with_density(mode, Density::Compact);
+            assert_eq!(compact.density, Density::Compact);
+            assert_eq!(compact.mode, mode);
+            let flipped = compact.set_density(Density::Normal);
+            assert_eq!((flipped.density, flipped.mode), (Density::Normal, mode));
+            assert!(flipped.palette.bg_frame == palette.bg_frame && flipped.palette.accent == palette.accent);
+            assert_eq!(flipped.density_tokens().h_row, 24.0);
         }
     }
 }

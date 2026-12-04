@@ -1,19 +1,26 @@
 use std::path::PathBuf;
 
 /// One open file in the tab strip. Plain data, the Rust mirror of the
-/// reference's Tab (src/editor/core/model/tabs.ts) minus preview/pin/split:
-/// v1 is one flat ordered list with a single active entry.
+/// reference's Tab (src/editor/core/model/tabs.ts:18) minus split: one flat
+/// ordered list with a single active entry, one optional preview tab and
+/// per-tab pin state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabEntry {
     pub path: PathBuf,
     pub active: bool,
+    /// tabs.ts Tab.preview: the transient editor strip tab; a preview is never
+    /// pinned (openTab `preview: !!opts.preview && !opts.pinned`, tabs.ts:189).
+    pub preview: bool,
+    /// ui/Tabs.tsx pin toggle: pinned tabs sit at the front of the list, are
+    /// excluded from preview replacement and Close Others/All (tabs.ts:6,19).
+    pub pinned: bool,
 }
 
-/// The open-files list. tabs.ts openTab dedupes by input key and activates
-/// in place; closeTab's removeTabs picks the left neighbour when the active
-/// tab closes (tabOptions.activateOnClose "left", left ?? right fallback).
-/// Modelled as plain data (like DoubleShift) so the transitions are
-/// unit-testable without a window.
+/// The open-files list. tabs.ts openTab dedupes by input key and activates in
+/// place; closeTab's removeTabs picks the left neighbour when the active tab
+/// closes (tabOptions.activateOnClose "left", left ?? right fallback,
+/// tabs.ts:269-276). Modelled as plain data (like DoubleShift) so the
+/// transitions are unit-testable without a window.
 #[derive(Debug, Default, Clone)]
 pub struct TabsList {
     entries: Vec<TabEntry>,
@@ -32,25 +39,137 @@ impl TabsList {
         &self.entries
     }
 
-    /// Open or activate `path`. A path already in the list only activates
-    /// (order preserved, tabs.ts openTab existing branch); a new path is
-    /// pushed at the end and activated. Returns true when the entry was
-    /// pushed, false when it only activated.
+    /// The number of pinned tabs at the front (pinnedCount, tabs.ts:155-158:
+    /// a prefix run; a hole in the middle stops the count).
+    fn pinned_count(&self) -> usize {
+        self.entries.iter().take_while(|e| e.pinned).count()
+    }
+
+    /// Open or activate `path` as a regular tab. A path already in the list
+    /// only activates and loses its preview flag (openTab existing branch,
+    /// tabs.ts:180-188); a new path lands after the active tab, past the
+    /// pinned prefix (openTab index math, tabs.ts:197-204), and any leftover
+    /// preview tab is closed first (openTab's preview trim, tabs.ts:209-215).
     pub fn open(&mut self, path: PathBuf) -> bool {
-        let existing = self.entries.iter().position(|e| e.path == path);
+        self.open_with(OpenOptions { path, activate: true, ..Default::default() })
+    }
+
+    /// The full openTab: preview and pin carry the reference's options
+    /// (tabs.ts:160-216). Returns true when the entry was newly inserted
+    /// (including replacing a preview), false when it only activated.
+    pub fn open_with(&mut self, opts: OpenOptions) -> bool {
+        let OpenOptions { path, preview, pinned, activate } = opts;
+        if let Some(at) = self.entries.iter().position(|e| e.path == path) {
+            // Existing: activate in place; a regular open commits a preview
+            // (preview: false, tabs.ts:183).
+            if !preview && self.entries[at].preview {
+                self.entries[at].preview = false;
+            }
+            if activate {
+                self.clear_active();
+                self.entries[at].active = true;
+            }
+            return false;
+        }
+        // openTab: a preview is never pinned (tabs.ts:189).
+        let preview = preview && !pinned;
+        let entry = TabEntry { path: path.clone(), active: false, preview, pinned };
+        if preview {
+            // The preview slot is reused in place (tabs.ts:191-196).
+            if let Some(at) = self.entries.iter().position(|e| e.preview) {
+                self.entries[at] = entry;
+            } else {
+                let at = self.insert_index(pinned, None);
+                self.entries.insert(at, entry);
+            }
+        } else {
+            let at = self.insert_index(pinned, None);
+            self.entries.insert(at, entry);
+            // A new regular tab closes leftover previews (IDEA trims them on
+            // every open, tabs.ts:209-215). Pinned previews cannot exist
+            // (openTab's `preview && !pinned`), so no pin exception here.
+            self.entries.retain(|e| !e.preview);
+        }
+        if activate {
+            self.clear_active();
+            // The just-opened path activates (openTab existing/new both end
+            // selected); never the first entry that happens to share its
+            // pin/preview flags.
+            if let Some(e) = self.entries.iter_mut().find(|e| e.path == path) {
+                e.active = true;
+            }
+        }
+        true
+    }
+
+    fn insert_index(&self, pinned: bool, requested: Option<usize>) -> usize {
+        let pins = self.pinned_count();
+        match (pinned, requested) {
+            // A pinned tab lands at the end of the pinned group (tabs.ts:199).
+            (true, Some(at)) => at.min(pins),
+            (true, None) => pins,
+            // A regular tab lands past the pins, after the active tab when no
+            // index was asked (tabs.ts:200-204).
+            (false, Some(at)) => at.clamp(pins, self.entries.len()),
+            (false, None) => {
+                // After the active tab when one is open, else the list end
+                // (openTab pushes to the end with no selection, tabs.ts:200-204).
+                let active = self
+                    .entries
+                    .iter()
+                    .position(|e| e.active)
+                    .map(|at| at + 1)
+                    .unwrap_or(self.entries.len());
+                active.max(pins).min(self.entries.len())
+            }
+        }
+    }
+
+    fn clear_active(&mut self) {
         for e in &mut self.entries {
             e.active = false;
         }
-        match existing {
-            Some(at) => {
-                self.entries[at].active = true;
-                false
-            }
-            None => {
-                self.entries.push(TabEntry { path, active: true });
-                true
-            }
+    }
+
+    /// promoteTab (tabs.ts:231-237): a preview becomes a real tab in place,
+    /// order and activity untouched; a non-preview is a no-op.
+    pub fn promote(&mut self, path: &PathBuf) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.path == *path && e.preview) else {
+            return false;
+        };
+        entry.preview = false;
+        true
+    }
+
+    /// togglePin (tabs.ts:240-249): the pin flips, a pinned preview also stops
+    /// being a preview; pinning moves the tab to the end of the pinned group,
+    /// unpinning lands right after it.
+    pub fn toggle_pin(&mut self, path: &PathBuf) -> bool {
+        let Some(at) = self.entries.iter().position(|e| e.path == *path) else {
+            return false;
+        };
+        let mut entry = self.entries.remove(at);
+        entry.pinned = !entry.pinned;
+        entry.preview = false;
+        // Pinning lands at the end of the pinned group, unpinning right
+        // after it — the same index either way over the rest (tabs.ts:245-247).
+        self.entries.insert(self.pinned_count(), entry);
+        true
+    }
+
+    /// moveTab within the strip (tabs.ts:423-437 same-pane branch): the entry
+    /// moves from its index to `to` (both sides counted with the entry still
+    /// in, drag-drop semantics), the active flag follows the entry.
+    pub fn move_entry(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.entries.len() || to >= self.entries.len() || from == to {
+            return false;
         }
+        let entry = self.entries.remove(from);
+        // `to` is the index the entry takes in the final list: after the
+        // remove, inserting at `to` lands it there for drags in either
+        // direction (moveTab same-pane branch, tabs.ts:433-436).
+        self.entries.insert(to, entry);
+        true
     }
 
     /// Close the active entry and activate its left neighbour, falling back
@@ -65,10 +184,13 @@ impl TabsList {
         Some(entry.path.clone())
     }
 
-    /// Close `path` wherever it sits, Tabs.module.css's per-tab close X.
-    /// An inactive tab closes without touching the active one (only the
-    /// active close moves the selection, removeTabs `left ?? right`); the
-    /// last tab closing empties the list.
+    /// Close `path` wherever it sits, the one close path the reference's X,
+    /// middle click, Delete and Alt+click all funnel into (Tabs.tsx:3,
+    /// closeTab tabs.ts:285, canCloseTab Tabs.tsx:634). An inactive tab
+    /// closes without touching the active one (only the active close moves
+    /// the selection, removeTabs `left ?? right`); the last tab closing
+    /// empties the list. Pinned tabs stay closable in the editor strip
+    /// (protectPinned is false for editor variants, Tabs.tsx:197).
     pub fn close_tab(&mut self, path: &PathBuf) -> Option<Option<PathBuf>> {
         let at = self.entries.iter().position(|e| &e.path == path)?;
         let was_active = self.entries[at].active;
@@ -103,11 +225,41 @@ impl TabsList {
     /// wrapping like the reference.
     pub fn cycle(&mut self, delta: i32) -> Option<PathBuf> {
         let idx = self.cycle_index(delta)?;
-        for e in &mut self.entries {
-            e.active = false;
-        }
+        self.clear_active();
         self.entries[idx].active = true;
         Some(self.entries[idx].path.clone())
+    }
+}
+
+/// The reference's OpenTabOptions slice the editor strip uses (tabs.ts:160):
+/// preview marks a transient open, pinned opens into the pinned group,
+/// activate false opens without stealing the selection.
+#[derive(Debug, Default, Clone)]
+pub struct OpenOptions {
+    pub path: PathBuf,
+    pub preview: bool,
+    pub pinned: bool,
+    pub activate: bool,
+}
+
+impl OpenOptions {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, activate: true, ..Default::default() }
+    }
+
+    pub fn preview(mut self) -> Self {
+        self.preview = true;
+        self
+    }
+
+    pub fn pinned(mut self) -> Self {
+        self.pinned = true;
+        self
+    }
+
+    pub fn without_activating(mut self) -> Self {
+        self.activate = false;
+        self
     }
 }
 
@@ -116,6 +268,15 @@ impl TabsList {
 /// Plain data, unit-testable.
 pub fn close_x_visible(active: bool, hovered: bool) -> bool {
     active || hovered
+}
+
+/// The per-entry close-X rule the strip asks for: the CSS visibility plus the
+/// reference's pinned rule — the editor strip keeps pinned tabs closable via
+/// gestures but hides their X (the pin sits in its place, Tabs.tsx:41-46
+/// showCloseButton semantics; protectPinned is false for editor variants,
+/// Tabs.tsx:197, so a middle click on a pinned tab still closes).
+pub fn close_x_for_entry(entry: &TabEntry, hovered: bool) -> bool {
+    !entry.pinned && close_x_visible(entry.active, hovered)
 }
 
 #[cfg(test)]
@@ -193,11 +354,18 @@ mod tests {
     #[test]
     fn close_x_visibility_matches_the_reference_css() {
         // Tabs.module.css: .close is opacity 0 until .tab:hover, .selected
-        // (active) always shows it.
+        // (active) always shows it; a pinned tab shows the pin instead.
         assert!(!close_x_visible(false, false), "idle inactive tab hides the X");
         assert!(close_x_visible(false, true), "hover reveals the X");
         assert!(close_x_visible(true, false), "active tab always shows the X");
-        assert!(close_x_visible(true, true));
+        assert!(
+            !close_x_for_entry(&TabEntry { path: p("a.rs"), active: true, preview: false, pinned: true }, true),
+            "pinned tab hides the X"
+        );
+        assert!(
+            close_x_for_entry(&TabEntry { path: p("a.rs"), active: false, preview: false, pinned: false }, true),
+            "unpinned hovered shows the X"
+        );
     }
 
     #[test]
@@ -256,5 +424,189 @@ mod tests {
         single.open(p("only.rs"));
         assert_eq!(single.cycle(1), None);
         assert!(single.entries()[0].active, "selection untouched");
+    }
+
+    // --- preview -----------------------------------------------------------
+
+    #[test]
+    fn a_preview_opens_transient_and_is_replaced_in_place() {
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open(p("b.rs"));
+        tabs.open_with(OpenOptions::new(p("x.rs")).preview());
+        assert_eq!(tabs.entries().len(), 3, "a preview adds an entry");
+        assert!(tabs.entries()[2].preview);
+        assert!(tabs.entries()[2].active, "the preview activates");
+        // The next preview replaces the slot, order and count unchanged
+        // (openTab tabs.ts:191-196).
+        tabs.open_with(OpenOptions::new(p("y.rs")).preview());
+        assert_eq!(tabs.entries().len(), 3);
+        assert_eq!(tabs.entries()[2].path, p("y.rs"));
+        assert!(tabs.entries()[2].preview && tabs.entries()[2].active);
+    }
+
+    #[test]
+    fn a_regular_open_commits_the_preview_in_place() {
+        // openTab existing branch: opening a previewed path as a regular tab
+        // flips preview off, order preserved (tabs.ts:180-188).
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open_with(OpenOptions::new(p("x.rs")).preview());
+        assert!(tabs.entries()[1].preview);
+        tabs.open(p("x.rs"));
+        assert_eq!(tabs.entries().len(), 2);
+        assert!(!tabs.entries()[1].preview, "committed to a real tab");
+        assert!(tabs.entries()[1].active);
+    }
+
+    #[test]
+    fn a_new_regular_tab_closes_leftover_previews() {
+        // openTab's preview trim: every open of a new regular tab closes the
+        // preview (IDEA trims previews on every open, tabs.ts:209-215).
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open_with(OpenOptions::new(p("x.rs")).preview());
+        tabs.open(p("b.rs"));
+        let paths: Vec<_> = tabs.entries().iter().map(|e| e.path.clone()).collect();
+        assert_eq!(paths, vec![p("a.rs"), p("b.rs")]);
+        assert!(!tabs.entries().iter().any(|e| e.preview));
+    }
+
+    #[test]
+    fn a_regular_open_of_the_same_path_keeps_it() {
+        // Existing path opened regularly: activate, no trim of anything.
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open_with(OpenOptions::new(p("x.rs")).preview());
+        tabs.open(p("a.rs"));
+        assert_eq!(tabs.entries().len(), 2, "no duplicate");
+        assert!(tabs.entries()[1].preview, "preview kept; a.rs was no new tab");
+        assert!(tabs.entries()[0].active);
+    }
+
+    #[test]
+    fn promote_turns_the_preview_real_in_place() {
+        // promoteTab (tabs.ts:231-237): only a preview promotes; a real tab
+        // or unknown path is a no-op.
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open_with(OpenOptions::new(p("x.rs")).preview());
+        assert!(tabs.promote(&p("x.rs")));
+        assert!(!tabs.entries()[1].preview);
+        assert_eq!(tabs.entries()[1].path, p("x.rs"), "stays in place");
+        assert!(!tabs.promote(&p("x.rs")), "already real");
+        assert!(!tabs.promote(&p("a.rs")), "was never a preview");
+        assert!(!tabs.promote(&p("gone.rs")));
+    }
+
+    // --- pin ---------------------------------------------------------------
+
+    #[test]
+    fn pinning_moves_the_tab_to_the_end_of_the_pinned_group() {
+        // togglePin (tabs.ts:240-249).
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open(p("b.rs"));
+        tabs.open(p("c.rs"));
+        assert!(tabs.toggle_pin(&p("b.rs")));
+        let paths: Vec<_> = tabs.entries().iter().map(|e| e.path.clone()).collect();
+        assert_eq!(paths, vec![p("b.rs"), p("a.rs"), p("c.rs")], "b leads the list");
+        assert!(tabs.entries()[0].pinned && !tabs.entries()[0].preview);
+        // A second pin lands after b, the group grows in pin order.
+        assert!(tabs.toggle_pin(&p("a.rs")));
+        let paths: Vec<_> = tabs.entries().iter().map(|e| e.path.clone()).collect();
+        assert_eq!(paths, vec![p("b.rs"), p("a.rs"), p("c.rs")]);
+        assert!(tabs.entries()[0].pinned && tabs.entries()[1].pinned);
+    }
+
+    #[test]
+    fn unpinning_lands_right_after_the_pinned_group() {
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open(p("b.rs"));
+        tabs.open(p("c.rs"));
+        tabs.toggle_pin(&p("a.rs"));
+        tabs.toggle_pin(&p("b.rs"));
+        // pins: a, b; c real. Unpin a: it lands right after the pins (b).
+        assert!(tabs.toggle_pin(&p("a.rs")));
+        let paths: Vec<_> = tabs.entries().iter().map(|e| e.path.clone()).collect();
+        assert_eq!(paths, vec![p("b.rs"), p("a.rs"), p("c.rs")]);
+        assert!(tabs.entries()[0].pinned && tabs.entries()[0].path == p("b.rs"));
+        assert!(!tabs.entries()[1].pinned);
+    }
+
+    #[test]
+    fn pinning_a_preview_drops_the_preview_flag() {
+        // togglePin sets preview: false (tabs.ts:244).
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open_with(OpenOptions::new(p("x.rs")).preview());
+        assert!(tabs.toggle_pin(&p("x.rs")));
+        assert!(tabs.entries()[0].pinned);
+        assert!(!tabs.entries()[0].preview);
+    }
+
+    #[test]
+    fn a_pinned_open_lands_in_the_pinned_group() {
+        // openTab: a pinned tab inserts at pinnedCount (tabs.ts:198-200).
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open(p("b.rs"));
+        tabs.open_with(OpenOptions::new(p("pin.rs")).pinned());
+        let paths: Vec<_> = tabs.entries().iter().map(|e| e.path.clone()).collect();
+        assert_eq!(paths, vec![p("pin.rs"), p("a.rs"), p("b.rs")]);
+        assert!(tabs.entries()[0].pinned);
+        assert!(tabs.entries()[0].active);
+    }
+
+    #[test]
+    fn pinned_and_preview_options_are_exclusive() {
+        // openTab: preview is false when pinned (tabs.ts:189).
+        let mut tabs = TabsList::new();
+        tabs.open_with(OpenOptions::new(p("p.rs")).pinned().preview());
+        assert!(tabs.entries()[0].pinned);
+        assert!(!tabs.entries()[0].preview);
+    }
+
+    // --- drag reorder ------------------------------------------------------
+
+    #[test]
+    fn move_entry_reorders_and_the_active_flag_follows_the_entry() {
+        // moveTab's same-pane branch (tabs.ts:433-436): live reorder, the
+        // active flag rides the entry, not the index.
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open(p("b.rs"));
+        tabs.open(p("c.rs"));
+        assert!(tabs.move_entry(2, 0), "drag c to the front");
+        let paths: Vec<_> = tabs.entries().iter().map(|e| e.path.clone()).collect();
+        assert_eq!(paths, vec![p("c.rs"), p("a.rs"), p("b.rs")]);
+        assert!(tabs.entries()[0].active, "activity follows the moved entry");
+        // Backwards drag, indices counted with the entry still in.
+        assert!(tabs.move_entry(0, 2));
+        let paths: Vec<_> = tabs.entries().iter().map(|e| e.path.clone()).collect();
+        assert_eq!(paths, vec![p("a.rs"), p("b.rs"), p("c.rs")]);
+        assert!(tabs.entries()[2].active);
+    }
+
+    #[test]
+    fn move_entry_rejects_out_of_range_and_identity() {
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open(p("b.rs"));
+        assert!(!tabs.move_entry(0, 0));
+        assert!(!tabs.move_entry(0, 2), "out of range");
+        assert!(!tabs.move_entry(2, 0), "out of range");
+    }
+
+    // --- open without activating -------------------------------------------
+
+    #[test]
+    fn open_without_activating_keeps_the_current_selection() {
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open_with(OpenOptions::new(p("b.rs")).without_activating());
+        assert!(tabs.entries()[0].active, "a stays active");
+        assert!(!tabs.entries()[1].active);
     }
 }
