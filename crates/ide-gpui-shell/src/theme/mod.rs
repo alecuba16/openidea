@@ -349,6 +349,11 @@ impl IslandsTheme {
         // Scrollbar thumbs: --scrollbar-thumb / hover variant.
         kit.colors.scrollbar_thumb = p.scrollbar_thumb.hsla();
         kit.colors.scrollbar_thumb_hover = p.scrollbar_thumb_hover.hsla();
+        // --fg-completion-match, the completion menu's matched-text ink
+        // (theme.ts:230 reads it; tokens.css:265/:758). The kit's own
+        // completion highlight paints cx.theme().blue
+        // (completion_menu.rs:138), unmapped until now.
+        kit.colors.blue = p.fg_completion_match.hsla();
         kit.radius = px(IslandsTheme::RADIUS.control);
         kit.radius_lg = px(IslandsTheme::RADIUS.dialog);
     }
@@ -383,6 +388,19 @@ mod tests {
         assert_eq!(kit.colors.popover, theme.palette.bg_popup.hsla());
         assert_eq!(kit.colors.border, theme.palette.border.hsla());
         assert_eq!(kit.radius, px(IslandsTheme::RADIUS.control));
+    }
+
+    #[test]
+    fn apply_to_kit_maps_completion_match_ink_both_modes() {
+        // The kit completion menu highlights matched text with
+        // cx.theme().blue (completion_menu.rs:138); the reference paints it
+        // --fg-completion-match (#2f5eb9 light, #538af9 dark, tokens.css:758/:265).
+        for (theme, expect) in [(IslandsTheme::light(), 0x2f5eb9u32), (IslandsTheme::dark(), 0x538af9)] {
+            let mut kit = gpui_kit::component::theme::Theme::default();
+            theme.apply_to_kit(&mut kit);
+            assert_eq!(kit.colors.blue, theme.palette.fg_completion_match.hsla());
+            assert_eq!(theme.palette.fg_completion_match, Color::opaque(expect));
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
     StatefulInteractiveElement, Styled, Task, Window, div, px, ScrollHandle,
 };
 use gpui_kit::component::scroll::Scrollbar;
@@ -290,6 +290,12 @@ impl HistoryToolWindow {
 
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    /// Whether the pane subtree holds focus: the pane root, the reference's
+    /// isFocusWithinToolWindow (store.ts:607-612).
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.contains_focused(window, cx)
     }
 
     /// Reloads the log, GitLog's refresh; auto-load on open is the reference

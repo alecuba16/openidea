@@ -94,6 +94,17 @@ struct Shell {
     /// The tab a reorder drag last hovered, the strip's drop target;
     /// consumed by the strip's on_drop (move_entry final-index semantics).
     drop_target_tab: Option<usize>,
+    /// The bottom slot's visible window, `visible.bottom` in the
+    /// reference's layout store. None while no bottom window is open
+    /// (DEFAULT_VISIBLE, store.ts:41-49); showing a window sets it,
+    /// showing another replaces it (`visible[slot] = id`, store.ts:573-598).
+    bottom_window: Option<BottomWindow>,
+    /// The left slot's visible window, `visible.left` (store.ts:41-49):
+    /// Project at boot, Commit replaces it (both anchor "left").
+    left_window: LeftWindow,
+    /// Whether the Structure split slot shows, `visible["left-split"]`
+    /// (store.ts:41-49: null at boot; Meta+7 activate shows/focuses it).
+    structure_visible: bool,
 }
 
 /// Tab reorder drag payload: the strip index the tab started from
@@ -166,23 +177,42 @@ enum ShellState {
     Failed(String),
 }
 
+/// The bottom slot's current window. Find/Run/Terminal/Problems/Git all
+/// register anchor "bottom" in the reference (search/index.ts:276,
+/// run/index.ts:564, terminal/index.ts:142, code-insight/index.ts:106,
+/// vcsToolWindow.ts:39), and a slot shows one window at a time
+/// The left slot's visible window, `visible.left` (store.ts:41-49
+/// DEFAULT_VISIBLE = { ...NONE, left: "project" }): Project at boot, the
+/// Commit window replaces it when activated (both anchor "left", order
+/// 1 vs the tree's stripe order; `visible[slot] = id`, store.ts:573-598).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeftWindow {
+    Project,
+    Commit,
+}
+
+/// The bottom slot's visible window, `visible.bottom` in the
+/// reference's layout store. None while no bottom window is open
+/// (DEFAULT_VISIBLE, store.ts:41-49); showing a window sets it,
+/// showing another replaces it (`visible[slot] = id`, store.ts:573-598).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BottomWindow {
+    Find,
+    Run,
+    Terminal,
+    Problems,
+    Git,
+}
+
 /// Tool window column widths: the Project stripe is narrow, the editor takes
 /// the rest (IDEA default proportions).
 const TREE_WIDTH: f32 = 240.0;
-/// Bottom tool window height (IDEA's Find stripe dock default).
-const FIND_HEIGHT: f32 = 240.0;
-/// Terminal dock height, reference toolwindow rect is 280 tall.
-const TERMINAL_HEIGHT: f32 = 280.0;
-/// Run console dock height, between find (240) and terminal (280).
-const RUN_HEIGHT: f32 = 260.0;
-/// Left-column VCS changes height; the tree takes the rest (IDEA's
-/// project/commit split proportions).
-const VCS_HEIGHT: f32 = 300.0;
-/// Problems dock width, right side (IDEA's default toolwindow proportions).
-const PROBLEMS_WIDTH: f32 = 300.0;
-const HISTORY_WIDTH: f32 = 300.0;
-/// Structure dock height, left side under VCS (the reference anchors
-/// structure "left" secondary, layouts.test.ts:38).
+/// Bottom dock height, DEFAULT_SIZES.bottom (store.ts:33); every bottom
+/// window shares it, the slot is one window at a time.
+const BOTTOM_HEIGHT: f32 = 280.0;
+/// The Structure pane's height when its split slot shows; the reference's
+/// left split keeps the last window size per side (windowSizes),
+/// DEFAULT_SIZES has no split height, so a fixed share stands in.
 const STRUCTURE_HEIGHT: f32 = 260.0;
 /// Tab strip icons, lucide pin/close at the sizes the reference IconButton
 /// draws them (Tabs.tsx:542, :577 iconSize 14 / 11); the exact lucide svg.
@@ -227,6 +257,142 @@ impl Shell {
                 window.focus(&tree, cx);
             }
         }
+    }
+
+    /// hideToolWindow's focus handoff (store.ts:614-618): a window that had
+    /// focus returns it to the editor, the reference focusEditor() path;
+    /// no editor open falls back to the tree like focusEditor itself.
+    fn focus_editor_after_dock_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let ShellState::Ready { editor, tree, .. } = &self.state {
+            match editor {
+                Some(pane) => pane.update(cx, |pane, cx| pane.focus(window, cx)),
+                None => {
+                    let tree = tree.read(cx).focus_handle().clone();
+                    window.focus(&tree, cx);
+                }
+            }
+        }
+    }
+
+    /// Shows a bottom window, showToolWindow (store.ts:578-604): the slot
+    /// takes the id (`visible[slot] = id`, another window replaces it) and
+    /// the window takes focus. Already visible: just focus, the reference
+    /// keeps the same window.
+    fn show_bottom_window(&mut self, window_id: BottomWindow, window: &mut Window, cx: &mut Context<Self>) {
+        self.bottom_window = Some(window_id);
+        self.focus_bottom_window(window_id, window, cx);
+        cx.notify();
+    }
+
+    /// activateToolWindow (store.ts:642-647) with the default
+    /// toggleToolWindowsOnShortcut=false (behaviorSchema.ts): hidden ->
+    /// show+focus, visible but unfocused -> focus, focused -> hide with
+    /// the editor refocus.
+    fn activate_bottom_window(&mut self, window_id: BottomWindow, window: &mut Window, cx: &mut Context<Self>) {
+        match self.bottom_window {
+            Some(current) if current == window_id => {
+                if self.bottom_window_focused(window_id, window, cx) {
+                    self.bottom_window = None;
+                    self.focus_editor_after_dock_hide(window, cx);
+                } else {
+                    self.focus_bottom_window(window_id, window, cx);
+                }
+            }
+            _ => self.show_bottom_window(window_id, window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Whether the dock's pane subtree holds focus: the pane root or any of
+    /// its controls (isFocusWithinToolWindow, store.ts:607-612).
+    fn bottom_window_focused(&self, window_id: BottomWindow, window: &Window, cx: &App) -> bool {
+        let ShellState::Ready { find, run, terminal, problems, history, .. } = &self.state else { return false };
+        match window_id {
+            BottomWindow::Find => find.read(cx).is_focused(window, cx),
+            BottomWindow::Run => run.read(cx).is_focused(window, cx),
+            BottomWindow::Terminal => terminal.read(cx).is_focused(window, cx),
+            BottomWindow::Problems => problems.read(cx).is_focused(window, cx),
+            BottomWindow::Git => history.read(cx).is_focused(window, cx),
+        }
+    }
+
+    /// window.focus on the pane's focus root (focusToolWindow's request).
+    fn focus_bottom_window(&mut self, window_id: BottomWindow, window: &mut Window, cx: &mut Context<Self>) {
+        let ShellState::Ready { find, run, terminal, problems, history, .. } = &self.state else { return };
+        let focus = match window_id {
+            BottomWindow::Find => find.read(cx).focus_handle().clone(),
+            BottomWindow::Run => run.read(cx).focus_handle(),
+            BottomWindow::Terminal => terminal.read(cx).focus_handle(),
+            BottomWindow::Problems => problems.read(cx).focus_handle(),
+            BottomWindow::Git => history.read(cx).focus_handle(),
+        };
+        window.focus(&focus, cx);
+    }
+
+    /// Whether the left slot's pane subtree holds focus
+    /// (isFocusWithinToolWindow, store.ts:607-612).
+    fn left_window_focused(&self, window_id: LeftWindow, window: &Window, cx: &App) -> bool {
+        let ShellState::Ready { tree, vcs, .. } = &self.state else { return false };
+        match window_id {
+            LeftWindow::Project => tree.read(cx).focus_handle().contains_focused(window, cx),
+            LeftWindow::Commit => vcs.read(cx).is_focused(window, cx),
+        }
+    }
+
+    /// window.focus on the left slot's pane focus root.
+    fn focus_left_window(&mut self, window_id: LeftWindow, window: &mut Window, cx: &mut Context<Self>) {
+        let ShellState::Ready { tree, vcs, .. } = &self.state else { return };
+        let focus = match window_id {
+            LeftWindow::Project => tree.read(cx).focus_handle().clone(),
+            LeftWindow::Commit => vcs.read(cx).focus_handle(),
+        };
+        window.focus(&focus, cx);
+    }
+
+    /// activateToolWindow for the left slot (store.ts:642-647,
+    /// toggleToolWindowsOnShortcut=false, behaviorSchema.ts:188): visible
+    /// but unfocused -> focus, focused -> hide with the editor refocus.
+    /// The tree never hides in the port (Project is the dock's spine;
+    /// hiding it would leave an empty column), so its "hide" arm keeps
+    /// the pane visible and only releases focus to the editor, the
+    /// reference's focusEditor outcome for a hidden last window.
+    fn activate_left_window(&mut self, window_id: LeftWindow, window: &mut Window, cx: &mut Context<Self>) {
+        if self.left_window == window_id {
+            if self.left_window_focused(window_id, window, cx) {
+                if window_id == LeftWindow::Commit {
+                    self.left_window = LeftWindow::Project;
+                    self.focus_editor_after_dock_hide(window, cx);
+                } else {
+                    self.focus_editor_after_dock_hide(window, cx);
+                }
+            } else {
+                self.focus_left_window(window_id, window, cx);
+            }
+        } else {
+            self.left_window = window_id;
+            self.focus_left_window(window_id, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// activateToolWindow for the Structure split slot (store.ts:642-647):
+    /// hidden -> show+focus, shown but unfocused -> focus, focused -> hide
+    /// with the editor refocus.
+    fn activate_structure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ShellState::Ready { structure, .. } = &self.state else { return };
+        let focused = structure.read(cx).focus_handle().contains_focused(window, cx);
+        if self.structure_visible && focused {
+            self.structure_visible = false;
+            self.focus_editor_after_dock_hide(window, cx);
+        } else if self.structure_visible {
+            let focus = structure.read(cx).focus_handle().clone();
+            window.focus(&focus, cx);
+        } else {
+            self.structure_visible = true;
+            let focus = structure.read(cx).focus_handle().clone();
+            window.focus(&focus, cx);
+        }
+        cx.notify();
     }
 
     /// One subscription for every pane the shell opens: the goto-line dialog
@@ -1260,14 +1426,18 @@ impl Render for Shell {
                 tabs,
                 status,
             } => {
-                // Left column mirrors the reference dock: Project tree above,
-                // the Commit/changes window below (anchor "left", order 1).
-                let tree_island = self.island(Some(name.clone().into())).child(tree.clone());
-                let vcs_island = self.island(Some("Commit".into())).h(px(VCS_HEIGHT)).child(vcs.clone());
-                // Structure under VCS in the left dock, the reference's
-                // anchor "left" secondary slot (layouts.test.ts:38).
-                let structure_island =
-                    self.island(Some("Structure".into())).h(px(STRUCTURE_HEIGHT)).child(structure.clone());
+                // Left dock mirrors the reference's slot model: one window
+                // in the primary slot (Project or Commit, both anchor "left",
+                // vcs/index.ts:169-172; visible[slot]=id, store.ts:573-598),
+                // Structure in the split slot (anchor "left" secondary,
+                // search/index.ts:247-252) shown only when activated.
+                let primary_island = match self.left_window {
+                    LeftWindow::Project => self.island(Some(name.clone().into())).child(tree.clone()),
+                    LeftWindow::Commit => self.island(Some("Commit".into())).child(vcs.clone()),
+                };
+                let structure_island = self.structure_visible.then(|| {
+                    self.island(Some("Structure".into())).h(px(STRUCTURE_HEIGHT)).child(structure.clone())
+                });
                 let left_col = div()
                     .id("left-col")
                     .w(px(TREE_WIDTH))
@@ -1275,9 +1445,8 @@ impl Render for Shell {
                     .flex_col()
                     .min_h_0()
                     .gap(px(spacing.one))
-                    .child(tree_island)
-                    .child(vcs_island)
-                    .child(structure_island);
+                    .child(primary_island)
+                    .children(structure_island);
                 // The reference hides the strip while the editor area is
                 // empty (EditorArea.tsx renders EmptyEditorArea instead), so
                 // the strip only appears with at least one open file.
@@ -1295,10 +1464,10 @@ impl Render for Shell {
                         None => self.island(None).child(editor_placeholder(self.theme)),
                     }
                 };
-                // Stripe click/key activation: focus the tree island. The stripe
-                // button tracks the shell's own focus handle, not the tree's;
-                // one handle per element keeps keystroke dispatch on the tree.
-                let tree_focus = tree.read(cx).focus_handle().clone();
+                // Stripe click/key activation routes through the shell's slot
+                // model below; the stripe button tracks the shell's own focus
+                // handle, not the tree's: one handle per element keeps
+                // keystroke dispatch on the tree.
                 let stripe_focus = self.stripe_focus.clone();
                 let editor_row = div()
                     .id("editor-row")
@@ -1306,43 +1475,41 @@ impl Render for Shell {
                     .min_h_0()
                     .flex()
                     .gap(px(spacing.one))
-                    .child(stripes::left_stripe(theme, &stripe_focus, move |window, cx| {
-                        window.focus(&tree_focus, cx);
+                    .child(stripes::left_stripe(theme, &stripe_focus, {
+                        let shell = cx.entity();
+                        move |window, cx| {
+                            // Stripe click = toggleToolWindow (ToolWindows.tsx:437):
+                            // showing the Project window again replaces a
+                            // Commit in the slot, then takes focus; the tree
+                            // never hides (the dock's spine), so a focused
+                            // click only refocuses.
+                            shell.update(cx, |shell, cx| {
+                                shell.activate_left_window(LeftWindow::Project, window, cx)
+                            });
+                        }
                     }))
                     .child(editor_island)
                     .child(stripes::right_stripe());
-                let find_island = self.island(None).flex_none().h(px(FIND_HEIGHT)).child(find.clone());
-                // Problems dock on the RIGHT side (anchor "right", the
-                // reference's toolwindow slot IDEA uses for Problems).
-                let problems_island =
-                    self.island(Some("Problems".into())).w(px(PROBLEMS_WIDTH)).flex_none().child(problems.clone());
-                // History under Problems in the right dock, stacked: the
-                // two windows share the strip like IDEA's right anchor.
-                let history_island =
-                    self.island(Some("History".into())).flex_none().h(px(HISTORY_WIDTH)).child(history.clone());
-                let right_col = div()
-                    .id("right-col")
-                    .flex()
-                    .flex_col()
-                    .min_h_0()
-                    .gap(px(spacing.one))
-                    .child(problems_island)
-                    .child(history_island);
-                // Terminal shares the bottom dock (anchor "bottom", order 10),
-                // full-width under find: the reference's tool window layout.
-                let terminal_island = self.island(None).flex_none().h(px(TERMINAL_HEIGHT)).child(terminal.clone());
-                // Run console above terminal in the same bottom dock:
-                // the reference registers Run with anchor "bottom",
-                // order 5 (index.ts:561-570), before terminal's order 10.
-                let run_island = self.island(Some("Run".into())).flex_none().h(px(RUN_HEIGHT)).child(run.clone());
+                // The bottom dock is one slot: at most one window shows
+                // (visible[slot] = id, store.ts:573-598), None while hidden.
+                // A new show replaces the previous window's island, and the
+                // dock's height is DEFAULT_SIZES.bottom for every window.
+                let bottom_island = self.bottom_window.map(|window_id| {
+                    let pane: AnyElement = match window_id {
+                        BottomWindow::Find => find.clone().into_any_element(),
+                        BottomWindow::Run => run.clone().into_any_element(),
+                        BottomWindow::Terminal => terminal.clone().into_any_element(),
+                        BottomWindow::Problems => problems.clone().into_any_element(),
+                        BottomWindow::Git => history.clone().into_any_element(),
+                    };
+                    self.island(None).flex_none().h(px(BOTTOM_HEIGHT)).child(pane)
+                });
                 let bottom_row = div()
                     .id("bottom-row")
                     .flex()
                     .flex_col()
                     .gap(px(spacing.one))
-                    .child(find_island)
-                    .child(run_island)
-                    .child(terminal_island);
+                    .children(bottom_island);
                 let workbench = div()
                     .id("workbench")
                     .size_full()
@@ -1371,7 +1538,6 @@ impl Render for Shell {
                                     .child(editor_row)
                                     .child(bottom_row),
                             )
-                            .child(right_col),
                     )
                     .child(statusbar::status_bar_with_menu(theme, status, &self.host, window, cx));
                 workbench.into_any_element()
@@ -1412,50 +1578,58 @@ impl Render for Shell {
                     cx.stop_propagation();
                 }
                 // Meta+1 activates the Project tool window (intellij-macos
-                // "toolwindow.project"): the tree is always docked here, so
-                // activation is a focus.
+                // "toolwindow.project", Meta+1 at :310): activateToolWindow
+                // semantics, hidden -> show+focus / unfocused -> focus /
+                // focused -> hide. The tree stays docked (the spike's one
+                // left stripe slot), so its hide arm only releases focus.
                 if k.modifiers.platform && k.key == "1" {
-                    shell.focus_tree_after_overlay(window, cx);
+                    shell.activate_left_window(LeftWindow::Project, window, cx);
                     cx.stop_propagation();
                 }
-                // Meta+4 activates the Run tool window
-                // (intellij-macos "toolwindow.run", Meta+4 at
-                // keymaps/intellij-macos.ts:313): the dock is always
-                // present, so activation is a focus.
+                // Meta+3 activates the Find tool window (intellij-macos
+                // "toolwindow.find", :312): activateToolWindow semantics,
+                // hidden -> show+focus / unfocused -> focus / focused -> hide.
+                if k.modifiers.platform && k.key == "3" {
+                    shell.activate_bottom_window(BottomWindow::Find, window, cx);
+                    cx.stop_propagation();
+                }
+                // Meta+4 activates the Run tool window (intellij-macos
+                // "toolwindow.run", :313).
                 if k.modifiers.platform && k.key == "4" {
-                    if let ShellState::Ready { run, .. } = &shell.state {
-                        let focus = run.read(cx).focus_handle();
-                        window.focus(&focus, cx);
-                    }
+                    shell.activate_bottom_window(BottomWindow::Run, window, cx);
                     cx.stop_propagation();
                 }
-                // Meta+5 activates the Problems tool window
-                // (intellij-macos "toolwindow.problems"): the dock is
-                // always present, so activation is a focus.
-                if k.modifiers.platform && k.key == "5" {
-                    if let ShellState::Ready { problems, .. } = &shell.state {
-                        let focus = problems.read(cx).focus_handle();
-                        window.focus(&focus, cx);
-                    }
+                // Meta+6 activates the Problems tool window (intellij-macos
+                // "toolwindow.problems", :315; Meta+5 is debug, :314).
+                if k.modifiers.platform && k.key == "6" {
+                    shell.activate_bottom_window(BottomWindow::Problems, window, cx);
                     cx.stop_propagation();
                 }
-                // Meta+7 activates the Structure tool window
-                // (intellij-macos "toolwindow.structure").
+                // Meta+7 activates the Structure tool window (intellij-macos
+                // "toolwindow.structure", :316) in its left split slot:
+                // hidden -> show+focus / shown unfocused -> focus / focused
+                // -> hide (activateToolWindow, store.ts:642-647).
                 if k.modifiers.platform && k.key == "7" {
-                    if let ShellState::Ready { structure, .. } = &shell.state {
-                        let focus = structure.read(cx).focus_handle();
-                        window.focus(&focus, cx);
-                    }
+                    shell.activate_structure(window, cx);
                     cx.stop_propagation();
                 }
-                // Meta+9 activates the History tool window, IDEA's Git log
-                // slot on mac ("toolwindow.git" is cmd+2 in the reference but
-                // the commit box owns 2 here; 9 is the free dock key).
+                // Meta+0 activates the Commit tool window (intellij-macos
+                // "toolwindow.commit", :319) in the left primary slot,
+                // replacing the Project window (visible[slot]=id).
+                if k.modifiers.platform && k.key == "0" {
+                    shell.activate_left_window(LeftWindow::Commit, window, cx);
+                    cx.stop_propagation();
+                }
+                // Meta+9 activates the Git tool window (intellij-macos
+                // "toolwindow.git", :318), the port's History log pane.
                 if k.modifiers.platform && k.key == "9" {
-                    if let ShellState::Ready { history, .. } = &shell.state {
-                        let focus = history.read(cx).focus_handle();
-                        window.focus(&focus, cx);
-                    }
+                    shell.activate_bottom_window(BottomWindow::Git, window, cx);
+                    cx.stop_propagation();
+                }
+                // Alt+F12 activates the Terminal tool window (intellij-macos
+                // "toolwindow.terminal", :320).
+                if k.modifiers.alt && k.key == "f12" {
+                    shell.activate_bottom_window(BottomWindow::Terminal, window, cx);
                     cx.stop_propagation();
                 }
                 // Escape closes the diff surface back to the editor area
@@ -1886,6 +2060,9 @@ fn main() {
                         stripe_focus: cx.focus_handle(),
                         hovered_tab: None,
                         drop_target_tab: None,
+                        bottom_window: None,
+                        left_window: LeftWindow::Project,
+                        structure_visible: false,
                     };
                     // Live system-mode follow: registered once the shell entity
                     // exists (the observer callback only receives the App, so it

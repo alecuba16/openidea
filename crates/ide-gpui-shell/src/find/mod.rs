@@ -14,7 +14,7 @@ use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::gpui::ScrollHandle;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
     Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeError, RequestId};
@@ -493,6 +493,23 @@ impl FindToolWindow {
     pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
         self.theme = theme;
         cx.notify();
+    }
+
+    /// The pane's focus root, for the shell's bottom-slot activation key
+    /// (the run pane's pattern, run/pane.rs:192).
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    /// Whether the pane subtree holds focus: the root, the query/replace
+    /// inputs, or any header control (isFocusWithinToolWindow, store.ts:607-612).
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        use gpui_kit::gpui::Focusable;
+        self.focus_handle.contains_focused(window, cx)
+            || self.query_input.read(cx).focus_handle(cx).contains_focused(window, cx)
+            || self.replace_input.read(cx).focus_handle(cx).contains_focused(window, cx)
+            || self.toggle_focus_handles.iter().any(|h| h.contains_focused(window, cx))
+            || self.cancel_focus_handle.contains_focused(window, cx)
     }
 
     pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, window: &mut Window, cx: &mut Context<Self>) -> Self {

@@ -173,6 +173,20 @@ impl TerminalPane {
         cx.notify();
     }
 
+    /// The pane's focus root, for the shell's bottom-slot activation key
+    /// (the run pane's pattern, run/pane.rs:192).
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    /// Whether the pane subtree holds focus: the root or the toolbar's
+    /// stripe buttons (isFocusWithinToolWindow, store.ts:607-612).
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.contains_focused(window, cx)
+            || self.new_focus_handle.contains_focused(window, cx)
+            || self.kill_focus_handle.contains_focused(window, cx)
+    }
+
     fn runtime(&self) -> tokio::runtime::Handle {
         self.host.runtime().clone()
     }
