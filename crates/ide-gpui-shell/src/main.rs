@@ -1284,6 +1284,19 @@ impl Render for Shell {
                     shell.open_diff(source, window, cx);
                     cx.stop_propagation();
                 }
+                // Meta+R reruns the run pane's config (intellij-macos
+                // "run.rerun", keymaps/intellij-macos.ts:368; vscode-macos
+                // leaves it empty). Only while the run pane owns focus, the
+                // reference's action is view-scoped.
+                if k.modifiers.platform
+                    && !k.modifiers.shift
+                    && k.key == "r"
+                    && let ShellState::Ready { run, .. } = &shell.state
+                    && run.read(cx).is_focused(window, cx)
+                {
+                    run.update(cx, |run, cx| run.rerun(window, cx));
+                    cx.stop_propagation();
+                }
                 // cmd+w closes the active editor tab (EditorPane.tsx leaves
                 // pane removal to the shell, so the root owns the key); no
                 // editor open = nothing to close, a no-op.
@@ -1522,7 +1535,7 @@ fn main() {
                                     // hands the pane the defaultSelection pick
                                     // (store.ts:377); Start runs it, Stop stops it.
                                     // No config picker yet, honestly.
-                                    let run: Entity<RunPane> = cx.new(|cx| RunPane::new(host.clone(), shell.theme, cx));
+                                    let run: Entity<RunPane> = cx.new(|cx| RunPane::new(host.clone(), shell.theme, window, cx));
                                     let run_host = host.clone();
                                     let run_pane = run.clone();
                                     cx.spawn(async move |this, cx| {
