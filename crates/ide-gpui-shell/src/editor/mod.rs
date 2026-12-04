@@ -7,20 +7,25 @@ pub mod goto_definition;
 pub mod goto_dialog;
 pub mod hover;
 
+use crate::gutter::{GutterLineDecorations, GutterMark};
 use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
 use gpui_kit::Focusable;
 use gpui_kit::component::input::{
-    Editor, EditorState, InputEdit, InputEditsEvent, InputEvent, Position, Rope, RopeExt,
+    Editor, EditorState, GutterStyle, InputEdit, InputEditsEvent, InputEvent, LineDecorationCollection, Position, Rope,
+    RopeExt,
 };
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, KeyDownEvent, Task, Window, div, px, relative};
 use ide_core::error::ErrorKind;
-use ide_core::{ChangeSet, DocId, IdeError, IdeResult, LanguageId, TextChange};
+use ide_core::{ChangeSet, Diagnostic, DocId, IdeError, IdeEvent, IdeResult, LanguageId, TextChange};
 use ide_host::ops::doc::{doc_edit, doc_open, doc_save, doc_snapshot};
 use ide_workspace::DocumentInfo;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -359,12 +364,6 @@ impl GotoTarget {
     }
 }
 
-/// `Ln {line}, Col {col}` with 1-based numbers, as the React status bar shows
-/// them. Position arguments stay 0-based everywhere else in this file.
-fn position_label(line: u32, col: u32) -> String {
-    format!("Ln {}, Col {}", line + 1, col + 1)
-}
-
 /// The editor island before any file is open: an honest empty state, matching
 /// the React empty editor hint (emptyEditorHints), not a fake editor.
 pub fn editor_placeholder(theme: IslandsTheme) -> impl IntoElement {
@@ -413,6 +412,16 @@ pub struct EditorPane {
     _save: Option<Task<()>>,
     /// Same for the in-flight lsp_goto.
     _goto: Option<Task<()>>,
+    /// Same for the diagnostics event loop (same IdeEvent broadcast the
+    /// problems tool window drinks from).
+    _diagnostics: Option<Task<()>>,
+    /// This file's diagnostics per producer, storeDiagnostics rules: a batch
+    /// fully replaces its producer's slice, an empty batch deletes it.
+    diagnostics_by_source: BTreeMap<String, Vec<Diagnostic>>,
+    /// The marks the gutter provider paints, rebuilt after every batch.
+    gutter_marks: Rc<RefCell<Vec<GutterMark>>>,
+    /// The editor's line-decoration collection the provider is registered in.
+    gutter_collection: Option<LineDecorationCollection>,
 }
 
 enum PaneState {
@@ -427,6 +436,7 @@ impl EditorPane {
         // not the borrowed handle. The runtime handle comes with it: doc ops
         // need the host runtime's context, GPUI executor threads have none.
         let runtime = host.runtime().clone();
+        let mut events = host.subscribe();
         let host = host.host().clone();
         let load_host = host.clone();
         let load_runtime = runtime.clone();
@@ -440,6 +450,22 @@ impl EditorPane {
             // EditorState construction needs a window; update_in provides it
             // and skips cleanly when the pane was dropped meanwhile.
             let _ = this.update_in(cx, |pane, window, cx| pane.loaded(opened, window, cx));
+        });
+        let marks_path = path.clone();
+        let diagnostics = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                match events.recv().await {
+                    Ok(IdeEvent::Diagnostics { path, source, items }) if path.as_ref() == marks_path => {
+                        let _ = this.update_in(cx, |pane, _window, cx| {
+                            pane.apply_diagnostics(source, items, cx);
+                        });
+                    }
+                    // The host went away: stop listening instead of spinning.
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Ok(_) => continue,
+                }
+            }
         });
         Self {
             host,
@@ -456,6 +482,10 @@ impl EditorPane {
             _load: Some(load),
             _save: None,
             _goto: None,
+            _diagnostics: Some(diagnostics),
+            diagnostics_by_source: BTreeMap::new(),
+            gutter_marks: Rc::new(RefCell::new(Vec::new())),
+            gutter_collection: None,
         }
     }
 
@@ -489,6 +519,15 @@ impl EditorPane {
                 if read_only {
                     editor.update(cx, |state, cx| state.set_readonly(true, cx));
                 }
+                // Gutter marks, diagnostics.ts gutter decorations: the kit
+                // asks the provider for the visible rows every frame; the pane
+                // only swaps the shared marks after each diagnostics batch.
+                let gutter_collection = editor.update(cx, |state, cx| {
+                    state.create_line_decorations_collection(
+                        Rc::new(GutterLineDecorations::new(self.theme, self.gutter_marks.clone())),
+                        cx,
+                    )
+                });
                 cx.subscribe(&editor, |pane, _, event: &InputEditsEvent, cx| {
                     pane.handle_edits(event, cx);
                 })
@@ -504,6 +543,7 @@ impl EditorPane {
                 .detach();
                 self.sync = Some(sync);
                 self.state = PaneState::Ready { doc, editor };
+                self.gutter_collection = Some(gutter_collection);
                 if let Some(target) = self.pending_goto.take() {
                     self.apply_goto(target, window, cx);
                 }
@@ -525,6 +565,21 @@ impl EditorPane {
         let batch = edits_to_change_set(&doc.text, event.edits());
         doc.text = batch.resulting_text.clone();
         sync.send(batch);
+        cx.notify();
+    }
+
+    /// One diagnostics batch for this pane's file, storeDiagnostics rules:
+    /// a batch fully replaces its producer's slice, an empty batch deletes
+    /// it. The gutter marks are rebuilt from the union afterwards
+    /// (diagnosticMarks: one mark per line, the highest severity wins).
+    fn apply_diagnostics(&mut self, source: String, items: Vec<Diagnostic>, cx: &mut Context<Self>) {
+        if items.is_empty() {
+            self.diagnostics_by_source.remove(&source);
+        } else {
+            self.diagnostics_by_source.insert(source, items);
+        }
+        let all: Vec<Diagnostic> = self.diagnostics_by_source.values().flatten().cloned().collect();
+        *self.gutter_marks.borrow_mut() = GutterMark::from_diagnostics(&all);
         cx.notify();
     }
 
@@ -571,6 +626,16 @@ impl EditorPane {
         match &self.state {
             PaneState::Ready { editor, .. } => Some(editor),
             _ => None,
+        }
+    }
+
+    /// Hand focus to the pane's kit editor: the shell calls this after an
+    /// overlay closes (the r8 Escape-from-diff gap: the shell had no way
+    /// back into the editor). No-op while Loading/Failed, there is no editor
+    /// to focus yet.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        if let Some(editor) = self.kit_editor() {
+            editor.read(cx).focus_handle(cx).focus(window, cx);
         }
     }
 
@@ -764,53 +829,18 @@ impl EditorPane {
     }
 
     /// Stores a new theme and repaints; the shell calls this when settings
-    /// swap the theme.
+    /// swap the theme. The gutter provider re-registers so its bands and
+    /// icons follow the new palette too (line decorations keep no theme of
+    /// their own).
     pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
         self.theme = theme;
-        cx.notify();
-    }
-
-    fn header(&self) -> impl IntoElement {
-        let theme = self.theme;
-        let name = self
-            .path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.path.to_string_lossy().into_owned());
-        let ty = &IslandsTheme::TYPOGRAPHY;
-        let mut header = div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_4()
-            .py_2()
-            .text_color(theme.ink_secondary().hsla())
-            .font_family(ty.font_ui)
-            .text_size(px(ty.fs_small))
-            .child(Label::new(name));
-        match &self.state {
-            PaneState::Loading => {
-                header = header.child(Label::new("Opening document..."));
-            }
-            PaneState::Failed(_) => {
-                header = header.text_color(theme.danger().hsla()).child(Label::new("Open failed"));
-            }
-            PaneState::Ready { doc, .. } => {
-                header = header.child(Label::new(doc.language.as_str().to_string()));
-                header = header.child(Label::new(position_label(self.cursor.line, self.cursor.character)));
-                if let Some(message) = &self.save_error {
-                    header =
-                        header.text_color(theme.danger().hsla()).child(Label::new(format!("Save failed: {message}")));
-                } else if self.saving {
-                    header = header.child(Label::new("Saving..."));
-                } else if self.dirty {
-                    header = header.text_color(theme.accent().hsla()).child(Label::new("Unsaved"));
-                } else if doc.read_only {
-                    header = header.child(Label::new("Read only"));
-                }
-            }
+        if let Some(collection) = &self.gutter_collection
+            && let PaneState::Ready { editor, .. } = &self.state
+        {
+            let provider = Rc::new(GutterLineDecorations::new(theme, self.gutter_marks.clone()));
+            editor.update(cx, |_, cx| collection.set_provider(provider, cx));
         }
-        header
+        cx.notify();
     }
 }
 
@@ -818,6 +848,9 @@ impl Render for EditorPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let ty = &IslandsTheme::TYPOGRAPHY;
+        // EditorArea.tsx has no per-file header strip above the editor: the
+        // file name lives on the tab, cursor and dirty state on the status
+        // bar, so the island is just the editor.
         let pane = div()
             .id("editor-pane")
             .on_key_down(cx.listener(Self::handle_key))
@@ -826,7 +859,7 @@ impl Render for EditorPane {
             .flex_col()
             .bg(theme.island().hsla());
         match &self.state {
-            PaneState::Loading => pane.child(self.header()).child(
+            PaneState::Loading => pane.child(
                 div()
                     .flex_1()
                     .flex()
@@ -835,7 +868,7 @@ impl Render for EditorPane {
                     .text_color(theme.ink_muted().hsla())
                     .child(Label::new("Loading...")),
             ),
-            PaneState::Failed(message) => pane.child(self.header()).child(
+            PaneState::Failed(message) => pane.child(
                 div()
                     .flex_1()
                     .flex()
@@ -844,12 +877,19 @@ impl Render for EditorPane {
                     .text_color(theme.danger().hsla())
                     .child(Label::new(message.clone())),
             ),
-            PaneState::Ready { editor, .. } => pane.child(self.header()).child(
+            PaneState::Ready { editor, .. } => pane.child(
                 div().flex_1().min_h_0().flex().flex_col().child(
                     Editor::new(editor)
                         .font_family(ty.font_mono)
                         .text_size(px(ty.fs_code))
-                        .line_height(relative(ty.lh_code / ty.fs_code)),
+                        .line_height(relative(ty.lh_code / ty.fs_code))
+                        // tokens.css --fg-line-number / current: the gutter's
+                        // numbers, themed like every other ink.
+                        .gutter_style(
+                            GutterStyle::default()
+                                .with_line_number_color(theme.palette.fg_line_number.hsla())
+                                .with_active_line_number_color(theme.palette.fg_line_number_current.hsla()),
+                        ),
                 ),
             ),
         }
@@ -860,7 +900,7 @@ impl Render for EditorPane {
 mod tests {
     use super::{
         DocHandle, DocSync, GotoTarget, HostHandle, doc_search_shortcut, edits_to_change_set, full_replace_change_set,
-        kit_language, position_label, sync_and_save,
+        kit_language, sync_and_save,
     };
     use crate::host::MAIN_WINDOW;
     use gpui_kit::component::input::{InputEdit, Rope};
@@ -911,14 +951,6 @@ mod tests {
         assert_eq!(doc_search_shortcut(false, "f"), None);
         assert_eq!(doc_search_shortcut(true, "g"), None);
         assert_eq!(doc_search_shortcut(true, ""), None);
-    }
-
-    #[test]
-    fn position_label_is_one_based_ln_col() {
-        // Pins the public boundary: arguments are 0-based, the header shows
-        // 1-based numbers like the React status bar and search rows.
-        assert_eq!(position_label(0, 0), "Ln 1, Col 1");
-        assert_eq!(position_label(3, 11), "Ln 4, Col 12");
     }
 
     #[test]

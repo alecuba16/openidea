@@ -3,17 +3,20 @@
 //! src/editor/lsp/diagnostics.ts (MARK_COLOR:180, diagnosticMarks:192,
 //! SEVERITY_RANK:137 - errors on top, hints uncolored).
 //!
-//! Module-first this round: model + render built and tested, the editor-pane
-//! hookup deferred until the editor lane (duck) and main.rs (frog) settle;
-//! the pane will call [`GutterMark::from_diagnostics`] on the diagnostics
-//! already flowing through the problems store and pass the marks to
-//! [`render_gutter_marks`].
+//! Module-first this round: model + render built and tested; the editor pane
+//! wires it through the kit editor's line decorations
+//! (`GutterLineDecorations`, the provider the pane registers when its document
+//! loads) with the marks from [`GutterMark::from_diagnostics`].
 
 use crate::theme::IslandsTheme;
+use gpui_kit::component::input::{LineDecoration, LineDecorationProvider};
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::*;
 use gpui_kit::{Styled, div, px};
 use ide_core::{Diagnostic, Severity};
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
 
 /// Mark height, the problems row's compact rhythm; the mark is a short
 /// colored band on the line's gutter row, not a dot.
@@ -21,6 +24,11 @@ const MARK_HEIGHT: f32 = 4.0;
 
 /// The gutter line height the pane's gutter uses; marks center in it.
 const GUTTER_ROW_HEIGHT: f32 = 28.0;
+
+/// The whole-row band's alpha share of the mark color: a quiet tint, not the
+/// loud solid the gutter icon carries (the reference's line background is a
+/// subdued wash under the text).
+const MARK_BAND_ALPHA: f32 = 0.25;
 
 /// One line's diagnostic mark: the line (1-based, the gutter's numbering) and
 /// the severity the reference ranks (diagnostics.ts SEVERITY_RANK: error 0,
@@ -33,6 +41,11 @@ pub struct GutterMark {
 }
 
 impl GutterMark {
+    /// The 0-based buffer row the kit editor's line decorations are keyed on
+    /// (the same number, minus the gutter's 1-based offset).
+    pub fn row(&self) -> usize {
+        (self.line - 1) as usize
+    }
     /// The marks for a file's diagnostics: one per line that has any, the
     /// line's highest severity wins (the reference's errors-on-top priority,
     /// diagnosticMarks' `3 - SEVERITY_RANK`), ordered by line.
@@ -76,6 +89,76 @@ pub fn mark_color(theme: &IslandsTheme, severity: Severity) -> Option<gpui_kit::
     }
 }
 
+/// The mark's icon in the gutter's icon column, one lucide glyph per
+/// severity from the kit's asset catalog. Same skip rule as
+/// [`mark_color`]: hints carry no mark at all (diagnostics.ts:180).
+pub fn mark_icon(severity: Severity) -> Option<&'static str> {
+    match severity {
+        Severity::Error => Some("icons/circle-x.svg"),
+        Severity::Warning => Some("icons/circle-alert.svg"),
+        Severity::Info => Some("icons/info.svg"),
+        Severity::Hint => None,
+    }
+}
+
+/// The mark's whole-row band color: the same severity token as
+/// [`mark_color`] at a low alpha, so the tint reads as a wash instead of a
+/// highlight. `None` when the severity draws no mark (hints).
+pub fn mark_band_color(theme: &IslandsTheme, severity: Severity) -> Option<gpui_kit::gpui::Hsla> {
+    let mut color = mark_color(theme, severity)?;
+    color.a *= MARK_BAND_ALPHA;
+    Some(color)
+}
+
+/// One mark as a kit line decoration: the whole-row tint band plus the
+/// severity icon in the gutter's icon column. Hints return `None`, the
+/// reference draws nothing for them.
+pub fn line_decoration(theme: &IslandsTheme, mark: &GutterMark) -> Option<LineDecoration> {
+    let color = mark_color(theme, mark.severity)?;
+    let mut decoration = LineDecoration::new(mark.row()).with_background(mark_band_color(theme, mark.severity)?);
+    if let Some(icon) = mark_icon(mark.severity) {
+        decoration = decoration.with_gutter_icon(icon, color);
+    }
+    Some(decoration)
+}
+
+/// The pane's gutter provider: the editor asks it every frame for the visible
+/// rows, it answers from the shared marks snapshot. Icon column on: the kit
+/// reserves the column for every row so the gutter keeps its width while
+/// marked rows scroll in and out (line_decorations.rs has_gutter_icons).
+pub struct GutterLineDecorations {
+    theme: IslandsTheme,
+    marks: Rc<RefCell<Vec<GutterMark>>>,
+}
+
+impl GutterLineDecorations {
+    pub fn new(theme: IslandsTheme, marks: Rc<RefCell<Vec<GutterMark>>>) -> Self {
+        Self { theme, marks }
+    }
+
+    /// The decorations for `rows` straight from the marks snapshot. The
+    /// trait impl is a one-line pass-through so the row filter stays
+    /// testable without a GPUI app.
+    pub fn visible_decorations(&self, rows: Range<usize>) -> Vec<LineDecoration> {
+        let marks = self.marks.borrow();
+        marks
+            .iter()
+            .filter(|mark| rows.contains(&mark.row()))
+            .filter_map(|mark| line_decoration(&self.theme, mark))
+            .collect()
+    }
+}
+
+impl LineDecorationProvider for GutterLineDecorations {
+    fn line_decorations(&self, rows: Range<usize>, _cx: &gpui_kit::App) -> Vec<LineDecoration> {
+        self.visible_decorations(rows)
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
+    }
+}
+
 /// One gutter row's element for a mark: the colored band centered in the
 /// line's gutter row. No mark (or a hint, which has no color) renders
 /// nothing.
@@ -88,7 +171,9 @@ pub fn gutter_mark_row(theme: &IslandsTheme, mark: &GutterMark) -> Option<impl I
         .flex()
         .items_center()
         .child(
-            div().id(format!("gutter-mark-band-{}", mark.line)).h(px(MARK_HEIGHT)).w_full().rounded(px(1.0)).bg(color),
+            // diagnostics.ts MARK_COLOR has no corner rounding: the band is a
+            // straight 4px strip, not a pill.
+            div().id(format!("gutter-mark-band-{}", mark.line)).h(px(MARK_HEIGHT)).w_full().bg(color),
         )
         // The line number stays the accessible content of the gutter row.
         .child(Label::new(mark.line.to_string()).invisible());
@@ -168,5 +253,60 @@ mod tests {
         assert_eq!(marks, vec![GutterMark { line: 2, severity: Severity::Hint }]);
         let marks = GutterMark::from_diagnostics(&[diagnostic(1, Severity::Hint), diagnostic(1, Severity::Info)]);
         assert_eq!(marks, vec![GutterMark { line: 2, severity: Severity::Info }]);
+    }
+
+    #[test]
+    fn rows_are_the_zero_based_buffer_rows() {
+        assert_eq!(GutterMark { line: 1, severity: Severity::Error }.row(), 0);
+        assert_eq!(GutterMark { line: 31, severity: Severity::Warning }.row(), 30);
+    }
+
+    #[test]
+    fn icons_follow_the_severity_and_hints_carry_none() {
+        assert_eq!(mark_icon(Severity::Error), Some("icons/circle-x.svg"));
+        assert_eq!(mark_icon(Severity::Warning), Some("icons/circle-alert.svg"));
+        assert_eq!(mark_icon(Severity::Info), Some("icons/info.svg"));
+        assert_eq!(mark_icon(Severity::Hint), None);
+    }
+
+    #[test]
+    fn band_colors_are_the_severity_tokens_at_a_low_alpha() {
+        let theme = IslandsTheme::light();
+        let error = mark_band_color(&theme, Severity::Error).unwrap();
+        let solid = theme.danger().hsla();
+        assert_eq!(error.h, solid.h);
+        assert!((error.a - solid.a * MARK_BAND_ALPHA).abs() < 1e-6);
+        assert!(error.a < solid.a);
+        assert_eq!(mark_band_color(&theme, Severity::Hint), None);
+    }
+
+    #[test]
+    fn a_hint_mark_builds_no_decoration_but_others_do() {
+        let theme = IslandsTheme::light();
+        assert!(line_decoration(&theme, &GutterMark { line: 2, severity: Severity::Hint }).is_none());
+        let decoration = line_decoration(&theme, &GutterMark { line: 2, severity: Severity::Error }).unwrap();
+        assert_eq!(decoration.row(), 1);
+        assert!(decoration.background().is_some());
+        assert_eq!(decoration.gutter_icon().map(|(icon, _)| icon.to_string()), Some("icons/circle-x.svg".into()));
+    }
+
+    #[test]
+    fn the_provider_answers_only_the_visible_rows_and_skips_hints() {
+        let theme = IslandsTheme::light();
+        let marks = vec![
+            GutterMark { line: 1, severity: Severity::Error },
+            GutterMark { line: 3, severity: Severity::Hint },
+            GutterMark { line: 5, severity: Severity::Warning },
+        ];
+        let provider = GutterLineDecorations::new(theme, Rc::new(RefCell::new(marks)));
+        assert!(provider.has_gutter_icons());
+        // Rows 2..5 hold the hint (row 2, no decoration) and the warning
+        // (row 4); the error on row 0 is out of range.
+        let decorations = provider.visible_decorations(2..5);
+        assert_eq!(decorations.len(), 1);
+        assert_eq!(decorations[0].row(), 4);
+        let decorations = provider.visible_decorations(0..2);
+        assert_eq!(decorations.len(), 1);
+        assert_eq!(decorations[0].row(), 0);
     }
 }

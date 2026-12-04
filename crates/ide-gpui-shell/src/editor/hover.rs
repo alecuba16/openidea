@@ -3,6 +3,18 @@
 //! slice only feeds the kit editor: `present_hover` shows the kit popover
 //! (gpui-base input/editor/lsp/overlay.rs:98), an empty answer clears it so
 //! no fake content appears, hover.ts never invents docs either.
+//!
+//! Mouse hover rides the same provider: the kit editor pipes every mousemove
+//! into `handle_mouse_move` (gpui-base input/base/state.rs:3039, kind.rs
+//! `on_mouse_move`) which asks this provider after a built-in 150ms rest
+//! (lsp/hover.rs:55, each move replaces the pending task), keeps the popover
+//! while the pointer stays in the symbol, clears it on mouse leave, alt and
+//! editing — the same trigger/delay/dismiss semantics hover.ts builds from
+//! `hoverTooltip(hoverSource, { hoverTime, hideOnChange: true })` (hover.ts:275).
+//! Reference deltas, unreachable without forking the kit (no public knob):
+//! hoverTime is `max(100, quickDocDelay = 500)` ms in the reference
+//! (editorSettings.ts:246) vs the kit's fixed 150, and the reference's
+//! `quickDocOnHover` preference has no kit-side gate.
 
 use crate::host::MAIN_WINDOW;
 use anyhow::Result;
