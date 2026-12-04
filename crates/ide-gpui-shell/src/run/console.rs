@@ -610,8 +610,8 @@ mod tests {
         let mut stream = AnsiStream::default();
         let spans = stream.parse("\x1b[1mbold ");
         let spans2 = stream.parse("still\n");
-        assert_eq!(spans[0].style.bold, true);
-        assert_eq!(spans2[0].style.bold, true, "style carried across the chunk edge");
+        assert!(spans[0].style.bold);
+        assert!(spans2[0].style.bold, "style carried across the chunk edge");
     }
 
     #[test]

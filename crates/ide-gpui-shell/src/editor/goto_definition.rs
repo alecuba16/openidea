@@ -7,14 +7,14 @@
 use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render, Styled,
-    Window, div, px, ScrollHandle,
+    ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    ScrollHandle, Styled, Window, div, px,
 };
-use gpui_kit::component::scroll::Scrollbar;
 use ide_core::{DocId, IdeResult, Location, Pos};
 use ide_lsp::types::GotoKind;
 use std::path::{Path, PathBuf};
@@ -215,21 +215,30 @@ impl Render for DefinitionChooser {
                     // background-clip content-box, radius 6, hover
                     // var(--scrollbar-thumb-hover).
                     .child(
-                        div().id("definition-chooser-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
-                            Scrollbar::vertical(&self.scroll_handle)
-                                .id("definition-chooser-scrollbar-thumb")
-                                .styles(|styles| {
-                                    styles
-                                        .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
-                                        .thumb(|thumb| {
-                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
-                                        })
-                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                })
-                                .viewport_from_layout(),
-                        ),
-                    )
+                        div()
+                            .id("definition-chooser-scrollbar")
+                            .absolute()
+                            .top(px(0.))
+                            .right(px(0.))
+                            .bottom(px(0.))
+                            .child(
+                                Scrollbar::vertical(&self.scroll_handle)
+                                    .id("definition-chooser-scrollbar-thumb")
+                                    .styles(|styles| {
+                                        styles
+                                            .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                            .thumb(|thumb| {
+                                                thumb
+                                                    .inset(px(2.))
+                                                    .radius(px(6.))
+                                                    .bg(theme.palette.scrollbar_thumb.hsla())
+                                            })
+                                            .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                            .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                    })
+                                    .viewport_from_layout(),
+                            ),
+                    ),
             )
     }
 }

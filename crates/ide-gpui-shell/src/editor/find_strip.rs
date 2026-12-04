@@ -12,13 +12,11 @@
 
 use super::EditorPane;
 use crate::theme::IslandsTheme;
-use gpui_kit::component::button::{
-    Button, ButtonCustomVariant, ButtonVariants as _,
-};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Disableable as _, IconName, Selectable as _, Sizable, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, Focusable, KeyBinding, KeyDownEvent, Window, div, px, relative, FocusHandle};
+use gpui_kit::{App, Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, Window, div, px, relative};
 
 // Tab inside the strip. The kit input binds tab to IndentInline
 // (gpui-base input/base/state.rs:225) and its root binds the same
@@ -143,12 +141,7 @@ pub(crate) fn on_strip_key(
 /// the next focusable in the pill, the Aa. Stopping propagation keeps
 /// the kit root's own tab handler (root.rs:268-270) from running its
 /// window-wide focus walk after this one moved focus already.
-pub(crate) fn on_strip_tab(
-    pane: &mut EditorPane,
-    _action: &TabOut,
-    window: &mut Window,
-    cx: &mut Context<EditorPane>,
-) {
+pub(crate) fn on_strip_tab(pane: &mut EditorPane, _action: &TabOut, window: &mut Window, cx: &mut Context<EditorPane>) {
     if pane.replace_mode(cx) {
         pane.focus_replace_field(window, cx);
     } else if let Some(strip) = pane.find_strip.as_ref() {
@@ -214,62 +207,59 @@ pub(crate) fn render_strip(
     // (FindBar.tsx:666 invalid={invalid||none}): a non-empty query with
     // zero matches repaints both slots in --danger, the inset border
     // included.
-    let field = |input: Entity<InputState>,
-                 aria: &'static str,
-                 focused: bool,
-                 invalid: bool,
-                 toggle: Option<Button>| {
-        let frame = if invalid {
-            p.danger.hsla()
-        } else if focused {
-            p.focus_ring.hsla()
-        } else {
-            p.border_button.hsla()
-        };
-        let radius = px(IslandsTheme::RADIUS.control);
-        div()
-            .id(aria)
-            .h(px(28.))
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(s.half))
-            .pl(px(8.))
-            .pr(px(4.))
-            .rounded(radius)
-            .bg(p.bg_field.hsla())
-            .border_1()
-            .border_color(frame)
-            .when(focused || invalid, |el| {
-                el.child(
-                    // The outer 1px of the two-slot frame, painted as a
-                    // child so the wrapper's own layout stays put.
-                    div()
-                        .absolute()
-                        .top(px(-2.))
-                        .left(px(-2.))
-                        .right(px(-2.))
-                        .bottom(px(-2.))
-                        .rounded(radius + px(2.))
-                        .border_1()
-                        .border_color(frame)
-                        .flex_none(),
+    let field =
+        |input: Entity<InputState>, aria: &'static str, focused: bool, invalid: bool, toggle: Option<Button>| {
+            let frame = if invalid {
+                p.danger.hsla()
+            } else if focused {
+                p.focus_ring.hsla()
+            } else {
+                p.border_button.hsla()
+            };
+            let radius = px(IslandsTheme::RADIUS.control);
+            div()
+                .id(aria)
+                .h(px(28.))
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(s.half))
+                .pl(px(8.))
+                .pr(px(4.))
+                .rounded(radius)
+                .bg(p.bg_field.hsla())
+                .border_1()
+                .border_color(frame)
+                .when(focused || invalid, |el| {
+                    el.child(
+                        // The outer 1px of the two-slot frame, painted as a
+                        // child so the wrapper's own layout stays put.
+                        div()
+                            .absolute()
+                            .top(px(-2.))
+                            .left(px(-2.))
+                            .right(px(-2.))
+                            .bottom(px(-2.))
+                            .rounded(radius + px(2.))
+                            .border_1()
+                            .border_color(frame)
+                            .flex_none(),
+                    )
+                })
+                .child(
+                    Input::new(&input)
+                        .aria_label(aria)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .with_size(Size::Small)
+                        .pl_0()
+                        .pr_0()
+                        .flex_1()
+                        .min_w_0(),
                 )
-            })
-            .child(
-                Input::new(&input)
-                    .aria_label(aria)
-                    .appearance(false)
-                    .bordered(false)
-                    .focus_bordered(false)
-                    .with_size(Size::Small)
-                    .pl_0()
-                    .pr_0()
-                    .flex_1()
-                    .min_w_0(),
-            )
-            .children(toggle)
-    };
+                .children(toggle)
+        };
 
     // FindBar.tsx:676-703: the toggles live INSIDE the search field
     // (toggles prop on SearchField), after the input, gap --space-0-5.
@@ -313,11 +303,13 @@ pub(crate) fn render_strip(
 
     // EditorArea.module.css:268-271: [field] minmax(0, max(240px, 33%)):
     // the pill wrapper is the grid track, 240px floor, 33% width.
-    let search_field = div()
-        .flex_none()
-        .min_w(px(240.))
-        .w(relative(1. / 3.))
-        .child(field(search_input.clone(), "Find", search_focused, search_none, Some(case_toggle)));
+    let search_field = div().flex_none().min_w(px(240.)).w(relative(1. / 3.)).child(field(
+        search_input.clone(),
+        "Find",
+        search_focused,
+        search_none,
+        Some(case_toggle),
+    ));
 
     let counter = counter_text(&query, current, matches);
 
@@ -334,10 +326,7 @@ pub(crate) fn render_strip(
         .px(px(s.one))
         .text_size(px(ty.fs_small))
         .text_color(if search_none { p.danger.hsla() } else { p.fg_subtle.hsla() })
-        .font_features(gpui_kit::FontFeatures(std::sync::Arc::new(vec![(
-            "tnum".to_string(),
-            1,
-        )])))
+        .font_features(gpui_kit::FontFeatures(std::sync::Arc::new(vec![("tnum".to_string(), 1)])))
         .flex()
         .items_center()
         .justify_center()
@@ -374,13 +363,7 @@ pub(crate) fn render_strip(
                 .on_click(cx.listener(|pane, _, window, cx| pane.close_doc_search(window, cx))),
         );
 
-    let find_row = div()
-        .flex()
-        .items_center()
-        .min_h(px(28.))
-        .child(expand)
-        .child(search_field)
-        .child(buttons);
+    let find_row = div().flex().items_center().min_h(px(28.)).child(expand).child(search_field).child(buttons);
 
     // FindBar.tsx:736-781: the replace row only exists when replace mode
     // is on (cmd+R / the chevron), and the engine's replace works only on
@@ -419,13 +402,13 @@ pub(crate) fn render_strip(
             .mt(px(s.one))
             // EditorArea.module.css .find: the replace field shares the
             // find field's grid track (row 2 of the same column).
-            .child(
-                div()
-                    .flex_none()
-                    .min_w(px(240.))
-                    .w(relative(1. / 3.))
-                    .child(field(replace_input.clone(), "Replace", replace_focused, false, None)),
-            )
+            .child(div().flex_none().min_w(px(240.)).w(relative(1. / 3.)).child(field(
+                replace_input.clone(),
+                "Replace",
+                replace_focused,
+                false,
+                None,
+            )))
             .child(
                 div()
                     .ml(px(s.one_half))

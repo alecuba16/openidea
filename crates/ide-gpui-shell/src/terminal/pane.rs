@@ -13,13 +13,12 @@ use super::session::{
     OutputQueue, TerminalSession, TerminalSessionState, kill_terminal, resize_terminal, spawn_terminal, write_terminal,
 };
 use crate::host::{HostHandle, MAIN_WINDOW};
-use ide_host::ops::project::settings_get;
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::ClipboardItem;
-use gpui_kit::gpui::{ElementInputHandler, EntityInputHandler, UTF16Selection};
 use gpui_kit::gpui::accesskit::Role;
+use gpui_kit::gpui::{ElementInputHandler, EntityInputHandler, UTF16Selection};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent,
@@ -27,6 +26,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Task, TextAlign, TextRun, Window, canvas, div, font, point, px,
 };
 use ide_core::{IdeEvent, TerminalId};
+use ide_host::ops::project::settings_get;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -617,11 +617,11 @@ impl TerminalPane {
                 }
                 SelMode::Normal => cell,
             };
-            if let Some(sel) = self.selection {
-                if sel.head != head {
-                    self.selection = Some(SelRange { anchor: sel.anchor, head });
-                    cx.notify();
-                }
+            if let Some(sel) = self.selection
+                && sel.head != head
+            {
+                self.selection = Some(SelRange { anchor: sel.anchor, head });
+                cx.notify();
             }
         }
     }
@@ -835,7 +835,9 @@ impl TerminalPane {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|pane, event: &MouseMoveEvent, window, cx| pane.handle_mouse_move(event, window, cx)))
+            .on_mouse_move(
+                cx.listener(|pane, event: &MouseMoveEvent, window, cx| pane.handle_mouse_move(event, window, cx)),
+            )
             .child(
                 canvas(
                     {
@@ -859,11 +861,7 @@ impl TerminalPane {
                             // accepts_text_input, true while running.
                             if matches!(pane.read(cx).state, TerminalSessionState::Running) {
                                 let focus_handle = pane.read(cx).focus_handle.clone();
-                                window.handle_input(
-                                    &focus_handle,
-                                    ElementInputHandler::new(bounds, pane),
-                                    cx,
-                                );
+                                window.handle_input(&focus_handle, ElementInputHandler::new(bounds, pane), cx);
                             }
                         }
                     },
@@ -1041,7 +1039,7 @@ fn ime_mark(preedit: &mut Option<String>, text: &str) {
 #[cfg(test)]
 fn ime_marked_range(preedit: &Option<String>) -> Option<std::ops::Range<usize>> {
     let len = preedit.as_ref().map(|t| t.encode_utf16().count()).unwrap_or(0);
-    (len > 0).then(|| 0..len)
+    (len > 0).then_some(0..len)
 }
 
 #[cfg(test)]
@@ -1216,7 +1214,7 @@ impl EntityInputHandler for TerminalPane {
 
     fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
         let len = self.preedit.as_ref().map(|t| t.encode_utf16().count()).unwrap_or(0);
-        (len > 0).then(|| 0..len)
+        (len > 0).then_some(0..len)
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1530,8 +1528,7 @@ mod tests {
         // true (workflowSettings.ts:455). Off means the payload is taken and
         // dropped, never written; on keeps writing.
         assert!(ide_core::settings::TerminalSettings::default().osc52_clipboard, "default mirrors the reference");
-        let mut off = ide_core::settings::TerminalSettings::default();
-        off.osc52_clipboard = false;
+        let off = ide_core::settings::TerminalSettings { osc52_clipboard: false, ..Default::default() };
         assert!(!off.osc52_clipboard);
         // The pane's drain reads the setting only when a payload landed; the
         // take-once contract means a disabled gate discards it either way.

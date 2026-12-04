@@ -10,9 +10,9 @@ use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::gpui::ScrollHandle;
 use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
-use gpui_kit::gpui::ScrollHandle;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,

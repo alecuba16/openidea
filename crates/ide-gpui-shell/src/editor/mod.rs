@@ -852,7 +852,7 @@ impl EditorPane {
         let engine_query = self.find_snapshot(cx).0;
         if let Some(strip) = self.find_strip.as_ref() {
             let field = strip.read(cx).search_input().clone();
-            if field.read(cx).value().to_string() != engine_query {
+            if field.read(cx).value() != engine_query {
                 field.update(cx, |input, cx| input.set_value(engine_query, window, cx));
             }
         }
@@ -872,21 +872,17 @@ impl EditorPane {
             // query live. The strip's input is the source; the engine follows
             // through set_search_query with the session's own case mode.
             let search_input = strip.read(cx).search_input().clone();
-            cx.subscribe(
-                &search_input,
-                |pane, input, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let query = input.read(cx).value().to_string();
-                        let case_insensitive =
-                            pane.find_snapshot(cx).2;
-                        if let PaneState::Ready { editor, .. } = &pane.state {
-                            editor.update(cx, |state, cx| {
-                                state.set_search_query(query, case_insensitive, cx);
-                            });
-                        }
+            cx.subscribe(&search_input, |pane, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = input.read(cx).value().to_string();
+                    let case_insensitive = pane.find_snapshot(cx).2;
+                    if let PaneState::Ready { editor, .. } = &pane.state {
+                        editor.update(cx, |state, cx| {
+                            state.set_search_query(query, case_insensitive, cx);
+                        });
                     }
-                },
-            )
+                }
+            })
             .detach();
             self.find_strip = Some(strip);
         }
@@ -923,11 +919,7 @@ impl EditorPane {
     fn step_match(&mut self, forward: bool, cx: &mut Context<Self>) {
         if let PaneState::Ready { editor, .. } = &self.state {
             editor.update(cx, |state, cx| {
-                let range = if forward {
-                    state.next_search_match(cx)
-                } else {
-                    state.previous_search_match(cx)
-                };
+                let range = if forward { state.next_search_match(cx) } else { state.previous_search_match(cx) };
                 if let Some(range) = range {
                     state.set_selected_range(range, cx);
                 }
@@ -1011,9 +1003,7 @@ impl EditorPane {
     fn replace_field_focused(&self, window: &Window, cx: &App) -> bool {
         self.find_strip
             .as_ref()
-            .map(|strip| {
-                strip.read(cx).replace_input().read(cx).focus_handle(cx).contains_focused(window, cx)
-            })
+            .map(|strip| strip.read(cx).replace_input().read(cx).focus_handle(cx).contains_focused(window, cx))
             .unwrap_or(false)
     }
 
@@ -1054,11 +1044,7 @@ impl EditorPane {
             let retained = state.search_session().query.clone();
             if !state.search_session().is_active() || retained.trim().is_empty() {
                 let selected = state.selected_range();
-                let query = if selected.is_empty() {
-                    String::new()
-                } else {
-                    state.value()[selected].to_string()
-                };
+                let query = if selected.is_empty() { String::new() } else { state.value()[selected].to_string() };
                 if query.is_empty() {
                     true
                 } else {
@@ -1072,16 +1058,9 @@ impl EditorPane {
                     let caret = state.cursor();
                     let ranges = state.search_session().matcher.matched_ranges();
                     let range = if forward {
-                        ranges
-                            .iter()
-                            .find(|range| range.end > caret)
-                            .or_else(|| ranges.first())
+                        ranges.iter().find(|range| range.end > caret).or_else(|| ranges.first())
                     } else {
-                        ranges
-                            .iter()
-                            .rev()
-                            .find(|range| range.start < caret)
-                            .or_else(|| ranges.last())
+                        ranges.iter().rev().find(|range| range.start < caret).or_else(|| ranges.last())
                     };
                     if let Some(range) = range {
                         // cm/find.ts findNext selects the match (selectMatch);
@@ -1092,11 +1071,7 @@ impl EditorPane {
                     false
                 }
             } else {
-                let range = if forward {
-                    state.next_search_match(cx)
-                } else {
-                    state.previous_search_match(cx)
-                };
+                let range = if forward { state.next_search_match(cx) } else { state.previous_search_match(cx) };
                 // cm/find.ts findNext selects the match (selectMatch); the
                 // kit only scrolls and highlights, so the caret (and the
                 // status bar readout) follow the match here.
@@ -1115,10 +1090,11 @@ impl EditorPane {
         // A cmd+g that seeded a fresh query from the selection activates
         // the session: the strip shows, so its inputs must exist too. No
         // focus handoff here though, findAgain keeps the editor focused.
-        if let PaneState::Ready { editor, .. } = &self.state {
-            if editor.read(cx).search_session().is_active() && self.find_strip.is_none() {
-                self.find_strip = Some(FindStrip::new(window, cx));
-            }
+        if let PaneState::Ready { editor, .. } = &self.state
+            && editor.read(cx).search_session().is_active()
+            && self.find_strip.is_none()
+        {
+            self.find_strip = Some(FindStrip::new(window, cx));
         }
         cx.stop_propagation();
     }
@@ -1229,17 +1205,17 @@ impl Render for EditorPane {
                     .map(|strip| find_strip::render_strip(self, &theme, strip, window, cx));
                 pane.child(
                     div().flex_1().min_h_0().flex().flex_col().children(strip).child(
-                    Editor::new(editor)
-                        .font_family(ty.font_mono)
-                        .text_size(px(ty.fs_code))
-                        .line_height(relative(ty.lh_code / ty.fs_code))
-                        // tokens.css --fg-line-number / current: the gutter's
-                        // numbers, themed like every other ink.
-                        .gutter_style(
-                            GutterStyle::default()
-                                .with_line_number_color(theme.palette.fg_line_number.hsla())
-                                .with_active_line_number_color(theme.palette.fg_line_number_current.hsla()),
-                        ),
+                        Editor::new(editor)
+                            .font_family(ty.font_mono)
+                            .text_size(px(ty.fs_code))
+                            .line_height(relative(ty.lh_code / ty.fs_code))
+                            // tokens.css --fg-line-number / current: the gutter's
+                            // numbers, themed like every other ink.
+                            .gutter_style(
+                                GutterStyle::default()
+                                    .with_line_number_color(theme.palette.fg_line_number.hsla())
+                                    .with_active_line_number_color(theme.palette.fg_line_number_current.hsla()),
+                            ),
                     ),
                 )
             }
@@ -1251,7 +1227,6 @@ impl Render for EditorPane {
 /// but the reference keymap leaves it unbound (find.wordAtCaret: []), so
 /// the port ships no binding either; removed from cmd+g's seeding at the
 /// A2 review's finding.
-
 #[cfg(test)]
 mod tests {
     use super::{

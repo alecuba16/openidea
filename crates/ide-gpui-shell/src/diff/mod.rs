@@ -12,16 +12,16 @@ pub use split::{SplitCell, SplitRow};
 
 use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
-use ide_host::ops::project::{settings_get_global, settings_set};
-use ide_workspace::settings::SettingsScope;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::{AnyElement, FocusHandle, ScrollHandle, SharedString, Task};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Context, EventEmitter, InteractiveElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
     Window, div, px, relative,
 };
-use gpui_kit::component::scroll::Scrollbar;
+use ide_host::ops::project::{settings_get_global, settings_set};
+use ide_workspace::settings::SettingsScope;
 use parser::{ParsedDiff, RowKind};
 use split::split_rows;
 use std::path::PathBuf;
@@ -289,15 +289,15 @@ impl DiffView {
     /// staged/local suffix; a compare pair is titled by its after state's
     /// name-less label.
     pub fn title(&self) -> Option<String> {
-        self.source.as_ref().and_then(|source| match source {
+        self.source.as_ref().map(|source| match source {
             DiffInput::Source(DiffSource { path, staged }) => {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.to_string_lossy().into_owned());
-                if *staged { Some(format!("{name} (staged)")) } else { Some(name) }
+                if *staged { format!("{name} (staged)") } else { name }
             }
-            DiffInput::CompareTexts { title, .. } => Some(title.clone().unwrap_or_else(|| "Replace preview".into())),
+            DiffInput::CompareTexts { title, .. } => title.clone().unwrap_or_else(|| "Replace preview".into()),
         })
     }
 
@@ -441,7 +441,10 @@ impl DiffView {
         // Detached: the write runs on the host runtime's blocking pool,
         // never the render thread (ADR-001 D1).
         runtime.spawn_blocking(move || {
-            let raw = match mode { DiffMode::Split => "split", DiffMode::Unified => "unified" };
+            let raw = match mode {
+                DiffMode::Split => "split",
+                DiffMode::Unified => "unified",
+            };
             let _ = settings_set(
                 &inner,
                 MAIN_WINDOW,
@@ -785,7 +788,7 @@ impl DiffView {
             RowKind::Removed => Some(theme.palette.gutter_deleted.hsla()),
             _ => None,
         };
-        let number = side_old.then(|| row.old_line).flatten().or(row.new_line);
+        let number = side_old.then_some(row.old_line).flatten().or(row.new_line);
         div()
             .flex()
             .flex_1()
@@ -851,22 +854,16 @@ impl DiffView {
                             .into_any_element();
                         // The stage action rides the header band like the
                         // unified mode's hunk row (HunkPopup.tsx anchor).
-                        if stageable {
-                            if let Some(hunk) = self.hunk_of_row(index) {
-                                element = div()
-                                    .id(SharedString::from(format!("split-hunk-row-{i}")))
-                                    .when(popup == Some(index), |s| s.child(self.stage_button(hunk, cx)))
-                                    .child(element)
-                                    .on_click(cx.listener(move |view, _event, _window, cx| {
-                                        view.hunk_popup = if view.hunk_popup == Some(index) {
-                                            None
-                                        } else {
-                                            Some(index)
-                                        };
-                                        cx.notify();
-                                    }))
-                                    .into_any_element();
-                            }
+                        if stageable && let Some(hunk) = self.hunk_of_row(index) {
+                            element = div()
+                                .id(SharedString::from(format!("split-hunk-row-{i}")))
+                                .when(popup == Some(index), |s| s.child(self.stage_button(hunk, cx)))
+                                .child(element)
+                                .on_click(cx.listener(move |view, _event, _window, cx| {
+                                    view.hunk_popup = if view.hunk_popup == Some(index) { None } else { Some(index) };
+                                    cx.notify();
+                                }))
+                                .into_any_element();
                         }
                         element
                     }
@@ -1574,18 +1571,14 @@ index 111..222 100644
         let before = "a\n\n\nb\n";
         let after = "a\nb\n";
         let load = |policy| {
-            let mut parsed = parser::parse_diff(&unified_diff(
-                &apply_policy(before, policy),
-                &apply_policy(after, policy),
-            ));
+            let mut parsed =
+                parser::parse_diff(&unified_diff(&apply_policy(before, policy), &apply_policy(after, policy)));
             if policy == WhitespacePolicy::WhitespaceAndLines {
                 drop_blank_hunks(&mut parsed);
             }
             parsed
         };
-        let kinds = |parsed: ParsedDiff| {
-            parsed.rows.iter().filter(|r| r.kind == RowKind::HunkHeader).count()
-        };
+        let kinds = |parsed: ParsedDiff| parsed.rows.iter().filter(|r| r.kind == RowKind::HunkHeader).count();
         // Under Whitespace the hunk still shows (whitespace runs are
         // normalized but the blank lines are their own change); under
         // WhitespaceAndLines the whole thing vanishes: the reference's
@@ -1597,8 +1590,10 @@ index 111..222 100644
         // A hunk with a real change stays under WhitespaceAndLines.
         let before2 = "x\ny\n";
         let after2 = "x\nY\n";
-        let mut parsed =
-            parser::parse_diff(&unified_diff(&apply_policy(before2, WhitespacePolicy::WhitespaceAndLines), &apply_policy(after2, WhitespacePolicy::WhitespaceAndLines)));
+        let mut parsed = parser::parse_diff(&unified_diff(
+            &apply_policy(before2, WhitespacePolicy::WhitespaceAndLines),
+            &apply_policy(after2, WhitespacePolicy::WhitespaceAndLines),
+        ));
         drop_blank_hunks(&mut parsed);
         assert_eq!(parsed.rows.iter().filter(|r| r.kind == RowKind::HunkHeader).count(), 1);
         assert!(parsed.rows.iter().any(|r| r.kind == RowKind::Added && r.text == "Y"));

@@ -29,16 +29,16 @@ use crate::host::HostHandle;
 use crate::tabbable;
 use crate::terminal::AnsiSlot;
 use crate::theme::IslandsTheme;
+use gpui_kit::base::FocusTrapElement;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, BoxShadow, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    App, BoxShadow, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
+    Render, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::base::FocusTrapElement;
 use ide_core::{IdeEvent, RunId};
 use ide_run::OutputChunk;
 use std::sync::Arc;
@@ -189,8 +189,7 @@ impl RunPane {
     /// and Enter through that action (RunWidget.tsx:83), so every entry into
     /// the chooser honors the same window.
     fn picker_reopen_suppressed(&self) -> bool {
-        self.picker_last_closed
-            .is_some_and(|t| t.elapsed().as_millis() < 250)
+        self.picker_last_closed.is_some_and(|t| t.elapsed().as_millis() < 250)
     }
 
     /// The global run.chooseConfig action (Ctrl+Alt+R, intellij-macos.ts:374):
@@ -420,8 +419,7 @@ impl RunPane {
             return;
         }
         // The reference's green echo: store.ts:1943 wraps the line in SGR 32.
-        self.console
-            .feed(OutputChunk::Stdout { text: format!("\u{1b}[32m{text}\u{1b}[39m\n") });
+        self.console.feed(OutputChunk::Stdout { text: format!("\u{1b}[32m{text}\u{1b}[39m\n") });
         send_stdin(self.host.host(), &self.runtime(), id, format!("{text}\n"));
         if self.follow {
             self.scroll.scroll_to_bottom();
@@ -652,9 +650,7 @@ impl RunPane {
                         .text_color(theme.ink_secondary().hsla())
                         .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
                         .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
-                        .on_click(
-                            cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| pane.rerun(window, cx)),
-                        )
+                        .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| pane.rerun(window, cx)))
                         .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
                             if key_activates(event) {
                                 pane.rerun(window, cx);
@@ -985,11 +981,7 @@ impl RunPane {
                     .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
                         pane.submit_stdin(window, cx);
                     }))
-                    .child(
-                        Label::new("Send")
-                            .font_family(typography.font_ui)
-                            .text_size(px(typography.fs_small)),
-                    ),
+                    .child(Label::new("Send").font_family(typography.font_ui).text_size(px(typography.fs_small))),
             )
             .child(
                 Input::new(&self.stdin_input)
@@ -1208,9 +1200,7 @@ mod tests {
         // store.ts:1943 wraps the typed line in SGR 32; the pane feeds the
         // same escape through the console, so the line renders green.
         let mut console = ConsoleModel::default();
-        console.feed(OutputChunk::Stdout {
-            text: format!("\u{1b}[32myes\u{1b}[39m\n"),
-        });
+        console.feed(OutputChunk::Stdout { text: "\u{1b}[32myes\u{1b}[39m\n".into() });
         let line = &console.lines()[0];
         assert_eq!(line.text, "yes");
         assert_eq!(line.spans[0].style, SpanStyle { fg: Some(crate::terminal::AnsiSlot::Green), ..Default::default() });

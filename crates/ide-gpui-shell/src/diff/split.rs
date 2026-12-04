@@ -90,13 +90,22 @@ mod tests {
         let rows = parse("--- a/f\n+++ b/f\n@@ -1,4 +1,3 @@\n keep\n-a\n-b\n+x\n tail\n");
         let split = split_rows(&rows);
         let cells = |pick: fn(&SplitRow) -> &SplitCell| -> Vec<&SplitCell> {
-            split.iter().filter_map(|r| match r {
-                SplitRow::Pair { .. } => Some(pick(r)),
-                _ => None,
-            }).collect()
+            split
+                .iter()
+                .filter_map(|r| match r {
+                    SplitRow::Pair { .. } => Some(pick(r)),
+                    _ => None,
+                })
+                .collect()
         };
-        let lefts = cells(|r| match r { SplitRow::Pair { left, .. } => left, _ => unreachable!() });
-        let rights = cells(|r| match r { SplitRow::Pair { right, .. } => right, _ => unreachable!() });
+        let lefts = cells(|r| match r {
+            SplitRow::Pair { left, .. } => left,
+            _ => unreachable!(),
+        });
+        let rights = cells(|r| match r {
+            SplitRow::Pair { right, .. } => right,
+            _ => unreachable!(),
+        });
         assert_eq!(lefts[0].row.as_ref().map(|r| r.text.as_str()), Some("keep"), "context pairs with itself");
         assert_eq!(rights[0].row.as_ref().map(|r| r.text.as_str()), Some("keep"));
         assert_eq!(lefts[1].row.as_ref().map(|r| r.text.as_str()), Some("a"));

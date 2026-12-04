@@ -1,8 +1,8 @@
-use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::gpui::{
-    AnyElement, AnyWindowHandle, AsyncApp, DragMoveEvent, FocusHandle, FontWeight, Hsla, IntoElement, Pixels,
-    Point, TitlebarOptions, WindowAppearance, WindowBounds, prelude::FluentBuilder, size,
+    AnyElement, AnyWindowHandle, AsyncApp, DragMoveEvent, FocusHandle, FontWeight, Hsla, IntoElement, Pixels, Point,
+    TitlebarOptions, WindowAppearance, WindowBounds, prelude::FluentBuilder, size,
 };
 use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, ParentElement, Render,
@@ -16,7 +16,6 @@ use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::history::{HistoryToolWindow, HistoryToolWindowEvent};
 use ide_gpui_shell::host::HostHandle;
 use ide_gpui_shell::host::MAIN_WINDOW;
-use ide_host::ops::project::settings_get_global;
 use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
 use ide_gpui_shell::run::{RunPane, default_selection};
 use ide_gpui_shell::search_everywhere::{DoubleShift, SeCategory, SearchEverywhereEvent, SearchEverywhereOverlay};
@@ -30,6 +29,7 @@ use ide_gpui_shell::uitest::{self, Action};
 use ide_gpui_shell::vcs::{VcsToolWindow, VcsToolWindowEvent};
 use ide_gpui_shell::workbench::statusbar::{self, StatusData};
 use ide_gpui_shell::workbench::{stripes, titlebar};
+use ide_host::ops::project::settings_get_global;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -147,16 +147,15 @@ impl Render for TabDragGhost {
             .px(px(spacing.two))
             .rounded(px(IslandsTheme::RADIUS.tab))
             .bg(bg)
-            .child(
-                Label::new(label)
-                    .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_ui))
-                    .text_color(ink),
-            )
+            .child(Label::new(label).font_family(typography.font_ui).text_size(px(typography.fs_ui)).text_color(ink))
             .into_any_element()
     }
 }
 
+// The Ready variant carries one entity per tool window by design; boxing it
+// would touch the render hot path for zero benefit (the enum is short-lived
+// and clones are rare), so the size spread is accepted.
+#[allow(clippy::large_enum_variant)]
 enum ShellState {
     Opening,
     Ready {
@@ -252,11 +251,9 @@ impl Shell {
     /// runs (EditorPane::focus), so only a tree with no pane open lands
     /// here; a tree focus after a successful pane focus would steal it back.
     fn focus_tree_after_overlay_if_no_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let ShellState::Ready { editor, tree, .. } = &self.state {
-            if editor.is_none() {
-                let tree = tree.read(cx).focus_handle().clone();
-                window.focus(&tree, cx);
-            }
+        if let ShellState::Ready { editor: None, tree, .. } = &self.state {
+            let tree = tree.read(cx).focus_handle().clone();
+            window.focus(&tree, cx);
         }
     }
 
@@ -1061,7 +1058,7 @@ impl Shell {
     /// text is absent until the settings map turns it on).
     fn uitest_status_text(&self) -> String {
         if let ShellState::Ready { status, .. } = &self.state {
-            let overrides = settings_get_global(&self.host.host()).appearance.status_bar_widgets;
+            let overrides = settings_get_global(self.host.host()).appearance.status_bar_widgets;
             statusbar::painted_text(status, &overrides)
         } else {
             String::new()
@@ -1298,11 +1295,7 @@ impl Shell {
                         from: idx,
                         label: label.clone().into(),
                         ink: ink_color.hsla(),
-                        bg: if entry.active {
-                            theme.palette.bg_tab_selected.hsla()
-                        } else {
-                            theme.island().hsla()
-                        },
+                        bg: if entry.active { theme.palette.bg_tab_selected.hsla() } else { theme.island().hsla() },
                     },
                     TabDragGhost::view as fn(&TabDrag, Point<Pixels>, &mut Window, &mut App) -> Entity<TabDragGhost>,
                 )
@@ -1315,10 +1308,10 @@ impl Shell {
                         .id(("tab-label", idx))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                // Tabs.tsx:533 styles.italic, item.italic = t.preview
-                // (EditorArea.tsx:309): preview tabs render italic. Text
-                // style flows to the label child.
-                .when(entry.preview, |el| el.italic())
+                        // Tabs.tsx:533 styles.italic, item.italic = t.preview
+                        // (EditorArea.tsx:309): preview tabs render italic. Text
+                        // style flows to the label child.
+                        .when(entry.preview, |el| el.italic()),
                 );
             // The pin slot replaces the close X on pinned tabs (Tabs.tsx:538-
             // 552: pinned && <span className={styles.closeSlot}> IconButton
@@ -1464,9 +1457,9 @@ impl Render for Shell {
                     LeftWindow::Project => self.island(Some(name.clone().into())).child(tree.clone()),
                     LeftWindow::Commit => self.island(Some("Commit".into())).child(vcs.clone()),
                 };
-                let structure_island = self.structure_visible.then(|| {
-                    self.island(Some("Structure".into())).h(px(STRUCTURE_HEIGHT)).child(structure.clone())
-                });
+                let structure_island = self
+                    .structure_visible
+                    .then(|| self.island(Some("Structure".into())).h(px(STRUCTURE_HEIGHT)).child(structure.clone()));
                 let left_col = div()
                     .id("left-col")
                     .w(px(TREE_WIDTH))
@@ -1512,9 +1505,7 @@ impl Render for Shell {
                             // Commit in the slot, then takes focus; the tree
                             // never hides (the dock's spine), so a focused
                             // click only refocuses.
-                            shell.update(cx, |shell, cx| {
-                                shell.activate_left_window(LeftWindow::Project, window, cx)
-                            });
+                            shell.update(cx, |shell, cx| shell.activate_left_window(LeftWindow::Project, window, cx));
                         }
                     }))
                     .child(editor_island)
@@ -1533,12 +1524,7 @@ impl Render for Shell {
                     };
                     self.island(None).flex_none().h(px(BOTTOM_HEIGHT)).child(pane)
                 });
-                let bottom_row = div()
-                    .id("bottom-row")
-                    .flex()
-                    .flex_col()
-                    .gap(px(spacing.one))
-                    .children(bottom_island);
+                let bottom_row = div().id("bottom-row").flex().flex_col().gap(px(spacing.one)).children(bottom_island);
                 let workbench = div()
                     .id("workbench")
                     .size_full()
@@ -1566,7 +1552,7 @@ impl Render for Shell {
                                     .gap(px(spacing.one))
                                     .child(editor_row)
                                     .child(bottom_row),
-                            )
+                            ),
                     )
                     .child(statusbar::status_bar_with_menu(theme, status, &self.host, window, cx));
                 workbench.into_any_element()
@@ -1718,10 +1704,8 @@ impl Render for Shell {
                 // — the reference returns to whatever hosted the preview.
                 if k.key == "escape" && shell.diff_view.is_some() {
                     shell.diff_view = None;
-                    if let ShellState::Ready { editor, .. } = &shell.state {
-                        if let Some(pane) = editor {
-                            pane.update(cx, |pane, cx| pane.focus(window, cx));
-                        }
+                    if let ShellState::Ready { editor: Some(pane), .. } = &shell.state {
+                        pane.update(cx, |pane, cx| pane.focus(window, cx));
                     }
                     shell.focus_tree_after_overlay_if_no_editor(window, cx);
                     cx.notify();
@@ -1968,7 +1952,7 @@ fn main() {
                                             parent.clone(),
                                             joined,
                                             before_path,
-                                            kind.clone().into(),
+                                            (*kind).into(),
                                             window,
                                             cx,
                                         );
@@ -1996,7 +1980,8 @@ fn main() {
                                     // hands the pane the defaultSelection pick
                                     // (store.ts:377); Start runs it, Stop stops it.
                                     // No config picker yet, honestly.
-                                    let run: Entity<RunPane> = cx.new(|cx| RunPane::new(host.clone(), shell.theme, window, cx));
+                                    let run: Entity<RunPane> =
+                                        cx.new(|cx| RunPane::new(host.clone(), shell.theme, window, cx));
                                     let run_host = host.clone();
                                     let run_pane = run.clone();
                                     cx.spawn(async move |this, cx| {

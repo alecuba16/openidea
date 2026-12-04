@@ -7,13 +7,13 @@ use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::search_everywhere::kind_label;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Task, Window, div, px, ScrollHandle,
+    ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use gpui_kit::component::scroll::Scrollbar;
 use ide_core::{IdeEvent, OutlineItem};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -406,51 +406,55 @@ impl StructureToolWindow {
                             .flex_col()
                             .child(root)
                             .children(rows.iter().enumerate().map(|(idx, row)| {
-                        let selected = self.selected == Some(idx);
-                        div()
-                            .id(("structure-row", idx))
-                            .h(px(row_h))
-                            .pl(px(spacing.two + DEPTH_INDENT * row.depth as f32))
-                            .pr(px(spacing.two))
-                            .flex()
-                            .items_center()
-                            .gap(px(spacing.one))
-                            .overflow_hidden()
-                            .when(selected, |el| {
-                                el.bg(theme.palette.bg_tree_selected.hsla())
-                                    .border_l_2()
-                                    .border_color(theme.accent().hsla())
-                            })
-                            .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
-                            .on_click(cx.listener(move |structure, _: &ClickEvent, _, cx| {
-                                structure.selected = Some(idx);
-                                cx.notify();
-                                structure.activate_selected(cx);
-                            }))
-                            .child(
-                                Label::new(row.kind)
-                                    .id(("structure-kind", idx))
-                                    .font_family(typography.font_ui)
-                                    .text_size(px(typography.fs_small))
-                                    .text_color(theme.ink_faint().hsla()),
-                            )
-                            .child(
-                                Label::new(row.name.clone())
-                                    .id(("structure-name", idx))
-                                    .font_family(typography.font_ui)
-                                    .text_size(px(typography.fs_small))
-                                    .text_color(if selected { theme.accent().hsla() } else { theme.ink().hsla() }),
-                            )
-                            .when_some(row.detail.clone(), |el, detail| {
-                                el.child(
-                                    Label::new(detail)
-                                        .id(("structure-detail", idx))
-                                        .font_family(typography.font_ui)
-                                        .text_size(px(typography.fs_small))
-                                        .text_color(theme.ink_faint().hsla()),
-                                )
-                            })
-                    }))
+                                let selected = self.selected == Some(idx);
+                                div()
+                                    .id(("structure-row", idx))
+                                    .h(px(row_h))
+                                    .pl(px(spacing.two + DEPTH_INDENT * row.depth as f32))
+                                    .pr(px(spacing.two))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(spacing.one))
+                                    .overflow_hidden()
+                                    .when(selected, |el| {
+                                        el.bg(theme.palette.bg_tree_selected.hsla())
+                                            .border_l_2()
+                                            .border_color(theme.accent().hsla())
+                                    })
+                                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                                    .on_click(cx.listener(move |structure, _: &ClickEvent, _, cx| {
+                                        structure.selected = Some(idx);
+                                        cx.notify();
+                                        structure.activate_selected(cx);
+                                    }))
+                                    .child(
+                                        Label::new(row.kind)
+                                            .id(("structure-kind", idx))
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_small))
+                                            .text_color(theme.ink_faint().hsla()),
+                                    )
+                                    .child(
+                                        Label::new(row.name.clone())
+                                            .id(("structure-name", idx))
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_small))
+                                            .text_color(if selected {
+                                                theme.accent().hsla()
+                                            } else {
+                                                theme.ink().hsla()
+                                            }),
+                                    )
+                                    .when_some(row.detail.clone(), |el, detail| {
+                                        el.child(
+                                            Label::new(detail)
+                                                .id(("structure-detail", idx))
+                                                .font_family(typography.font_ui)
+                                                .text_size(px(typography.fs_small))
+                                                .text_color(theme.ink_faint().hsla()),
+                                        )
+                                    })
+                            })),
                     )
                     // Themed scrollbar over the symbol list. Metrics per the
                     // reference: the structure surface declares no own
@@ -468,7 +472,11 @@ impl StructureToolWindow {
                                     styles
                                         .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
                                         .thumb(|thumb| {
-                                            thumb.inset(px(2.)).radius(px(6.)).bg(self.theme.palette.scrollbar_thumb.hsla())
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(self
+                                                .theme
+                                                .palette
+                                                .scrollbar_thumb
+                                                .hsla())
                                         })
                                         .thumb_hover(|thumb| thumb.bg(self.theme.palette.scrollbar_thumb_hover.hsla()))
                                         .thumb_active(|thumb| thumb.bg(self.theme.palette.scrollbar_thumb_hover.hsla()))
@@ -553,7 +561,6 @@ mod tests {
         assert_eq!(row_height(&normal), 24.0, "--h-row normal (tokens.css:354)");
         assert_eq!(row_height(&compact), 22.0, "--h-row compact (tokens.css:1593)");
     }
-
 
     fn outline(name: &str, kind: SymbolKind, line: u32, col: u32, children: Vec<OutlineItem>) -> OutlineItem {
         OutlineItem {

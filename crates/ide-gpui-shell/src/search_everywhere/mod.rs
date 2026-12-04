@@ -1512,11 +1512,35 @@ impl SearchEverywhereOverlay {
             // Dialog.module.css:95-98 .resizeE (bottom stops 16px).
             ("se-band-e", SeBand::E, 1.0, BAND_INSET, BAND_EDGE, 1.0, gpui_kit::gpui::CursorStyle::ResizeLeftRight),
             // Dialog.module.css:100-103 .resizeNW (nwse-resize).
-            ("se-band-nw", SeBand::Nw, 0.0, 0.0, BAND_CORNER, BAND_CORNER, gpui_kit::gpui::CursorStyle::ResizeUpRightDownLeft),
+            (
+                "se-band-nw",
+                SeBand::Nw,
+                0.0,
+                0.0,
+                BAND_CORNER,
+                BAND_CORNER,
+                gpui_kit::gpui::CursorStyle::ResizeUpRightDownLeft,
+            ),
             // Dialog.module.css:105-108 .resizeNE (nesw-resize).
-            ("se-band-ne", SeBand::Ne, 1.0, 0.0, BAND_CORNER, BAND_CORNER, gpui_kit::gpui::CursorStyle::ResizeUpLeftDownRight),
+            (
+                "se-band-ne",
+                SeBand::Ne,
+                1.0,
+                0.0,
+                BAND_CORNER,
+                BAND_CORNER,
+                gpui_kit::gpui::CursorStyle::ResizeUpLeftDownRight,
+            ),
             // Dialog.module.css:110-113 .resizeSW (nesw-resize).
-            ("se-band-sw", SeBand::Sw, 0.0, 1.0, BAND_CORNER, BAND_CORNER, gpui_kit::gpui::CursorStyle::ResizeUpLeftDownRight),
+            (
+                "se-band-sw",
+                SeBand::Sw,
+                0.0,
+                1.0,
+                BAND_CORNER,
+                BAND_CORNER,
+                gpui_kit::gpui::CursorStyle::ResizeUpLeftDownRight,
+            ),
             // data-resize="se" grip, Dialog.tsx:622-629 + module.css:43-54
             // (nwse-resize).
             ("se-resize-corner", SeBand::Se, 1.0, 1.0, 16.0, 16.0, gpui_kit::gpui::CursorStyle::ResizeUpRightDownLeft),
@@ -1711,26 +1735,20 @@ impl SearchEverywhereOverlay {
             // (styles/global.css:280-298, no private override in
             // SearchEverywhere.module.css).
             .child(
-                div()
-                    .id("se-preview-scrollbar")
-                    .absolute()
-                    .top(px(0.))
-                    .right(px(0.))
-                    .bottom(px(0.))
-                    .child(
-                        Scrollbar::vertical(&self.preview_scroll)
-                            .id("se-preview-scrollbar-thumb")
-                            .styles(|styles| {
-                                styles
-                                    .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
-                                    .thumb(|thumb| {
-                                        thumb.inset(px(2.)).radius(px(6.)).bg(theme2.palette.scrollbar_thumb.hsla())
-                                    })
-                                    .thumb_hover(|thumb| thumb.bg(theme2.palette.scrollbar_thumb_hover.hsla()))
-                                    .thumb_active(|thumb| thumb.bg(theme2.palette.scrollbar_thumb_hover.hsla()))
-                            })
-                            .viewport_from_layout(),
-                    ),
+                div().id("se-preview-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                    Scrollbar::vertical(&self.preview_scroll)
+                        .id("se-preview-scrollbar-thumb")
+                        .styles(|styles| {
+                            styles
+                                .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                .thumb(|thumb| {
+                                    thumb.inset(px(2.)).radius(px(6.)).bg(theme2.palette.scrollbar_thumb.hsla())
+                                })
+                                .thumb_hover(|thumb| thumb.bg(theme2.palette.scrollbar_thumb_hover.hsla()))
+                                .thumb_active(|thumb| thumb.bg(theme2.palette.scrollbar_thumb_hover.hsla()))
+                        })
+                        .viewport_from_layout(),
+                ),
             );
         Some(pane)
     }
@@ -1765,22 +1783,23 @@ impl Render for SearchEverywhereOverlay {
         let bounds = window.bounds();
         let vw = bounds.size.width.as_f32();
         let overlay_top = IslandsTheme::SPACING.four;
-        let pos = Point::new(
-            px((vw - self.panel_width) / 2.0) + self.panel_offset.x,
-            px(overlay_top) + self.panel_offset.y,
-        );
+        let pos =
+            Point::new(px((vw - self.panel_width) / 2.0) + self.panel_offset.x, px(overlay_top) + self.panel_offset.y);
         div()
             // Frame scrim, centered panel, the goto dialog's overlay pattern.
             // Escape/arrows/enter are claimed here so the workbench never sees
             // them while the dialog is up, SearchEverywhere.tsx's key claiming.
             .id("se-overlay")
             .track_focus(&self.focus_handle)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, _| {
-                // The resize drag's origin: the last press before the drag
-                // starts, kept fresh so each drag measures pointer travel
-                // from where the button went down.
-                this.resize_origin = event.position;
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                    // The resize drag's origin: the last press before the drag
+                    // starts, kept fresh so each drag measures pointer travel
+                    // from where the button went down.
+                    this.resize_origin = event.position;
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_key(event, window, cx);
             }))

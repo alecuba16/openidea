@@ -82,12 +82,7 @@ pub enum WidgetAlign {
 }
 
 impl StatusWidget {
-    const fn new(
-        id: &'static str,
-        title: Option<&'static str>,
-        default_visible: bool,
-        align: WidgetAlign,
-    ) -> Self {
+    const fn new(id: &'static str, title: Option<&'static str>, default_visible: bool, align: WidgetAlign) -> Self {
         Self { id, title, default_visible, align }
     }
 }
@@ -224,34 +219,34 @@ impl PopupMenuRow {
     pub fn menu_item(&self) -> PopupMenuItem {
         let host = self.host.clone();
         let id = self.id;
-        PopupMenuItem::new(self.title)
-            .checked(self.visible)
-            .on_click(move |_, _, _| {
-                let Some((inner, runtime)) = host.as_ref() else { return };
-                let visible = !is_widget_visible_by_id(inner, id);
-                let inner = inner.clone();
-                // Detached: the write runs on the host runtime's blocking
-                // pool, never the render thread (ADR-001 D1).
-                runtime.spawn_blocking(move || {
-                    let current = settings_get_global(&inner).appearance.status_bar_widgets;
-                    let mut next = current;
-                    next.insert(id.to_string(), visible);
-                    if let Ok(raw) = serde_json::to_string(&next) {
-                        let _ = settings_set(&inner, MAIN_WINDOW, SettingsScope::Global, WIDGET_VISIBILITY_KEY.to_string(), raw);
-                    }
-                });
-            })
+        PopupMenuItem::new(self.title).checked(self.visible).on_click(move |_, _, _| {
+            let Some((inner, runtime)) = host.as_ref() else { return };
+            let visible = !is_widget_visible_by_id(inner, id);
+            let inner = inner.clone();
+            // Detached: the write runs on the host runtime's blocking
+            // pool, never the render thread (ADR-001 D1).
+            runtime.spawn_blocking(move || {
+                let current = settings_get_global(&inner).appearance.status_bar_widgets;
+                let mut next = current;
+                next.insert(id.to_string(), visible);
+                if let Ok(raw) = serde_json::to_string(&next) {
+                    let _ = settings_set(
+                        &inner,
+                        MAIN_WINDOW,
+                        SettingsScope::Global,
+                        WIDGET_VISIBILITY_KEY.to_string(),
+                        raw,
+                    );
+                }
+            });
+        })
     }
 }
 
 /// Current visibility of one widget by id, read from effective settings.
 fn is_widget_visible_by_id(inner: &std::sync::Arc<ide_host::Host>, id: &str) -> bool {
     let overrides = settings_get_global(inner).appearance.status_bar_widgets;
-    widget_registry()
-        .into_iter()
-        .find(|w| w.id == id)
-        .map(|w| is_widget_visible(&w, &overrides))
-        .unwrap_or(false)
+    widget_registry().into_iter().find(|w| w.id == id).map(|w| is_widget_visible(&w, &overrides)).unwrap_or(false)
 }
 
 /// Renders the strip. Widgets come from the registry filtered by the
@@ -442,8 +437,7 @@ mod tests {
         let branch_on = [("vcs.statusBranch".to_string(), true)].into();
         assert_eq!(painted_text(&full, &branch_on), "proj Ln 4, Col 10 main");
         // Hiding the caret widget while turning the branch on: only proj + branch.
-        let caret_off_branch_on =
-            [("editor.caret".to_string(), false), ("vcs.statusBranch".to_string(), true)].into();
+        let caret_off_branch_on = [("editor.caret".to_string(), false), ("vcs.statusBranch".to_string(), true)].into();
         assert_eq!(painted_text(&full, &caret_off_branch_on), "proj main");
     }
 

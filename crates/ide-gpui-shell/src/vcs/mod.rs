@@ -13,15 +13,15 @@ use crate::tabbable;
 use crate::theme::{Color, IslandsTheme};
 use gpui_kit::component::input::{Input, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Sizable, checkbox::Checkbox};
 use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Task, Window, div, px, ScrollHandle,
+    ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use gpui_kit::component::scroll::Scrollbar;
 use ide_core::IdeEvent;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -285,7 +285,7 @@ fn diff_source_of(row: Option<&FileRow>) -> Option<DiffSource> {
     let unstaged_versioned =
         matches!(row.unstaged, Some(kind) if !matches!(kind, ChangeKind::Untracked | ChangeKind::Ignored));
     (row.staged.is_some() || unstaged_versioned)
-        .then(|| DiffSource { path: row.path.clone(), staged: row.staged.is_some() })
+        .then_some(DiffSource { path: row.path.clone(), staged: row.staged.is_some() })
 }
 
 /// What the tool window tells the shell about; the shell opens the file in
@@ -647,16 +647,16 @@ impl VcsToolWindow {
                 .rows()
                 .into_iter()
                 .filter(|row| self.check_of(row).is_on() && row.group().is_some())
-                .filter_map(|row| {
+                .map(|row| {
                     let size = std::fs::metadata(&row.path).map(|m| m.len()).unwrap_or(0);
                     let crlf =
                         std::fs::read(&row.path).map(|bytes| bytes.windows(2).any(|w| w == b"\r\n")).unwrap_or(false);
-                    Some(commit::CheckFile {
+                    commit::CheckFile {
                         rel_path: row.rel_path.clone(),
                         size,
                         kind: row.effective_kind().unwrap_or(ChangeKind::Modified),
                         crlf,
-                    })
+                    }
                 })
                 .collect();
             let root_label = self.project_root_label();
@@ -742,7 +742,7 @@ impl VcsToolWindow {
                 false,
                 &self.draft_message,
                 &self.amend_head_message,
-                &self.message.read(cx).value().to_string(),
+                self.message.read(cx).value().as_ref(),
             );
             self.amend_preview = None;
             self.amend_head_message.clear();
@@ -1007,7 +1007,14 @@ impl VcsToolWindow {
         let spacing = IslandsTheme::SPACING;
         match &self.state {
             VcsState::Loaded(groups) if !groups.is_empty() => {
-                let mut list = div().id("vcs-changes").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll_handle).flex().flex_col();
+                let mut list = div()
+                    .id("vcs-changes")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .flex()
+                    .flex_col();
                 let mut index = 0;
                 for (group, files) in &groups.groups {
                     list = list.child(self.group_header(*group, files, cx)).children(

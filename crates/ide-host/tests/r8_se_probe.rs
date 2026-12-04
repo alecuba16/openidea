@@ -28,6 +28,9 @@ enum NavOut {
     Symbols(usize),
 }
 type IdeResultNav = ide_core::IdeResult<NavOut>;
+/// The boxed futures must share one type for the array literal, and the
+/// alias keeps that boxed-future type under the lint threshold.
+type NavFuture = std::pin::Pin<Box<dyn std::future::Future<Output = IdeResultNav> + Send>>;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "audit fixture probe, run explicitly"]
@@ -35,8 +38,7 @@ async fn se_ops_against_audit_fixture() {
     let tmp = tempfile::tempdir().unwrap();
     let host = Arc::new(Host::new(host_config(tmp.path())));
     let root = PathBuf::from(
-        std::env::var("AUDIT_FIXTURE")
-            .expect("AUDIT_FIXTURE=<r8/proj abs path> is required for this probe"),
+        std::env::var("AUDIT_FIXTURE").expect("AUDIT_FIXTURE=<r8/proj abs path> is required for this probe"),
     );
     host.trust.decide(&root, true, false).unwrap();
 
@@ -58,18 +60,29 @@ async fn se_ops_against_audit_fixture() {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 
-    let nav_cases: [(&str, std::pin::Pin<Box<dyn std::future::Future<Output = IdeResultNav> + Send>>); 2] = [
+    // Owned clones so each boxed future borrows its own Arc, not the local
+    // `host` the elided `+ 'static` of the alias cannot outlive.
+    let host_files = host.clone();
+    let host_symbols = host.clone();
+    let nav_cases: [(&str, NavFuture); 2] = [
         (
             "find_files(m)",
-            Box::pin(async {
-                let v = ide_host::ops::nav::find_files(&host, WINDOW, "m".into(), 64).await?;
+            Box::pin(async move {
+                let v = ide_host::ops::nav::find_files(&host_files, WINDOW, "m".into(), 64).await?;
                 Ok(NavOut::Files(v.len()))
             }),
         ),
         (
             "find_symbols(m)",
-            Box::pin(async {
-                let v = ide_host::ops::nav::find_symbols(&host, WINDOW, "m".into(), ide_index::SymbolFilter::All, 64).await?;
+            Box::pin(async move {
+                let v = ide_host::ops::nav::find_symbols(
+                    &host_symbols,
+                    WINDOW,
+                    "m".into(),
+                    ide_index::SymbolFilter::All,
+                    64,
+                )
+                .await?;
                 Ok(NavOut::Symbols(v.len()))
             }),
         ),

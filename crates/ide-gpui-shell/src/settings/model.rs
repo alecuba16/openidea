@@ -735,7 +735,7 @@ mod tests {
         assert_eq!(row.scope, SettingsScope::Project);
         assert_eq!(row.display_value(&Settings::default()), "true", "the struct defaults to true");
         assert_eq!(row.raw("true").as_deref(), Some("true"));
-        assert_eq!(active_page_rows(PageId::Terminal).iter().any(|r| r.key == "terminal.osc52Clipboard"), true);
+        assert!(active_page_rows(PageId::Terminal).iter().any(|r| r.key == "terminal.osc52Clipboard"));
     }
 
     #[test]

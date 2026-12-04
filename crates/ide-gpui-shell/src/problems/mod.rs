@@ -6,13 +6,13 @@
 use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Task, Window, div, px, ScrollHandle,
+    ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use gpui_kit::component::scroll::Scrollbar;
 use ide_core::{Diagnostic, IdeEvent, Severity};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -510,10 +510,8 @@ impl ProblemsToolWindow {
     /// Expand/Collapse All (ProblemsView.tsx:250-251, onCollapseAll).
     fn collapse_all(&mut self, collapse: bool, cx: &mut Context<Self>) {
         self.collapsed.clear();
-        if collapse {
-            if let ProblemsState::Live(store) = &self.state {
-                self.collapsed = store.groups_filtered(self.show).into_iter().map(|(path, _)| path).collect();
-            }
+        if collapse && let ProblemsState::Live(store) = &self.state {
+            self.collapsed = store.groups_filtered(self.show).into_iter().map(|(path, _)| path).collect();
         }
         let rows = self.visible_rows();
         if self.row_focus_handles.len() != rows {
@@ -783,7 +781,14 @@ impl ProblemsToolWindow {
         match &self.state {
             ProblemsState::Live(store) if !store.is_empty() => {
                 let groups = store.groups_filtered(self.show);
-                let mut list = div().id("problems-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll_handle).flex().flex_col();
+                let mut list = div()
+                    .id("problems-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .flex()
+                    .flex_col();
                 if groups.is_empty() {
                     return div()
                         .flex_1()
@@ -913,20 +918,29 @@ impl Render for ProblemsToolWindow {
                     // border + background-clip content-box, radius 6, hover
                     // var(--scrollbar-thumb-hover).
                     .child(
-                        div().id("problems-preview-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
-                            Scrollbar::vertical(&self.preview_scroll_handle)
-                                .id("problems-preview-scrollbar-thumb")
-                                .styles(|styles| {
-                                    styles
-                                        .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
-                                        .thumb(|thumb| {
-                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
-                                        })
-                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                })
-                                .viewport_from_layout(),
-                        ),
+                        div()
+                            .id("problems-preview-scrollbar")
+                            .absolute()
+                            .top(px(0.))
+                            .right(px(0.))
+                            .bottom(px(0.))
+                            .child(
+                                Scrollbar::vertical(&self.preview_scroll_handle)
+                                    .id("problems-preview-scrollbar-thumb")
+                                    .styles(|styles| {
+                                        styles
+                                            .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                            .thumb(|thumb| {
+                                                thumb
+                                                    .inset(px(2.))
+                                                    .radius(px(6.))
+                                                    .bg(theme.palette.scrollbar_thumb.hsla())
+                                            })
+                                            .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                            .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                    })
+                                    .viewport_from_layout(),
+                            ),
                     )
             }))
     }

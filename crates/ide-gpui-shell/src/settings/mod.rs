@@ -17,14 +17,14 @@ use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, px, ScrollHandle,
+    ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_kit::component::scroll::Scrollbar;
 use ide_core::settings::Settings;
 use ide_host::ops::project::{settings_get, settings_set};
 use model::{PageId, active_page_rows, encode_value, page_list, theme_mode_of};
@@ -424,21 +424,36 @@ impl Render for SettingsWindow {
                             // scrollbar paints on the container's right edge
                             // (the list/page boundary in the reference layout).
                             .child(
-                                div().id("settings-list-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
-                                    Scrollbar::vertical(&self.list_scroll)
-                                        .id("settings-list-scrollbar-thumb")
-                                        .styles(|styles| {
-                                            styles
-                                                .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
-                                                .thumb(|thumb| {
-                                                    thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
-                                                })
-                                                .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                                .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                        })
-                                        .viewport_from_layout(),
-                                ),
-                            )
+                                div()
+                                    .id("settings-list-scrollbar")
+                                    .absolute()
+                                    .top(px(0.))
+                                    .right(px(0.))
+                                    .bottom(px(0.))
+                                    .child(
+                                        Scrollbar::vertical(&self.list_scroll)
+                                            .id("settings-list-scrollbar-thumb")
+                                            .styles(|styles| {
+                                                styles
+                                                    .track(|track| {
+                                                        track.width(px(10.)).bg(gpui_kit::gpui::transparent_black())
+                                                    })
+                                                    .thumb(|thumb| {
+                                                        thumb
+                                                            .inset(px(2.))
+                                                            .radius(px(6.))
+                                                            .bg(theme.palette.scrollbar_thumb.hsla())
+                                                    })
+                                                    .thumb_hover(|thumb| {
+                                                        thumb.bg(theme.palette.scrollbar_thumb_hover.hsla())
+                                                    })
+                                                    .thumb_active(|thumb| {
+                                                        thumb.bg(theme.palette.scrollbar_thumb_hover.hsla())
+                                                    })
+                                            })
+                                            .viewport_from_layout(),
+                                    ),
+                            ),
                     )
                     .child(
                         // Relative wrapper, same anchor contract as the list
@@ -473,21 +488,36 @@ impl Render for SettingsWindow {
                             // Themed scrollbar over the content page, same
                             // global metrics (styles/global.css:280-299).
                             .child(
-                                div().id("settings-page-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
-                                    Scrollbar::vertical(&self.page_scroll)
-                                        .id("settings-page-scrollbar-thumb")
-                                        .styles(|styles| {
-                                            styles
-                                                .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
-                                                .thumb(|thumb| {
-                                                    thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
-                                                })
-                                                .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                                .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                        })
-                                        .viewport_from_layout(),
-                                ),
-                            )
+                                div()
+                                    .id("settings-page-scrollbar")
+                                    .absolute()
+                                    .top(px(0.))
+                                    .right(px(0.))
+                                    .bottom(px(0.))
+                                    .child(
+                                        Scrollbar::vertical(&self.page_scroll)
+                                            .id("settings-page-scrollbar-thumb")
+                                            .styles(|styles| {
+                                                styles
+                                                    .track(|track| {
+                                                        track.width(px(10.)).bg(gpui_kit::gpui::transparent_black())
+                                                    })
+                                                    .thumb(|thumb| {
+                                                        thumb
+                                                            .inset(px(2.))
+                                                            .radius(px(6.))
+                                                            .bg(theme.palette.scrollbar_thumb.hsla())
+                                                    })
+                                                    .thumb_hover(|thumb| {
+                                                        thumb.bg(theme.palette.scrollbar_thumb_hover.hsla())
+                                                    })
+                                                    .thumb_active(|thumb| {
+                                                        thumb.bg(theme.palette.scrollbar_thumb_hover.hsla())
+                                                    })
+                                            })
+                                            .viewport_from_layout(),
+                                    ),
+                            ),
                     ),
             );
         // Modal overlay: frame scrim, centered panel. Escape closes at the

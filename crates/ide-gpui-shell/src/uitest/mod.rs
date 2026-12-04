@@ -207,9 +207,7 @@ pub fn known_key(name: &str) -> bool {
 /// keymap binds through f12 only (intellij-macos.ts, e.g. alt-f12
 /// terminal), so the validator stops at the physical mac keyboard.
 fn mac_function_key(k: &str) -> bool {
-    k.strip_prefix('f')
-        .and_then(|rest| rest.parse::<u8>().ok())
-        .is_some_and(|n| (1..=12).contains(&n))
+    k.strip_prefix('f').and_then(|rest| rest.parse::<u8>().ok()).is_some_and(|n| (1..=12).contains(&n))
 }
 
 /// Resolves a script path against the project root. Absolute paths pass

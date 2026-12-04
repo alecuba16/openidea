@@ -114,12 +114,7 @@ impl TabsList {
             (false, None) => {
                 // After the active tab when one is open, else the list end
                 // (openTab pushes to the end with no selection, tabs.ts:200-204).
-                let active = self
-                    .entries
-                    .iter()
-                    .position(|e| e.active)
-                    .map(|at| at + 1)
-                    .unwrap_or(self.entries.len());
+                let active = self.entries.iter().position(|e| e.active).map(|at| at + 1).unwrap_or(self.entries.len());
                 active.max(pins).min(self.entries.len())
             }
         }

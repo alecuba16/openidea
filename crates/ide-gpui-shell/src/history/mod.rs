@@ -6,13 +6,13 @@
 use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Task, Window, div, px, ScrollHandle,
+    ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use gpui_kit::component::scroll::Scrollbar;
 use ide_vcs::{Commit, LogQuery};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -444,123 +444,128 @@ impl HistoryToolWindow {
                 )
             }
             HistoryState::Loaded(rows) => {
-                let mut list =
-                    div().id("history-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll_handle).flex().flex_col().children(
-                        rows.iter().enumerate().map(|(idx, row)| {
-                            let commit_row = div()
-                                .id(("history-row", idx))
-                                .h(px(COMMIT_ROW_HEIGHT))
-                                .pl(px(spacing.two))
-                                .pr(px(spacing.two))
-                                .flex()
-                                .items_center()
-                                .gap(px(spacing.one))
-                                .overflow_hidden()
-                                .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
-                                .on_click(cx.listener(move |history, _: &ClickEvent, _, cx| {
-                                    history.toggle_row(idx, cx);
-                                }))
-                                .child(
-                                    Label::new(row.short_id.clone())
-                                        .id(("history-hash", idx))
-                                        .font_family(typography.font_mono)
-                                        .text_size(px(typography.fs_small))
-                                        .text_color(theme.ink_faint().hsla()),
-                                )
-                                .child(
-                                    Label::new(row.summary.clone())
-                                        .id(("history-summary", idx))
-                                        .font_family(typography.font_ui)
-                                        .text_size(px(typography.fs_small))
-                                        .text_color(theme.ink().hsla()),
-                                )
-                                .child(div().id(("history-tail", idx)).flex_1())
-                                .child(
-                                    Label::new(row.author.clone())
-                                        .id(("history-author", idx))
-                                        .font_family(typography.font_ui)
-                                        .text_size(px(typography.fs_small))
-                                        .text_color(theme.ink_secondary().hsla()),
-                                )
-                                .child(
-                                    Label::new(format_date(row.time_ms))
-                                        .id(("history-date", idx))
-                                        .font_family(typography.font_ui)
-                                        .text_size(px(typography.fs_small))
-                                        .text_color(theme.ink_faint().hsla()),
+                let mut list = div()
+                    .id("history-rows")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .flex()
+                    .flex_col()
+                    .children(rows.iter().enumerate().map(|(idx, row)| {
+                        let commit_row = div()
+                            .id(("history-row", idx))
+                            .h(px(COMMIT_ROW_HEIGHT))
+                            .pl(px(spacing.two))
+                            .pr(px(spacing.two))
+                            .flex()
+                            .items_center()
+                            .gap(px(spacing.one))
+                            .overflow_hidden()
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                            .on_click(cx.listener(move |history, _: &ClickEvent, _, cx| {
+                                history.toggle_row(idx, cx);
+                            }))
+                            .child(
+                                Label::new(row.short_id.clone())
+                                    .id(("history-hash", idx))
+                                    .font_family(typography.font_mono)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink_faint().hsla()),
+                            )
+                            .child(
+                                Label::new(row.summary.clone())
+                                    .id(("history-summary", idx))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink().hsla()),
+                            )
+                            .child(div().id(("history-tail", idx)).flex_1())
+                            .child(
+                                Label::new(row.author.clone())
+                                    .id(("history-author", idx))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink_secondary().hsla()),
+                            )
+                            .child(
+                                Label::new(format_date(row.time_ms))
+                                    .id(("history-date", idx))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink_faint().hsla()),
+                            );
+                        let mut col = div().id(("history-row-col", idx)).flex().flex_col().child(commit_row);
+                        // Expanded: the commit's changed files under the row.
+                        if self.expanded.contains(&idx) {
+                            let files = row
+                                .files
+                                .as_ref()
+                                .map(|files| {
+                                    files
+                                        .iter()
+                                        .map(|f| {
+                                            let file_row_click = f.clone();
+                                            let commit_for_click = row.clone();
+                                            div()
+                                                .id(("history-file", idx))
+                                                .h(px(row_height(&self.theme)))
+                                                .pl(px(spacing.four))
+                                                .pr(px(spacing.two))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(spacing.one))
+                                                .overflow_hidden()
+                                                .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                                                .on_click(cx.listener(move |history, _: &ClickEvent, _, cx| {
+                                                    let _ = history;
+                                                    if let Some(event) =
+                                                        file_diff_event(&commit_for_click, &file_row_click)
+                                                    {
+                                                        cx.emit(event);
+                                                    }
+                                                }))
+                                                .child(
+                                                    Label::new(kind_word(f.kind))
+                                                        .id(("history-file-kind", idx))
+                                                        .font_family(typography.font_ui)
+                                                        .text_size(px(typography.fs_small))
+                                                        .text_color(theme.ink_faint().hsla()),
+                                                )
+                                                .child(
+                                                    Label::new(f.path.clone())
+                                                        .id(("history-file-path", idx))
+                                                        .font_family(typography.font_mono)
+                                                        .text_size(px(typography.fs_small))
+                                                        .text_color(theme.ink().hsla()),
+                                                )
+                                        })
+                                        .collect::<Vec<_>>()
+                                })
+                                .unwrap_or_default();
+                            if files.is_empty() {
+                                // Files loading: an honest placeholder, no fake rows.
+                                col = col.child(
+                                    div()
+                                        .id(("history-files-loading", idx))
+                                        .h(px(row_height(&self.theme)))
+                                        .pl(px(spacing.four))
+                                        .flex()
+                                        .items_center()
+                                        .child(
+                                            Label::new("Loading files…")
+                                                .id(("history-files-loading-label", idx))
+                                                .font_family(typography.font_ui)
+                                                .text_size(px(typography.fs_small))
+                                                .text_color(theme.ink_muted().hsla()),
+                                        ),
                                 );
-                            let mut col = div().id(("history-row-col", idx)).flex().flex_col().child(commit_row);
-                            // Expanded: the commit's changed files under the row.
-                            if self.expanded.contains(&idx) {
-                                let files = row
-                                    .files
-                                    .as_ref()
-                                    .map(|files| {
-                                        files
-                                            .iter()
-                                            .map(|f| {
-                                                let file_row_click = f.clone();
-                                                let commit_for_click = row.clone();
-                                                div()
-                                                    .id(("history-file", idx))
-                                                    .h(px(row_height(&self.theme)))
-                                                    .pl(px(spacing.four))
-                                                    .pr(px(spacing.two))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(spacing.one))
-                                                    .overflow_hidden()
-                                                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
-                                                    .on_click(cx.listener(move |history, _: &ClickEvent, _, cx| {
-                                                        let _ = history;
-                                                        if let Some(event) =
-                                                            file_diff_event(&commit_for_click, &file_row_click)
-                                                        {
-                                                            cx.emit(event);
-                                                        }
-                                                    }))
-                                                    .child(
-                                                        Label::new(kind_word(f.kind))
-                                                            .id(("history-file-kind", idx))
-                                                            .font_family(typography.font_ui)
-                                                            .text_size(px(typography.fs_small))
-                                                            .text_color(theme.ink_faint().hsla()),
-                                                    )
-                                                    .child(
-                                                        Label::new(f.path.clone())
-                                                            .id(("history-file-path", idx))
-                                                            .font_family(typography.font_mono)
-                                                            .text_size(px(typography.fs_small))
-                                                            .text_color(theme.ink().hsla()),
-                                                    )
-                                            })
-                                            .collect::<Vec<_>>()
-                                    })
-                                    .unwrap_or_default();
-                                if files.is_empty() {
-                                    // Files loading: an honest placeholder, no fake rows.
-                                    col = col.child(
-                                        div()
-                                            .id(("history-files-loading", idx))
-                                            .h(px(row_height(&self.theme)))
-                                            .pl(px(spacing.four))
-                                            .flex()
-                                            .items_center()
-                                            .child(
-                                                Label::new("Loading files…")
-                                                    .id(("history-files-loading-label", idx))
-                                                    .font_family(typography.font_ui)
-                                                    .text_size(px(typography.fs_small))
-                                                    .text_color(theme.ink_muted().hsla()),
-                                            ),
-                                    );
-                                } else {
-                                    col = col.child(div().id(("history-files", idx)).flex().flex_col().children(files));
-                                }
+                            } else {
+                                col = col.child(div().id(("history-files", idx)).flex().flex_col().children(files));
                             }
-                            col
-                        }),
-                    );
+                        }
+                        col
+                    }));
                 // Load More, CommitList's trailing virtual row (CommitList.tsx:
                 // 271-284) as an explicit affordance; hidden once done or
                 // while a page loads.
@@ -696,7 +701,6 @@ mod tests {
         assert_eq!(row_height(&normal), 24.0, "--h-row normal (tokens.css:354)");
         assert_eq!(row_height(&compact), 22.0, "--h-row compact (tokens.css:1593)");
     }
-
 
     fn commit(id: &str, summary: &str, author: &str, time_ms: f64) -> Commit {
         commit_with_parents(id, summary, author, time_ms, Vec::new())
