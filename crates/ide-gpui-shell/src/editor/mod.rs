@@ -558,6 +558,12 @@ impl EditorPane {
                 // strip's counter too.
                 cx.observe(&editor, |_, _, cx| cx.notify()).detach();
                 self.sync = Some(sync);
+                // openTab focuses the opened editor (controller.ts:1692-1694:
+                // `slot.focus()` once the view exists, `wantsFocus` when it
+                // does not yet). The load is async, so the shell's open-time
+                // focus ran against a Loading pane (no kit editor, a no-op);
+                // the pane takes focus the moment it is ready.
+                editor.read(cx).focus_handle(cx).clone().focus(window, cx);
                 self.state = PaneState::Ready { doc, editor };
                 self.gutter_collection = Some(gutter_collection);
                 if let Some(target) = self.pending_goto.take() {
@@ -822,13 +828,17 @@ impl EditorPane {
                 let seed = state.value()[selected].to_string();
                 let case_insensitive = state.search_session().case_insensitive;
                 state.set_search_query(seed, case_insensitive, cx);
-            } else if !state.search_session().is_active() {
-                // First open with no selection: activate the session on an
-                // empty query so the strip shows while nothing highlights
-                // (set_search_query on "" matches nothing, cm/find.ts the
-                // same). open_search's retained-query resume is covered by
-                // the non-empty branch above when a query was left by esc.
-                state.set_search_query("", true, cx);
+            } else {
+                // FindBar.tsx:256-258 seedFind's no-selection branch: a new
+                // bar copies the last search, empty only when the retained
+                // query holds a newline (multiline never seeds a single-line
+                // field). close_search keeps the query (search.rs:202-205),
+                // so re-seeding it here re-activates the session with the
+                // matches live; the very first open still comes in empty.
+                let retained = state.search_session().query.clone();
+                let seed = if retained.is_empty() || retained.contains('\n') { "" } else { &retained };
+                let case_insensitive = state.search_session().case_insensitive;
+                state.set_search_query(seed.to_string(), case_insensitive, cx);
             }
             if replace_mode {
                 // FindBar.tsx:554: cmd+R is cmd+F's bar plus the replace

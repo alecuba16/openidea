@@ -320,8 +320,21 @@ impl DiffView {
         cx.notify();
         let host = self.host.clone();
         let policy = self.whitespace;
+        // vcs_diff_text's blocking work runs through tokio::task::spawn_blocking
+        // (ide-host ops/mod.rs:160), which wants an ambient runtime context;
+        // a bare cx.spawn poll has none on the gpui executor thread (the
+        // editor's doc_open pattern, editor/mod.rs:443-444) and at quit
+        // teardown the poll after "all actions completed" panicked "no
+        // reactor running" (abort 134, quorum-A-r6 f4). The host runtime
+        // outlives the window; spawn the load there like vcs_status
+        // (vcs/mod.rs:306-310).
+        let runtime = host.runtime().clone();
         let task = cx.spawn(async move |this, cx| {
-            let result = load_input(&host, &input, policy).await;
+            let result = runtime
+                .spawn(async move { load_input(&host, &input, policy).await })
+                .await
+                .map_err(|e| DiffState::Failed(e.to_string()))
+                .unwrap_or_else(|err| err);
             let _ = this.update(cx, |view, cx| {
                 view.state = result;
                 view._load = None;

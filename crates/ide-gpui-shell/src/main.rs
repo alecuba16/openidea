@@ -768,6 +768,10 @@ impl Shell {
                 .map(|(l, c)| (l as u32, c as u32));
             status.caret = caret;
         }
+        // openTab focuses the editor (controller.ts:1677-1678), so the
+        // file that just opened owns the keystrokes; no pane open keeps
+        // the tree focused.
+        self.focus_editor_after_dock_hide(window, cx);
         cx.notify();
     }
 
@@ -1566,6 +1570,43 @@ impl Render for Shell {
         root = root
             .on_key_down(cx.listener(|shell, event: &gpui_kit::KeyDownEvent, window, cx| {
                 let k = &event.keystroke;
+                // The reference's Dialogs listen for Escape on the document
+                // (Dialog.tsx:375), so the key closes the modal no matter
+                // which child holds focus. The port's overlays claim the key
+                // from their own subtrees; when focus moved out (cmd+f's
+                // strip, an editor_type), the keystroke used to die unhandled
+                // with the overlay still up (quorum-A-r6 f5). The root is the
+                // last stop of the same bubble, the document-level slot: any
+                // leftover escape closes the topmost modal, newest layer
+                // first (SE renders above settings, which renders above goto,
+                // the render order below).
+                if k.key == "escape" && k.modifiers == gpui_kit::Modifiers::default() {
+                    if shell.search_everywhere.is_some() {
+                        shell.search_everywhere = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if shell.settings_window.is_some() {
+                        shell.settings_window = None;
+                        shell.focus_tree_after_overlay(window, cx);
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if shell.definition_chooser.is_some() {
+                        shell.definition_chooser = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if shell.goto_dialog.is_some() {
+                        shell.goto_dialog = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 if k.modifiers.platform && k.key == "," {
                     shell.open_settings(window, cx);
                     cx.stop_propagation();

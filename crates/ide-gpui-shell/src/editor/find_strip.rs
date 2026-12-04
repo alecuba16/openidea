@@ -12,12 +12,29 @@
 
 use super::EditorPane;
 use crate::theme::IslandsTheme;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{
+    Button, ButtonCustomVariant, ButtonVariants as _,
+};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::{Disableable as _, IconName, Selectable as _, Sizable, Size, ThemeStyled as _};
+use gpui_kit::component::{Disableable as _, IconName, Selectable as _, Sizable, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, Focusable, KeyDownEvent, Window, div, px};
+use gpui_kit::{App, Context, Entity, Focusable, KeyBinding, KeyDownEvent, Window, div, px, relative, FocusHandle};
+
+// Tab inside the strip. The kit input binds tab to IndentInline
+// (gpui-base input/base/state.rs:225) and its root binds the same
+// keystroke to the window-wide focus walk (root.rs:29-32, context
+// "Root"), so the raw key never reaches on_key_down. This action is
+// bound to tab on the strip's own "FindStrip" key context, the deepest
+// node on the dispatch path, so it outranks the root's contextless
+// binding (keymap.rs:274-280 depth = predicate depth in the context
+// stack) and the strip owns the keystroke while one of its fields is
+// focused. A plain comment, not a doc one: the macro emits an item the
+// compiler cannot attach it to.
+gpui_kit::actions!(find_strip, [TabOut]);
+
+/// FindBar.tsx:577-581: tab moves to the replace field when the second
+/// row shows, else to the next focusable in the pill, the Aa.
+const STRIP_CONTEXT: &str = "FindStrip";
 
 /// FindBar.tsx:591-597 counter: nothing for an empty query, "0 results"
 /// with no match, else `current/total`. The engine's matcher.label()
@@ -37,20 +54,28 @@ pub(crate) fn counter_text(query: &str, current: Option<usize>, total: usize) ->
 /// The strip's own inputs. Created lazily on the first open (a kit
 /// InputState needs a window, the pane constructor has none) and kept for
 /// the pane's life; the paint lives in the pane's render, this only holds
-/// the two fields and the focus handoff.
+/// the two fields, the Aa focus target and the focus handoffs.
 pub(crate) struct FindStrip {
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
+    case_toggle_focus: FocusHandle,
 }
 
 impl FindStrip {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<EditorPane>) -> Entity<Self> {
+        // Bind tab to the strip's action once, before the first render
+        // paints the STRIP_CONTEXT node the binding resolves against.
+        // Later binds would miss frames the same way, so this runs on
+        // the pane's first cmd+F, not at app init (main.rs is not this
+        // module's to touch).
+        cx.bind_keys([KeyBinding::new("tab", TabOut, Some(STRIP_CONTEXT))]);
         // FindBar.tsx:660-668 / :741-746: "Find" / "Replace" placeholders.
         // clean_on_escape stays off: the bar's esc closes it
         // (FindBar.tsx:543-546), it does not wipe the query.
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
         let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
-        cx.new(|_| Self { search_input, replace_input })
+        let case_toggle_focus = cx.focus_handle();
+        cx.new(|_| Self { search_input, replace_input, case_toggle_focus })
     }
 
     pub(crate) fn search_input(&self) -> &Entity<InputState> {
@@ -59,6 +84,10 @@ impl FindStrip {
 
     pub(crate) fn replace_input(&self) -> &Entity<InputState> {
         &self.replace_input
+    }
+
+    pub(crate) fn case_toggle_focus(&self) -> &FocusHandle {
+        &self.case_toggle_focus
     }
 }
 
@@ -73,7 +102,8 @@ impl Focusable for FindStrip {
 /// land here; the editor subtree never passes through. The kit input
 /// already consumed its own actions (single-line Enter propagates,
 /// Escape propagates without clean_on_escape), so the raw bubble is what
-/// arrives.
+/// arrives. Tab never arrives at all: the kit's root binds it to its
+/// focus walk (root.rs:29-32), the action handler below owns that case.
 pub(crate) fn on_strip_key(
     pane: &mut EditorPane,
     event: &KeyDownEvent,
@@ -105,12 +135,27 @@ pub(crate) fn on_strip_key(
             pane.step_match(!k.modifiers.shift, cx);
             cx.stop_propagation();
         }
-    } else if k.key == "tab" && !k.modifiers.shift && pane.replace_mode(cx) {
-        // FindBar.tsx:577-579: tab from the find field moves to the
-        // replace field when the second row shows.
-        pane.focus_replace_field(window, cx);
-        cx.stop_propagation();
     }
+}
+
+/// Tab out of a strip field, FindBar.tsx:577-581: to the replace field
+/// when the second row shows, else the browser default, which lands on
+/// the next focusable in the pill, the Aa. Stopping propagation keeps
+/// the kit root's own tab handler (root.rs:268-270) from running its
+/// window-wide focus walk after this one moved focus already.
+pub(crate) fn on_strip_tab(
+    pane: &mut EditorPane,
+    _action: &TabOut,
+    window: &mut Window,
+    cx: &mut Context<EditorPane>,
+) {
+    if pane.replace_mode(cx) {
+        pane.focus_replace_field(window, cx);
+    } else if let Some(strip) = pane.find_strip.as_ref() {
+        let case = strip.read(cx).case_toggle_focus().clone();
+        window.focus(&case, cx);
+    }
+    cx.stop_propagation();
 }
 
 /// The strip's paint, called from the pane's render while the find
@@ -133,8 +178,23 @@ pub(crate) fn render_strip(
     let strip_data = strip.read(cx);
     let search_input = strip_data.search_input().clone();
     let replace_input = strip_data.replace_input().clone();
+    let case_focus = strip_data.case_toggle_focus().clone();
     let search_focused = search_input.read(cx).focus_handle(cx).contains_focused(window, cx);
     let replace_focused = replace_input.read(cx).focus_handle(cx).contains_focused(window, cx);
+
+    // Button.module.css .iconButton (:76-90): idle ink --fg-muted, hover
+    // --toolbar-hover. The kit Ghost paints foreground ink and an accent
+    // hover, and the component Button always registers its own hover
+    // style in render (button.rs:774, a second .hover() asserts), so
+    // the strip's icon buttons are Custom variants carrying the tokens:
+    // color drives bg (rendered at 20% mix, transparent here for the
+    // idle ghost), foreground the ink, hover the hover bg.
+    let icon_variant = |cx: &App| {
+        ButtonCustomVariant::new(cx)
+            .color(p.danger.hsla().alpha(0.))
+            .foreground(p.fg_muted.hsla())
+            .hover(p.bg_toolbar_hover.hsla())
+    };
 
     // Input.module.css .framed (:23-34) + .searchField (:52-58): the pill
     // is a wrapper div owning the paint, the input inside is bare. Kit
@@ -143,10 +203,30 @@ pub(crate) fn render_strip(
     // input_background() (theme/mod.rs:514-520, a transparent mix in
     // dark), so the wrapper owns bg/border/radius/height and the input
     // owns nothing but the text.
+    //
+    // .framed:focus, Input.module.css:29-33: a 1px solid --focus-ring
+    // inset border plus a 1px solid outer ring, no halo. The kit's
+    // focus_ring_style paints a 3px 50%-alpha band (styled.rs:250-330),
+    // so the ring here is a plain child div one pixel outside the
+    // border, solid color only.
+    //
+    // .framed.invalid, Input.module.css:36-40 with the danger ring
+    // (FindBar.tsx:666 invalid={invalid||none}): a non-empty query with
+    // zero matches repaints both slots in --danger, the inset border
+    // included.
     let field = |input: Entity<InputState>,
                  aria: &'static str,
                  focused: bool,
+                 invalid: bool,
                  toggle: Option<Button>| {
+        let frame = if invalid {
+            p.danger.hsla()
+        } else if focused {
+            p.focus_ring.hsla()
+        } else {
+            p.border_button.hsla()
+        };
+        let radius = px(IslandsTheme::RADIUS.control);
         div()
             .id(aria)
             .h(px(28.))
@@ -156,12 +236,26 @@ pub(crate) fn render_strip(
             .gap(px(s.half))
             .pl(px(8.))
             .pr(px(4.))
-            .rounded(px(IslandsTheme::RADIUS.control))
+            .rounded(radius)
             .bg(p.bg_field.hsla())
             .border_1()
-            .border_color(if focused { p.focus_ring.hsla() } else { p.border_button.hsla() })
-            // .framed:focus, Input.module.css:29-33: --focus-ring.
-            .when(focused, |el| el.focus_ring_style(window, cx))
+            .border_color(frame)
+            .when(focused || invalid, |el| {
+                el.child(
+                    // The outer 1px of the two-slot frame, painted as a
+                    // child so the wrapper's own layout stays put.
+                    div()
+                        .absolute()
+                        .top(px(-2.))
+                        .left(px(-2.))
+                        .right(px(-2.))
+                        .bottom(px(-2.))
+                        .rounded(radius + px(2.))
+                        .border_1()
+                        .border_color(frame)
+                        .flex_none(),
+                )
+            })
             .child(
                 Input::new(&input)
                     .aria_label(aria)
@@ -183,14 +277,17 @@ pub(crate) fn render_strip(
     // literal AhoCorasick (search.rs:352-356), wholeWord and regex cannot
     // be honored, so those two stay out rather than painting dead ones.
     // Case is real through set_search_query's case_insensitive.
+    //
+    // The icon_variant closure above carries the .iconButton tokens.
     let case_pressed = !case_insensitive;
     let case_toggle = Button::new("find-case")
         .icon(IconName::CaseSensitive)
         .accessibility_label("Match Case")
         .tooltip("Match Case")
+        .track_focus(&case_focus)
         .xsmall()
         .compact()
-        .ghost()
+        .custom(icon_variant(cx).active(p.accent.hsla().opacity(0.15)))
         .selected(case_pressed)
         .toggled(case_pressed)
         .on_click(cx.listener(move |pane, _, _, cx| {
@@ -207,25 +304,45 @@ pub(crate) fn render_strip(
         .tooltip("Toggle Replace")
         .xsmall()
         .compact()
-        .ghost()
+        .custom(icon_variant(cx))
         .on_click(cx.listener(|pane, _, _, cx| pane.toggle_replace_mode(cx)));
+
+    // FindBar.tsx:666: the find pill reports invalid when a non-empty
+    // query matched nothing.
+    let search_none = !query.is_empty() && matches == 0;
 
     // EditorArea.module.css:268-271: [field] minmax(0, max(240px, 33%)):
     // the pill wrapper is the grid track, 240px floor, 33% width.
     let search_field = div()
         .flex_none()
         .min_w(px(240.))
-        .w(gpui_kit::relative(1. / 3.))
-        .child(field(search_input.clone(), "Find", search_focused, Some(case_toggle)));
+        .w(relative(1. / 3.))
+        .child(field(search_input.clone(), "Find", search_focused, search_none, Some(case_toggle)));
 
     let counter = counter_text(&query, current, matches);
-    let none = !query.is_empty() && matches == 0;
 
     // FindBar.tsx:707-723: counter, prev, next, close. The buttons sit in
     // their own cluster, .findButtons margin-inline-start --space-1-5 and
     // internal gap --space-0-5 (EditorArea.module.css:303-310); the
-    // counter keeps min-inline-size 5ch + its own padding
-    // (:311-318, tabular fs-small, fg-subtle, danger when none).
+    // counter keeps min-inline-size 5ch + padding-inline --space-1,
+    // font-variant-numeric tabular-nums at fs-small, ink --fg-subtle and
+    // --danger when nothing matched (:311-318). A plain styled div, not a
+    // kit Label: the Label hardcodes its own foreground
+    // (gpui-component label.rs:246) and overrides the inherited ink.
+    let counter_div = div()
+        .min_w(px(5.0 * ty.fs_small))
+        .px(px(s.one))
+        .text_size(px(ty.fs_small))
+        .text_color(if search_none { p.danger.hsla() } else { p.fg_subtle.hsla() })
+        .font_features(gpui_kit::FontFeatures(std::sync::Arc::new(vec![(
+            "tnum".to_string(),
+            1,
+        )])))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(counter);
+
     let nav = |id: &'static str, icon: IconName, title: &'static str, forward: bool| {
         Button::new(id)
             .icon(icon)
@@ -233,7 +350,7 @@ pub(crate) fn render_strip(
             .tooltip(title)
             .xsmall()
             .compact()
-            .ghost()
+            .custom(icon_variant(cx))
             .disabled(matches == 0)
             .on_click(cx.listener(move |pane, _, _, cx| pane.step_match(forward, cx)))
     };
@@ -243,14 +360,7 @@ pub(crate) fn render_strip(
         .flex()
         .items_center()
         .gap(px(s.half))
-        .child(
-            div()
-                .min_w(px(5.0 * ty.fs_small))
-                .px(px(s.one))
-                .text_size(px(ty.fs_small))
-                .text_color(if none { p.danger.hsla() } else { p.fg_subtle.hsla() })
-                .child(Label::new(counter)),
-        )
+        .child(counter_div)
         .child(nav("find-prev", IconName::ArrowUp, "Previous Occurrence", false))
         .child(nav("find-next", IconName::ArrowDown, "Next Occurrence", true))
         .child(
@@ -260,7 +370,7 @@ pub(crate) fn render_strip(
                 .tooltip("Close")
                 .xsmall()
                 .compact()
-                .ghost()
+                .custom(icon_variant(cx))
                 .on_click(cx.listener(|pane, _, window, cx| pane.close_doc_search(window, cx))),
         );
 
@@ -276,6 +386,32 @@ pub(crate) fn render_strip(
     // is on (cmd+R / the chevron), and the engine's replace works only on
     // a replaceable editor (search.rs is_replaceable).
     let replace_row = replace_mode.then(|| {
+        // Button.tsx:19 default variant secondary: bg --bg-button, inset
+        // 1px --border-button, ink --fg-strong, small h 24px / padding 0
+        // 10px (Button.module.css:28-31, :43-46). The kit Secondary
+        // paints colors.secondary + border, which are not those tokens,
+        // so the paint is pinned here through Styled, rendered after the
+        // variant base (button.rs:786). The kit's own hover repaint is
+        // left standing: a second .hover() asserts (div.rs:866-869), and
+        // --bg-button holds for hover too (Button.module.css sets the
+        // hover border, not a new bg).
+        let replace_btn = |id: &'static str, label: &'static str, all: bool| {
+            Button::new(id)
+                .label(label)
+                .accessibility_label(label)
+                .xsmall()
+                .compact()
+                .secondary()
+                .bg(p.bg_button.hsla())
+                .border_1()
+                .border_color(p.border_button.hsla())
+                .text_color(p.fg_strong.hsla())
+                .disabled(query.is_empty() || matches == 0)
+                .on_click(cx.listener(move |pane, _, window, cx| {
+                    let replacement = pane.replacement(cx);
+                    pane.replace_matches(&replacement, all, window, cx);
+                }))
+        };
         div()
             .flex()
             .items_center()
@@ -287,8 +423,8 @@ pub(crate) fn render_strip(
                 div()
                     .flex_none()
                     .min_w(px(240.))
-                    .w(gpui_kit::relative(1. / 3.))
-                    .child(field(replace_input.clone(), "Replace", replace_focused, None)),
+                    .w(relative(1. / 3.))
+                    .child(field(replace_input.clone(), "Replace", replace_focused, false, None)),
             )
             .child(
                 div()
@@ -296,38 +432,16 @@ pub(crate) fn render_strip(
                     .flex()
                     .items_center()
                     .gap(px(s.half))
-                    .child(
-                        Button::new("replace-next")
-                            .label("Replace")
-                            .accessibility_label("Replace")
-                            .xsmall()
-                            .compact()
-                            .ghost()
-                            .disabled(query.is_empty() || matches == 0)
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                let replacement = pane.replacement(cx);
-                                pane.replace_matches(&replacement, false, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("replace-all")
-                            .label("Replace All")
-                            .accessibility_label("Replace All")
-                            .xsmall()
-                            .compact()
-                            .ghost()
-                            .disabled(query.is_empty() || matches == 0)
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                let replacement = pane.replacement(cx);
-                                pane.replace_matches(&replacement, true, window, cx);
-                            })),
-                    ),
+                    .child(replace_btn("replace-next", "Replace", false))
+                    .child(replace_btn("replace-all", "Replace All", true)),
             )
     });
 
     div()
         .id("find-strip")
+        .key_context(STRIP_CONTEXT)
         .on_key_down(cx.listener(on_strip_key))
+        .on_action(cx.listener(on_strip_tab))
         .w_full()
         .flex()
         .flex_col()
