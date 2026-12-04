@@ -187,6 +187,25 @@ impl HostHandle {
             let _ = thread.join();
         }
     }
+
+    /// Wraps a host built elsewhere (the main-thread leaked runtime the
+    /// platform boot uses, openidea_gpui.rs:73-139): no own thread, no
+    /// shutdown — the boot leaks the runtime by design, `drop` is a no-op.
+    /// [`HostHandle::open_project`]/[`HostHandle::list_dir`]/`subscribe` still
+    /// work: the ops hop through `Host::blocking` on the entered runtime.
+    /// Transitional, for the Phase-2 sweep: feature constructors keep taking
+    /// `Arc<HostHandle>` until their file's own item swaps them to `ipc::host`.
+    /// Tests keep [`HostHandle::new`]: only tests need the Notify teardown
+    /// (VERIFY-2, host-sweep-plan §1.8).
+    pub fn adopt(host: Arc<Host>) -> Self {
+        Self {
+            events: broadcast::channel(EVENT_CAPACITY).0,
+            runtime: host.runtime.clone(),
+            host,
+            stop: Arc::new(Notify::new()),
+            thread: None,
+        }
+    }
 }
 
 #[cfg(test)]

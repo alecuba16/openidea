@@ -30,17 +30,23 @@ use ide_gpui_shell::vcs::{VcsToolWindow, VcsToolWindowEvent};
 use ide_gpui_shell::workbench::statusbar::{self, StatusData};
 use ide_gpui_shell::workbench::{stripes, titlebar};
 use ide_host::ops::project::settings_get_global;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+/// The backend for this frame, as the transitional [`HostHandle`] the
+/// feature constructors still take (Phase-2 swaps them to `ipc::host`
+/// directly). Post-`Ready` only: before the worker thread lands the global
+/// does not exist and this would panic, and every caller runs after the
+/// project open completed.
+fn host_handle(cx: &App) -> Arc<HostHandle> {
+    Arc::new(HostHandle::adopt(ide_gpui::platform::ipc::host(cx)))
+}
 
 /// Window state: opening (project loading), ready (workbench), or failed
 /// to open (inline error, no panic). Mirrors the React workbench boot path.
 struct Shell {
     theme: IslandsTheme,
     state: ShellState,
-    /// Host handle for window-level actions (cmd+, opens settings) that fire
-    /// outside any pane's subscribe context.
-    host: Arc<HostHandle>,
     /// Modal overlays stack here (goto line now, settings later); top-level
     /// so it renders above the workbench regardless of ShellState.
     goto_dialog: Option<Entity<GotoLineDialog>>,
@@ -393,7 +399,7 @@ impl Shell {
             // cmd+b on one definition: same file already moved by the pane,
             // another file goes through the shell's own open path.
             EditorPaneEvent::DefinitionGotoRequested { path, line, col } => {
-                let host = shell.host.clone();
+                let host = host_handle(cx);
                 shell.open_editor_at(&host, path.clone(), *line, *col, window, cx);
             }
             // Several definitions: the chooser overlay, navigation.ts's popup.
@@ -439,7 +445,7 @@ impl Shell {
         let chooser = cx.new(|cx| DefinitionChooser::new(targets, window, cx));
         cx.subscribe_in(&chooser, window, |shell, _, event: &DefinitionChooserEvent, window, cx| match event {
             DefinitionChooserEvent::Chosen { path, line, col } => {
-                let host = shell.host.clone();
+                let host = host_handle(cx);
                 shell.open_editor_at(&host, path.clone(), *line, *col, window, cx);
                 shell.definition_chooser = None;
                 shell.focus_editor_after_overlay(window, cx);
@@ -504,7 +510,7 @@ impl Shell {
     /// Opens the settings overlay. The window entity owns Escape/Close; the
     /// shell only listens for the theme swap and the close.
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = cx.new(|cx| SettingsWindow::new(self.host.clone(), window, cx));
+        let settings = cx.new(|cx| SettingsWindow::new(host_handle(cx), window, cx));
         cx.subscribe_in(&settings, window, |shell, _, event: &SettingsWindowEvent, window, cx| match event {
             SettingsWindowEvent::ThemeModeChanged(mode) => shell.apply_theme(mode.clone(), cx),
             SettingsWindowEvent::Closed => {
@@ -529,10 +535,10 @@ impl Shell {
     /// intellij-macos Meta+Shift+O), cmd+E on the empty-query recents state
     /// (navigate.recentFiles, Meta+E). All keeps the double-shift behavior.
     fn open_search_everywhere_on(&mut self, category: SeCategory, window: &mut Window, cx: &mut Context<Self>) {
-        let overlay = cx.new(|cx| SearchEverywhereOverlay::new(self.host.clone(), window, cx));
+        let overlay = cx.new(|cx| SearchEverywhereOverlay::new(host_handle(cx), window, cx));
         cx.subscribe_in(&overlay, window, |shell, _, event: &SearchEverywhereEvent, window, cx| match event {
             SearchEverywhereEvent::Accepted { path, line, col } => {
-                let host = shell.host.clone();
+                let host = host_handle(cx);
                 // Recents feed on opens, tracking.ts activeEditorChanged: mark
                 // at the shell's open point so every SE accept lands in the list.
                 shell.mark_recent(&host, path.clone());
@@ -604,7 +610,7 @@ impl Shell {
             let focus = view.read(cx).focus_handle();
             window.focus(&focus, cx);
         } else {
-            let host = self.host.clone();
+            let host = host_handle(cx);
             let view = cx.new(|cx| {
                 let mut view = DiffView::new(host, cx);
                 view.load_input(input, cx);
@@ -616,7 +622,7 @@ impl Shell {
             // DiffEditor.tsx:1403-1410).
             cx.subscribe_in(&view, window, |shell, view, event: &DiffViewEvent, window, cx| {
                 if let DiffViewEvent::JumpToSource { path, line, column } = event {
-                    let host = shell.host.clone();
+                    let host = host_handle(cx);
                     shell.open_editor_at(&host, path.clone(), *line, *column, window, cx);
                 }
                 let _ = view;
@@ -768,7 +774,7 @@ impl Shell {
                     false
                 };
                 if visible_changed {
-                    let host = self.host.clone();
+                    let host = host_handle(cx);
                     self.open_editor(&host, next, window, cx);
                 } else {
                     cx.notify();
@@ -786,7 +792,7 @@ impl Shell {
             _ => None,
         };
         let Some(next) = next else { return };
-        let host = self.host.clone();
+        let host = host_handle(cx);
         self.open_editor(&host, next, window, cx);
     }
 
@@ -817,7 +823,7 @@ impl Shell {
             },
             _ => return,
         };
-        let host = self.host.clone();
+        let host = host_handle(cx);
         self.open_editor(&host, next, window, cx);
     }
 
@@ -873,7 +879,7 @@ impl Shell {
         cx: &mut Context<Self>,
         project_root: &std::path::Path,
     ) -> Result<(), String> {
-        let host = self.host.clone();
+        let host = host_handle(cx);
         match action {
             Action::OpenFile(path) => {
                 let path = uitest::resolve_path(project_root, path);
@@ -953,7 +959,7 @@ impl Shell {
                 Ok(())
             }
             Action::ExpectStatusBar(substr) => {
-                let text = self.uitest_status_text();
+                let text = self.uitest_status_text(cx);
                 if text.contains(substr.as_str()) {
                     Ok(())
                 } else {
@@ -961,7 +967,7 @@ impl Shell {
                 }
             }
             Action::ExpectStatusBarNot(substr) => {
-                let text = self.uitest_status_text();
+                let text = self.uitest_status_text(cx);
                 if text.contains(substr.as_str()) {
                     Err(format!("expect_status_bar_not: '{substr}' unexpectedly in '{text}'"))
                 } else {
@@ -1017,9 +1023,9 @@ impl Shell {
     /// keeps an assert from passing on data the bar hides (vcs.statusBranch
     /// ships defaultVisible false, branchesPopupState.ts:12, so its branch
     /// text is absent until the settings map turns it on).
-    fn uitest_status_text(&self) -> String {
+    fn uitest_status_text(&self, cx: &App) -> String {
         if let ShellState::Ready { status, .. } = &self.state {
-            let overrides = settings_get_global(self.host.host()).appearance.status_bar_widgets;
+            let overrides = settings_get_global(host_handle(cx).host()).appearance.status_bar_widgets;
             statusbar::painted_text(status, &overrides)
         } else {
             String::new()
@@ -1259,7 +1265,7 @@ impl Shell {
                     TabDragGhost::view as fn(&TabDrag, Point<Pixels>, &mut Window, &mut App) -> Entity<TabDragGhost>,
                 )
                 .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
-                    let host = shell.host.clone();
+                    let host = host_handle(cx);
                     shell.open_editor(&host, path.clone(), window, cx);
                 }))
                 .child(
@@ -1508,7 +1514,7 @@ impl Render for Shell {
                                     .child(bottom_row),
                             ),
                     )
-                    .child(statusbar::status_bar_with_menu(theme, status, &self.host, window, cx));
+                    .child(statusbar::status_bar_with_menu(theme, status, &host_handle(cx), window, cx));
                 workbench.into_any_element()
             }
         };
@@ -1814,9 +1820,33 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets::new(""))
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            // Boot order (§2.4): kit -> window registry -> theme -> ipc (the
+            // EventBus + stream registry + sink factory) -> actions -> i18n.
+            // ipc::init MUST precede the host build thread: `set_host_on_main`
+            // no-ops without the DELIVERY channel (ipc.rs:289-293) and the host
+            // would never land as the global backend.
+            ide_gpui::platform::window::init(cx);
             // Boot default is light; the persisted setting applies once the
             // project opens (the shell's startup settings read).
             ide_gpui::platform::theme::init(cx, IslandsTheme::new(ThemeMode::Light));
+            let sink_for = ide_gpui::platform::ipc::init(cx);
+            ide_gpui::platform::actions::init(cx);
+            // The catalogs load from the same JSON the TS app reads; the
+            // system language decides the active locale (i18n.ts).
+            let system_language = std::env::var("LANG")
+                .unwrap_or_else(|_| "en".to_string())
+                .split('.')
+                .next()
+                .unwrap_or("en")
+                .to_string();
+            if let Err(e) = ide_gpui::platform::i18n::init(
+                cx,
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+                None,
+                &system_language,
+            ) {
+                tracing::warn!("text catalogs unavailable: {e}");
+            }
             let bounds = Bounds::centered(None, size(px(uitest_size.0), px(uitest_size.1)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -1824,14 +1854,61 @@ fn main() {
                 ..Default::default()
             };
 
-            // Spike host base: fixed dir under the user home, the app has no config yet.
+            // The backend needs a Tokio runtime; GPUI needs the main thread.
+            // The runtime is leaked, not stored: dropping a multi-thread
+            // runtime blocks on its blocking pool, which the GPUI main thread
+            // must never do, and the backend's workers live as long as the
+            // process (openidea_gpui.rs:73-80). TS has no shutdown path for
+            // the backend either: window close only unsubscribes handlers
+            // (ipc.ts; DECISION-1 ruling).
+            let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
+            let handle = runtime.handle().clone();
+            std::mem::forget(runtime);
+
+            // Spike host base: fixed dir under the user home, the app has no
+            // config yet. The shell's own values, not the platform sample's
+            // temp dir (openidea_gpui.rs:126-131 is what NOT to take).
             let base = std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .map(|h| h.join(".openidea-gpui"))
                 .unwrap_or_else(|| std::env::temp_dir().join("openidea-gpui"));
-            let host = Arc::new(HostHandle::new(&base).expect("cannot build the host"));
-            // Shell keeps its own Arc clone; the spawn below moves a separate one.
-            let shell_host = host.clone();
+            // Host construction parses every languages/*.toml and reads
+            // settings; the UI thread must not do that, so the host builds on
+            // a plain worker thread that enters the leaked runtime and
+            // installs itself as the global backend when ready
+            // (openidea_gpui.rs:123-139).
+            // SinkFactory is a Send+Sync Box, moved into the worker thread.
+            let sink_for_thread = sink_for;
+            let host_slot: Arc<Mutex<Option<Arc<HostHandle>>>> = Arc::new(Mutex::new(None));
+            let host_for_window = host_slot.clone();
+            std::thread::spawn(move || {
+                let _guard = handle.enter();
+                let config_dir = base.join("config");
+                let data_dir = base.join("data");
+                for dir in [&config_dir, &data_dir] {
+                    std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("cannot create {}: {e}", dir.display()));
+                }
+                let languages = Arc::new(
+                    ide_language::LanguageRegistry::load(Some(&config_dir.join("languages")))
+                        .expect("language registry"),
+                );
+                let host = Arc::new(ide_host::Host::new(ide_host::HostConfig {
+                    config_dir,
+                    local_data_dir: data_dir.clone(),
+                    data_dir,
+                    languages,
+                    syntax: Arc::default(),
+                    sink_for: sink_for_thread,
+                    owner: |window| window,
+                    runtime: handle,
+                    project_environment: false,
+                }));
+                ide_gpui::platform::ipc::set_host_on_main(host.clone());
+                // The Shell holds HostHandle until the Phase-2 sweep swaps the
+                // feature constructors to `ipc::host(cx)`: the handle's ops
+                // hop through `Host::blocking` on the same leaked runtime.
+                *host_for_window.lock().unwrap() = Some(Arc::new(HostHandle::adopt(host)));
+            });
             // The uitest runner (R8-17) needs the Shell entity itself; the kit's
             // open_window returns the Root wrapper, so the build closure leaks
             // the inner handle out through this slot.
@@ -1840,11 +1917,20 @@ fn main() {
 
             gpui_kit::open_window(options, cx, |window, cx| {
                 let shell: Entity<Shell> = cx.new(|cx| {
-                    // The open runs on the host runtime; the window shows a real
-                    // loading state meanwhile, never a blocked render thread (D1).
-                    let host = host.clone();
+                    // The window opens before the worker thread's host lands
+                    // (the platform boot's point): the open spawns, polls the
+                    // slot until the host is installed, then runs. The window
+                    // shows a real loading state meanwhile, never a blocked
+                    // render thread (D1).
+                    let host_slot = host_slot.clone();
                     let project = project.clone();
                     cx.spawn(async move |this, cx| {
+                        let host = loop {
+                            if let Some(host) = host_slot.lock().unwrap().clone() {
+                                break host;
+                            }
+                            _ = cx.background_executor().timer(std::time::Duration::from_millis(5)).await;
+                        };
                         let opened = host.open_project(project).await;
                         this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
                             match opened {
@@ -2091,7 +2177,6 @@ fn main() {
                     let shell = Shell {
                         theme: ide_gpui::platform::theme::theme(cx).clone(),
                         state: ShellState::Opening,
-                        host: shell_host.clone(),
                         goto_dialog: None,
                         definition_chooser: None,
                         settings_window: None,

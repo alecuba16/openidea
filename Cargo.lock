@@ -6733,6 +6733,7 @@ dependencies = [
  "similar",
  "tempfile",
  "tokio",
+ "tracing",
  "unicode-width",
  "vte",
 ]
