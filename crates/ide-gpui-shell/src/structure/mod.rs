@@ -17,9 +17,16 @@ use ide_core::{IdeEvent, OutlineItem};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Row height, --h-row (tokens.css), the same 24px rhythm as tree/mod.rs
-/// ROW_HEIGHT.
+/// Row height: --h-row (tokens.css:354) / 22px compact (:1593). The value
+/// comes from the theme's density tokens at render time; this const is only
+/// for tests and callers without a theme.
 pub const ROW_HEIGHT: f32 = 24.0;
+
+/// The row height this window renders with, density-aware: --h-row normal
+/// 24px / compact 22px (tokens.css:354, 1593).
+pub fn row_height(theme: &IslandsTheme) -> f32 {
+    theme.density_tokens().h_row
+}
 
 /// Indent per nesting level, --space-2 (StructureView.module.css tree rows).
 const DEPTH_INDENT: f32 = 8.0;
@@ -354,10 +361,11 @@ impl StructureToolWindow {
             }
             StructureState::Loaded(path, rows) => {
                 // The file itself heads the tree, StructureView's FileRoot.
+                let row_h = row_height(&self.theme);
                 let basename = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let root = div()
                     .id("structure-root")
-                    .h(px(ROW_HEIGHT))
+                    .h(px(row_h))
                     .pl(px(spacing.two))
                     .pr(px(spacing.two))
                     .flex()
@@ -382,7 +390,7 @@ impl StructureToolWindow {
                         let selected = self.selected == Some(idx);
                         div()
                             .id(("structure-row", idx))
-                            .h(px(ROW_HEIGHT))
+                            .h(px(row_h))
                             .pl(px(spacing.two + DEPTH_INDENT * row.depth as f32))
                             .pr(px(spacing.two))
                             .flex()
@@ -468,7 +476,7 @@ impl Render for StructureToolWindow {
                 div()
                     .id("structure-toolbar")
                     .flex_none()
-                    .h(px(ROW_HEIGHT))
+                    .h(px(row_height(&self.theme)))
                     .flex()
                     .items_center()
                     .px(px(IslandsTheme::SPACING.two))
@@ -491,6 +499,16 @@ impl Render for StructureToolWindow {
 mod tests {
     use super::*;
     use ide_core::{Pos, Range, SymbolKind};
+
+    #[test]
+    fn row_height_follows_density_tokens() {
+        use crate::theme::{Density, IslandsTheme, ThemeMode};
+        let normal = IslandsTheme::with_density(ThemeMode::Light, Density::Normal);
+        let compact = IslandsTheme::with_density(ThemeMode::Light, Density::Compact);
+        assert_eq!(row_height(&normal), 24.0, "--h-row normal (tokens.css:354)");
+        assert_eq!(row_height(&compact), 22.0, "--h-row compact (tokens.css:1593)");
+    }
+
 
     fn outline(name: &str, kind: SymbolKind, line: u32, col: u32, children: Vec<OutlineItem>) -> OutlineItem {
         OutlineItem {

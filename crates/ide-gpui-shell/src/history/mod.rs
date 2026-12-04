@@ -16,9 +16,16 @@ use ide_vcs::{Commit, LogQuery};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Row height, --h-row (tokens.css), the same 24px rhythm as tree/mod.rs
-/// ROW_HEIGHT.
+/// Row height: --h-row (tokens.css:354) / 22px compact (:1593). The value
+/// comes from the theme's density tokens at render time; this const is only
+/// for tests and callers without a theme.
 pub const ROW_HEIGHT: f32 = 24.0;
+
+/// The row height this window renders with, density-aware: --h-row normal
+/// 24px / compact 22px (tokens.css:354, 1593).
+pub fn row_height(theme: &IslandsTheme) -> f32 {
+    theme.density_tokens().h_row
+}
 
 /// Commit row height, GitLog.module.css:70 (32px commit row).
 const COMMIT_ROW_HEIGHT: f32 = 32.0;
@@ -486,7 +493,7 @@ impl HistoryToolWindow {
                                                 let commit_for_click = row.clone();
                                                 div()
                                                     .id(("history-file", idx))
-                                                    .h(px(ROW_HEIGHT))
+                                                    .h(px(row_height(&self.theme)))
                                                     .pl(px(spacing.four))
                                                     .pr(px(spacing.two))
                                                     .flex()
@@ -525,7 +532,7 @@ impl HistoryToolWindow {
                                     col = col.child(
                                         div()
                                             .id(("history-files-loading", idx))
-                                            .h(px(ROW_HEIGHT))
+                                            .h(px(row_height(&self.theme)))
                                             .pl(px(spacing.four))
                                             .flex()
                                             .items_center()
@@ -633,6 +640,16 @@ impl Render for HistoryToolWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_height_follows_density_tokens() {
+        use crate::theme::{Density, IslandsTheme, ThemeMode};
+        let normal = IslandsTheme::with_density(ThemeMode::Light, Density::Normal);
+        let compact = IslandsTheme::with_density(ThemeMode::Light, Density::Compact);
+        assert_eq!(row_height(&normal), 24.0, "--h-row normal (tokens.css:354)");
+        assert_eq!(row_height(&compact), 22.0, "--h-row compact (tokens.css:1593)");
+    }
+
 
     fn commit(id: &str, summary: &str, author: &str, time_ms: f64) -> Commit {
         commit_with_parents(id, summary, author, time_ms, Vec::new())

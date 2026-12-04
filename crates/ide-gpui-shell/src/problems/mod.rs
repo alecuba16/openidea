@@ -17,9 +17,16 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Row height, --h-row (tokens.css), the same 24px rhythm as tree/mod.rs
-/// ROW_HEIGHT.
+/// Row height: --h-row (tokens.css:354) / 22px compact (:1593). The value
+/// comes from the theme's density tokens at render time; this const is only
+/// for tests and callers without a theme.
 pub const ROW_HEIGHT: f32 = 24.0;
+
+/// The row height this window renders with, density-aware: --h-row normal
+/// 24px / compact 22px (tokens.css:354, 1593).
+pub fn row_height(theme: &IslandsTheme) -> f32 {
+    theme.density_tokens().h_row
+}
 
 /// Toolbar strip height, --h-button (tokens.css), the history toolbar rhythm.
 const TOOLBAR_HEIGHT: f32 = 28.0;
@@ -530,11 +537,12 @@ impl ProblemsToolWindow {
         let theme = self.theme;
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
+        let row = row_height(&self.theme);
         let rel = self.rel(path);
         let toggle_path = path.to_path_buf();
         div()
             .id(format!("problems-group-{rel}"))
-            .h(px(ROW_HEIGHT))
+            .h(px(row))
             .pl(px(spacing.two))
             .pr(px(spacing.two))
             .flex()
@@ -572,13 +580,14 @@ impl ProblemsToolWindow {
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let focus = self.row_focus_handles.get(index).cloned();
+        let row_h = row_height(&self.theme);
         let (path, key_path) = (row.path.clone(), row.path.clone());
         let click_row = row.clone();
         let (line, col) = (row.line, row.col);
         let color = self.severity_color(row.severity);
         let mut element = div()
             .id(format!("problems-row-{index}"))
-            .h(px(ROW_HEIGHT))
+            .h(px(row_h))
             .pl(px(spacing.two))
             .pr(px(spacing.two))
             .flex()
@@ -873,10 +882,19 @@ impl ProblemsToolWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProblemRow, ProblemsState, ProblemsStore, SeverityGroup, ShowFilter, preview_lines};
+    use super::{ProblemRow, ProblemsState, ProblemsStore, SeverityGroup, ShowFilter, preview_lines, row_height};
     use ide_core::{Diagnostic, Pos, Range, Severity};
     use std::collections::HashMap;
     use std::path::PathBuf;
+
+    #[test]
+    fn row_height_follows_density_tokens() {
+        use crate::theme::{Density, IslandsTheme, ThemeMode};
+        let normal = IslandsTheme::with_density(ThemeMode::Light, Density::Normal);
+        let compact = IslandsTheme::with_density(ThemeMode::Light, Density::Compact);
+        assert_eq!(row_height(&normal), 24.0, "--h-row normal (tokens.css:354)");
+        assert_eq!(row_height(&compact), 22.0, "--h-row compact (tokens.css:1593)");
+    }
 
     fn item(message: &str, severity: Severity) -> Diagnostic {
         Diagnostic {
