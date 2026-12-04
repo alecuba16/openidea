@@ -50,6 +50,15 @@ const RENDER_TAIL: usize = 1_000;
 /// Reference control height, tokens.css:422 `--h-control: 24px`
 /// (Run.module.css uses it for toolbar controls).
 const H_CONTROL: f32 = 24.0;
+/// Config picker row height: the reference's ROW = 24 with `useRowHeight`
+/// (ConfigChooser.tsx:51, density.ts:20), 22px compact (tokens.css:1593).
+pub const ROW_HEIGHT: f32 = 24.0;
+
+/// The picker row height this pane renders with, density-aware: 24 normal /
+/// 22 compact, the problems/history/structure `row_height` pattern.
+pub fn row_height(theme: &IslandsTheme) -> f32 {
+    theme.density_tokens().h_row
+}
 /// Reference run toolbar height: IconButton is-normal is 24px
 /// (Button.module.css:117) plus the toolbar's row padding, ~30px compact.
 const TOOLBAR_HEIGHT: f32 = 30.0;
@@ -169,6 +178,21 @@ impl RunPane {
     /// The pane's focus root, for the shell's tool window activation key.
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    /// Whether the run pane owns focus: the pane root, any toolbar
+    /// control, or the stdin input (vcs/mod.rs:523's pattern for the
+    /// keybinding gate).
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        use gpui_kit::gpui::Focusable;
+        self.focus_handle.contains_focused(window, cx)
+            || self.stdin_input.read(cx).focus_handle(cx).contains_focused(window, cx)
+            || self.picker_focus_handle.contains_focused(window, cx)
+            || self.start_focus_handle.contains_focused(window, cx)
+            || self.stop_focus_handle.contains_focused(window, cx)
+            || self.clear_focus_handle.contains_focused(window, cx)
+            || self.follow_focus_handle.contains_focused(window, cx)
+            || self.rerun_focus_handle.contains_focused(window, cx)
     }
 
     fn runtime(&self) -> tokio::runtime::Handle {
@@ -308,7 +332,9 @@ impl RunPane {
     /// Rerun (RunView.tsx:293, `rerunSession` store.ts:1771): restart the
     /// session's configuration. One pane owns one run, so this is the same
     /// start path Start takes - `start_config` stops any live run first.
-    fn rerun(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Meta+R's target (run.rerun, intellij-macos.ts:368), gated by
+    /// `is_focused` in the shell.
+    pub fn rerun(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(config) = self.configs.get(self.selected).cloned() else { return };
         let name = config.name.clone();
         self.start_config(config, &name, window, cx);
@@ -630,6 +656,7 @@ impl RunPane {
         let theme = self.theme;
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS;
+        let row = px(row_height(&self.theme));
         let mut list = div()
             .id("run-config-list")
             .absolute()
@@ -655,7 +682,7 @@ impl RunPane {
                     .items_center()
                     .gap(px(IslandsTheme::SPACING.one))
                     .px(px(IslandsTheme::SPACING.two))
-                    .h(px(H_CONTROL))
+                    .h(row)
                     .text_color(if selected { theme.ink().hsla() } else { theme.ink_secondary().hsla() })
                     .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
                     .on_click(cx.listener(move |pane, _e: &gpui_kit::ClickEvent, _window, cx| {
@@ -874,6 +901,15 @@ mod tests {
         console.feed(OutputChunk::Stderr { text: "boom\n".into() });
         assert_eq!(console.lines()[0].kind, LineKind::Stderr);
         assert_ne!(console.lines()[0].text, NOT_STARTED);
+    }
+
+    #[test]
+    fn row_height_follows_density_tokens() {
+        use crate::theme::{Density, IslandsTheme, ThemeMode};
+        let normal = IslandsTheme::with_density(ThemeMode::Light, Density::Normal);
+        let compact = IslandsTheme::with_density(ThemeMode::Light, Density::Compact);
+        assert_eq!(super::row_height(&normal), 24.0, "picker row normal (ConfigChooser.tsx:51)");
+        assert_eq!(super::row_height(&compact), 22.0, "--h-row compact (tokens.css:1593)");
     }
 
     #[test]
