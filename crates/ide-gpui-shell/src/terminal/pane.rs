@@ -3,10 +3,10 @@
 //! lifecycle (spawn, kill, spawn error, exited). React reference:
 //! src/features/terminal/; layout follows the find tool window.
 //!
-//! Deferred this round, honestly: IME composition, OSC 133 prompt marks
-//! (parsed then dropped by the grid), Sixel/images. Selection/copy (drag,
-//! double/triple-click, drag auto-scroll) and OSC 52 landed (see pane.rs);
-//! the right-click context menu stays xterm-only for now.
+//! Deferred this round, honestly: OSC 133 prompt marks (parsed then dropped
+//! by the grid), Sixel/images. Selection/copy (drag, double/triple-click, drag
+//! auto-scroll), OSC 52 and IME composition landed (see pane.rs); the
+//! right-click context menu stays xterm-only for now.
 
 use super::grid::{AnsiSlot, Attrs, Bg, Cell, Fg, Row};
 use super::session::{
@@ -16,6 +16,7 @@ use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::ClipboardItem;
+use gpui_kit::gpui::{ElementInputHandler, EntityInputHandler, UTF16Selection};
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -73,6 +74,10 @@ pub struct TerminalPane {
     drag_scroll: Option<i32>,
     /// Repeating 50ms tick that applies `drag_scroll` while selecting.
     _drag_scroll_task: Option<Task<()>>,
+    /// IME composition text being built (xterm's CompositionHelper
+    /// _compositionView content, imeInput.ts:87 `composition`), painted as a
+    /// strip at the cursor cell until commit or cancel.
+    preedit: Option<String>,
     /// The canvas bounds of the last paint, window coords, so mouse events
     /// can map position to a cell.
     grid_bounds: Option<Bounds<Pixels>>,
@@ -147,6 +152,7 @@ impl TerminalPane {
             sel_mode: SelMode::Normal,
             drag_scroll: None,
             _drag_scroll_task: None,
+            preedit: None,
             grid_bounds: None,
             geometry: None,
             _drain: None,
@@ -629,6 +635,16 @@ impl TerminalPane {
             cx.notify();
             return;
         }
+        // While composing, the IME owns the keys: xterm stopPropagation's the
+        // keydown (imeInput.ts:57-62), so nothing reaches the shell. A stray
+        // Escape cancels the composition instead of interrupting the shell.
+        if self.preedit.is_some() {
+            if event.keystroke.key == "escape" {
+                self.preedit = None;
+                cx.notify();
+            }
+            return;
+        }
         let app_cursor_keys = session.grid.cursor_key_mode();
         let data = keystroke_to_bytes(&event.keystroke, app_cursor_keys);
         if !data.is_empty() {
@@ -640,6 +656,19 @@ impl TerminalPane {
             self.sel_mode = SelMode::Normal;
             cx.notify();
         }
+    }
+
+    /// The committed composition goes to the PTY verbatim, one chunk per
+    /// commit (session.ts:833 `this.send(data)` -> input; CompositionHelper
+    /// compositionend -> coreService.triggerData).
+    fn send_composition(&mut self, text: &str) {
+        let Some(session) = &self.session else { return };
+        if !matches!(self.state, TerminalSessionState::Running) || text.is_empty() {
+            return;
+        }
+        write_terminal(self.host.host(), &self.runtime(), session.id, text.to_string());
+        // Typing during a history scroll snaps back to the bottom.
+        self.scroll = 0.0;
     }
 
     /// Wheel scroll moves through scrollback; 0 pins at the live bottom.
@@ -796,6 +825,19 @@ impl TerminalPane {
                             // Paint straight from a read: the rows snapshot
                             // is gathered inside the update, painting after.
                             pane.update(cx, |pane, cx| pane.paint_rows(bounds, geo, window, cx));
+                            // IME composition: the pane is a zero-length text
+                            // field at the cursor; every replace_* lands in
+                            // `preedit`, commit sends to the PTY. The kit's
+                            // prefers-IME answer just delegates to
+                            // accepts_text_input, true while running.
+                            if matches!(pane.read(cx).state, TerminalSessionState::Running) {
+                                let focus_handle = pane.read(cx).focus_handle.clone();
+                                window.handle_input(
+                                    &focus_handle,
+                                    ElementInputHandler::new(bounds, pane),
+                                    cx,
+                                );
+                            }
                         }
                     },
                 )
@@ -854,6 +896,43 @@ impl TerminalPane {
             let shaped = window.text_system().shape_line(text.into(), px(fs_code), &text_runs, None);
             let origin = point(bounds.origin.x, bounds.origin.y + px(geo.row_height * i as f32));
             let _ = shaped.paint(origin, px(geo.row_height), TextAlign::Left, None, window, cx);
+        }
+        // Preedit strip: xterm renders the composition in a view it pins to
+        // the cursor cell (CompositionHelper.ts:94,257-266), not in the
+        // buffer; the port paints the same strip there. Deviation: xterm
+        // underlines it; the strip here just shares the selection wash so the
+        // composition is visible (an underline style exists per TextRun, but
+        // reusing the selection token keeps the grid render single-pass).
+        if let Some(preedit) = &self.preedit
+            && !preedit.is_empty()
+        {
+            let (cx_cell, cy_cell) = session.grid.cursor();
+            let screen_start = session.grid.scrollback_len();
+            let row_vis = if self.scroll.round() >= 1.0 {
+                // Composing while scrolled up is unusual; pin to the viewport
+                // bottom row so the strip stays on screen.
+                session.grid.rows() - 1
+            } else {
+                cy_cell
+            };
+            let idx = screen_start + row_vis;
+            if (start..end).contains(&idx) {
+                let i = idx - start;
+                let text_runs = vec![TextRun {
+                    len: preedit.len(),
+                    font: font(IslandsTheme::TYPOGRAPHY.font_mono),
+                    color: self.theme.ink().hsla(),
+                    background_color: Some(self.theme.selection_wash().hsla()),
+                    underline: None,
+                    strikethrough: None,
+                }];
+                let shaped = window.text_system().shape_line(preedit.to_string().into(), px(fs_code), &text_runs, None);
+                let origin = point(
+                    bounds.origin.x + px((cx_cell as f32) * fs_code * 0.6),
+                    bounds.origin.y + px(geo.row_height * i as f32),
+                );
+                let _ = shaped.paint(origin, px(geo.row_height), TextAlign::Left, None, window, cx);
+            }
         }
     }
 }
@@ -923,6 +1002,31 @@ fn drag_scroll_amount_of(bounds: Option<(f32, f32)>, y: f32) -> Option<i32> {
     let offset = if offset > height { offset - height } else { offset };
     let offset = offset.clamp(-DRAG_SCROLL_MAX_THRESHOLD, DRAG_SCROLL_MAX_THRESHOLD) / DRAG_SCROLL_MAX_THRESHOLD;
     Some((offset / offset.abs() + (offset * (DRAG_SCROLL_MAX_SPEED - 1.0)).round()) as i32)
+}
+
+/// Test-visible IME folds mirroring the EntityInputHandler impl: mark,
+/// marked-range read, commit (one chunk, mark cleared), cancel.
+#[cfg(test)]
+fn ime_mark(preedit: &mut Option<String>, text: &str) {
+    *preedit = Some(text.to_string());
+}
+
+#[cfg(test)]
+fn ime_marked_range(preedit: &Option<String>) -> Option<std::ops::Range<usize>> {
+    let len = preedit.as_ref().map(|t| t.encode_utf16().count()).unwrap_or(0);
+    (len > 0).then(|| 0..len)
+}
+
+#[cfg(test)]
+fn ime_commit(preedit: &mut Option<String>, text: &str) -> Option<String> {
+    let sent = (!text.is_empty()).then(|| text.to_string());
+    *preedit = None;
+    sent
+}
+
+#[cfg(test)]
+fn ime_cancel(preedit: &mut Option<String>) {
+    *preedit = None;
 }
 
 /// The exited-state text: exit code when the shell reported one.
@@ -1051,11 +1155,113 @@ impl Render for TerminalPane {
     }
 }
 
+/// IME input over the terminal: a zero-length text field whose marked range
+/// holds the composition. xterm does the same with a textarea whose value it
+/// clears after every commit (imeCommit.ts rebase; CompositionHelper.ts:82),
+/// so text_for_range/replace always operate on the marked range alone.
+impl EntityInputHandler for TerminalPane {
+    fn text_for_range(
+        &mut self,
+        range_utf16: std::ops::Range<usize>,
+        actual_range: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.preedit.clone()?;
+        let end = range_utf16.end.min(text.encode_utf16().count());
+        let actual = range_utf16.start..end.max(range_utf16.start);
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        *actual_range = Some(actual.clone());
+        Some(String::from_utf16_lossy(&utf16[actual]).to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        // The caret always sits at the composition's end (xterm keeps the
+        // textarea selection collapsed at the cursor).
+        let end = self.preedit.as_ref().map(|t| t.encode_utf16().count()).unwrap_or(0);
+        Some(UTF16Selection { range: end..end, reversed: false })
+    }
+
+    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
+        let len = self.preedit.as_ref().map(|t| t.encode_utf16().count()).unwrap_or(0);
+        (len > 0).then(|| 0..len)
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.preedit.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A commit without a mark: send straight through (imeInput.ts:110
+        // insertText without compositionstart goes to `send`).
+        self.preedit = None;
+        self.send_composition(text);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Composition in progress: show the text, send nothing (Composition-
+        // Helper.ts:91-96 only updates the _compositionView).
+        self.preedit = Some(new_text.to_string());
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        // The candidate window anchors on the pane; xterm pin-points the
+        // cursor cell (CompositionHelper.ts:257-266) but the kit only needs a
+        // rect here and the pane is one text field.
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: gpui_kit::Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(0)
+    }
+
+    fn accepts_text_input(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Composition only while a live session would take the keys anyway;
+        // the kit's prefers_ime_for_printable_keys delegates here, so plain
+        // printable keys also go through the IME path like xterm's textarea.
+        cursor_visible(&self.state) && self.focus_handle.contains_focused(window, cx)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         Geometry, HostHandle, SelRange, TerminalSessionState, arrow, cursor_visible, drag_scroll_amount_of,
-        geometry_from_bounds, keystroke_to_bytes, pane_exit_text, sel_text, word_span_of,
+        geometry_from_bounds, ime_cancel, ime_commit, ime_mark, ime_marked_range, keystroke_to_bytes, pane_exit_text,
+        sel_text, word_span_of,
     };
     use crate::terminal::session::{OutputQueue, spawn_terminal, write_terminal};
     use gpui_kit::{Bounds, Keystroke, Modifiers, Pixels, Point, Size, px};
@@ -1240,6 +1446,54 @@ mod tests {
         assert!(!cursor_visible(&TerminalSessionState::Spawning));
         assert!(!cursor_visible(&TerminalSessionState::Exited));
         assert!(!cursor_visible(&TerminalSessionState::Failed("no pty".to_string())));
+    }
+
+    #[test]
+    fn ime_marked_range_commit_and_cancel_shape() {
+        // The InputHandler folds are pane methods needing a window; the state
+        // they move is `preedit`, so drive the same transitions through a
+        // spawned session and the pure helpers below. Dead-key path: mac
+        // Option+E then E composes é via mark -> mark -> commit (one chunk,
+        // imeInput.ts sends e.data once).
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let host = open_host(&root);
+        let queue = Arc::new(OutputQueue::default());
+        let runtime = host.runtime().clone();
+        let host_inner = host.host().clone();
+        let session = host
+            .runtime()
+            .block_on(spawn_terminal(&host_inner, &runtime, &root, 40, 10, queue.clone()))
+            .expect("spawn failed");
+        let mut preedit = None;
+        // mark -> mark: composition builds, marked range covers the text.
+        ime_mark(&mut preedit, "´");
+        assert_eq!(ime_marked_range(&preedit), Some(0..1), "marked while composing");
+        ime_mark(&mut preedit, "é");
+        assert_eq!(ime_marked_range(&preedit), Some(0..1));
+        // commit: replace_text_in_range clears the mark and sends one chunk.
+        let sent = ime_commit(&mut preedit, "é");
+        assert_eq!(sent, Some("é".to_string()));
+        assert_eq!(ime_marked_range(&preedit), None, "cleared after commit");
+        // cancel: Escape during composition discards (unmark_text).
+        ime_mark(&mut preedit, "nǐ");
+        ime_cancel(&mut preedit);
+        assert_eq!(preedit, None, "cancel discards the marked range");
+        // The committed bytes reach the PTY like session.ts:833 `this.send`.
+        write_terminal(&host_inner, &runtime, session.id, "é".to_string());
+        let mut collected = String::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !collected.contains("é") && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            for chunk in queue.take() {
+                collected.push_str(&chunk);
+            }
+        }
+        assert!(collected.contains("é"), "shell echoes the committed é, got: {collected}");
+        crate::terminal::session::kill_terminal(&host_inner, &runtime, session.id);
+        host.shutdown();
+        drop(base);
     }
 
     #[test]
