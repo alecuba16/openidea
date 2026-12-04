@@ -8,4 +8,4 @@ pub mod session;
 
 pub use console::{ConsoleLine, ConsoleModel, LineKind, MAX_LINE_LENGTH, MAX_LINES, OutputQueue};
 pub use pane::{RunPane, RunPaneEvent, run_pane};
-pub use session::{RunSession, RunState, default_selection, start_run, stop_run};
+pub use session::{RunSession, RunState, close_stdin, default_selection, send_stdin, start_run, stop_run};

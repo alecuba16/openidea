@@ -13,7 +13,7 @@ use super::console::OutputQueue;
 use crate::host::MAIN_WINDOW;
 use ide_core::RunId;
 use ide_host::ops::Channel;
-use ide_host::ops::run::{run_start, run_stop};
+use ide_host::ops::run::{run_close_stdin, run_start, run_stdin, run_stop};
 use ide_run::{OutputChunk, RunConfig, RunInfo};
 use std::sync::Arc;
 
@@ -28,6 +28,36 @@ impl RunSession {
     pub fn id(&self) -> RunId {
         self.info.id
     }
+    /// Whether typed stdin makes sense: the process runs and its stdin is
+    /// open (reference `acceptsInput`, store.ts:1924; a config redirecting
+    /// input from a file starts closed, store.ts:357).
+    pub fn accepts_input(&self) -> bool {
+        self.info.running
+    }
+}
+
+/// Sends one line to the run's process: the reference appends the newline
+/// itself (`runStdin(session.runId, text + "\n")`, store.ts:1942), the echo
+/// is the caller's job. `run_stdin` is a sync host op, it runs on the host
+/// runtime so a blocked pipe never freezes the render thread.
+pub fn send_stdin(host: &Arc<ide_host::Host>, runtime: &tokio::runtime::Handle, id: RunId, data: String) {
+    runtime.spawn({
+        let host = host.clone();
+        async move {
+            let _ = run_stdin(&host, id, data);
+        }
+    });
+}
+
+/// Closes the run's stdin (EOF, ConsoleView.tsx:701 `onEof` -> `closeStdin`,
+/// store.ts:1959). Off-thread for the same reason as `send_stdin`.
+pub fn close_stdin(host: &Arc<ide_host::Host>, runtime: &tokio::runtime::Handle, id: RunId) {
+    runtime.spawn({
+        let host = host.clone();
+        async move {
+            let _ = run_close_stdin(&host, id);
+        }
+    });
 }
 
 /// Session lifecycle the pane reports: starting, running, exited (with the

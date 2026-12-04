@@ -10,19 +10,25 @@
 //! `startRun(row.config)` at ConfigChooser.tsx:255).
 //!
 //! Console affordances with host-op backing (RunView.tsx): Clear All
-//! (store.ts:1984 `clearConsole`, local `ConsoleModel::clear`) and Scroll
-//! to End / follow (RunView.tsx:196, the console follows the tail unless
-//! the user scrolls up). No close-tab or pause-output: one pane one run,
-//! noted as gaps.
+//! (store.ts:1984 `clearConsole`, local `ConsoleModel::clear`), Scroll
+//! to End / follow (RunView.tsx:196), Rerun (RunView.tsx:293,
+//! `rerunSession` store.ts:1771: restart the same config, stop-then-start
+//! here since one pane owns one run) and typed stdin (store.ts:1936
+//! `sendStdin`: echo the line green, send it with the newline through
+//! `run_stdin`; Ctrl+D closes stdin, `run_close_stdin`, ConsoleView.tsx:701
+//! `onEof`). Pause Output (ConsoleView.tsx:310) and close-tab
+//! (store.ts:1994, a tab owns the session; one pane one run has no tab to
+//! close) stay deferred.
 //!
-//! Deferred, honestly: stdin input (run_stdin), tab sessions and rerun,
-//! before-launch tasks, `\r` overwrite rendering beyond the model.
+//! Deferred, honestly: before-launch tasks, multi-session tabs,
+//! `\r` overwrite rendering beyond the model.
 
 use super::console::{ConsoleLine, ConsoleModel, LineKind, SpanStyle};
-use super::session::{RunSession, RunState, start_run, stop_run};
+use super::session::{RunSession, RunState, close_stdin, send_stdin, start_run, stop_run};
 use crate::host::HostHandle;
 use crate::terminal::AnsiSlot;
 use crate::theme::IslandsTheme;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
@@ -31,6 +37,7 @@ use gpui_kit::{
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeEvent, RunId};
+use ide_run::OutputChunk;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -79,6 +86,12 @@ pub struct RunPane {
     /// Follow the console tail as output arrives (reference `follow`,
     /// RunView.tsx:111); Scroll to End toggles it.
     follow: bool,
+    /// The stdin input row (find pane's query input pattern); Enter sends
+    /// the line, Ctrl+D closes stdin (ConsoleView.tsx:703).
+    stdin_input: Entity<InputState>,
+    /// Stdin is closed (EOF sent, or the config redirects input from a
+    /// file, store.ts:357): the input row hides.
+    stdin_closed: bool,
     /// Drains the output queue periodically while a session runs.
     _drain: Option<Task<()>>,
     /// Awaits the run's exit event; folds the state when it lands.
@@ -91,16 +104,24 @@ pub struct RunPane {
     picker_focus_handle: FocusHandle,
     clear_focus_handle: FocusHandle,
     follow_focus_handle: FocusHandle,
+    rerun_focus_handle: FocusHandle,
     scroll: ScrollHandle,
 }
 
 /// Convenience constructor mirroring the terminal's `terminal_pane`.
-pub fn run_pane(host: Arc<HostHandle>, theme: IslandsTheme, cx: &mut App) -> Entity<RunPane> {
-    cx.new(|cx| RunPane::new(host, theme, cx))
+pub fn run_pane(host: Arc<HostHandle>, theme: IslandsTheme, window: &mut Window, cx: &mut App) -> Entity<RunPane> {
+    cx.new(|cx| RunPane::new(host, theme, window, cx))
 }
 
 impl RunPane {
-    pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let stdin_input = cx.new(|cx| InputState::new(window, cx).placeholder("Send to stdin…"));
+        cx.subscribe(&stdin_input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             host,
             theme,
@@ -112,6 +133,8 @@ impl RunPane {
             selected: 0,
             picker_open: false,
             follow: true,
+            stdin_input,
+            stdin_closed: false,
             _drain: None,
             _exit_watch: None,
             _config_load: None,
@@ -121,6 +144,7 @@ impl RunPane {
             picker_focus_handle: cx.focus_handle(),
             clear_focus_handle: cx.focus_handle(),
             follow_focus_handle: cx.focus_handle(),
+            rerun_focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
         }
     }
@@ -170,6 +194,8 @@ impl RunPane {
         self.console = ConsoleModel::default();
         self.state = RunState::Starting;
         self.config_name = name.to_string();
+        // Each run gets a fresh stdin (store.ts:1087 resets stdinClosed).
+        self.stdin_closed = false;
         cx.notify();
 
         let host = self.host.host().clone();
@@ -276,6 +302,51 @@ impl RunPane {
         if let Some(session) = &self.session {
             stop_run(self.host.host(), &self.runtime(), session.id());
         }
+        cx.notify();
+    }
+
+    /// Rerun (RunView.tsx:293, `rerunSession` store.ts:1771): restart the
+    /// session's configuration. One pane owns one run, so this is the same
+    /// start path Start takes - `start_config` stops any live run first.
+    fn rerun(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(config) = self.configs.get(self.selected).cloned() else { return };
+        let name = config.name.clone();
+        self.start_config(config, &name, window, cx);
+    }
+
+    /// Sends the typed line to the process (store.ts:1936 `sendStdin`):
+    /// echo it green first, IDEA colors user input, then `run_stdin` with
+    /// the newline appended by the bridge.
+    fn submit_stdin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.session.as_ref().map(RunSession::id) else { return };
+        let text = self
+            .stdin_input
+            .update(cx, |state, cx| {
+                let text = state.text().to_string();
+                state.set_value("", window, cx);
+                text
+            })
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            return;
+        }
+        // The reference's green echo: store.ts:1943 wraps the line in SGR 32.
+        self.console
+            .feed(OutputChunk::Stdout { text: format!("\u{1b}[32m{text}\u{1b}[39m\n") });
+        send_stdin(self.host.host(), &self.runtime(), id, format!("{text}\n"));
+        if self.follow {
+            self.scroll.scroll_to_bottom();
+        }
+        cx.notify();
+    }
+
+    /// Ctrl+D on the input row (ConsoleView.tsx:701 `onEof`): close stdin,
+    /// the row goes away until the next run.
+    fn eof_stdin(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.session.as_ref().map(RunSession::id) else { return };
+        close_stdin(self.host.host(), &self.runtime(), id);
+        self.stdin_closed = true;
         cx.notify();
     }
 
@@ -431,6 +502,36 @@ impl RunPane {
                     }))
                     .child(Label::new("Start").font_family(typography.font_ui).text_size(px(typography.fs_small))),
             )
+            // Rerun (RunView.tsx:293, rerunSession store.ts:1771): the
+            // same start path, live runs stop first. Enabled once a config
+            // is picked.
+            .when(!self.configs.is_empty(), |row| {
+                row.child(
+                    div()
+                        .id("run-rerun")
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .track_focus(&self.rerun_focus_handle.clone())
+                        .aria_label("Rerun")
+                        .flex()
+                        .items_center()
+                        .h(px(H_CONTROL))
+                        .px(px(IslandsTheme::SPACING.two))
+                        .rounded(px(radius.control))
+                        .text_color(theme.ink_secondary().hsla())
+                        .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
+                        .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                        .on_click(
+                            cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| pane.rerun(window, cx)),
+                        )
+                        .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                            if key_activates(event) {
+                                pane.rerun(window, cx);
+                            }
+                        }))
+                        .child(Label::new("Rerun").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                )
+            })
             .when(live, |row| {
                 row.child(
                     div()
@@ -587,6 +688,73 @@ impl RunPane {
         list
     }
 
+    /// The stdin input row (ConsoleView.tsx:258 `ConsoleInput`): the
+    /// reference types into the console itself with a caret; the port is
+    /// a gpui-kit Input under the output, the find pane's pattern. Only
+    /// while the process runs and stdin is open (`acceptsInput`,
+    /// store.ts:1924). Ctrl+D closes stdin (ConsoleView.tsx:701 `onEof`),
+    /// Enter sends the line (ConsoleView.tsx:704).
+    fn stdin_row(&mut self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let theme = self.theme;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        div()
+            .id("run-stdin-row")
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.two))
+            .px(px(IslandsTheme::SPACING.two))
+            .h(px(TOOLBAR_HEIGHT))
+            .border_t_1()
+            .border_color(theme.palette.border.hsla())
+            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                // Enter sends the line (ConsoleView.tsx:704); ctrl+d with
+                // no other modifiers is EOF (ConsoleView.tsx:701).
+                if event.keystroke.key == "enter" && !event.keystroke.modifiers.control {
+                    pane.submit_stdin(window, cx);
+                }
+                if event.keystroke.key == "d" && event.keystroke.modifiers.control {
+                    pane.eof_stdin(cx);
+                }
+            }))
+            .child(
+                Input::new(&self.stdin_input)
+                    .bordered(true)
+                    .font_family(typography.font_mono)
+                    .text_size(px(typography.fs_code))
+                    .h(px(H_CONTROL)),
+            )
+            .child(
+                div()
+                    .id("run-stdin-submit")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label("Send to stdin")
+                    .flex()
+                    .items_center()
+                    .h(px(H_CONTROL))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .text_color(theme.ink_secondary().hsla())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
+                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
+                        pane.submit_stdin(window, cx);
+                    }))
+                    .child(
+                        Label::new("Send")
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            )
+            .child(
+                Input::new(&self.stdin_input)
+                    .bordered(true)
+                    .font_family(typography.font_mono)
+                    .text_size(px(typography.fs_code))
+                    .h(px(H_CONTROL)),
+            )
+            .into_any_element()
+    }
+
     /// The console body: status note for idle/failed/exited, otherwise the
     /// trailing lines as styled span runs.
     fn body(&mut self, _cx: &mut Context<Self>) -> gpui_kit::AnyElement {
@@ -671,6 +839,8 @@ fn key_activates(event: &KeyDownEvent) -> bool {
 impl Render for RunPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let takes_input =
+            self.state.is_live() && !self.stdin_closed && self.session.as_ref().is_some_and(|s| s.accepts_input());
         let mut pane = div()
             .id("run-tool-window")
             .track_focus(&self.focus_handle)
@@ -680,6 +850,9 @@ impl Render for RunPane {
             .bg(theme.island().hsla())
             .child(self.toolbar(cx))
             .child(self.body(cx));
+        if takes_input {
+            pane = pane.child(self.stdin_row(cx));
+        }
         if self.picker_open {
             pane = pane.child(self.picker(cx));
         }
@@ -690,7 +863,7 @@ impl Render for RunPane {
 #[cfg(test)]
 mod tests {
     use super::NOT_STARTED;
-    use crate::run::console::{ConsoleModel, LineKind};
+    use crate::run::console::{ConsoleModel, LineKind, SpanStyle};
     use ide_run::OutputChunk;
 
     #[test]
@@ -701,5 +874,18 @@ mod tests {
         console.feed(OutputChunk::Stderr { text: "boom\n".into() });
         assert_eq!(console.lines()[0].kind, LineKind::Stderr);
         assert_ne!(console.lines()[0].text, NOT_STARTED);
+    }
+
+    #[test]
+    fn stdin_echo_lands_as_a_green_span() {
+        // store.ts:1943 wraps the typed line in SGR 32; the pane feeds the
+        // same escape through the console, so the line renders green.
+        let mut console = ConsoleModel::default();
+        console.feed(OutputChunk::Stdout {
+            text: format!("\u{1b}[32myes\u{1b}[39m\n"),
+        });
+        let line = &console.lines()[0];
+        assert_eq!(line.text, "yes");
+        assert_eq!(line.spans[0].style, SpanStyle { fg: Some(crate::terminal::AnsiSlot::Green), ..Default::default() });
     }
 }
