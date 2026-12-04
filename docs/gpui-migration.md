@@ -2,7 +2,12 @@
 
 Status: active plan for the merged `gpui-port` branch. Goal: replace the
 TypeScript/React/Tauri frontend with a Rust GPUI frontend that talks to the
-existing backend (`crates/ide-*`, `ide-host`) in-process. The Tauri app stays
+existing backend (`crates/ide-*`, `ide-host`) in-process, at 1-1 parity with
+the current TypeScript UI: pixel-comparable screenshots at the same states
+and window sizes (Islands Light + Islands Dark), the same actions with the
+same ids and shortcuts, and the same user-visible strings (both locales).
+A wave is not done until its surfaces are indistinguishable from the
+TypeScript IDE to a reviewer comparing them side by side. The Tauri app stays
 untouched and shippable on `main` until parity cutover.
 
 History: two tracks were developed independently from main (70f6316).
