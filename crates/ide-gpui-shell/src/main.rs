@@ -119,7 +119,7 @@ impl TabDragGhost {
 }
 
 impl Render for TabDragGhost {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let ink = self.drag.ink;
@@ -882,6 +882,11 @@ impl Shell {
         // Scripts write `cmd+f`; gpui parses `cmd-f`. Same normalization the
         // parser's known_key applies, so the validated name always parses.
         let name = name.replace('+', "-");
+        // Scripts write `esc`; gpui's keystroke name is `escape`, and an
+        // unbound `esc` keystroke falls through to the input's text path and
+        // types itself into the focused field. Normalize so the physical
+        // key is what lands.
+        let name = if name == "esc" { "escape".to_string() } else { name };
         let keystroke = gpui_kit::gpui::Keystroke::parse_with_os(&name, gpui_kit::gpui::OperatingSystem::Mac)
             .map_err(|e| format!("key {name}: {e}"))?;
         window_handle
@@ -927,6 +932,34 @@ impl Shell {
         } else {
             false
         }
+    }
+
+    /// Finding 5, the expect-action poll: true when there is no editor at
+    /// all (nothing to wait for, the bar honestly shows no caret) or the
+    /// open pane's kit editor exists (its real cursor_position is readable,
+    /// editor/mod.rs:590). False only while a pane sits in Loading.
+    fn uitest_caret_settled(&self, cx: &Context<Self>) -> bool {
+        if let ShellState::Ready { editor: Some(pane), .. } = &self.state {
+            pane.read_with(cx, |pane, _| pane.kit_editor().is_some())
+        } else {
+            true
+        }
+    }
+
+    /// Finding 5: re-read the pane's live cursor through the real kit
+    /// accessor and push it into the bar. The reference's CaretStatus reads
+    /// the editor status every render (StatusItems.tsx:447-449); the port
+    /// has no cursor event, so this is the expect-path equivalent of that
+    /// render-time read.
+    fn uitest_refresh_caret(&mut self, cx: &mut Context<Self>) {
+        if let ShellState::Ready { editor, status, .. } = &mut self.state {
+            let caret = editor
+                .as_ref()
+                .and_then(|p| p.read(cx).cursor_position_for_dialog(cx))
+                .map(|(l, c)| (l as u32, c as u32));
+            status.caret = caret;
+        }
+        cx.notify();
     }
 
     fn centered_note(&self, text: impl Into<SharedString>, color: Hsla) -> Div {
@@ -1343,6 +1376,7 @@ impl Render for Shell {
                 let k = &event.keystroke;
                 if k.modifiers.platform && k.key == "," {
                     shell.open_settings(window, cx);
+                    cx.stop_propagation();
                 }
                 // Double shift opens Search Everywhere, the reference's
                 // "Shift Shift" binding; no other key may sit between the
@@ -1922,6 +1956,36 @@ fn main() {
                                 return;
                             }
                         }
+                        // Quorum-C finding 5: no kit cursor event fires on
+                        // open, so the bar missed the caret until the first
+                        // key. The reference reads the live editor status on
+                        // every render (StatusItems.tsx:447-449); wait out the
+                        // async doc load, then re-read the real accessor
+                        // (EditorState::cursor_position, editor/mod.rs:590).
+                        // No editor open skips the wait: no caret, honestly.
+                        if matches!(action, Action::ExpectStatusBar(_) | Action::ExpectStatusBarNot(_)) {
+                            let mut waited = 0u32;
+                            let settled = loop {
+                                let ok = matches!(
+                                    shell.update_in(cx, |shell, _window, cx| shell.uitest_caret_settled(cx)),
+                                    Ok(true)
+                                );
+                                if ok {
+                                    break true;
+                                }
+                                waited += 1;
+                                if waited > 600 {
+                                    break false;
+                                }
+                                _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                            };
+                            if !settled {
+                                eprintln!("uitest: editor never finished loading before {}", action.name());
+                                cx.update(|cx| cx.quit());
+                                return;
+                            }
+                            _ = shell.update_in(cx, |shell, _window, cx| shell.uitest_refresh_caret(cx));
+                        }
                         let result = match &action {
                             // R9: key and dump_png run outside the shell update.
                             // Dispatching a keystroke from inside `shell.update_in`
@@ -1954,9 +2018,13 @@ fn main() {
                         match result {
                             Ok(Ok(())) => {}
                             Ok(Err(e)) => {
+                                // Quorum-C finding 4: misses and "key ... unhandled"
+                                // land here, and cx.quit() exits through NSApp
+                                // terminate with status 0 (gpui-fast-macos
+                                // platform.rs:582-596). The process itself must
+                                // exit 1; the printed line stays byte-identical.
                                 eprintln!("uitest: {}", e);
-                                cx.update(|cx| cx.quit());
-                                return;
+                                std::process::exit(1);
                             }
                             Err(e) => {
                                 eprintln!("uitest: window gone: {e}");
