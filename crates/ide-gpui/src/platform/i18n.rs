@@ -14,10 +14,11 @@
 //!   (the task's fallback chain; the TS text layer achieves the same result
 //!   because its English values are the keys).
 //!
-//! Not ported (no use in the `text/*.json` values today): ICU-lite
-//! `{n, plural, …}` / `{g, select, …}` / `{n, number}` branches and locale
-//! number formatting; TS re-renders through `useTx()`/zustand, which the GPUI
-//! global replaces.
+//! Not ported: ICU-lite `{n, plural, …}` / `{g, select, …}` / `{n, number}`
+//! branches and locale number formatting (no `text/*.json` value uses them
+//! today). A message containing one degrades the way `formatMessage`'s catch
+//! path does in i18n.ts: it is returned unformatted, never half-substituted.
+//! TS re-renders through `useTx()`/zustand, which the GPUI global replaces.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -87,6 +88,13 @@ impl TextCatalog {
             entries.extend(more);
         }
         Ok(Self { locale: locale.to_string(), entries, templates: OnceLock::new() })
+    }
+
+    /// A catalog with no entries: the fallback installed when no catalog file
+    /// could be read, so `tx` returns its text as written (English
+    /// passthrough) instead of the global being missing and render panicking.
+    pub fn empty(locale: &str) -> Self {
+        Self { locale: locale.to_string(), entries: BTreeMap::new(), templates: OnceLock::new() }
     }
 
     pub fn locale(&self) -> &str {
@@ -179,49 +187,58 @@ fn split_template(key: &str) -> Option<(Vec<String>, Vec<String>)> {
 }
 
 /// Matches `text` against a template's literal parts, the way the lazy
-/// `(.+?)` joins do in i18n.ts: each capture is non-empty, the first part is
-/// anchored at the start, the last at the end.
+/// `(.+?)` joins of `templatesOf` (i18n.ts:313-330) do: each capture is
+/// non-empty, the first part anchored at the start, the last at the end, and
+/// when the rest fails to anchor the current literal retries at its next
+/// occurrence, on a character boundary.
 fn match_template<'a>(parts: &[String], text: &'a str) -> Option<Vec<&'a str>> {
-    let last = parts.len() - 1;
-    let mut captures = Vec::with_capacity(last);
-    let mut pos = 0;
-    for (i, part) in parts.iter().enumerate() {
-        if i == last {
-            let end = text.len().checked_sub(part.len())?;
-            if end <= pos || !text[pos..].ends_with(part.as_str()) {
-                return None;
-            }
-            captures.push(&text[pos..end]);
-            break;
+    match_from(parts, 0, 0, text)
+}
+
+/// One step of the lazy match: `parts[pi]` is the literal to place at `pos`.
+fn match_from<'a>(parts: &[String], pi: usize, pos: usize, text: &'a str) -> Option<Vec<&'a str>> {
+    let part = parts.get(pi)?;
+    if pi + 1 == parts.len() {
+        // The last literal is anchored at the end; the capture before it must
+        // be non-empty (`(.+?)`, not `(.*)`).
+        let end = text.len().checked_sub(part.len())?;
+        if end <= pos || !text[pos..].ends_with(part.as_str()) {
+            return None;
         }
-        if i == 0 {
-            if !text[pos..].starts_with(part.as_str()) {
-                return None;
-            }
-            pos += part.len();
-        } else {
-            // Lazy captures are non-empty: retry past a zero-width match on a
-            // character boundary (never a raw byte, `text[search..]` must slice).
-            let mut search = pos;
-            loop {
-                let offset = text[search..].find(part.as_str())?;
-                if offset > 0 {
-                    captures.push(&text[pos..search + offset]);
-                    pos = search + offset + part.len();
-                    break;
-                }
-                let mut chars = text[search..].char_indices();
-                chars.next();
-                let (next, _) = chars.next()?;
-                search += next;
-            }
-        }
+        return Some(vec![&text[pos..end]]);
     }
-    Some(captures)
+    if pi == 0 {
+        if !text[pos..].starts_with(part.as_str()) {
+            return None;
+        }
+        return match_from(parts, 1, pos + part.len(), text);
+    }
+    // Middle literal: the capture must be non-empty, so an occurrence at
+    // `pos` itself is skipped; a failed remainder retries at the next
+    // occurrence (regex backtracking).
+    let mut search = pos;
+    loop {
+        let offset = text[search..].find(part.as_str())?;
+        let occurrence = search + offset;
+        if occurrence > pos
+            && let Some(mut captures) = match_from(parts, pi + 1, occurrence + part.len(), text)
+        {
+            captures.insert(0, &text[pos..occurrence]);
+            return Some(captures);
+        }
+        // Next start: one character past this occurrence, never a raw byte.
+        let mut chars = text[occurrence..].char_indices();
+        chars.next();
+        let (next, _) = chars.next()?;
+        search = occurrence + next;
+    }
 }
 
 /// Fills `{name}` parameters into `message`; unknown parameters are left as
-/// written, like `formatStrict` returning the source span.
+/// written, like `formatStrict` returning the source span. An ICU-lite
+/// argument (`{n, plural, …}`, i18n.ts:461) is not formatted by this port:
+/// like `formatMessage`'s catch path (i18n.ts:391-398) the whole message is
+/// returned unformatted instead of half-substituted.
 fn format_message(message: &str, params: &[(&str, &str)]) -> String {
     if !message.contains('{') {
         return message.to_string();
@@ -236,6 +253,9 @@ fn format_message(message: &str, params: &[(&str, &str)]) -> String {
             return out;
         };
         let name = after[1..close].trim();
+        if name.contains(',') {
+            return message.to_string();
+        }
         if let Some((_, value)) = params.iter().find(|(k, _)| *k == name) {
             out.push_str(value);
         } else {
@@ -282,7 +302,11 @@ pub struct TextCatalogs {
 
 impl Global for TextCatalogs {}
 
-/// Loads the catalog for `setting` and installs it as the global.
+/// Loads the catalog for `setting` and installs it as the global. A failed
+/// load (a released binary has no `locales/text` directory next to it) still
+/// installs an empty catalog so `tx` degrades to English text instead of the
+/// missing global panicking at first render; the error is returned for the
+/// caller to log.
 pub fn init(
     cx: &mut App,
     dir: impl Into<PathBuf>,
@@ -291,7 +315,14 @@ pub fn init(
 ) -> Result<(), CatalogError> {
     let dir = dir.into();
     let locale = resolve_locale(setting, system_language);
-    let catalog = TextCatalog::load(&dir, locale)?;
+    let catalog = match TextCatalog::load(&dir, locale) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            tracing::warn!("text catalogs unavailable, showing English text: {error}");
+            cx.set_global(TextCatalogs { dir, active: RwLock::new(TextCatalog::empty(locale)) });
+            return Err(error);
+        }
+    };
     cx.set_global(TextCatalogs { dir, active: RwLock::new(catalog) });
     Ok(())
 }
@@ -396,5 +427,46 @@ mod tests {
         assert_eq!(match_template(&parts2, "a and b").unwrap(), ["a", "b"]);
         assert!(match_template(&parts2, " and b").is_none());
         assert!(match_template(&parts2, "a and ").is_none());
+    }
+
+    #[test]
+    fn template_matching_backtracks_like_the_ts_regex() {
+        // `^A(.+?)B(.+?)C$` against these texts: JS grows a capture past an
+        // occurrence that leaves the tail unmatched.
+        let (parts, _names) = split_template("A{x}B{y}C").unwrap();
+        // No match in JS either: the text ends in `r`, never in `C`.
+        assert!(match_template(&parts, "AqBsBCr").is_none());
+        // The first `B` yields a non-empty capture but the remainder fails;
+        // the regex retries at the second `B`.
+        assert_eq!(match_template(&parts, "ABBsC").unwrap(), ["B", "s"]);
+        assert_eq!(match_template(&parts, "AqBsBC").unwrap(), ["q", "sB"]);
+        // The empty-capture start is skipped, so `ABBBC` still matches: the
+        // first `B` becomes the capture, the second anchors.
+        assert_eq!(match_template(&parts, "ABBBC").unwrap(), ["B", "B"]);
+        let (multi, _) = split_template("A{x}B{y}B{z}C").unwrap();
+        assert_eq!(match_template(&multi, "AqBsrBtC").unwrap(), ["q", "sr", "t"]);
+    }
+
+    #[test]
+    fn tx_template_backtracks_through_catalog_templates() {
+        // A synthetic catalog entry whose key needs backtracking to match.
+        let mut catalog = TextCatalog::empty("zh");
+        catalog.entries.insert("A{x}B{y}C".into(), "甲{x}乙{y}丙".into());
+        catalog.entries.insert("A{x}B{y}B{z}C".into(), "甲{x}乙{y}乙{z}丙".into());
+        assert_eq!(catalog.tx_template("ABBsC"), "甲B乙s丙");
+        assert_eq!(catalog.tx_template("AqBsrBtC"), "甲q乙sr乙t丙");
+    }
+
+    #[test]
+    fn icu_arguments_degrade_to_the_unformatted_message() {
+        // The TS `formatMessage` catch path (i18n.ts:391-398) returns the
+        // message as written on a malformed argument; a future catalog entry
+        // with a plural must degrade the same way, never half-substituted.
+        let mut catalog = TextCatalog::empty("zh");
+        catalog.entries.insert("Added".into(), "{count, plural, one {# file} other {# files}}".into());
+        assert_eq!(catalog.tx("Added", &[("count", "3")]), "{count, plural, one {# file} other {# files}}");
+        // Plain placeholders still format when no ICU argument is present.
+        catalog.entries.insert("Moved {name}".into(), "已移动 {name}".into());
+        assert_eq!(catalog.tx("Moved {name}", &[("name", "a.txt")]), "已移动 a.txt");
     }
 }

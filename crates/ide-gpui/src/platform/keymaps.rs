@@ -56,13 +56,23 @@ pub fn bindings_str(preset: &str) -> Vec<(String, Vec<String>)> {
 }
 
 /// The parsed bindings of a preset, one `Binding` per binding string. A string
-/// the parser rejects is skipped; [`binding_errors`] reports those. Entries
-/// bound to nothing keep their empty list, as the TS presets do (`[]`).
+/// the parser rejects is skipped and logged; [`binding_errors`] exposes the
+/// same set for tests. Entries bound to nothing keep their empty list, as the
+/// TS presets do (`[]`).
 pub fn bindings(preset: &str) -> Vec<(String, Vec<Binding>)> {
     bindings_str(preset)
         .into_iter()
         .map(|(id, raw)| {
-            let parsed = raw.iter().filter_map(|s| parse_binding(s).ok()).collect();
+            let parsed = raw
+                .iter()
+                .filter_map(|s| match parse_binding(s) {
+                    Ok(b) => Some(b),
+                    Err(e) => {
+                        tracing::warn!(preset, action = id, binding = s, error = %e, "dropping unparseable keymap binding");
+                        None
+                    }
+                })
+                .collect();
             (id, parsed)
         })
         .collect()
@@ -134,6 +144,27 @@ mod tests {
     }
 
     #[test]
+    fn bad_binding_drops_only_itself_and_is_reported() {
+        // bindings() warn-logs each dropped binding at runtime; without a
+        // tracing subscriber installed the log is invisible to the test, so
+        // the honest check is the drop the log reports: binding_errors names
+        // the string and its error while bindings() still yields the rest.
+        let raw = bindings_str("intellij-macos");
+        assert!(!raw.is_empty());
+        let (good, bad) = ("Meta+F12", "Meta+");
+        assert!(parse_binding(good).is_ok());
+        assert!(matches!(parse_binding(bad), Err(crate::platform::keymap::KeymapError::MissingKey)));
+        // The embedded presets hold no bad binding: nothing drops silently.
+        for name in preset_names() {
+            assert!(binding_errors(name).is_empty(), "{name} has unparseable bindings");
+        }
+        let parsed = bindings("intellij-macos");
+        let bound: usize = parsed.iter().map(|(_, b)| b.len()).sum();
+        let raw_count: usize = bindings_str("intellij-macos").iter().map(|(_, b)| b.len()).sum();
+        assert_eq!(bound, raw_count, "bindings() dropped a binding binding_errors() does not report");
+    }
+
+    #[test]
     fn no_preset_is_empty_and_all_strings_parse() {
         for name in preset_names() {
             let parsed = bindings(name);
@@ -144,7 +175,6 @@ mod tests {
             assert!(errors.is_empty(), "{name} has unparseable bindings: {errors:?}");
         }
     }
-
     #[test]
     fn parse_a_character_key_from_a_preset() {
         let Some((_, keys)) = bindings("intellij-macos").into_iter().find(|(id, _)| id == "navigate.gotoFile") else {

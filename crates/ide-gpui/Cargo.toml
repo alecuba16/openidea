@@ -16,6 +16,9 @@ parking_lot.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [[bin]]
-name = "openidea-gpui"
+name = "openidea-gpui-platform"
 path = "src/bin/openidea_gpui.rs"

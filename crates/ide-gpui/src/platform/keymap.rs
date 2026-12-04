@@ -174,6 +174,19 @@ fn normalize_mods(tokens: &[&str]) -> Result<Vec<Modifier>, KeymapError> {
     Ok(MOD_ORDER.iter().zip(present).filter_map(|(m, on)| on.then_some(*m)).collect())
 }
 
+/// The uppercased form of a one-character key token, or the verbatim name
+/// for longer tokens. `toUpperCase` in keymap.ts (lines 143 and 355) is
+/// per-character and can widen ("ß" → "SS"), so a widened key stays a name
+/// and does not collapse onto the physical letter key.
+fn key_of(token: &str) -> Key {
+    if token.chars().count() == 1 {
+        let up = token.to_uppercase();
+        if up.chars().count() == 1 { Key::Char(up.chars().next().unwrap()) } else { Key::Name(up) }
+    } else {
+        Key::Name(token.to_string())
+    }
+}
+
 /// One stroke of `Mod+…+Key` (or `Mod+…+Mouse`), the `STROKE_RE` grammar.
 /// The key may be a literal `+` (`Ctrl++`), which `split('+')` renders as two
 /// empty trailing tokens.
@@ -196,11 +209,7 @@ fn parse_stroke(stroke: &str) -> Result<Stroke, KeymapError> {
     if let Some(action) = button_action(key) {
         return Ok(Stroke::Mouse { mods, action });
     }
-    let mut chars = key.chars();
-    let key = match (chars.next(), chars.next()) {
-        (Some(c), None) => Key::Char(c.to_uppercase().next().unwrap_or(c)),
-        _ => Key::Name(key.to_string()),
-    };
+    let key = key_of(key);
     Ok(Stroke::Key { mods, key })
 }
 
@@ -240,11 +249,7 @@ fn parse_double_modifier(binding: &str) -> Option<Result<Binding, KeymapError>> 
     } else if key.chars().any(|c| c.is_whitespace() || c == '+') {
         return None;
     } else {
-        let mut chars = key.chars();
-        match (chars.next(), chars.next()) {
-            (Some(c), None) => Key::Char(c.to_uppercase().next().unwrap_or(c)),
-            _ => Key::Name(key.to_string()),
-        }
+        key_of(key)
     };
     Some(Ok(Binding::DoubleModifier { modifier, key: Some(key) }))
 }
@@ -318,6 +323,15 @@ mod tests {
         // `Ctrl++` binds Ctrl and the `+` key (`STROKE_RE`'s `\+$` branch).
         assert_eq!(parse_binding("Ctrl++"), Ok(key(&[Modifier::Ctrl], Key::Char('+'))));
         assert_eq!(parse_binding("+"), Ok(key(&[], Key::Char('+'))));
+    }
+
+    #[test]
+    fn widened_uppercase_keeps_the_full_string() {
+        // keymap.ts line 143 (`key.toUpperCase()` on the string): "ß" has no
+        // single-char uppercase, so the binding names "SS" and must not
+        // collide with the physical S key.
+        assert_eq!(parse_binding("Ctrl+ß"), Ok(key(&[Modifier::Ctrl], Key::Name("SS".into()))));
+        assert_ne!(parse_binding("Ctrl+ß").unwrap(), key(&[Modifier::Ctrl], Key::Char('S')));
     }
 
     #[test]

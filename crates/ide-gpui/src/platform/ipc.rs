@@ -98,10 +98,11 @@ impl CommandClient for InProcess {
     }
 }
 
-/// Allocates ids for cancellable requests (ipc.ts `nextRequestId`). Shared by
-/// every window of the process, and a cancel that arrives before its request
-/// began is remembered, so like the TS side each session starts at a random
-/// point instead of colliding with ids an earlier run used.
+/// Allocates ids for cancellable requests (ipc.ts `nextRequestId`). Shared
+/// by every window of the process; each session starts at a random offset so
+/// its ids never collide with ids a previous run registered in the host's
+/// cancel registry. Whether a cancel is remembered there is the host's
+/// behavior (`ide_host::ops::project::cancel_request`), unchanged by this.
 pub fn next_request_id() -> RequestId {
     static NEXT: OnceLock<std::sync::atomic::AtomicU32> = OnceLock::new();
     let next = NEXT.get_or_init(|| {
@@ -150,11 +151,30 @@ struct QueuedEvent {
 impl Global for EventBus {}
 
 /// The tag `dispatch` in ipc.ts matches: serde's `"type"` field, the same
-/// string `event.type` carries in the TS bindings.
-pub fn event_tag(event: &IdeEvent) -> String {
-    match serde_json::to_value(event).expect("IdeEvent serializes") {
-        Value::Object(map) => map.get("type").and_then(Value::as_str).unwrap_or_default().to_string(),
-        _ => String::new(),
+/// string `event.type` carries in the TS bindings. TS reads it off an
+/// already-parsed object and has no failure mode; here a serialization
+/// failure or a missing `"type"` yields no tag (logged): tag-specific
+/// handlers skip the event, the `"*"` handlers still receive it.
+pub fn event_tag(event: &IdeEvent) -> Option<String> {
+    let value = match serde_json::to_value(event) {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!("IdeEvent does not serialize, dispatching it without a tag: {error}");
+            return None;
+        }
+    };
+    match value {
+        Value::Object(map) => match map.get("type").and_then(Value::as_str) {
+            Some(tag) => Some(tag.to_string()),
+            None => {
+                tracing::warn!("IdeEvent serializes without a type tag, dispatching it to '*' handlers only");
+                None
+            }
+        },
+        _ => {
+            tracing::warn!("IdeEvent serializes to a non-object, dispatching it to '*' handlers only");
+            None
+        }
     }
 }
 
@@ -175,12 +195,13 @@ impl EventBus {
 
     /// Runs the handlers of `event`'s tag and the `"*"` handlers registered
     /// for `window` (ipc.ts `dispatch`; handlers of other windows never fire,
-    /// matching the per-webview-window listeners of the Tauri app).
+    /// matching the per-webview-window listeners of the Tauri app). An event
+    /// without a tag reaches only the `"*"` handlers.
     pub fn dispatch(&self, window: &str, event: IdeEvent) {
         let handlers = self.handlers.lock();
         let Some(window_handlers) = handlers.get(window) else { return };
         let tag = event_tag(&event);
-        for handler in window_handlers.get(&tag).into_iter().flatten() {
+        for handler in tag.as_deref().and_then(|tag| window_handlers.get(tag)).into_iter().flatten() {
             handler(&event);
         }
         for handler in window_handlers.get("*").into_iter().flatten() {
@@ -350,9 +371,21 @@ mod tests {
 
     #[test]
     fn event_tag_is_the_serde_camel_case_type() {
-        assert_eq!(event_tag(&sample_event()), "debug");
-        assert_eq!(event_tag(&IdeEvent::PlotAdded { path: String::new() }), "plotAdded");
-        assert_eq!(event_tag(&IdeEvent::WindowGroupsChanged), "windowGroupsChanged");
+        assert_eq!(event_tag(&sample_event()).as_deref(), Some("debug"));
+        assert_eq!(event_tag(&IdeEvent::PlotAdded { path: String::new() }).as_deref(), Some("plotAdded"));
+        assert_eq!(event_tag(&IdeEvent::WindowGroupsChanged).as_deref(), Some("windowGroupsChanged"));
+    }
+
+    #[test]
+    fn an_event_without_a_tag_still_reaches_wildcard_handlers() {
+        // TS `onIdeEvent` has no tag-failure mode; the port's equivalent is
+        // the `"*"` handlers still firing, only tag-specific ones skipping.
+        let bus = bus();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let _tagged = bus.subscribe("main", "debug", counting_handler(&hits));
+        let _wildcard = bus.subscribe("main", "*", counting_handler(&hits));
+        bus.dispatch("main", sample_event());
+        assert_eq!(hits.load(Ordering::Relaxed), 2);
     }
 
     #[test]

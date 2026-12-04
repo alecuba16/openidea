@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod coalesce;
 pub mod context;
 pub mod i18n;
 pub mod ipc;
