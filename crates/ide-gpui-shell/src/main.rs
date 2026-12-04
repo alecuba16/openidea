@@ -408,12 +408,18 @@ impl Shell {
                 shell.mark_recent(&host, path.clone());
                 shell.open_editor_at(&host, path.clone(), *line, *col, window, cx);
                 shell.search_everywhere = None;
-                shell.focus_tree_after_overlay(window, cx);
+                // The reference closes first, then the opened editor owns
+                // focus (closeThen, SearchEverywhere.tsx:379-382); the tree
+                // never takes it.
+                shell.focus_editor_after_overlay(window, cx);
                 cx.notify();
             }
             SearchEverywhereEvent::Closed => {
                 shell.search_everywhere = None;
-                shell.focus_tree_after_overlay(window, cx);
+                // hideSearchEverywhere only flips `open: false` (store.ts
+                // :127-131): the unmount returns focus to the editor that
+                // had it, never to the tree.
+                shell.focus_editor_after_overlay(window, cx);
                 cx.notify();
             }
         })

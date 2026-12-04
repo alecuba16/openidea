@@ -1089,6 +1089,12 @@ impl SearchEverywhereOverlay {
         let key = event.keystroke.key.as_ref();
         let platform = event.keystroke.modifiers.platform;
         if key == "escape" {
+            // The overlay owns the key: it closes and consumes it, the same
+            // stop the goto dialog's and the settings overlay's esc handlers
+            // do (goto_dialog.rs handle_key). Without it the keystroke keeps
+            // bubbling and real dispatch reports it unhandled even though
+            // the overlay already closed.
+            cx.stop_propagation();
             cx.emit(SearchEverywhereEvent::Closed);
             return;
         }
