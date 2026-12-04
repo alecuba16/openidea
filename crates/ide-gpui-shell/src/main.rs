@@ -33,18 +33,21 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// Push IslandsTheme into the kit's global Theme so kit-owned chrome
-/// (checkbox fills, focus rings, input fields) follows the app theme
-/// instead of the kit default: the checkbox draws --bg-checkbox via
-/// `colors.input`/`colors.primary` (CommitView.module.css:61-73, kit
-/// checkbox.rs reads theme().input/primary), and radius maps to
-/// --radius-control. Called at boot and from apply_theme, the React app's
-/// CSS-variable swap equivalent for kit-owned parts.
+/// (find bar, hover popovers, completion, checkboxes, buttons) follows the
+/// app theme instead of the kit's boot default (ThemeMode::Light,
+/// gpui-kit theme init). Two steps, per the kit's edit contract: change()
+/// loads the mode's registered config first (the React app's equivalent is
+/// the :root[data-theme] attribute flip), then a separate Theme::update
+/// pushes the Islands mapping on top; a mode set inside the same edit
+/// would have the config apply overwrite the push (kit theme/mod.rs
+/// Theme::update doc). Called at boot and from apply_theme.
 fn sync_kit_theme(theme: &IslandsTheme, cx: &mut App) {
-    let kit = gpui_kit::component::theme::Theme::global_mut(cx);
-    kit.colors.input = theme.palette.bg_checkbox.hsla();
-    kit.colors.primary = theme.accent().hsla();
-    kit.colors.primary_foreground = theme.palette.fg_on_accent.hsla();
-    kit.radius = px(IslandsTheme::RADIUS.control);
+    let mode = match theme.mode {
+        ThemeMode::Light => gpui_kit::component::theme::ThemeMode::Light,
+        ThemeMode::Dark => gpui_kit::component::theme::ThemeMode::Dark,
+    };
+    gpui_kit::component::theme::Theme::change(mode, None, cx);
+    gpui_kit::component::theme::Theme::update(cx, |kit| theme.apply_to_kit(kit));
 }
 
 /// Window state: opening (project loading), ready (workbench), or failed

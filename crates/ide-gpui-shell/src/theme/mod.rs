@@ -4,6 +4,8 @@ mod palette;
 pub use color::Color;
 pub use palette::Palette;
 
+use gpui_kit::px;
+
 /// Islands theme for the GPUI shell. Faithful port of the React frontend's
 /// visual system; source of truth: src/styles/tokens.css and DESIGN.md.
 #[derive(Clone, Copy, Debug)]
@@ -287,11 +289,101 @@ impl IslandsTheme {
     pub fn link(&self) -> Color {
         self.palette.link
     }
+
+    /// Writes the Islands tokens onto the kit's global Theme so kit-owned
+    /// chrome (find bar, hover popover, completion, dialog controls) follows
+    /// the app theme. The reference swaps CSS variables on :root; the kit
+    /// equivalent is its ThemeColor/ThemeTokens fields. The unmapped kit
+    /// fields keep the mode's registered defaults: the caller first loads
+    /// the mode through Theme::change, this push lands after, in its own
+    /// Theme::update (mode set inside the same edit would have its config
+    /// apply overwrite the push, kit theme/mod.rs edit contract).
+    pub fn apply_to_kit(&self, kit: &mut gpui_kit::component::theme::Theme) {
+        let p = &self.palette;
+        kit.mode = match self.mode {
+            ThemeMode::Light => gpui_kit::component::theme::ThemeMode::Light,
+            ThemeMode::Dark => gpui_kit::component::theme::ThemeMode::Dark,
+        };
+        // Surface/text pairs: --bg-frame/--fg, --bg-popup/--fg,
+        // --bg-editor-inline/--fg (tokens.css surfaces).
+        kit.colors.background = p.bg_app.hsla();
+        kit.colors.foreground = p.fg.hsla();
+        kit.colors.popover = p.bg_popup.hsla();
+        kit.colors.popover_foreground = p.fg.hsla();
+        kit.colors.title_bar = p.bg_app.hsla();
+        kit.colors.title_bar_border = p.border.hsla();
+        kit.colors.status_bar = p.bg_app.hsla();
+        kit.colors.status_bar_border = p.border.hsla();
+        kit.colors.sidebar = p.bg_app.hsla();
+        kit.colors.sidebar_border = p.border.hsla();
+        kit.colors.sidebar_foreground = p.fg.hsla();
+        kit.colors.muted = p.bg_hover.hsla();
+        kit.colors.muted_foreground = p.fg_muted.hsla();
+        kit.colors.accent = p.accent.hsla();
+        kit.colors.accent_foreground = p.fg_on_accent.hsla();
+        kit.colors.primary = p.accent.hsla();
+        kit.colors.primary_foreground = p.fg_on_accent.hsla();
+        kit.colors.secondary = p.bg_control.hsla();
+        kit.colors.secondary_foreground = p.fg.hsla();
+        kit.colors.border = p.border.hsla();
+        // --bg-field / --border-button: controls' resting surface.
+        kit.colors.input = p.bg_field.hsla();
+        kit.colors.button = p.bg_control.hsla();
+        kit.colors.button_foreground = p.fg.hsla();
+        kit.colors.button_hover = p.bg_control_hover.hsla();
+        kit.colors.ring = p.focus_ring.hsla();
+        kit.colors.selection = p.bg_selected.hsla();
+        kit.colors.caret = p.caret.hsla();
+        kit.colors.link = p.link.hsla();
+        kit.colors.link_hover = p.link_hover.hsla();
+        // Status families map their base color; kit derives hover/active
+        // offsets from them (danger, warning, success, info).
+        kit.colors.danger = p.danger.hsla();
+        kit.colors.danger_foreground = p.fg_on_accent.hsla();
+        kit.colors.warning = p.warning.hsla();
+        kit.colors.warning_foreground = p.fg_on_accent.hsla();
+        kit.colors.success = p.success.hsla();
+        kit.colors.success_foreground = p.fg_on_accent.hsla();
+        kit.colors.info = p.info.hsla();
+        kit.colors.info_foreground = p.fg_on_accent.hsla();
+        // Scrollbar thumbs: --scrollbar-thumb / hover variant.
+        kit.colors.scrollbar_thumb = p.scrollbar_thumb.hsla();
+        kit.colors.scrollbar_thumb_hover = p.scrollbar_thumb_hover.hsla();
+        kit.radius = px(IslandsTheme::RADIUS.control);
+        kit.radius_lg = px(IslandsTheme::RADIUS.dialog);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apply_to_kit_maps_dark_mode_and_surfaces() {
+        let theme = IslandsTheme::dark();
+        let mut kit = gpui_kit::component::theme::Theme::default();
+        theme.apply_to_kit(&mut kit);
+        assert_eq!(kit.mode, gpui_kit::component::theme::ThemeMode::Dark);
+        // --bg-popup #26282c on the kit popover the find bar reads
+        // (input/search.rs tokens.popover), --fg for its text.
+        assert_eq!(kit.colors.popover, theme.palette.bg_popup.hsla());
+        assert_eq!(kit.colors.foreground, theme.palette.fg.hsla());
+        assert_eq!(kit.colors.background, theme.palette.bg_app.hsla());
+        // checkbox fill stays --bg-checkbox: CommitView.module.css:61-73.
+        assert_eq!(kit.colors.input, theme.palette.bg_field.hsla());
+        assert_eq!(kit.colors.primary, theme.palette.accent.hsla());
+    }
+
+    #[test]
+    fn apply_to_kit_maps_light_mode() {
+        let theme = IslandsTheme::light();
+        let mut kit = gpui_kit::component::theme::Theme::default();
+        theme.apply_to_kit(&mut kit);
+        assert_eq!(kit.mode, gpui_kit::component::theme::ThemeMode::Light);
+        assert_eq!(kit.colors.popover, theme.palette.bg_popup.hsla());
+        assert_eq!(kit.colors.border, theme.palette.border.hsla());
+        assert_eq!(kit.radius, px(IslandsTheme::RADIUS.control));
+    }
 
     #[test]
     fn light_frame_is_e9eaee() {

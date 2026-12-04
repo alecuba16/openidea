@@ -800,7 +800,7 @@ impl EditorPane {
     /// text, search panel, kit popovers), so a tool-window focus never
     /// lands here; the gate would drop the bar-focused cmd+F reopen that
     /// the reference serves via openFindBar (seq++, actions.ts:1648).
-    fn open_doc_search(&mut self, replace_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_doc_search(&mut self, replace_mode: bool, _window: &mut Window, cx: &mut Context<Self>) {
         let PaneState::Ready { editor, .. } = &self.state else { return };
         editor.update(cx, |state, cx| state.open_search(replace_mode, cx));
         cx.stop_propagation();
