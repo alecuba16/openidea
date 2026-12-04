@@ -4,7 +4,15 @@
 //! `data-red-green`, editor color schemes) are out of scope for this wave and
 //! land when the settings surface exists.
 
-use gpui_kit::prelude::*;
+// Explicit imports: a `gpui_kit::*` glob would shadow the built-in `#[test]`
+// attribute macro with gpui's own test macro.
+use gpui_kit::{App, Global, Hsla, Rgba};
+
+/// `rgba` with the alpha byte: every token value is an `Hsla` here, so the
+/// palette reads uniformly instead of mixing `Rgba` and `Hsla`.
+fn rgba(hex: u32) -> Hsla {
+    gpui_kit::rgba(hex).into()
+}
 
 /// Editor syntax colors, one group per language-agnostic token class.
 #[derive(Clone, Copy)]
@@ -1117,9 +1125,14 @@ mod tests {
 
     #[test]
     fn spacing_follows_the_4px_grid() {
+        // Half-steps (2px) are on the grid too: `--space-0-5` is 2px.
         for value in space::ALL {
-            assert_eq!(value % 4.0, 0.0);
+            assert_eq!(value % 2.0, 0.0);
         }
+        assert_eq!(space::ONE % 4.0, 0.0);
+        assert_eq!(space::TWO % 4.0, 0.0);
+        assert_eq!(space::THREE % 4.0, 0.0);
+        assert_eq!(space::FOUR % 4.0, 0.0);
         assert_eq!(space::HALF, 2.0);
         assert_eq!(space::ONE, 4.0);
         assert_eq!(space::ONE_HALF, 6.0);
