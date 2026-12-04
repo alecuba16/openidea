@@ -18,8 +18,9 @@ use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
+    StatefulInteractiveElement, Styled, Task, Window, div, px, ScrollHandle,
 };
+use gpui_kit::component::scroll::Scrollbar;
 use ide_core::IdeEvent;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -351,6 +352,8 @@ pub struct VcsToolWindow {
     /// Consumes the host's IdeEvent broadcast; VcsChanged triggers a refresh.
     _events: Option<Task<()>>,
     focus_handle: FocusHandle,
+    /// Tracks the changes list scroll for the themed scrollbar overlay.
+    scroll_handle: ScrollHandle,
     refresh_focus_handle: FocusHandle,
     /// One focus handle per rendered row, so each file is a tab stop.
     row_focus_handles: Vec<FocusHandle>,
@@ -429,6 +432,7 @@ impl VcsToolWindow {
             _load: None,
             _events: None,
             focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
             refresh_focus_handle: cx.focus_handle(),
             row_focus_handles: Vec::new(),
             selected_row: None,
@@ -994,7 +998,7 @@ impl VcsToolWindow {
         let spacing = IslandsTheme::SPACING;
         match &self.state {
             VcsState::Loaded(groups) if !groups.is_empty() => {
-                let mut list = div().id("vcs-changes").flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
+                let mut list = div().id("vcs-changes").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll_handle).flex().flex_col();
                 let mut index = 0;
                 for (group, files) in &groups.groups {
                     list = list.child(self.group_header(*group, files, cx)).children(
@@ -1008,7 +1012,44 @@ impl VcsToolWindow {
                             .collect::<Vec<_>>(),
                     );
                 }
-                list.into_any_element()
+                // Relative wrapper so the overlay scrollbar hangs off the
+                // list's box, not the panel: the overlay's layout bounds
+                // must equal the scroll viewport (gpui-base scrollbar.rs
+                // viewport_from_layout), and it must stay a sibling of the
+                // scroll container so the scroll offset never translates it
+                // (gpui-fast div.rs begin_children).
+                div()
+                    .id("vcs-changes-wrap")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    // Themed scrollbar over the changes list. Metrics per the
+                    // reference: the vcs changes surface declares no own
+                    // ::-webkit-scrollbar, it inherits the global one
+                    // (styles/global.css:280-298): 10px track, thumb
+                    // var(--scrollbar-thumb) with 2px transparent border +
+                    // background-clip content-box, radius 6, hover
+                    // var(--scrollbar-thumb-hover).
+                    .child(
+                        div().id("vcs-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                            Scrollbar::vertical(&self.scroll_handle)
+                                .id("vcs-scrollbar-thumb")
+                                .styles(|styles| {
+                                    styles
+                                        .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                        .thumb(|thumb| {
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                        })
+                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                })
+                                .viewport_from_layout(),
+                        ),
+                    )
+                    .into_any_element()
             }
             state => {
                 let note = state.empty_note().unwrap_or_else(|| "No changes".to_string());
@@ -1213,6 +1254,7 @@ impl Render for VcsToolWindow {
             .size_full()
             .flex()
             .flex_col()
+            .relative()
             .bg(theme.island().hsla())
             .child(self.header(cx))
             .child(self.body(cx))

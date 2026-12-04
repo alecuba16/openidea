@@ -10,8 +10,9 @@ use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
+    StatefulInteractiveElement, Styled, Task, Window, div, px, ScrollHandle,
 };
+use gpui_kit::component::scroll::Scrollbar;
 use ide_vcs::{Commit, LogQuery};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -254,6 +255,8 @@ pub struct HistoryToolWindow {
     /// Row indices whose changed files render expanded.
     expanded: Vec<usize>,
     focus_handle: FocusHandle,
+    /// Tracks the commit list scroll for the themed scrollbar overlay.
+    scroll_handle: ScrollHandle,
     _load: Option<Task<()>>,
     _page_load: Option<Task<()>>,
     _file_loads: Vec<Task<()>>,
@@ -270,6 +273,7 @@ impl HistoryToolWindow {
             loading_more: false,
             expanded: Vec::new(),
             focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
             _load: None,
             _page_load: None,
             _file_loads: Vec::new(),
@@ -435,7 +439,7 @@ impl HistoryToolWindow {
             }
             HistoryState::Loaded(rows) => {
                 let mut list =
-                    div().id("history-rows").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().children(
+                    div().id("history-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll_handle).flex().flex_col().children(
                         rows.iter().enumerate().map(|(idx, row)| {
                             let commit_row = div()
                                 .id(("history-row", idx))
@@ -576,7 +580,43 @@ impl HistoryToolWindow {
                             ),
                     );
                 }
-                list
+                // Relative wrapper so the overlay scrollbar hangs off the
+                // commit list's box, not the panel: the overlay's layout
+                // bounds must equal the scroll viewport (gpui-base
+                // scrollbar.rs viewport_from_layout), and it must stay a
+                // sibling of the scroll container so the scroll offset
+                // never translates it (gpui-fast div.rs begin_children).
+                div()
+                    .id("history-rows-wrap")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    // Themed scrollbar over the commit list. Metrics per the
+                    // reference: the history surface declares no own
+                    // ::-webkit-scrollbar, it inherits the global one
+                    // (styles/global.css:280-298): 10px track, thumb
+                    // var(--scrollbar-thumb) with 2px transparent border +
+                    // background-clip content-box, radius 6, hover
+                    // var(--scrollbar-thumb-hover).
+                    .child(
+                        div().id("history-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                            Scrollbar::vertical(&self.scroll_handle)
+                                .id("history-scrollbar-thumb")
+                                .styles(|styles| {
+                                    styles
+                                        .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                        .thumb(|thumb| {
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                        })
+                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                })
+                                .viewport_from_layout(),
+                        ),
+                    )
             }
         }
     }
@@ -599,6 +639,7 @@ impl Render for HistoryToolWindow {
             .size_full()
             .flex()
             .flex_col()
+            .relative()
             .when(matches!(self.state, HistoryState::Loading), |el| el)
             .child(
                 div()

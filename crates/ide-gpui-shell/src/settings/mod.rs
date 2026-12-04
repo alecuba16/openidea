@@ -21,8 +21,9 @@ use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div, px, ScrollHandle,
 };
+use gpui_kit::component::scroll::Scrollbar;
 use ide_core::settings::Settings;
 use ide_host::ops::project::{settings_get, settings_set};
 use model::{PageId, active_page_rows, encode_value, page_list, theme_mode_of};
@@ -58,6 +59,10 @@ pub struct SettingsWindow {
     error: Option<(&'static str, String)>,
     focus_handle: FocusHandle,
     close_focus_handle: FocusHandle,
+    /// Tracks the settings page list scroll for its themed scrollbar.
+    list_scroll: ScrollHandle,
+    /// Tracks the settings page content scroll for its themed scrollbar.
+    page_scroll: ScrollHandle,
     page_focus_handles: Vec<FocusHandle>,
 }
 
@@ -81,6 +86,8 @@ impl SettingsWindow {
             error: None,
             focus_handle: cx.focus_handle(),
             close_focus_handle: cx.focus_handle(),
+            list_scroll: ScrollHandle::new(),
+            page_scroll: ScrollHandle::new(),
             page_focus_handles: page_list().iter().map(|_| cx.focus_handle()).collect(),
         };
         this.build_rows(window, cx);
@@ -187,6 +194,7 @@ impl SettingsWindow {
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
             cx.emit(SettingsWindowEvent::Closed);
+            cx.stop_propagation();
         }
     }
 
@@ -317,6 +325,7 @@ impl Render for SettingsWindow {
             .h(px(PANEL_HEIGHT))
             .flex()
             .flex_col()
+            .relative()
             .bg(theme.palette.bg_dialog.hsla())
             .border_1()
             .border_color(theme.hairline().hsla())
@@ -377,33 +386,103 @@ impl Render for SettingsWindow {
                     .min_h_0()
                     .flex()
                     .child(
+                        // Relative wrapper so the overlay scrollbar hangs off the
+                        // list column box, not the dialog: the overlay's layout
+                        // bounds must equal the scroll viewport (gpui-base
+                        // scrollbar.rs viewport_from_layout), and it must stay
+                        // a sibling of the scroll container so the scroll
+                        // offset never translates it (gpui-fast div.rs
+                        // begin_children).
                         div()
-                            .id("settings-list-col")
+                            .id("settings-list-wrap")
+                            .relative()
                             .w(px(LIST_WIDTH))
                             .h_full()
                             .border_r_1()
                             .border_color(theme.hairline().hsla())
-                            .overflow_y_scroll()
-                            .child(self.page_list(cx)),
+                            .child(
+                                div()
+                                    .id("settings-list-col")
+                                    .h_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.list_scroll)
+                                    .child(self.page_list(cx)),
+                            )
+                            // Themed scrollbar over the page list. Metrics per
+                            // the reference: SettingsDialog.module.css declares
+                            // no own ::-webkit-scrollbar (.tree and .pageBody
+                            // only scroll, :25/:203), both inherit the global
+                            // one (styles/global.css:280-298): 10px track, thumb
+                            // var(--scrollbar-thumb) with 2px transparent border
+                            // + background-clip content-box, radius 6, hover
+                            // var(--scrollbar-thumb-hover). A web vertical
+                            // scrollbar paints on the container's right edge
+                            // (the list/page boundary in the reference layout).
+                            .child(
+                                div().id("settings-list-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                                    Scrollbar::vertical(&self.list_scroll)
+                                        .id("settings-list-scrollbar-thumb")
+                                        .styles(|styles| {
+                                            styles
+                                                .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                                .thumb(|thumb| {
+                                                    thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                                })
+                                                .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                                .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                        })
+                                        .viewport_from_layout(),
+                                ),
+                            )
                     )
                     .child(
+                        // Relative wrapper, same anchor contract as the list
+                        // column: overlay bounds == scroll viewport, sibling
+                        // of the scroll container (gpui-base scrollbar.rs
+                        // viewport_from_layout, gpui-fast div.rs
+                        // begin_children).
                         div()
-                            .id("settings-page")
+                            .id("settings-page-wrap")
+                            .relative()
                             .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_y_scroll()
-                            .p(px(spacing.two))
-                            .flex()
-                            .flex_col()
-                            .gap(px(spacing.one))
+                            .min_h_0()
                             .child(
-                                Label::new(self.page.title())
-                                    .font_family(typography.font_ui)
-                                    .text_size(px(typography.fs_ui))
-                                    .text_color(theme.ink().hsla()),
+                                div()
+                                    .id("settings-page")
+                                    .min_w_0()
+                                    .h_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.page_scroll)
+                                    .p(px(spacing.two))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(spacing.one))
+                                    .child(
+                                        Label::new(self.page.title())
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_ui))
+                                            .text_color(theme.ink().hsla()),
+                                    )
+                                    .children((0..self.rows.len()).map(|idx| self.row(idx, cx))),
                             )
-                            .children((0..self.rows.len()).map(|idx| self.row(idx, cx))),
+                            // Themed scrollbar over the content page, same
+                            // global metrics (styles/global.css:280-299).
+                            .child(
+                                div().id("settings-page-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                                    Scrollbar::vertical(&self.page_scroll)
+                                        .id("settings-page-scrollbar-thumb")
+                                        .styles(|styles| {
+                                            styles
+                                                .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                                .thumb(|thumb| {
+                                                    thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                                })
+                                                .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                                .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                        })
+                                        .viewport_from_layout(),
+                                ),
+                            )
                     ),
             );
         // Modal overlay: frame scrim, centered panel. Escape closes at the

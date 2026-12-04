@@ -36,6 +36,7 @@ use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
+use gpui_kit::component::scroll::Scrollbar;
 use ide_core::{IdeEvent, RunId};
 use ide_run::OutputChunk;
 use std::sync::Arc;
@@ -122,6 +123,8 @@ pub struct RunPane {
     rerun_focus_handle: FocusHandle,
     pause_focus_handle: FocusHandle,
     scroll: ScrollHandle,
+    /// Tracks the config picker list scroll for its themed scrollbar.
+    picker_scroll: ScrollHandle,
 }
 
 /// Convenience constructor mirroring the terminal's `terminal_pane`.
@@ -164,6 +167,7 @@ impl RunPane {
             rerun_focus_handle: cx.focus_handle(),
             pause_focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            picker_scroll: ScrollHandle::new(),
         }
     }
 
@@ -724,17 +728,9 @@ impl RunPane {
         let row = px(row_height(&self.theme));
         let mut list = div()
             .id("run-config-list")
-            .absolute()
-            .top(px(TOOLBAR_HEIGHT))
-            .left(px(IslandsTheme::SPACING.two))
-            .w(px(260.0))
             .max_h(px(300.0))
             .overflow_y_scroll()
-            .bg(theme.raised_paper().hsla())
-            .border_1()
-            .border_color(theme.palette.border.hsla())
-            .rounded(px(radius.popup))
-            .shadow_sm()
+            .track_scroll(&self.picker_scroll)
             .py(px(IslandsTheme::SPACING.half));
         for (index, config) in self.configs.clone().into_iter().enumerate() {
             let selected = index == self.selected;
@@ -777,7 +773,50 @@ impl RunPane {
                 ),
             );
         }
-        list
+        // Relative wrapper so the overlay scrollbar hangs off the popup's
+        // box, not inside the scroll container: the overlay's layout bounds
+        // must equal the scroll viewport (gpui-base scrollbar.rs
+        // viewport_from_layout), and it must stay a sibling of the scroll
+        // container so the scroll offset never translates it (gpui-fast
+        // div.rs begin_children).
+        div()
+            .id("run-config-scroll-wrap")
+            .relative()
+            .absolute()
+            .top(px(TOOLBAR_HEIGHT))
+            .left(px(IslandsTheme::SPACING.two))
+            .w(px(260.0))
+            .max_h(px(300.0))
+            .flex()
+            .flex_col()
+            .bg(theme.raised_paper().hsla())
+            .border_1()
+            .border_color(theme.palette.border.hsla())
+            .rounded(px(radius.popup))
+            .shadow_sm()
+            .child(list)
+            // Themed scrollbar over the picker list. Metrics per the reference: the config
+            // chooser is a Popup (ConfigChooser.tsx:344), the reference's
+            // ui/Popup.module.css:20-29 overrides the global scrollbar: 10px
+            // track, thumb var(--scrollbar-thumb) with 2px transparent border
+            // + background-clip content-box, radius 5, hover
+            // var(--scrollbar-thumb-hover).
+            .child(
+                div().id("run-config-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                    Scrollbar::vertical(&self.picker_scroll)
+                        .id("run-config-scrollbar-thumb")
+                        .styles(|styles| {
+                            styles
+                                .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                .thumb(|thumb| {
+                                    thumb.inset(px(2.)).radius(px(5.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                })
+                                .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                        })
+                        .viewport_from_layout(),
+                ),
+            )
     }
 
     /// The stdin input row (ConsoleView.tsx:258 `ConsoleInput`): the
@@ -879,7 +918,42 @@ impl RunPane {
                 list = list.child(self.render_line(line));
             }
         }
-        list.into_any_element()
+        // Relative wrapper so the overlay scrollbar hangs off the console's
+        // box, not the pane: the overlay's layout bounds must equal the
+        // scroll viewport (gpui-base scrollbar.rs viewport_from_layout),
+        // and it must stay a sibling of the scroll container so the scroll
+        // offset never translates it (gpui-fast div.rs begin_children).
+        div()
+            .id("run-console-wrap")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(list)
+            // Themed scrollbar over the console output. Metrics per the reference: the
+            // console declares no own ::-webkit-scrollbar (Run.module.css .console
+            // only sets overflow: auto, :183), it inherits the global one
+            // (styles/global.css:280-298): 10px track, thumb var(--scrollbar-thumb)
+            // with 2px transparent border + background-clip content-box, radius
+            // 6, hover var(--scrollbar-thumb-hover).
+            .child(
+                div().id("run-console-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                    Scrollbar::vertical(&self.scroll)
+                        .id("run-console-scrollbar-thumb")
+                        .styles(|styles| {
+                            styles
+                                .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                .thumb(|thumb| {
+                                    thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                })
+                                .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                        })
+                        .viewport_from_layout(),
+                ),
+            )
+            .into_any_element()
     }
 
     /// One console line as a row of span runs, each colored and weighted by
@@ -946,6 +1020,7 @@ impl Render for RunPane {
             .size_full()
             .flex()
             .flex_col()
+            .relative()
             .bg(theme.island().hsla())
             .child(self.toolbar(cx))
             .child(self.body(cx));

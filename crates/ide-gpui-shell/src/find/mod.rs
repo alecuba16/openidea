@@ -8,8 +8,10 @@ use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
+use gpui_kit::gpui::ScrollHandle;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
@@ -480,6 +482,9 @@ pub struct FindToolWindow {
     preserve_case_focus_handle: FocusHandle,
     confirm_replace_focus_handle: FocusHandle,
     confirm_cancel_focus_handle: FocusHandle,
+    /// Scroll position of the results list; the themed scrollbar overlays it
+    /// (the tree pattern, tree/mod.rs:887-903).
+    scroll_handle: ScrollHandle,
 }
 
 impl FindToolWindow {
@@ -532,6 +537,7 @@ impl FindToolWindow {
             preserve_case_focus_handle: cx.focus_handle(),
             confirm_replace_focus_handle: cx.focus_handle(),
             confirm_cancel_focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
         }
     }
 
@@ -1300,6 +1306,7 @@ impl Render for FindToolWindow {
         } else {
             div()
                 .id("find-results")
+                .track_scroll(&self.scroll_handle)
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -1326,7 +1333,44 @@ impl Render for FindToolWindow {
             .child(self.header(cx))
             .when(self.replace_mode, |el| el.child(self.replace_field(cx)))
             .child(self.summary_row())
-            .child(body)
+            .child(
+                // Relative wrapper so the overlay scrollbar hangs off the
+                // results list's box, not the panel: the overlay's layout
+                // bounds must equal the scroll viewport (gpui-base
+                // scrollbar.rs viewport_from_layout), and it must stay a
+                // sibling of the scroll container so the scroll offset
+                // never translates it (gpui-fast div.rs begin_children).
+                div()
+                    .id("find-results-wrap")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(body)
+                    // Themed scrollbar over the results list, global.css:279-299
+                    // ::-webkit-scrollbar (the app-wide overlay style every scroll
+                    // surface gets in the reference, incl. FindToolWindow's .tree):
+                    // 10px track, transparent background, thumb inset by its 2px
+                    // transparent border, radius 6, --scrollbar-thumb/hover
+                    // (tokens.css:482-483).
+                    .child(
+                        div().id("find-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                            Scrollbar::vertical(&self.scroll_handle)
+                                .id("find-scrollbar-thumb")
+                                .styles(|styles| {
+                                    styles
+                                        .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                        .thumb(|thumb| {
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                        })
+                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                })
+                                .viewport_from_layout(),
+                        ),
+                    ),
+            )
             .when(self.replace_mode, |el| el.child(actions))
             .when(self.confirm_replace_all, |el| el.child(confirm))
     }

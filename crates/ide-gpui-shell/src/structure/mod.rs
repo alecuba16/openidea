@@ -11,8 +11,9 @@ use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
+    StatefulInteractiveElement, Styled, Task, Window, div, px, ScrollHandle,
 };
+use gpui_kit::component::scroll::Scrollbar;
 use ide_core::{IdeEvent, OutlineItem};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -160,6 +161,8 @@ pub struct StructureToolWindow {
     /// Generation counter: a doc switch bumps it, stale folds drop.
     generation: u64,
     focus_handle: FocusHandle,
+    /// Tracks the symbol list scroll for the themed scrollbar overlay.
+    scroll_handle: ScrollHandle,
     _load: Option<Task<()>>,
     _events: Option<Task<()>>,
 }
@@ -174,6 +177,7 @@ impl StructureToolWindow {
             ranges: Vec::new(),
             generation: 0,
             focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
             _load: None,
             _events: None,
         };
@@ -378,15 +382,30 @@ impl StructureToolWindow {
                             .text_size(px(typography.fs_small))
                             .text_color(theme.ink_secondary().hsla()),
                     );
+                // Relative wrapper so the overlay scrollbar hangs off the
+                // rows box, not the panel: the overlay's layout bounds must
+                // equal the scroll viewport (gpui-base scrollbar.rs
+                // viewport_from_layout), and it must stay a sibling of the
+                // scroll container so the scroll offset never translates it
+                // (gpui-fast div.rs begin_children).
                 div()
-                    .id("structure-rows")
+                    .id("structure-rows-wrap")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .child(root)
-                    .children(rows.iter().enumerate().map(|(idx, row)| {
+                    .child(
+                        div()
+                            .id("structure-rows")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .flex()
+                            .flex_col()
+                            .child(root)
+                            .children(rows.iter().enumerate().map(|(idx, row)| {
                         let selected = self.selected == Some(idx);
                         div()
                             .id(("structure-row", idx))
@@ -432,6 +451,31 @@ impl StructureToolWindow {
                                 )
                             })
                     }))
+                    )
+                    // Themed scrollbar over the symbol list. Metrics per the
+                    // reference: the structure surface declares no own
+                    // ::-webkit-scrollbar (StructureView.module.css has no
+                    // scrollbar rules), it inherits the global one
+                    // (styles/global.css:280-298): 10px track, thumb
+                    // var(--scrollbar-thumb) with 2px transparent border
+                    // + background-clip content-box, radius 6, hover
+                    // var(--scrollbar-thumb-hover).
+                    .child(
+                        div().id("structure-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                            Scrollbar::vertical(&self.scroll_handle)
+                                .id("structure-scrollbar-thumb")
+                                .styles(|styles| {
+                                    styles
+                                        .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                        .thumb(|thumb| {
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(self.theme.palette.scrollbar_thumb.hsla())
+                                        })
+                                        .thumb_hover(|thumb| thumb.bg(self.theme.palette.scrollbar_thumb_hover.hsla()))
+                                        .thumb_active(|thumb| thumb.bg(self.theme.palette.scrollbar_thumb_hover.hsla()))
+                                })
+                                .viewport_from_layout(),
+                        ),
+                    )
             }
         }
     }
@@ -472,6 +516,7 @@ impl Render for StructureToolWindow {
             .size_full()
             .flex()
             .flex_col()
+            .relative()
             .child(
                 div()
                     .id("structure-toolbar")

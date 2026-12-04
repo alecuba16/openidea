@@ -10,8 +10,9 @@ use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
+    StatefulInteractiveElement, Styled, Task, Window, div, px, ScrollHandle,
 };
+use gpui_kit::component::scroll::Scrollbar;
 use ide_core::{Diagnostic, IdeEvent, Severity};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -349,6 +350,10 @@ pub struct ProblemsToolWindow {
     preview_path: Option<PathBuf>,
     preview_line: u32,
     preview_running: bool,
+    /// Tracks the problem list scroll for the themed scrollbar overlay.
+    scroll_handle: ScrollHandle,
+    /// Tracks the preview pane scroll for its themed scrollbar overlay.
+    preview_scroll_handle: ScrollHandle,
     _preview_load: Option<Task<()>>,
     focus_handle: FocusHandle,
     /// One focus handle per rendered row, so each problem is a tab stop.
@@ -395,6 +400,8 @@ impl ProblemsToolWindow {
             preview_running: false,
             _preview_load: None,
             focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
+            preview_scroll_handle: ScrollHandle::new(),
             row_focus_handles: Vec::new(),
         }
     }
@@ -735,7 +742,7 @@ impl ProblemsToolWindow {
         match &self.state {
             ProblemsState::Live(store) if !store.is_empty() => {
                 let groups = store.groups_filtered(self.show);
-                let mut list = div().id("problems-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
+                let mut list = div().id("problems-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll_handle).flex().flex_col();
                 if groups.is_empty() {
                     return div()
                         .flex_1()
@@ -761,7 +768,45 @@ impl ProblemsToolWindow {
                         list = list.child(element);
                     }
                 }
-                list.into_any_element()
+                // Relative wrapper so the overlay scrollbar hangs off the
+                // list box, not the panel: the overlay's layout bounds must
+                // equal the scroll viewport (gpui-base scrollbar.rs
+                // viewport_from_layout), and it must stay a sibling of the
+                // scroll container so the scroll offset never translates it
+                // (gpui-fast div.rs begin_children).
+                let wrapper = div()
+                    .id("problems-list-wrap")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    // Themed scrollbar over the problem list. Metrics per the
+                    // reference: the problems surface declares no own
+                    // ::-webkit-scrollbar (ProblemsView.module.css only sets
+                    // overflow-y: auto, :32), it inherits the global one
+                    // (styles/global.css:280-298): 10px track, thumb
+                    // var(--scrollbar-thumb) with 2px transparent border
+                    // + background-clip content-box, radius 6, hover
+                    // var(--scrollbar-thumb-hover).
+                    .child(
+                        div().id("problems-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                            Scrollbar::vertical(&self.scroll_handle)
+                                .id("problems-scrollbar-thumb")
+                                .styles(|styles| {
+                                    styles
+                                        .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                        .thumb(|thumb| {
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                        })
+                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                })
+                                .viewport_from_layout(),
+                        ),
+                    );
+                wrapper.into_any_element()
             }
             state => {
                 let note = state.empty_note().unwrap_or_else(|| "No problems found".to_string());
@@ -802,10 +847,41 @@ impl Render for ProblemsToolWindow {
             .size_full()
             .flex()
             .flex_col()
+            .relative()
             .bg(theme.island().hsla())
             .child(self.toolbar(cx))
             .child(self.body(cx))
-            .children(self.preview_pane())
+            .children(self.preview_pane().map(|pane| {
+                div()
+                    .id("problems-preview-scroll")
+                    .flex_none()
+                    .h(px(PREVIEW_HEIGHT))
+                    .relative()
+                    .child(pane)
+                    // Themed scrollbar over the preview pane, same overlay
+                    // pattern as the list. The reference's global
+                    // ::-webkit-scrollbar (styles/global.css:280-298) themes
+                    // every scrollable, SourcePreview included: 10px track,
+                    // thumb var(--scrollbar-thumb) with 2px transparent
+                    // border + background-clip content-box, radius 6, hover
+                    // var(--scrollbar-thumb-hover).
+                    .child(
+                        div().id("problems-preview-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                            Scrollbar::vertical(&self.preview_scroll_handle)
+                                .id("problems-preview-scrollbar-thumb")
+                                .styles(|styles| {
+                                    styles
+                                        .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                        .thumb(|thumb| {
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                        })
+                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                })
+                                .viewport_from_layout(),
+                        ),
+                    )
+            }))
     }
 }
 
@@ -845,9 +921,9 @@ impl ProblemsToolWindow {
         }
         let pane = div()
             .id("problems-preview")
-            .flex_none()
             .h(px(PREVIEW_HEIGHT))
             .overflow_y_scroll()
+            .track_scroll(&self.preview_scroll_handle)
             .border_t_1()
             .border_color(theme.hairline().hsla())
             .px(px(spacing.two))

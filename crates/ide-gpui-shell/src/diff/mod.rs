@@ -21,6 +21,7 @@ use gpui_kit::{
     Context, EventEmitter, InteractiveElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
     Window, div, px, relative,
 };
+use gpui_kit::component::scroll::Scrollbar;
 use parser::{ParsedDiff, RowKind};
 use split::split_rows;
 use std::path::PathBuf;
@@ -1006,7 +1007,7 @@ fn apply_policy(text: &str, policy: WhitespacePolicy) -> String {
 /// over the parsed rows; context rows never disqualify a hunk (the reference
 /// trims block edges, hunks in between keep their context).
 fn drop_blank_hunks(parsed: &mut ParsedDiff) {
-    let mut rows = std::mem::take(&mut parsed.rows);
+    let rows = std::mem::take(&mut parsed.rows);
     let mut out: Vec<parser::DiffRow> = Vec::with_capacity(rows.len());
     let mut i = 0;
     while i < rows.len() {
@@ -1191,15 +1192,57 @@ impl Render for DiffView {
             .size_full()
             .flex()
             .flex_col()
+            .relative()
             .bg(theme.island().hsla())
             .child(header)
             .children(menu)
-            .child(match self.mode {
-                // Split renders the parsed rows as aligned pairs; the honest
-                // note states (no rows) keep the unified body's note cell.
-                DiffMode::Split if self.state.rows().is_some_and(|r| !r.is_empty()) => self.split_body(cx),
-                _ => self.body(cx),
-            })
+            .child(
+                // Scrolling body plus its themed scrollbar overlay as
+                // siblings inside a relative wrapper, so the overlay
+                // measures the scroll container itself (kit
+                // viewport_from_layout uses the overlay div's own bounds,
+                // gpui-base scrollbar.rs:962-975) and the track never spans
+                // the header. Panel-root anchoring made the thumb oversized
+                // and the travel wrong; inside-container anchoring scrolled
+                // away with content (gpui-fast begin_children translates
+                // absolute children too).
+                div()
+                    .id("diff-body-wrap")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(match self.mode {
+                        // Split renders the parsed rows as aligned pairs; the honest
+                        // note states (no rows) keep the unified body's note cell.
+                        DiffMode::Split if self.state.rows().is_some_and(|r| !r.is_empty()) => self.split_body(cx),
+                        _ => self.body(cx),
+                    })
+                    // Themed scrollbar over the rows, the tree's overlay pattern
+                    // (tree/mod.rs:887-903). Metrics per the reference: the diff
+                    // surfaces declare no own ::-webkit-scrollbar, they inherit the
+                    // global one (styles/global.css:280-298): 10px track, thumb
+                    // var(--scrollbar-thumb) with 2px transparent border +
+                    // background-clip content-box, radius 6, hover
+                    // var(--scrollbar-thumb-hover).
+                    .child(
+                        div().id("diff-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                            Scrollbar::vertical(&self.scroll)
+                                .id("diff-scrollbar-thumb")
+                                .styles(|styles| {
+                                    styles
+                                        .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                        .thumb(|thumb| {
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                        })
+                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                })
+                                .viewport_from_layout(),
+                        ),
+                    ),
+            )
     }
 }
 
