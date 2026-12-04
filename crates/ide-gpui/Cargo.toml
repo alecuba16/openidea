@@ -1,0 +1,20 @@
+[package]
+name = "ide-gpui"
+description = "The OpenIDEA workbench built with GPUI, talking to the ide-* backend in process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+ide-core.workspace = true
+ide-host.workspace = true
+gpui-kit.workspace = true
+tokio.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[[bin]]
+name = "openidea-gpui"
+path = "src/bin/openidea_gpui.rs"

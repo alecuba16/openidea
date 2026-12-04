@@ -57,6 +57,10 @@ ide-jvm-inspect = { path = "crates/ide-jvm-inspect" }
 ide-jdwp = { path = "crates/ide-jdwp" }
 ide-heap = { path = "crates/ide-heap" }
 ide-streams = { path = "crates/ide-streams" }
+ide-gpui = { path = "crates/ide-gpui" }
+
+# ui (GPUI frontend)
+gpui-kit = "0.12"
 
 # serialization & IPC typing
 serde = { version = "1", features = ["derive"] }

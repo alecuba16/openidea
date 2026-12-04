@@ -8,6 +8,20 @@ untouched and shippable on `main` until parity cutover.
 Inputs: frontend inventory and backend surface research (2026-12-04), GPUI
 pattern cookbook (scratch reports).
 
+## Dependency decision
+
+`gpui-kit = "0.12.0"` (crates.io, longbridge/gpui-kit, Apache-2.0, active
+2026-12) is the UI dependency. It pins Zed's GPUI through the versioned
+`gpui-pre 0.3.15` snapshot crates on crates.io, so there is no zed git
+dependency and builds stay reproducible; it re-exports the real gpui API
+(`div`, `WindowOptions`, entities, keymap) plus 60+ IDE widgets (dock, tab
+bar, popup menu, input, list, notification) used for chrome. Compile-
+verified on this machine (macOS aarch64, cargo 1.100): hello app builds
+clean and opens a window. IDE-specific views (text editor, gutter) use raw
+gpui primitives only, so a kit widget can be swapped for a custom one
+without touching feature code. Zed's monorepo stays a read-only pattern
+reference; its editor crate is not reusable.
+
 ## Non-negotiables carried over
 
 - IPC coordinates stay the contract even in-process: 0-based lines, UTF-16
