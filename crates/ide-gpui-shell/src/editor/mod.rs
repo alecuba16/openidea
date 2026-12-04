@@ -541,6 +541,14 @@ impl EditorPane {
                     }
                 })
                 .detach();
+                // The kit attaches the search panel (and every other overlay)
+                // inside Input's one-shot render, overlay.rs render_overlays
+                // :414-445, which only re-runs when THIS pane re-renders. But
+                // the kit's open_search / close_search (gpui-base input/editor/
+                // search.rs:104) notify only the EditorState's own context, so
+                // without observing the state entity the open session never
+                // paints: the FindBar (FindBar.tsx cmd+F) stayed invisible.
+                cx.observe(&editor, |_, _, cx| cx.notify()).detach();
                 self.sync = Some(sync);
                 self.state = PaneState::Ready { doc, editor };
                 self.gutter_collection = Some(gutter_collection);
