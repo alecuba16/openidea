@@ -46,3 +46,4 @@ pycharm-screenshots/
 
 # Local app bundle from scripts/make-app.sh
 build/
+.uitest-dumps/
