@@ -3,10 +3,12 @@
 //! like the React frontend's live CM6 change forwarding.
 
 pub mod completion;
+pub mod find_strip;
 pub mod goto_definition;
 pub mod goto_dialog;
 pub mod hover;
 
+use crate::editor::find_strip::FindStrip;
 use crate::gutter::{GutterLineDecorations, GutterMark};
 use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::theme::IslandsTheme;
@@ -401,6 +403,10 @@ pub struct EditorPane {
     save_error: Option<String>,
     /// Goto asked while Loading; applied as soon as `loaded` builds the editor.
     pending_goto: Option<GotoTarget>,
+    /// The find strip's inputs (find_strip.rs), created on the first
+    /// cmd+F/cmd+R/cmd+G. The strip paints in this pane's render while the
+    /// engine session is active.
+    find_strip: Option<Entity<find_strip::FindStrip>>,
     /// Cached 0-based cursor position for the header readout. Refreshed from
     /// `cursor_position()` on every kit Change event; there is no cheaper
     /// cursor-move-only event in the kit.
@@ -478,6 +484,7 @@ impl EditorPane {
             saving: false,
             save_error: None,
             pending_goto: None,
+            find_strip: None,
             cursor: Position::new(0, 0),
             _load: Some(load),
             _save: None,
@@ -500,10 +507,14 @@ impl EditorPane {
                     let mut state = EditorState::new(window, cx)
                         .language(language)
                         .default_value(doc.text.clone())
-                        // docSearch.ts: the editor owns in-doc find. Without
-                        // searchable the kit leaves cmd-f to ancestors and
-                        // open_search is a no-op.
-                        .searchable(true);
+                        // docSearch.ts: the editor owns in-doc find, but
+                        // the bar is the port's own strip (find_strip.rs),
+                        // not the kit panel. searchable(false) leaves
+                        // cmd-f to the pane (gpui-base search.rs:299-307
+                        // propagates when not searchable), and the strip
+                        // drives the engine through set_search_query,
+                        // which needs neither.
+                        .searchable(false);
                     // hover.ts: the hover docs the kit popover asks for. With
                     // no provider the kit skips the request entirely; the
                     // provider only translates between the kit and the host op.
@@ -541,13 +552,10 @@ impl EditorPane {
                     }
                 })
                 .detach();
-                // The kit attaches the search panel (and every other overlay)
-                // inside Input's one-shot render, overlay.rs render_overlays
-                // :414-445, which only re-runs when THIS pane re-renders. But
-                // the kit's open_search / close_search (gpui-base input/editor/
-                // search.rs:104) notify only the EditorState's own context, so
-                // without observing the state entity the open session never
-                // paints: the FindBar (FindBar.tsx cmd+F) stayed invisible.
+                // The kit attaches its overlays inside Input's one-shot
+                // render; the pane re-renders when the editor notifies, so
+                // search navigation's highlight changes repaint the
+                // strip's counter too.
                 cx.observe(&editor, |_, _, cx| cx.notify()).detach();
                 self.sync = Some(sync);
                 self.state = PaneState::Ready { doc, editor };
@@ -753,9 +761,10 @@ impl EditorPane {
         } else if keystroke.modifiers.platform && keystroke.key == "g" {
             // cmd+g / cmd+shift+g, intellij-macos.ts:71-72 find.next/find.previous.
             // FindBar.tsx:263-269 findAgain: without a usable query the
-            // reference reopens the find bar instead of jumping, and the kit's
-            // open_search does exactly that (it resumes the retained query).
-            self.repeat_doc_search(!keystroke.modifiers.shift, cx);
+            // reference reopens the find bar instead of jumping, which here
+            // is open_doc_search seeding the strip (the retained query rides
+            // along when the engine kept one).
+            self.repeat_doc_search(!keystroke.modifiers.shift, window, cx);
         } else if keystroke.modifiers.platform && keystroke.key == "b" {
             // cmd+b, navigation.ts goto: the caret's identifier's definition.
             self.request_goto_definition(window, cx);
@@ -800,21 +809,221 @@ impl EditorPane {
     /// text, search panel, kit popovers), so a tool-window focus never
     /// lands here; the gate would drop the bar-focused cmd+F reopen that
     /// the reference serves via openFindBar (seq++, actions.ts:1648).
-    fn open_doc_search(&mut self, replace_mode: bool, _window: &mut Window, cx: &mut Context<Self>) {
+    fn open_doc_search(&mut self, replace_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
         let PaneState::Ready { editor, .. } = &self.state else { return };
-        editor.update(cx, |state, cx| state.open_search(replace_mode, cx));
+        // FindBar.tsx:209-258 seedFind: the selection seeds the query, else
+        // the field keeps the previous one; the bar opens empty-handed only
+        // the very first time. open_search is never used: it sets
+        // session.open and the kit would paint its own --bg-popup panel
+        // (gpui-component input/search.rs:359) on top of this strip.
+        editor.update(cx, |state, cx| {
+            let selected = state.selected_range();
+            if !selected.is_empty() {
+                let seed = state.value()[selected].to_string();
+                let case_insensitive = state.search_session().case_insensitive;
+                state.set_search_query(seed, case_insensitive, cx);
+            } else if !state.search_session().is_active() {
+                // First open with no selection: activate the session on an
+                // empty query so the strip shows while nothing highlights
+                // (set_search_query on "" matches nothing, cm/find.ts the
+                // same). open_search's retained-query resume is covered by
+                // the non-empty branch above when a query was left by esc.
+                state.set_search_query("", true, cx);
+            }
+            if replace_mode {
+                // FindBar.tsx:554: cmd+R is cmd+F's bar plus the replace
+                // row; the engine gates it on replaceability itself.
+                state.set_search_replace_mode(true, cx);
+            }
+        });
+        self.ensure_find_strip(window, cx);
+        // seedFind fills the bar's own field too (FindBar.tsx:245-250), so
+        // the field and the engine query never disagree on open.
+        let engine_query = self.find_snapshot(cx).0;
+        if let Some(strip) = self.find_strip.as_ref() {
+            let field = strip.read(cx).search_input().clone();
+            if field.read(cx).value().to_string() != engine_query {
+                field.update(cx, |input, cx| input.set_value(engine_query, window, cx));
+            }
+        }
+        cx.notify();
         cx.stop_propagation();
+    }
+
+    /// The strip's inputs live as long as the pane; a lazy first open
+    /// creates them (a kit InputState needs a window, `loaded` runs with
+    /// one but the pane may never see cmd+F). FindBar.tsx:454-457: every
+    /// open also focuses the field and selects its contents, ready for a
+    /// retyped query.
+    fn ensure_find_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_strip.is_none() {
+            let strip = FindStrip::new(window, cx);
+            // FindBar.tsx:630-637: every keystroke in the find field runs the
+            // query live. The strip's input is the source; the engine follows
+            // through set_search_query with the session's own case mode.
+            let search_input = strip.read(cx).search_input().clone();
+            cx.subscribe(
+                &search_input,
+                |pane, input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let query = input.read(cx).value().to_string();
+                        let case_insensitive =
+                            pane.find_snapshot(cx).2;
+                        if let PaneState::Ready { editor, .. } = &pane.state {
+                            editor.update(cx, |state, cx| {
+                                state.set_search_query(query, case_insensitive, cx);
+                            });
+                        }
+                    }
+                },
+            )
+            .detach();
+            self.find_strip = Some(strip);
+        }
+        if let Some(strip) = self.find_strip.as_ref() {
+            let search_input = strip.read(cx).search_input().clone();
+            search_input.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.select_all(window, cx);
+            });
+        }
+    }
+
+    /// FindBar.tsx:543-546: esc closes the bar. close_search drops the
+    /// highlights and keeps the query (search.rs:202-205), so a later
+    /// cmd+F or cmd+G resumes it like the reference. Focus returns to the
+    /// editor: the field that held it is gone from the tree, and keys
+    /// aimed at a dead focus handle reach nothing (the r3 g8 script's
+    /// cmd+l after esc went unhandled without this).
+    fn close_doc_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let PaneState::Ready { editor, .. } = &self.state {
+            editor.update(cx, |state, cx| state.close_search(cx));
+        }
+        if let PaneState::Ready { editor, .. } = &self.state {
+            let focus = editor.read(cx).focus_handle(cx).clone();
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    /// FindBar.tsx:552-560 enter / shift+enter and the prev/next buttons:
+    /// step the engine's matcher and keep the caret on the match
+    /// (cm/find.ts selectMatch; the kit only scrolls and highlights).
+    fn step_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let PaneState::Ready { editor, .. } = &self.state {
+            editor.update(cx, |state, cx| {
+                let range = if forward {
+                    state.next_search_match(cx)
+                } else {
+                    state.previous_search_match(cx)
+                };
+                if let Some(range) = range {
+                    state.set_selected_range(range, cx);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    /// FindBar.tsx:683-686 case toggle: flip the engine's case mode and
+    /// re-run the query. The strip's button reads the session's own
+    /// case_insensitive, so the pressed state follows the engine.
+    fn toggle_case_sensitivity(&mut self, cx: &mut Context<Self>) {
+        if let PaneState::Ready { editor, .. } = &self.state {
+            editor.update(cx, |state, cx| {
+                let query = state.search_session().query.clone();
+                let case_insensitive = !state.search_session().case_insensitive;
+                state.set_search_query(query, case_insensitive, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// FindBar.tsx:658-669: the expand chevron flips replace mode, the
+    /// same flag cmd+R sets. The engine gates the row on replaceability
+    /// itself (set_search_replace_mode, search.rs:151-155).
+    fn toggle_replace_mode(&mut self, cx: &mut Context<Self>) {
+        if let PaneState::Ready { editor, .. } = &self.state {
+            editor.update(cx, |state, cx| {
+                let replace_mode = !state.search_session().replace_mode;
+                state.set_search_replace_mode(replace_mode, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// The replace field's text. FindBar.tsx:554-556 reads it off the
+    /// bar's own state at replace time, not from the session.
+    fn replacement(&self, cx: &App) -> String {
+        self.find_strip
+            .as_ref()
+            .map(|strip| strip.read(cx).replace_input().read(cx).value().to_string())
+            .unwrap_or_default()
+    }
+
+    /// FindBar.tsx:554-556 / :556: enter in the replace field replaces the
+    /// current match, cmd+enter (secondary) replaces all.
+    fn replace_matches(&mut self, replacement: &str, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let PaneState::Ready { editor, .. } = &self.state {
+            editor.update(cx, |state, cx| {
+                if all {
+                    state.replace_all_search_matches(replacement, window, cx);
+                } else {
+                    state.replace_current_search_match(replacement, window, cx);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    /// The session state the strip paints from: query, replace row, case
+    /// mode, match count, current index (matcher.current_match_index,
+    /// search.rs:365-367).
+    fn find_snapshot(&self, cx: &App) -> (String, bool, bool, usize, Option<usize>) {
+        let PaneState::Ready { editor, .. } = &self.state else {
+            return (String::new(), false, true, 0, None);
+        };
+        let state = editor.read(cx);
+        let session = state.search_session();
+        let matcher = &session.matcher;
+        let total = matcher.matched_ranges().len();
+        let current = (total > 0).then_some(matcher.current_match_index());
+        (session.query.clone(), session.replace_mode, session.case_insensitive, total, current)
+    }
+
+    fn replace_mode(&self, cx: &App) -> bool {
+        self.find_snapshot(cx).1
+    }
+
+    /// Whether the replace field (not the find field) holds focus, the
+    /// strip's enter/secondary-enter split (FindBar.tsx:554-556).
+    fn replace_field_focused(&self, window: &Window, cx: &App) -> bool {
+        self.find_strip
+            .as_ref()
+            .map(|strip| {
+                strip.read(cx).replace_input().read(cx).focus_handle(cx).contains_focused(window, cx)
+            })
+            .unwrap_or(false)
+    }
+
+    /// FindBar.tsx:577-579: tab moves focus to the replace field.
+    fn focus_replace_field(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(strip) = self.find_strip.as_ref() {
+            let replace = strip.read(cx).replace_input().clone();
+            replace.update(cx, |input, cx| input.focus(window, cx));
+        }
     }
 
     /// cmd+g / cmd+shift+g, intellij-macos.ts:71-72 find.next/find.previous
     /// through FindBar.tsx:263-269 findAgain: repeat the current in-doc search
     /// advancing to the next (or previous) match. Without an active session
     /// the reference opens the find bar (findAgain falls back to openFindBar
-    /// when searchAgain reports no usable query, FindBar.tsx:268), which the
-    /// kit's open_search covers (it reopens and resumes the retained query).
-    /// No editor: no-op, find needs the editor. cmd+g must NOT open the goto
-    /// dialog, that is cmd+l only (intellij-macos.ts:22).
-    fn repeat_doc_search(&mut self, forward: bool, cx: &mut Context<Self>) {
+    /// when searchAgain reports no usable query, FindBar.tsx:268), which
+    /// here means seeding the engine and showing the strip. No editor: no-op,
+    /// find needs the editor. cmd+g must NOT open the goto dialog, that is
+    /// cmd+l only (intellij-macos.ts:22).
+    fn repeat_doc_search(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let PaneState::Ready { editor, .. } = &self.state else { return };
         // No contains_focused gate: FindBar.tsx:263-269 findAgain runs from
         // editor context regardless of where the key arrives, and after esc the
@@ -822,16 +1031,16 @@ impl EditorPane {
         // The pane's handle_key only runs when the focused editor element did
         // not claim the key, so a gate here would silently drop cmd+g (the
         // "key cmd-g: unhandled" abort in the A-2 uitest).
-        editor.update(cx, |state, cx| {
-            // FindBar.tsx:263-269 findAgain: with a usable query it jumps to
-            // the next match directly; only without one it opens the find
-            // bar. An empty query is not usable (cm/find.ts findNext
-            // usableQuery gate). The bar's own seeding is seedFind
-            // (FindBar.tsx:209-258): the selection, else nothing; the word
-            // at the caret is a separate findWordAtCaret command the
-            // reference leaves unbound (FindBar.tsx:294-321, keymap
-            // find.wordAtCaret: []), so cmd+g never reads it. Only a real
-            // selection seeds a jump here; anything else opens the bar.
+        // FindBar.tsx:263-269 findAgain: with a usable query it jumps to
+        // the next match directly; only without one it opens the find
+        // bar. An empty query is not usable (cm/find.ts findNext
+        // usableQuery gate). The bar's own seeding is seedFind
+        // (FindBar.tsx:209-258): the selection, else nothing; the word
+        // at the caret is a separate findWordAtCaret command the
+        // reference leaves unbound (FindBar.tsx:294-321, keymap
+        // find.wordAtCaret: []), so cmd+g never reads it. Only a real
+        // selection seeds a jump here; anything else opens the bar.
+        let open_bar = editor.update(cx, |state, cx| {
             let retained = state.search_session().query.clone();
             if !state.search_session().is_active() || retained.trim().is_empty() {
                 let selected = state.selected_range();
@@ -841,9 +1050,7 @@ impl EditorPane {
                     state.value()[selected].to_string()
                 };
                 if query.is_empty() {
-                    // FindBar.tsx:268: no usable query, open the bar; seedFind
-                    // fills it from the selection when one exists.
-                    state.open_search(false, cx);
+                    true
                 } else {
                     state.set_search_query(query, true, cx);
                     // A fresh matcher anchors at the viewport, not at the
@@ -872,6 +1079,7 @@ impl EditorPane {
                         // (and the status bar readout) follow the match here.
                         state.set_selected_range(range.clone(), cx);
                     }
+                    false
                 }
             } else {
                 let range = if forward {
@@ -885,8 +1093,23 @@ impl EditorPane {
                 if let Some(range) = range {
                     state.set_selected_range(range.clone(), cx);
                 }
+                false
             }
         });
+        if open_bar {
+            // FindBar.tsx:268: no usable query, open the bar; seedFind
+            // fills it from the selection when one exists.
+            self.open_doc_search(false, window, cx);
+            return;
+        }
+        // A cmd+g that seeded a fresh query from the selection activates
+        // the session: the strip shows, so its inputs must exist too. No
+        // focus handoff here though, findAgain keeps the editor focused.
+        if let PaneState::Ready { editor, .. } = &self.state {
+            if editor.read(cx).search_session().is_active() && self.find_strip.is_none() {
+                self.find_strip = Some(FindStrip::new(window, cx));
+            }
+        }
         cx.stop_propagation();
     }
 
@@ -953,7 +1176,7 @@ impl EditorPane {
 }
 
 impl Render for EditorPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let ty = &IslandsTheme::TYPOGRAPHY;
         // EditorArea.tsx has no per-file header strip above the editor: the
@@ -985,8 +1208,17 @@ impl Render for EditorPane {
                     .text_color(theme.danger().hsla())
                     .child(Label::new(message.clone())),
             ),
-            PaneState::Ready { editor, .. } => pane.child(
-                div().flex_1().min_h_0().flex().flex_col().child(
+            PaneState::Ready { editor, .. } => {
+                // .findContainer sits above the editor (EditorArea.tsx, the
+                // strip before the code in the flex column) while the
+                // engine session is active; find_strip.rs owns the paint.
+                let strip = self
+                    .find_strip
+                    .as_ref()
+                    .filter(|_| editor.read(cx).search_session().is_active())
+                    .map(|strip| find_strip::render_strip(self, &theme, strip, window, cx));
+                pane.child(
+                    div().flex_1().min_h_0().flex().flex_col().children(strip).child(
                     Editor::new(editor)
                         .font_family(ty.font_mono)
                         .text_size(px(ty.fs_code))
@@ -998,8 +1230,9 @@ impl Render for EditorPane {
                                 .with_line_number_color(theme.palette.fg_line_number.hsla())
                                 .with_active_line_number_color(theme.palette.fg_line_number_current.hsla()),
                         ),
-                ),
-            ),
+                    ),
+                )
+            }
         }
     }
 }
