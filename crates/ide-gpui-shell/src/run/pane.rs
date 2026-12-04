@@ -95,6 +95,12 @@ pub struct RunPane {
     /// Follow the console tail as output arrives (reference `follow`,
     /// RunView.tsx:111); Scroll to End toggles it.
     follow: bool,
+    /// Pause Output: a snapshot of the lines at pause time, the view renders
+    /// it instead of the live model while set (ConsoleView.tsx:310-315:
+    /// `paused` is a frozen copy, `lines = paused ?? model.lines`). The
+    /// model keeps appending, nothing is dropped; unpausing shows
+    /// everything that arrived meanwhile.
+    paused: Option<Vec<ConsoleLine>>,
     /// The stdin input row (find pane's query input pattern); Enter sends
     /// the line, Ctrl+D closes stdin (ConsoleView.tsx:703).
     stdin_input: Entity<InputState>,
@@ -114,6 +120,7 @@ pub struct RunPane {
     clear_focus_handle: FocusHandle,
     follow_focus_handle: FocusHandle,
     rerun_focus_handle: FocusHandle,
+    pause_focus_handle: FocusHandle,
     scroll: ScrollHandle,
 }
 
@@ -142,6 +149,7 @@ impl RunPane {
             selected: 0,
             picker_open: false,
             follow: true,
+            paused: None,
             stdin_input,
             stdin_closed: false,
             _drain: None,
@@ -154,6 +162,7 @@ impl RunPane {
             clear_focus_handle: cx.focus_handle(),
             follow_focus_handle: cx.focus_handle(),
             rerun_focus_handle: cx.focus_handle(),
+            pause_focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
         }
     }
@@ -193,6 +202,7 @@ impl RunPane {
             || self.clear_focus_handle.contains_focused(window, cx)
             || self.follow_focus_handle.contains_focused(window, cx)
             || self.rerun_focus_handle.contains_focused(window, cx)
+            || self.pause_focus_handle.contains_focused(window, cx)
     }
 
     fn runtime(&self) -> tokio::runtime::Handle {
@@ -220,6 +230,8 @@ impl RunPane {
         self.config_name = name.to_string();
         // Each run gets a fresh stdin (store.ts:1087 resets stdinClosed).
         self.stdin_closed = false;
+        // The frozen view belongs to the previous run's output.
+        self.paused = None;
         cx.notify();
 
         let host = self.host.host().clone();
@@ -373,6 +385,22 @@ impl RunPane {
         let Some(id) = self.session.as_ref().map(RunSession::id) else { return };
         close_stdin(self.host.host(), &self.runtime(), id);
         self.stdin_closed = true;
+        cx.notify();
+    }
+
+    /// Pause Output (ConsoleView.tsx:314 `togglePaused`): freeze the lines
+    /// as they are now — the open last line gets a copy because the model
+    /// may still append to it (`copyLine`, ConsoleView.tsx:142) — or drop
+    /// the snapshot to resume, which shows everything that arrived in
+    /// between (the model never stopped appending).
+    fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        self.paused = match self.paused.take() {
+            Some(_) => None,
+            None => {
+                let lines = self.console.tail(usize::MAX).to_vec();
+                Some(lines)
+            }
+        };
         cx.notify();
     }
 
@@ -601,11 +629,15 @@ impl RunPane {
                     .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
                     .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
                     .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
+                        // Clear All drops the frozen view too (ConsoleView.tsx:675
+                        // setPaused(null) before onClear).
+                        pane.paused = None;
                         pane.console.clear();
                         cx.notify();
                     }))
                     .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
                         if key_activates(event) {
+                            pane.paused = None;
                             pane.console.clear();
                             cx.notify();
                         }
@@ -646,6 +678,39 @@ impl RunPane {
                         }
                     }))
                     .child(Label::new("Follow").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+            )
+            // Pause Output (ConsoleView.tsx:669): checked-state toggle; the
+            // reference parks it in the console's overflow menu, the port
+            // keeps the toolbar's flat button pattern (Clear/Follow).
+            .child(
+                div()
+                    .id("run-pause")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .track_focus(&self.pause_focus_handle.clone())
+                    .aria_label("Pause Output")
+                    .flex()
+                    .items_center()
+                    .h(px(H_CONTROL))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .rounded(px(radius.control))
+                    .when(self.paused.is_some(), |b| b.text_color(theme.ink().hsla()))
+                    .when(self.paused.is_none(), |b| b.text_color(theme.ink_muted().hsla()))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
+                        pane.toggle_pause(cx);
+                    }))
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
+                        if key_activates(event) {
+                            pane.toggle_pause(cx);
+                        }
+                    }))
+                    .child(
+                        Label::new(if self.paused.is_some() { "Paused" } else { "Pause" })
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
             )
     }
 
@@ -783,7 +848,8 @@ impl RunPane {
     }
 
     /// The console body: status note for idle/failed/exited, otherwise the
-    /// trailing lines as styled span runs.
+    /// trailing lines as styled span runs. While paused, the frozen
+    /// snapshot renders instead of the live tail (ConsoleView.tsx:313).
     fn body(&mut self, _cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = self.theme;
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -804,8 +870,14 @@ impl RunPane {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .bg(theme.island().hsla());
-        for line in self.console.tail(RENDER_TAIL) {
-            list = list.child(self.render_line(line));
+        if let Some(frozen) = &self.paused {
+            for line in frozen {
+                list = list.child(self.render_line(line));
+            }
+        } else {
+            for line in self.console.tail(RENDER_TAIL) {
+                list = list.child(self.render_line(line));
+            }
         }
         list.into_any_element()
     }
@@ -910,6 +982,35 @@ mod tests {
         let compact = IslandsTheme::with_density(ThemeMode::Light, Density::Compact);
         assert_eq!(super::row_height(&normal), 24.0, "picker row normal (ConfigChooser.tsx:51)");
         assert_eq!(super::row_height(&compact), 22.0, "--h-row compact (tokens.css:1593)");
+    }
+
+    #[test]
+    fn pause_snapshot_freezes_while_the_model_appends() {
+        // ConsoleView.tsx:310-315: the paused view is a frozen copy of the
+        // lines; the model keeps appending, nothing is dropped.
+        let mut console = ConsoleModel::default();
+        console.feed(OutputChunk::Stdout { text: "first\n".into() });
+        let frozen: Vec<_> = console.tail(usize::MAX).to_vec();
+        console.feed(OutputChunk::Stdout { text: "second\n".into() });
+        // The snapshot stays at pause time...
+        assert_eq!(frozen.len(), 1);
+        assert_eq!(frozen[0].text, "first");
+        // ...while the live model already has both.
+        assert_eq!(console.lines().len(), 2);
+        assert_eq!(console.lines()[1].text, "second");
+    }
+
+    #[test]
+    fn resume_shows_everything_that_arrived_meanwhile() {
+        // ConsoleView.tsx:312 `lines = paused ?? model.lines`: dropping the
+        // snapshot puts the live model back, mid-pause output included.
+        let mut console = ConsoleModel::default();
+        console.feed(OutputChunk::Stdout { text: "a\n".into() });
+        let frozen: Vec<_> = console.tail(usize::MAX).to_vec();
+        console.feed(OutputChunk::Stdout { text: "b\nc\n".into() });
+        drop(frozen); // unpause
+        assert_eq!(console.tail(usize::MAX).len(), 3);
+        assert_eq!(console.lines()[2].text, "c");
     }
 
     #[test]
