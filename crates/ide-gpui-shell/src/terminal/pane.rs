@@ -1310,11 +1310,11 @@ mod tests {
             Some(SelRange { anchor: (0, 8), head: (0, 10) }),
             "parenthesis is its own word (default separator)"
         );
-        session.grid.feed(b"  two  ");
+        session.grid.feed(b"\r\n  two  ");
         assert_eq!(
             word_span_of(&session.grid, 1, 1),
-            Some(SelRange { anchor: (1, 0), head: (1, 3) }),
-            "space click expands through the spaces"
+            Some(SelRange { anchor: (1, 0), head: (1, 1) }),
+            "space click expands through the space run only"
         );
         crate::terminal::session::kill_terminal(&host_inner, &runtime, session.id);
         host.shutdown();
@@ -1323,11 +1323,12 @@ mod tests {
 
     #[test]
     fn drag_past_the_edge_ramps_the_scroll() {
-        // xterm's ramp (SelectionService.ts:417-430): 1 line/tick just past
-        // the edge, 15 at 50px out, sign flips below the top.
-        assert_eq!(drag_scroll_amount_of(Some((0.0, 100.0)), 102.0), Some(1));
+        // xterm's ramp (SelectionService.ts:417-430): normalized offset o
+        // -> sign(o) + round(o * 14), so 2px past is already 2 lines/tick,
+        // -25px is -8, and the clamp tops at ±15.
+        assert_eq!(drag_scroll_amount_of(Some((0.0, 100.0)), 102.0), Some(2));
         assert_eq!(drag_scroll_amount_of(Some((0.0, 100.0)), 150.0), Some(15));
-        assert_eq!(drag_scroll_amount_of(Some((0.0, 100.0)), -25.0), Some(-1));
+        assert_eq!(drag_scroll_amount_of(Some((0.0, 100.0)), -25.0), Some(-8));
         assert_eq!(drag_scroll_amount_of(Some((0.0, 100.0)), -60.0), Some(-15));
         assert_eq!(drag_scroll_amount_of(Some((0.0, 100.0)), 50.0), None, "inside the pane");
     }
