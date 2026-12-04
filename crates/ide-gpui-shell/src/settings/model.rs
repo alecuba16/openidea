@@ -125,6 +125,7 @@ impl SettingsRow {
             "terminal.cursorShape" => settings.terminal.cursor_shape.clone(),
             "terminal.cursorBlink" => bool_text(settings.terminal.cursor_blink),
             "terminal.maxFps" => settings.terminal.max_fps.clone(),
+            "terminal.osc52Clipboard" => bool_text(settings.terminal.osc52_clipboard),
             "mcpServer.enabled" => bool_text(settings.mcp_server.enabled),
             "mcpServer.runWithoutConfirmation" => bool_text(settings.mcp_server.run_without_confirmation),
             "mcpServer.agentTabLimit" => settings.mcp_server.agent_tab_limit.to_string(),
@@ -490,7 +491,9 @@ pub const TERMINAL_MAX_FPS: &[&str] = &["unlimited", "60", "30", "15", "10"];
 /// metrics, `terminal.env`, `terminal.appTitleAsTabName`, `terminal.closeOnExit`,
 /// `terminal.optionAsMeta`, `terminal.escapeToEditor`, `terminal.shellIntegration`,
 /// `terminal.overrideIdeShortcuts`, `terminal.highlightHyperlinks`,
-/// `terminal.runCommandsUsingIde`, `terminal.osc52Clipboard`.
+/// `terminal.runCommandsUsingIde`.
+/// `terminal.osc52Clipboard` is here: the terminal pane reads it live at
+/// OSC 52 payload time (terminal/pane.rs:258, tools.tsx:256-261).
 pub fn terminal_rows() -> Vec<SettingsRow> {
     vec![
         SettingsRow {
@@ -539,6 +542,13 @@ pub fn terminal_rows() -> Vec<SettingsRow> {
             key: "terminal.mouseReporting",
             label: "Mouse reporting",
             hint: "let programs track the mouse instead of the IDE",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "terminal.osc52Clipboard",
+            label: "Let programs copy to the clipboard (OSC 52)",
+            hint: "for tmux, Neovim and other programs, also over SSH; programs can't read the clipboard",
             kind: RowKind::Boolean,
             scope: SettingsScope::Project,
         },
@@ -712,6 +722,20 @@ mod tests {
                 ("mcpServer.fixedToken", "false"),
             ],
         );
+    }
+
+    #[test]
+    fn osc52_row_sits_on_the_terminal_page_with_the_default_on() {
+        // tools.tsx:256-261's row; the pane reads the key live (pane.rs:258),
+        // so the row is honest only if it shows the struct's own value.
+        let rows = terminal_rows();
+        let row = rows.iter().find(|r| r.key == "terminal.osc52Clipboard").unwrap();
+        assert_eq!(row.label, "Let programs copy to the clipboard (OSC 52)");
+        assert_eq!(row.kind, RowKind::Boolean);
+        assert_eq!(row.scope, SettingsScope::Project);
+        assert_eq!(row.display_value(&Settings::default()), "true", "the struct defaults to true");
+        assert_eq!(row.raw("true").as_deref(), Some("true"));
+        assert_eq!(active_page_rows(PageId::Terminal).iter().any(|r| r.key == "terminal.osc52Clipboard"), true);
     }
 
     #[test]
