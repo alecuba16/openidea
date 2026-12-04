@@ -6573,6 +6573,7 @@ dependencies = [
  "gpui-kit",
  "ide-core",
  "ide-host",
+ "ide-language",
  "parking_lot 0.12.5",
  "serde_json",
  "tokio",

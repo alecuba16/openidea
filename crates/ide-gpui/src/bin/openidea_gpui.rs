@@ -5,19 +5,19 @@
 //! thread. `HostConfig.runtime` receives the Tokio handle, and every
 //! backend call still goes through `ide_host::ops`.
 
+use gpui_kit::*;
 use ide_gpui::platform::theme::{self, Palette};
 use ide_gpui::platform::window;
 use std::sync::Arc;
-use std::time::Duration;
 
 struct Workbench {
     clicks: usize,
 }
 
-impl gpui_kit::prelude::Render for Workbench {
+impl gpui_kit::Render for Workbench {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::theme(cx).palette;
-        gpui_kit::prelude::div()
+        div()
             .size_full()
             .flex()
             .items_center()
@@ -26,7 +26,7 @@ impl gpui_kit::prelude::Render for Workbench {
             .text_color(palette.fg)
             .child(format!("OpenIDEA GPUI · clicks: {}", self.clicks))
             .child(
-                gpui_kit::prelude::div()
+                div()
                     .id("wave0-button")
                     .flex()
                     .items_center()
@@ -57,14 +57,12 @@ fn main() {
             window::init(cx);
             theme::init(cx, Palette::light());
 
-            let host = {
+            let _host = {
                 let _guard = runtime.enter();
                 // Wave 1 wires the real sink_for; wave 0 proves the handle
                 // reaches Host::new from inside GPUI's run closure.
-                let languages = Arc::new(
-                    ide_host::LanguageRegistry::load(None)
-                        .expect("language registry"),
-                );
+                let languages =
+                    Arc::new(ide_language::LanguageRegistry::load(None).expect("language registry"));
                 ide_host::Host::new(ide_host::HostConfig {
                     config_dir: std::env::temp_dir().join("openidea-gpui-wave0"),
                     data_dir: std::env::temp_dir().join("openidea-gpui-wave0"),
@@ -78,20 +76,16 @@ fn main() {
                 })
             };
 
-            let window_handle = gpui_kit::open_window(
-                gpui_kit::prelude::WindowOptions::default(),
+            let (window_handle, _root) = gpui_kit::open_window(
+                WindowOptions::default(),
                 cx,
                 |_, cx| cx.new(|_| Workbench { clicks: 0 }),
             )
             .expect("workbench window");
-            window::registry(cx)
-                .register_main(window_handle.window_handle());
+            window::registry(cx).register_main(window_handle);
 
             // Keep the runtime handle alive: Host::new stored it, and the
             // workbench's background work lands on its workers.
             std::mem::forget(runtime);
         });
-
-    // Silence unused variable warnings while wave 0 only proves bootstrap.
-    let _ = Duration::from_secs(0);
 }

@@ -2,7 +2,7 @@
 //! projects are stored under. GPUI windows get stable labels from this
 //! registry, mirroring the Tauri app's per-window project keying.
 
-use gpui_kit::prelude::*;
+use gpui_kit::*;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
