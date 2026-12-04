@@ -521,13 +521,23 @@ impl RunPane {
                     .when(self.picker_open, |b| b.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
                     .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
                     .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
-                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
+                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
                         pane.picker_open = !pane.picker_open;
+                        if pane.picker_open {
+                            // The chooser popup focuses its search field when
+                            // it opens (ConfigChooser.tsx:368 data-autofocus
+                            // inside the Popup); the port's popup root stands
+                            // in for the missing input.
+                            window.focus(&pane.picker_focus_handle.clone(), cx);
+                        }
                         cx.notify();
                     }))
-                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
                         if key_activates(event) {
                             pane.picker_open = !pane.picker_open;
+                            if pane.picker_open {
+                                window.focus(&pane.picker_focus_handle.clone(), cx);
+                            }
                             cx.notify();
                         }
                     }))
@@ -794,6 +804,20 @@ impl RunPane {
             .border_color(theme.palette.border.hsla())
             .rounded(px(radius.popup))
             .shadow_sm()
+            .track_focus(&self.picker_focus_handle.clone())
+            // Enter accepts the selected config like the reference's
+            // chooser: its search input's onKeyDown maps bare Enter in
+            // select mode to activate(row, "select") — close + selectConfig,
+            // no run (ConfigChooser.tsx:265, :227-251). The port has no
+            // picker search input (declared gap), so the popup root carries
+            // the key and its own focus.
+            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
+                if event.keystroke.key == "enter" && !pane.configs.is_empty() {
+                    pane.selected = pane.selected.min(pane.configs.len() - 1);
+                    pane.picker_open = false;
+                    cx.notify();
+                }
+            }))
             .child(list)
             // Themed scrollbar over the picker list. Metrics per the reference: the config
             // chooser is a Popup (ConfigChooser.tsx:344), the reference's

@@ -501,6 +501,16 @@ impl FindToolWindow {
         self.focus_handle.clone()
     }
 
+    /// The query input's handle, the reference's activate target: toolwindow
+    /// focus walks to the first visible [data-autofocus] in the body
+    /// (ToolWindows.tsx:845-849), and FindInFiles marks the pattern SearchField
+    /// (FindInFiles.tsx:699). Typing after cmd+3 lands in the field, not on
+    /// the pane root.
+    pub fn autofocus_handle(&self, cx: &App) -> FocusHandle {
+        use gpui_kit::gpui::Focusable;
+        self.query_input.read(cx).focus_handle(cx)
+    }
+
     /// Whether the pane subtree holds focus: the root, the query/replace
     /// inputs, or any header control (isFocusWithinToolWindow, store.ts:607-612).
     pub fn is_focused(&self, window: &Window, cx: &App) -> bool {

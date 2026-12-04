@@ -317,11 +317,18 @@ impl Shell {
         }
     }
 
-    /// window.focus on the pane's focus root (focusToolWindow's request).
+    /// window.focus on the pane's content target, not the bare root: the
+    /// reference's activate walks to the first visible [data-autofocus] in
+    /// the tool window body, falling back down the tree, then the body
+    /// itself (ToolWindows.tsx:845-868). Find's autofocus is the pattern
+    /// field (FindInFiles.tsx:699); Run's is the console body
+    /// (ConsoleView.tsx:821 data-autofocus, tabIndex -1), which the pane root
+    /// already models; Problems/History expose no autofocus and no
+    /// non-button focusable either, so they fall to the body/root too.
     fn focus_bottom_window(&mut self, window_id: BottomWindow, window: &mut Window, cx: &mut Context<Self>) {
         let ShellState::Ready { find, run, terminal, problems, history, .. } = &self.state else { return };
         let focus = match window_id {
-            BottomWindow::Find => find.read(cx).focus_handle().clone(),
+            BottomWindow::Find => find.read(cx).autofocus_handle(cx),
             BottomWindow::Run => run.read(cx).focus_handle(),
             BottomWindow::Terminal => terminal.read(cx).focus_handle(),
             BottomWindow::Problems => problems.read(cx).focus_handle(),
@@ -2189,6 +2196,19 @@ fn main() {
                         return;
                     }
                     for action in actions {
+                        // A real event loop polls every ready task between two
+                        // keystrokes; the runner must too. It is one foreground
+                        // task itself, and when its next action is immediately
+                        // pollable (state already ready) the loop never yields
+                        // to the executor, so drains spawned by the previous
+                        // action (SE's cx.spawn folds, the caret observer) are
+                        // never polled and the UI sticks at "Searching…"
+                        // forever. Await one background tick per action: the
+                        // timer is a real yield to the foreground executor, the
+                        // same futures a live event loop would run, no action is
+                        // special-cased (r8: se_yield probe proved a forced yield
+                        // paints Files/Symbols rows; a bare poll loop did not).
+                        _ = cx.background_executor().timer(std::time::Duration::from_millis(1)).await;
                         // Actions touching the editor need its doc loaded; the
                         // doc open is async on the host runtime. Poll until the
                         // kit editor exists, bounded so a failed load still ends
@@ -2214,9 +2234,15 @@ fn main() {
                                 _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
                             };
                             if !loaded {
+                                // A timeout here is a failed run, not a pass: the
+                                // doc never loaded, so editor_type has nothing
+                                // to type into. Exit 1 like an assert miss —
+                                // quitting through NSApp lands status 0
+                                // (gpui-fast-macos platform.rs:582-596) and a
+                                // typing-into-nothing script must not pass
+                                // (A7-2, C7-3).
                                 eprintln!("uitest: editor never finished loading before {}", action.name());
-                                cx.update(|cx| cx.quit());
-                                return;
+                                std::process::exit(1);
                             }
                         }
                         if matches!(action, Action::Key(_) | Action::DumpPng(_)) {
@@ -2236,9 +2262,11 @@ fn main() {
                                 _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
                             };
                             if !loaded {
+                                // Same honesty as editor_type above: a pane stuck
+                                // in Loading for the whole 30s cap is a failed
+                                // run, not a pass.
                                 eprintln!("uitest: editor never finished loading before {}", action.name());
-                                cx.update(|cx| cx.quit());
-                                return;
+                                std::process::exit(1);
                             }
                         }
                         // Quorum-C finding 5: no kit cursor event fires on
@@ -2265,9 +2293,10 @@ fn main() {
                                 _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
                             };
                             if !settled {
-                                eprintln!("uitest: editor never finished loading before {}", action.name());
-                                cx.update(|cx| cx.quit());
-                                return;
+                                // The caret never settled: failed run, exit 1
+                                // (same class as the load timeouts above).
+                                eprintln!("uitest: caret never settled before {}", action.name());
+                                std::process::exit(1);
                             }
                             _ = shell.update_in(cx, |shell, _window, cx| shell.uitest_refresh_caret(cx));
                         }

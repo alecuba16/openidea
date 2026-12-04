@@ -2,7 +2,7 @@
 //! `SearchEverywhere.tsx` ("navigate.searchEverywhere", Shift Shift). One
 //! query input, the host nav ops `find_files` / `find_symbols` and the
 //! project text search streamed through the same host op Find uses, grouped
-//! Files / Symbols / In files like the reference's sections. Match rows the
+//! Files / Symbols / Text like the reference's sections (model.ts:39). Match rows the
 //! arrow keys walk and Enter opens. Header category tabs, a hint footer,
 //! PageUp/PageDown and cmd+Up/Down group jumps, the reference's chrome.
 
@@ -376,7 +376,7 @@ impl SeCategory {
             SeCategory::All => "All",
             SeCategory::Files => "Files",
             SeCategory::Symbols => "Symbols",
-            SeCategory::Content => "In files",
+            SeCategory::Content => "Text",
         }
     }
 
@@ -490,7 +490,9 @@ pub fn build_flat_rows(
         Err(e) => notes.push(format!("Symbols: {e}")),
     }
     if !content.is_empty() {
-        out.push(FlatRow::Header("In files"));
+        // The reference's section header for text matches (SECTION_TITLES.text,
+        // model.ts:61), same word as its tab (model.ts:39).
+        out.push(FlatRow::Header("Text"));
         out.extend(content.iter().cloned().map(FlatRow::Content));
     }
     out
@@ -528,7 +530,7 @@ pub fn kind_label(kind: SymbolKind) -> &'static str {
 
 /// Per-tab result filters, the reference filters.ts SeFilters port: excluded
 /// extension-based file types on Files, excluded symbol kinds on Symbols, an
-/// include mask on In files. Stored as exclusions so new types show by default
+/// include mask on the Text tab. Stored as exclusions so new types show by default
 /// (filters.ts:4-5). The reference excludes language ids; the port's rows
 /// carry no language, so Files filters by extension groups and Symbols by
 /// kind, the same masking effect on results.
@@ -539,7 +541,7 @@ pub struct SeFilters {
     /// Excluded symbol kinds, Symbols tab.
     pub symbols: Vec<SymbolKind>,
     /// Comma-separated include globs (`*.rs, !*.test.*`), empty = every file,
-    /// In files tab (filters.ts:16-17).
+    /// Text tab (filters.ts:16-17, model.ts:39).
     pub text_mask: String,
 }
 
@@ -1060,7 +1062,7 @@ impl SearchEverywhereOverlay {
     /// Sets the funnel filters and re-runs whatever the query needs, the
     /// reference's controller re-run on filter change (SearchEverywhere.tsx
     /// effect depends on `filter`). Files and Symbols mask the folded rows,
-    /// In files goes into the query's masks.
+    /// The Text-tab mask goes into the query's masks.
     pub fn set_filters(&mut self, filters: SeFilters, cx: &mut Context<Self>) {
         self.filters = filters;
         let pattern = self.pattern(cx);
@@ -1970,7 +1972,7 @@ mod tests {
                 FlatRow::File(files.clone().unwrap().remove(0)),
                 FlatRow::Header("Symbols"),
                 FlatRow::Symbol(symbols.clone().unwrap().remove(0)),
-                FlatRow::Header("In files"),
+                FlatRow::Header("Text"),
                 FlatRow::Content(content_row("src/a.rs", 20)),
             ]
         );
@@ -1981,7 +1983,7 @@ mod tests {
         let content = vec![content_row("src/a.rs", 20)];
         let mut notes = Vec::new();
         let rows = build_flat_rows(&Ok(Vec::new()), &Ok(Vec::new()), &content, &mut notes);
-        assert_eq!(rows, vec![FlatRow::Header("In files"), FlatRow::Content(content_row("src/a.rs", 20))]);
+        assert_eq!(rows, vec![FlatRow::Header("Text"), FlatRow::Content(content_row("src/a.rs", 20))]);
         assert_eq!(notes, vec!["Files: no files".to_owned(), "Symbols: no symbols".to_owned()]);
     }
 
@@ -2219,16 +2221,18 @@ mod tests {
                 line: 1,
                 col: 0,
             }),
-            FlatRow::Header("In files"),
+            FlatRow::Header("Text"),
             FlatRow::Content(content_row("a.rs", 4)),
         ]
     }
 
     #[test]
     fn category_tabs_cover_only_the_groups_the_backend_fills() {
-        // No Actions tab: no action search exists, an empty tab would be a lie.
+        // No Classes/Endpoints/Actions tabs: no source feeds them, an
+        // always-empty tab would be a lie (declared in parity-gaps.md).
+        // The text tab keeps the reference's word (model.ts:39).
         let labels: Vec<&str> = SeCategory::TABS.iter().map(|c| c.label()).collect();
-        assert_eq!(labels, vec!["All", "Files", "Symbols", "In files"]);
+        assert_eq!(labels, vec!["All", "Files", "Symbols", "Text"]);
     }
 
     #[test]
@@ -2243,7 +2247,7 @@ mod tests {
                 FlatRow::File(FileRow { path: PathBuf::from("/p/b.rs"), rel_path: "b.rs".into() }),
             ]
         );
-        // The Symbols and In files headers lost their rows, they must not
+        // The Symbols and Text headers lost their rows, they must not
         // dangle in the filtered list.
         let symbols = filter_rows(&rows, SeCategory::Symbols);
         assert_eq!(symbols.len(), 2);
@@ -2273,10 +2277,10 @@ mod tests {
     fn cmd_arrows_jump_between_groups_skipping_headers() {
         let rows = sample_rows();
         assert_eq!(group_jump(&rows, 1, true), Some(4), "Files row down to the Symbols group's first row");
-        assert_eq!(group_jump(&rows, 4, true), Some(6), "Symbols down to In files");
+        assert_eq!(group_jump(&rows, 4, true), Some(6), "Symbols down to Text");
         assert_eq!(group_jump(&rows, 4, false), Some(2), "Symbols up lands on the last Files row");
         assert_eq!(group_jump(&rows, 1, false), None, "no group above Files");
-        assert_eq!(group_jump(&rows, 6, true), None, "no group below In files");
+        assert_eq!(group_jump(&rows, 6, true), None, "no group below Text");
     }
 
     #[test]
@@ -2303,6 +2307,6 @@ mod tests {
         let category = SeCategory::Files;
         let visible = filter_rows(&rows, category);
         assert!(visible.iter().all(|r| !r.is_header() || r == &FlatRow::Header("Files")));
-        assert_eq!(visible.len(), 3, "Files header plus its two rows, Symbols/In files gone");
+        assert_eq!(visible.len(), 3, "Files header plus its two rows, Symbols/Text gone");
     }
 }
