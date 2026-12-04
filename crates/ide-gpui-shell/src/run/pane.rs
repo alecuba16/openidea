@@ -135,12 +135,12 @@ pub struct RunPane {
 }
 
 /// Convenience constructor mirroring the terminal's `terminal_pane`.
-pub fn run_pane(host: Arc<HostHandle>, theme: IslandsTheme, window: &mut Window, cx: &mut App) -> Entity<RunPane> {
-    cx.new(|cx| RunPane::new(host, theme, window, cx))
+pub fn run_pane(host: Arc<HostHandle>, window: &mut Window, cx: &mut App) -> Entity<RunPane> {
+    cx.new(|cx| RunPane::new(host, window, cx))
 }
 
 impl RunPane {
-    pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stdin_input = cx.new(|cx| InputState::new(window, cx).placeholder("Send to stdin…"));
         cx.subscribe(&stdin_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -150,7 +150,7 @@ impl RunPane {
         .detach();
         Self {
             host,
-            theme,
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: RunState::Failed(NOT_STARTED.into()),
             session: None,
             console: ConsoleModel::default(),
@@ -213,12 +213,6 @@ impl RunPane {
         } else {
             self.picker_last_closed = Some(std::time::Instant::now());
         }
-        cx.notify();
-    }
-
-    /// Theme swap from the shell (the tree/find pane pattern).
-    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
         cx.notify();
     }
 
@@ -455,24 +449,24 @@ impl RunPane {
     /// The status line's text for a non-running state. The idle note is
     /// fg-faint, the reference's empty-state ink (visual-gaps.md 9).
     fn note(&self) -> Option<(String, gpui_kit::Hsla)> {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         match &self.state {
-            RunState::Starting => Some(("Starting run…".to_string(), theme.ink_muted().hsla())),
+            RunState::Starting => Some(("Starting run…".to_string(), theme.ink_muted())),
             RunState::Failed(message) if message == NOT_STARTED => Some((
                 if self.configs.is_empty() {
                     "No run configurations detected.".to_string()
                 } else {
                     "No run yet. Press Start to run the selected configuration.".to_string()
                 },
-                theme.ink_faint().hsla(),
+                theme.ink_faint(),
             )),
-            RunState::Failed(message) => Some((format!("Cannot start run: {message}"), theme.danger().hsla())),
+            RunState::Failed(message) => Some((format!("Cannot start run: {message}"), theme.danger())),
             RunState::Exited { code } => Some((
                 match code {
                     Some(code) => format!("Process exited with code {code}"),
                     None => "Process exited".to_string(),
                 },
-                theme.ink_muted().hsla(),
+                theme.ink_muted(),
             )),
             RunState::Running => None,
         }
@@ -481,22 +475,22 @@ impl RunPane {
     /// A span's foreground: the kind's ink, the ANSI slot through the
     /// terminal palette, bold/dim/italic folded in by the caller's element.
     fn span_fg(&self, kind: LineKind, style: &SpanStyle) -> gpui_kit::Hsla {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let base = match style.fg {
-            Some(slot) => self.ansi(slot).hsla(),
+            Some(slot) => self.ansi(slot),
             None => self.line_color(kind),
         };
         if style.dim {
-            return theme.ink_faint().hsla();
+            return theme.ink_faint();
         }
         if style.bold && style.fg.is_none() {
-            return theme.ink().hsla();
+            return theme.ink();
         }
         base
     }
 
     /// Terminal palette entry for a slot (terminal pane.rs:291's mapping).
-    fn ansi(&self, slot: AnsiSlot) -> crate::theme::Color {
+    fn ansi(&self, slot: AnsiSlot) -> gpui_kit::Hsla {
         let p = &self.theme.palette;
         match slot {
             AnsiSlot::Black => p.terminal_ansi_black,
@@ -519,16 +513,16 @@ impl RunPane {
     }
 
     fn line_color(&self, kind: LineKind) -> gpui_kit::Hsla {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         match kind {
-            LineKind::Stdout => theme.ink().hsla(),
-            LineKind::Stderr => theme.danger().hsla(),
-            LineKind::System => theme.ink_muted().hsla(),
+            LineKind::Stdout => theme.ink(),
+            LineKind::Stderr => theme.danger(),
+            LineKind::System => theme.ink_muted(),
         }
     }
 
     fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS;
         let live = self.state.is_live();
@@ -542,12 +536,12 @@ impl RunPane {
             .h(px(TOOLBAR_HEIGHT))
             .px(px(IslandsTheme::SPACING.two))
             .border_b_1()
-            .border_color(theme.palette.border.hsla())
+            .border_color(theme.palette.border)
             .child(
                 Label::new(if live { self.config_name.clone() } else { "Run".to_string() })
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))
-                    .text_color(theme.ink_secondary().hsla()),
+                    .text_color(theme.ink_secondary()),
             )
             .child(
                 div()
@@ -561,10 +555,10 @@ impl RunPane {
                     .h(px(H_CONTROL))
                     .px(px(IslandsTheme::SPACING.two))
                     .rounded(px(radius.control))
-                    .text_color(theme.ink_secondary().hsla())
-                    .when(self.picker_open, |b| b.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                    .text_color(theme.ink_secondary())
+                    .when(self.picker_open, |b| b.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                     .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
                         pane.picker_open = !pane.picker_open;
                         if pane.picker_open && pane.picker_reopen_suppressed() {
@@ -618,9 +612,9 @@ impl RunPane {
                     .h(px(H_CONTROL))
                     .px(px(IslandsTheme::SPACING.two))
                     .rounded(px(radius.control))
-                    .text_color(theme.ink_secondary().hsla())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                     .on_click(
                         cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| pane.start_selected(window, cx)),
                     )
@@ -647,9 +641,9 @@ impl RunPane {
                         .h(px(H_CONTROL))
                         .px(px(IslandsTheme::SPACING.two))
                         .rounded(px(radius.control))
-                        .text_color(theme.ink_secondary().hsla())
-                        .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
-                        .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                        .text_color(theme.ink_secondary())
+                        .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                        .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                         .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| pane.rerun(window, cx)))
                         .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
                             if key_activates(event) {
@@ -672,9 +666,9 @@ impl RunPane {
                         .h(px(H_CONTROL))
                         .px(px(IslandsTheme::SPACING.two))
                         .rounded(px(radius.control))
-                        .text_color(theme.danger().hsla())
-                        .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
-                        .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                        .text_color(theme.danger())
+                        .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                        .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                         .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| pane.stop(cx)))
                         .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
                             if key_activates(event) {
@@ -698,9 +692,9 @@ impl RunPane {
                     .h(px(H_CONTROL))
                     .px(px(IslandsTheme::SPACING.two))
                     .rounded(px(radius.control))
-                    .text_color(theme.ink_secondary().hsla())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                     .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
                         // Clear All drops the frozen view too (ConsoleView.tsx:675
                         // setPaused(null) before onClear).
@@ -730,10 +724,10 @@ impl RunPane {
                     .h(px(H_CONTROL))
                     .px(px(IslandsTheme::SPACING.two))
                     .rounded(px(radius.control))
-                    .when(self.follow, |b| b.text_color(theme.ink().hsla()))
-                    .when(!self.follow, |b| b.text_color(theme.ink_muted().hsla()))
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                    .when(self.follow, |b| b.text_color(theme.ink()))
+                    .when(!self.follow, |b| b.text_color(theme.ink_muted()))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                     .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
                         pane.follow = !pane.follow;
                         if pane.follow {
@@ -767,10 +761,10 @@ impl RunPane {
                     .h(px(H_CONTROL))
                     .px(px(IslandsTheme::SPACING.two))
                     .rounded(px(radius.control))
-                    .when(self.paused.is_some(), |b| b.text_color(theme.ink().hsla()))
-                    .when(self.paused.is_none(), |b| b.text_color(theme.ink_muted().hsla()))
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                    .when(self.paused.is_some(), |b| b.text_color(theme.ink()))
+                    .when(self.paused.is_none(), |b| b.text_color(theme.ink_muted()))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                     .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
                         pane.toggle_pause(cx);
                     }))
@@ -791,7 +785,7 @@ impl RunPane {
     /// one marked, a click picks it (ConfigChooser.tsx's list, minus the
     /// search/pin/recent grouping the shell does not track yet).
     fn picker(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS;
         let row = px(row_height(&self.theme));
@@ -813,8 +807,8 @@ impl RunPane {
                     .gap(px(IslandsTheme::SPACING.one))
                     .px(px(IslandsTheme::SPACING.two))
                     .h(row)
-                    .text_color(if selected { theme.ink().hsla() } else { theme.ink_secondary().hsla() })
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                    .text_color(if selected { theme.ink() } else { theme.ink_secondary() })
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
                     .on_click(cx.listener(move |pane, _e: &gpui_kit::ClickEvent, _window, cx| {
                         pane.selected = index;
                         pane.picker_open = false;
@@ -839,7 +833,7 @@ impl RunPane {
                     Label::new("No configurations")
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_small))
-                        .text_color(theme.ink_muted().hsla()),
+                        .text_color(theme.ink_muted()),
                 ),
             );
         }
@@ -859,14 +853,14 @@ impl RunPane {
             .max_h(px(300.0))
             .flex()
             .flex_col()
-            .bg(theme.palette.bg_popup.hsla())
+            .bg(theme.palette.bg_popup)
             .border_1()
-            .border_color(theme.palette.border_popup.hsla())
+            .border_color(theme.palette.border_popup)
             .rounded(px(radius.popup_large))
             // --shadow-popup: 0 6px 20px, one layer, alpha varies by theme
             // (light 0.12, dark 0.45; tokens.css:801/:388). No stock preset
             // matches the single-layer reference, so build it directly.
-            .shadow(vec![BoxShadow::new(px(0.), px(6.), theme.shadow_popup().hsla()).blur_radius(px(20.))])
+            .shadow(vec![BoxShadow::new(px(0.), px(6.), theme.shadow_popup()).blur_radius(px(20.))])
             .track_focus(&self.picker_focus_handle.clone())
             // trapFocus (ConfigChooser.tsx:352): the shared Popup keeps Tab
             // inside the popup (Popup.tsx:235-236 trapTab). The kit's
@@ -919,11 +913,9 @@ impl RunPane {
                         .styles(|styles| {
                             styles
                                 .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
-                                .thumb(|thumb| {
-                                    thumb.inset(px(2.)).radius(px(5.)).bg(theme.palette.scrollbar_thumb.hsla())
-                                })
-                                .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                .thumb(|thumb| thumb.inset(px(2.)).radius(px(5.)).bg(theme.palette.scrollbar_thumb))
+                                .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
                         })
                         .viewport_from_layout(),
                 ),
@@ -937,7 +929,7 @@ impl RunPane {
     /// store.ts:1924). Ctrl+D closes stdin (ConsoleView.tsx:701 `onEof`),
     /// Enter sends the line (ConsoleView.tsx:704).
     fn stdin_row(&mut self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         div()
             .id("run-stdin-row")
@@ -947,7 +939,7 @@ impl RunPane {
             .px(px(IslandsTheme::SPACING.two))
             .h(px(TOOLBAR_HEIGHT))
             .border_t_1()
-            .border_color(theme.palette.border.hsla())
+            .border_color(theme.palette.border)
             .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
                 // Enter sends the line (ConsoleView.tsx:704); ctrl+d with
                 // no other modifiers is EOF (ConsoleView.tsx:701).
@@ -976,8 +968,8 @@ impl RunPane {
                     .h(px(H_CONTROL))
                     .px(px(IslandsTheme::SPACING.two))
                     .rounded(px(IslandsTheme::RADIUS.control))
-                    .text_color(theme.ink_secondary().hsla())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
                     .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
                         pane.submit_stdin(window, cx);
                     }))
@@ -997,7 +989,7 @@ impl RunPane {
     /// trailing lines as styled span runs. While paused, the frozen
     /// snapshot renders instead of the live tail (ConsoleView.tsx:313).
     fn body(&mut self, _cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         if let Some((text, color)) = self.note() {
             return div()
@@ -1015,7 +1007,7 @@ impl RunPane {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .bg(theme.island().hsla());
+            .bg(theme.island());
         if let Some(frozen) = &self.paused {
             for line in frozen {
                 list = list.child(self.render_line(line));
@@ -1051,11 +1043,9 @@ impl RunPane {
                         .styles(|styles| {
                             styles
                                 .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
-                                .thumb(|thumb| {
-                                    thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
-                                })
-                                .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                .thumb(|thumb| thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb))
+                                .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
                         })
                         .viewport_from_layout(),
                 ),
@@ -1066,7 +1056,7 @@ impl RunPane {
     /// One console line as a row of span runs, each colored and weighted by
     /// its SGR style (ConsoleView.tsx renders `line.spans` the same way).
     fn render_line(&self, line: &ConsoleLine) -> gpui_kit::AnyElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let mut row = div().id(("run-line", line.id)).flex().items_baseline().px(px(IslandsTheme::SPACING.one));
         if line.spans.is_empty() {
@@ -1100,7 +1090,7 @@ impl RunPane {
                 Label::new(" …")
                     .font_family(typography.font_mono)
                     .text_size(px(typography.fs_code))
-                    .text_color(theme.ink_muted().hsla()),
+                    .text_color(theme.ink_muted()),
             );
         }
         row.into_any_element()
@@ -1118,7 +1108,7 @@ fn key_activates(event: &KeyDownEvent) -> bool {
 
 impl Render for RunPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let takes_input =
             self.state.is_live() && !self.stdin_closed && self.session.as_ref().is_some_and(|s| s.accepts_input());
         let mut pane = div()
@@ -1128,7 +1118,7 @@ impl Render for RunPane {
             .flex()
             .flex_col()
             .relative()
-            .bg(theme.island().hsla())
+            .bg(theme.island())
             .child(self.toolbar(cx))
             .child(self.body(cx));
         if takes_input {
@@ -1160,8 +1150,8 @@ mod tests {
     #[test]
     fn row_height_follows_density_tokens() {
         use crate::theme::{Density, IslandsTheme, ThemeMode};
-        let normal = IslandsTheme::with_density(ThemeMode::Light, Density::Normal);
-        let compact = IslandsTheme::with_density(ThemeMode::Light, Density::Compact);
+        let normal = IslandsTheme::new(ThemeMode::Light).with_density(Density::Normal);
+        let compact = IslandsTheme::new(ThemeMode::Light).with_density(Density::Compact);
         assert_eq!(super::row_height(&normal), 24.0, "picker row normal (ConfigChooser.tsx:51)");
         assert_eq!(super::row_height(&compact), 22.0, "--h-row compact (tokens.css:1593)");
     }

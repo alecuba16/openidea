@@ -722,7 +722,7 @@ pub fn fold_events(results: &mut SearchResults, events: Vec<SearchEvent>) {
 }
 
 impl SearchEverywhereOverlay {
-    pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder("Type to search across the project"));
         cx.subscribe(&query_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -730,9 +730,9 @@ impl SearchEverywhereOverlay {
             }
         })
         .detach();
-        Self {
+        let this = Self {
             host,
-            theme,
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
             query_input,
             panel_width: PANEL_WIDTH,
             panel_height: PANEL_HEIGHT,
@@ -760,7 +760,14 @@ impl SearchEverywhereOverlay {
             recents_mode: true,
             _drains: Vec::new(),
             focus_handle: cx.focus_handle(),
-        }
+        };
+        // Repaint when the global Theme swaps (the React CSS-variable swap).
+        cx.observe_global::<ide_gpui::platform::theme::Theme>(|this, cx| {
+            this.theme = ide_gpui::platform::theme::theme(cx).clone();
+            cx.notify();
+        })
+        .detach();
+        this
     }
 
     fn pattern(&self, cx: &Context<Self>) -> String {
@@ -1157,11 +1164,6 @@ impl SearchEverywhereOverlay {
         self.query_input.update(cx, |state, cx| state.focus(window, cx));
     }
 
-    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
-    }
-
     fn note(&self) -> Option<String> {
         if self.running.is_some() || self.nav_running > 0 {
             return Some("Searching…".to_owned());
@@ -1191,7 +1193,7 @@ impl SearchEverywhereOverlay {
     /// tabs, the active one gets the theme's tab-selected wash + border,
     /// the same pattern the editor tab strip uses for its active tab.
     fn category_tabs(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let mut row = div()
@@ -1205,8 +1207,8 @@ impl SearchEverywhereOverlay {
             .border_b_1()
             // The 44px band's own background: --bg-frame
             // (SearchEverywhere.module.css:2, :28), not the popup body's.
-            .bg(theme.frame().hsla())
-            .border_color(theme.hairline().hsla());
+            .bg(theme.frame())
+            .border_color(theme.hairline());
         for category in SeCategory::TABS {
             let active = category == self.category;
             let tab = div()
@@ -1217,16 +1219,14 @@ impl SearchEverywhereOverlay {
                 .h(px(TAB_HEIGHT))
                 .px(px(spacing.two))
                 .rounded(px(IslandsTheme::RADIUS.small))
-                .text_color(if active { theme.ink() } else { theme.ink_secondary() }.hsla())
+                .text_color(if active { theme.ink() } else { theme.ink_secondary() })
                 // .tabActive: bg-tab-selected + border (SearchEverywhere.module.css:55-59).
                 .when(active, |el| {
-                    el.bg(theme.palette.bg_tab_selected.hsla())
-                        .border_1()
-                        .border_color(theme.palette.border_tab_selected.hsla())
+                    el.bg(theme.palette.bg_tab_selected).border_1().border_color(theme.palette.border_tab_selected)
                 })
                 // .tab hover is bg-toolbar-hover (SearchEverywhere.module.css:49),
                 // not the tree/tab hover token.
-                .when(!active, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla())))
+                .when(!active, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.select_category(category, cx);
                 }))
@@ -1244,7 +1244,7 @@ impl SearchEverywhereOverlay {
     /// The 30px hint footer, SearchEverywhere.tsx's hint links distilled to
     /// the keys the port actually handles; ink_secondary on a top hairline.
     fn footer(&self) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         div()
@@ -1255,18 +1255,18 @@ impl SearchEverywhereOverlay {
             .items_center()
             .px(px(spacing.two))
             .border_t_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             .child(
                 Label::new("Up/Down navigate \u{b7} PageUp/PageDown page \u{b7} cmd+Up/Down group \u{b7} Enter open \u{b7} Esc close")
                     .id("se-footer-hints")
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_ui))
-                    .text_color(theme.ink_secondary().hsla()),
+                    .text_color(theme.ink_secondary()),
             )
     }
 
     fn header(&self, name: &str) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         div()
@@ -1281,12 +1281,12 @@ impl SearchEverywhereOverlay {
                     .id(SharedString::from(format!("se-header-label-{name}")))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))
-                    .text_color(theme.ink_faint().hsla()),
+                    .text_color(theme.ink_faint()),
             )
     }
 
     fn row(&self, idx: usize, visible: &[FlatRow], cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let row = &visible[idx];
@@ -1295,25 +1295,25 @@ impl SearchEverywhereOverlay {
         let (path, line, labels) = match row {
             FlatRow::Header(_) => unreachable!("headers render via header()"),
             FlatRow::File(row) => {
-                (row.path.clone(), 0, vec![(row.rel_path.clone(), typography.font_mono, theme.ink().hsla())])
+                (row.path.clone(), 0, vec![(row.rel_path.clone(), typography.font_mono, theme.ink())])
             }
             FlatRow::Symbol(row) => (
                 row.path.clone(),
                 row.line,
                 vec![
                     // kind_label: the reference's SymbolBadge rendered as text.
-                    (kind_label(row.kind).to_owned(), typography.font_ui, theme.ink_faint().hsla()),
-                    (row.name.clone(), typography.font_mono, theme.ink().hsla()),
-                    (row.rel_path.clone(), typography.font_ui, theme.ink_secondary().hsla()),
+                    (kind_label(row.kind).to_owned(), typography.font_ui, theme.ink_faint()),
+                    (row.name.clone(), typography.font_mono, theme.ink()),
+                    (row.rel_path.clone(), typography.font_ui, theme.ink_secondary()),
                 ],
             ),
             FlatRow::Content(row) => (
                 row.path.clone(),
                 row.line,
                 vec![
-                    (row.rel_path.clone(), typography.font_ui, theme.ink_secondary().hsla()),
-                    ((row.line + 1).to_string(), typography.font_mono, theme.ink_faint().hsla()),
-                    (row.text.trim().to_owned(), typography.font_mono, theme.ink().hsla()),
+                    (row.rel_path.clone(), typography.font_ui, theme.ink_secondary()),
+                    ((row.line + 1).to_string(), typography.font_mono, theme.ink_faint()),
+                    (row.text.trim().to_owned(), typography.font_mono, theme.ink()),
                 ],
             ),
         };
@@ -1331,13 +1331,13 @@ impl SearchEverywhereOverlay {
             .items_center()
             .gap(px(spacing.one))
             .overflow_hidden()
-            .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+            .hover(|s| s.bg(theme.palette.bg_tree_hover))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.selected = idx;
                 cx.emit(SearchEverywhereEvent::Accepted { path: path.clone(), line, col });
             }));
         if idx == self.selected {
-            el = el.bg(theme.selection_wash().hsla());
+            el = el.bg(theme.selection_wash());
         }
         el.child(
             div()
@@ -1359,7 +1359,7 @@ impl SearchEverywhereOverlay {
     }
 
     fn panel(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let width = self.panel_width.max(PANEL_MIN_WIDTH);
@@ -1368,7 +1368,7 @@ impl SearchEverywhereOverlay {
         let preview_pane = self.preview().map(|pane| pane.into_any_element());
         let mut body = if self.rows.is_empty() {
             let note = self.note().unwrap_or_default();
-            let color = if error { theme.danger().hsla() } else { theme.ink_muted().hsla() };
+            let color = if error { theme.danger() } else { theme.ink_muted() };
             div()
                 .id("se-placeholder")
                 .flex_1()
@@ -1437,12 +1437,12 @@ impl SearchEverywhereOverlay {
                         .items_center()
                         .px(px(spacing.two))
                         .border_b_1()
-                        .border_color(theme.hairline().hsla())
+                        .border_color(theme.hairline())
                         .child(
                             Label::new("Searching…")
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_small))
-                                .text_color(theme.ink_muted().hsla()),
+                                .text_color(theme.ink_muted()),
                         ),
                 )
                 .child(body)
@@ -1458,9 +1458,9 @@ impl SearchEverywhereOverlay {
             .h(px(height))
             .flex()
             .flex_col()
-            .bg(theme.palette.bg_popup.hsla())
+            .bg(theme.palette.bg_popup)
             .border_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             // --radius-popup, the dialog's 8px (SearchEverywhere.module.css:6
             // .dialog on --radius-popup, not the island's 10).
             .rounded(px(IslandsTheme::RADIUS.popup))
@@ -1468,7 +1468,7 @@ impl SearchEverywhereOverlay {
             .shadow_lg()
             .child(self.category_tabs(cx))
             .child(
-                div().id("se-input-row").p(px(spacing.two)).border_b_1().border_color(theme.hairline().hsla()).child(
+                div().id("se-input-row").p(px(spacing.two)).border_b_1().border_color(theme.hairline()).child(
                     Input::new(&self.query_input)
                         .h(px(INPUT_HEIGHT))
                         .bordered(true)
@@ -1573,8 +1573,8 @@ impl SearchEverywhereOverlay {
                     // from .resizeGrip only)
                     .when(id == "se-resize-corner", |el| {
                         el.rounded_br(px(IslandsTheme::RADIUS.popup))
-                            .bg(self.theme.ink_faint().hsla().opacity(0.55))
-                            .hover(|s| s.bg(self.theme.ink_faint().hsla().opacity(1.0)))
+                            .bg(self.theme.ink_faint().opacity(0.55))
+                            .hover(|s| s.bg(self.theme.ink_faint().opacity(1.0)))
                     })
                     .on_drag(drag, |_drag, _, _, cx| cx.new(|_| SeResizeGhost))
                     .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<SeResizeDrag>, window, cx| {
@@ -1658,7 +1658,7 @@ impl SearchEverywhereOverlay {
     /// The preview pane's element: the match line's window with 1-based line
     /// numbers, the center line ink-strong (CodePreview's highlight row).
     fn preview(&self) -> Option<impl IntoElement> {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let text = match &self.preview {
@@ -1671,14 +1671,14 @@ impl SearchEverywhereOverlay {
                         .flex_none()
                         .h(px(120.0))
                         .border_t_1()
-                        .border_color(theme.hairline().hsla())
+                        .border_color(theme.hairline())
                         .p(px(spacing.two))
                         .child(
                             Label::new(e.clone())
                                 .id("se-preview-error")
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_small))
-                                .text_color(theme.danger().hsla()),
+                                .text_color(theme.danger()),
                         ),
                 );
             }
@@ -1687,13 +1687,13 @@ impl SearchEverywhereOverlay {
         if rows.is_empty() {
             return None;
         }
-        let theme2 = theme;
+        let theme2 = theme.clone();
         let pane = div()
             .id("se-preview")
             .flex_none()
             .h(px(120.0))
             .border_t_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             .relative()
             .flex()
             .child(
@@ -1719,14 +1719,14 @@ impl SearchEverywhereOverlay {
                                     .id(SharedString::from(format!("se-preview-no-{no}")))
                                     .font_family(typography.font_mono)
                                     .text_size(px(typography.fs_small))
-                                    .text_color(theme.ink_faint().hsla()),
+                                    .text_color(theme.ink_faint()),
                             )
                             .child(
                                 Label::new(line)
                                     .id(SharedString::from(format!("se-preview-text-{no}")))
                                     .font_family(typography.font_mono)
                                     .text_size(px(typography.fs_small))
-                                    .text_color(if center { theme.ink().hsla() } else { theme.ink_secondary().hsla() }),
+                                    .text_color(if center { theme.ink() } else { theme.ink_secondary() }),
                             )
                     })),
             )
@@ -1741,11 +1741,9 @@ impl SearchEverywhereOverlay {
                         .styles(|styles| {
                             styles
                                 .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
-                                .thumb(|thumb| {
-                                    thumb.inset(px(2.)).radius(px(6.)).bg(theme2.palette.scrollbar_thumb.hsla())
-                                })
-                                .thumb_hover(|thumb| thumb.bg(theme2.palette.scrollbar_thumb_hover.hsla()))
-                                .thumb_active(|thumb| thumb.bg(theme2.palette.scrollbar_thumb_hover.hsla()))
+                                .thumb(|thumb| thumb.inset(px(2.)).radius(px(6.)).bg(theme2.palette.scrollbar_thumb))
+                                .thumb_hover(|thumb| thumb.bg(theme2.palette.scrollbar_thumb_hover))
+                                .thumb_active(|thumb| thumb.bg(theme2.palette.scrollbar_thumb_hover))
                         })
                         .viewport_from_layout(),
                 ),
@@ -1758,15 +1756,15 @@ impl SearchEverywhereOverlay {
     /// values (styles/global.css:280-298: 10px track, 2px inset thumb,
     /// radius 6, hover variant). IslandsTheme tokens, both themes.
     fn results_scrollbar(&self) -> Scrollbar {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         Scrollbar::vertical(&self.results_scroll)
             .id("se-results-scrollbar-thumb")
             .styles(|styles| {
                 styles
                     .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
-                    .thumb(|thumb| thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla()))
-                    .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                    .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                    .thumb(|thumb| thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb))
+                    .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                    .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
             })
             .viewport_from_layout()
     }
@@ -1774,7 +1772,7 @@ impl SearchEverywhereOverlay {
 
 impl Render for SearchEverywhereOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         // Dialog.tsx:543-548: the resized dialog positions itself by explicit
         // offset over its centered base. The base is the horizontally
         // centered, top-padded slot (position="top",
@@ -1804,7 +1802,7 @@ impl Render for SearchEverywhereOverlay {
                 this.handle_key(event, window, cx);
             }))
             .size_full()
-            .bg(theme.frame().hsla().opacity(0.5))
+            .bg(theme.frame().opacity(0.5))
             .child(self.panel(pos, cx))
     }
 }

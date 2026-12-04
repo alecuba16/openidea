@@ -133,18 +133,17 @@ struct Geometry {
 /// Convenience constructor mirroring the editor's `editor_pane`.
 pub fn terminal_pane(
     host: Arc<HostHandle>,
-    theme: IslandsTheme,
     window: &mut Window,
     cx: &mut Context<TerminalPane>,
 ) -> Entity<TerminalPane> {
-    cx.new(|cx| TerminalPane::new(host, theme, window, cx))
+    cx.new(|cx| TerminalPane::new(host, window, cx))
 }
 
 impl TerminalPane {
-    pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut pane = Self {
             host,
-            theme,
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: TerminalSessionState::Spawning,
             session: None,
             exit_code: None,
@@ -166,15 +165,14 @@ impl TerminalPane {
             new_focus_handle: tabbable(cx),
             kill_focus_handle: tabbable(cx),
         };
+        // Repaint when the global Theme swaps (the React CSS-variable swap).
+        cx.observe_global::<ide_gpui::platform::theme::Theme>(|pane, cx| {
+            pane.theme = ide_gpui::platform::theme::theme(cx).clone();
+            cx.notify();
+        })
+        .detach();
         pane.spawn_session(window, cx);
         pane
-    }
-
-    /// Theme swap from the shell: the pane holds its own copy, so a new one
-    /// is pushed in (the tree/find pane pattern).
-    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
     }
 
     /// The pane's focus root, for the shell's bottom-slot activation key
@@ -358,28 +356,28 @@ impl TerminalPane {
     /// `terminal_ansi_*`, the tokens.css `--terminal-ansi-*` values, light
     /// set for Light, dark set for Dark). No raw hex anywhere.
     fn fg_color(&self, fg: Fg) -> gpui_kit::Hsla {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         match fg {
-            Fg::Ink => theme.ink().hsla(),
-            Fg::InkSecondary => theme.ink_secondary().hsla(),
-            Fg::InkMuted => theme.ink_muted().hsla(),
-            Fg::InkFaint => theme.ink_faint().hsla(),
-            Fg::Accent => theme.accent().hsla(),
-            Fg::Danger => theme.danger().hsla(),
-            Fg::Warning => theme.warning().hsla(),
-            Fg::Success => theme.success().hsla(),
-            Fg::Ansi(slot) => self.ansi(slot).hsla(),
+            Fg::Ink => theme.ink(),
+            Fg::InkSecondary => theme.ink_secondary(),
+            Fg::InkMuted => theme.ink_muted(),
+            Fg::InkFaint => theme.ink_faint(),
+            Fg::Accent => theme.accent(),
+            Fg::Danger => theme.danger(),
+            Fg::Warning => theme.warning(),
+            Fg::Success => theme.success(),
+            Fg::Ansi(slot) => self.ansi(slot),
         }
     }
 
     fn bg_color(&self, bg: Bg) -> Option<gpui_kit::Hsla> {
         match bg {
             Bg::Transparent => None,
-            Bg::Ansi(slot) => Some(self.ansi(slot).hsla()),
+            Bg::Ansi(slot) => Some(self.ansi(slot)),
         }
     }
 
-    fn ansi(&self, slot: AnsiSlot) -> crate::theme::Color {
+    fn ansi(&self, slot: AnsiSlot) -> gpui_kit::Hsla {
         let p = &self.theme.palette;
         match slot {
             AnsiSlot::Black => p.terminal_ansi_black,
@@ -437,13 +435,13 @@ impl TerminalPane {
                 // Selection highlight paints over the run's bg
                 // (Terminal.module.css --terminal-selection-background).
                 let fg = self.fg_color(cell.fg);
-                (fg, Some(self.theme.selection_wash().hsla()), cell.attrs)
+                (fg, Some(self.theme.selection_wash()), cell.attrs)
             } else if cell.attrs.reverse {
                 // Reverse video: the cell's bg drives the run's fg, the
                 // island surface pairs with it so the cursor is always a
                 // visible block.
-                let bg = self.bg_color(cell.bg).unwrap_or_else(|| self.theme.ink().hsla());
-                let fg = self.theme.island().hsla();
+                let bg = self.bg_color(cell.bg).unwrap_or_else(|| self.theme.ink());
+                let fg = self.theme.island();
                 let mut attrs = cell.attrs;
                 attrs.underline = false;
                 (fg, Some(bg), attrs)
@@ -708,7 +706,7 @@ impl TerminalPane {
     }
 
     fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS.toolbar_button;
         let running = matches!(self.state, TerminalSessionState::Running) && self.session.is_some();
@@ -720,7 +718,7 @@ impl TerminalPane {
             .px(px(IslandsTheme::SPACING.two))
             .py(px(IslandsTheme::SPACING.half))
             .border_b_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             .child(
                 div()
                     .id("terminal-new-session")
@@ -733,9 +731,9 @@ impl TerminalPane {
                     .h(px(26.0))
                     .px(px(IslandsTheme::SPACING.two))
                     .rounded(px(radius))
-                    .text_color(theme.ink_secondary().hsla())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink().hsla()))
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                     .on_click(cx.listener(|pane, _: &ClickEvent, window, cx| pane.spawn_session(window, cx)))
                     .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
                         if key_activates(event) {
@@ -759,9 +757,9 @@ impl TerminalPane {
                     .h(px(26.0))
                     .px(px(IslandsTheme::SPACING.two))
                     .rounded(px(radius))
-                    .text_color(theme.danger().hsla())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                    .text_color(theme.danger())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                     .on_click(cx.listener(|pane, _: &ClickEvent, _window, cx| pane.kill_session(cx)))
                     .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
                         if key_activates(event) {
@@ -775,19 +773,19 @@ impl TerminalPane {
     }
 
     fn body(&self, cx: &Context<Self>) -> AnyElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let note = match &self.state {
-            TerminalSessionState::Spawning => Some(("Starting terminal…".to_string(), theme.ink_muted().hsla())),
+            TerminalSessionState::Spawning => Some(("Starting terminal…".to_string(), theme.ink_muted())),
             TerminalSessionState::Failed(message) => {
-                Some((format!("Cannot start terminal: {message}"), theme.danger().hsla()))
+                Some((format!("Cannot start terminal: {message}"), theme.danger()))
             }
             TerminalSessionState::Exited => Some((
                 match pane_exit_text(self.exit_code) {
                     Some(text) => text,
                     None => "Terminal exited".to_string(),
                 },
-                theme.ink_muted().hsla(),
+                theme.ink_muted(),
             )),
             TerminalSessionState::Running => None,
         };
@@ -807,7 +805,7 @@ impl TerminalPane {
     /// the cell metrics, resize forwarded to the PTY) and paints each row
     /// as a shaped line with per-run colors; the wheel scrolls scrollback.
     fn render_grid(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let pane = cx.entity();
         div()
@@ -816,7 +814,7 @@ impl TerminalPane {
             .min_h_0()
             .overflow_hidden()
             // --bg-console resolves to --bg-island (tokens.css).
-            .bg(theme.island().hsla())
+            .bg(theme.island())
             .on_scroll(cx.listener(|pane, event: &ScrollEvent, _window, cx| pane.handle_scroll(event, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -946,8 +944,8 @@ impl TerminalPane {
                 let text_runs = vec![TextRun {
                     len: preedit.len(),
                     font: font(IslandsTheme::TYPOGRAPHY.font_mono),
-                    color: self.theme.ink().hsla(),
-                    background_color: Some(self.theme.selection_wash().hsla()),
+                    color: self.theme.ink(),
+                    background_color: Some(self.theme.selection_wash()),
                     underline: None,
                     strikethrough: None,
                 }];
@@ -1070,7 +1068,7 @@ pub(crate) fn cursor_visible(state: &TerminalSessionState) -> bool {
 /// paints with. Split out so tests can check the mapping without a window
 /// (the pane itself needs one to construct).
 #[cfg(test)]
-pub(crate) fn ansi_slots_for_test(palette: &crate::theme::Palette) -> [crate::theme::Color; 16] {
+pub(crate) fn ansi_slots_for_test(palette: &crate::theme::Palette) -> [gpui_kit::Hsla; 16] {
     [
         palette.terminal_ansi_black,
         palette.terminal_ansi_red,
@@ -1166,7 +1164,7 @@ fn geometry_from_bounds(bounds: Bounds<Pixels>, row_height: f32) -> Geometry {
 
 impl Render for TerminalPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         div()
             .id("terminal-tool-window")
             .track_focus(&self.focus_handle)
@@ -1174,7 +1172,7 @@ impl Render for TerminalPane {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.island().hsla())
+            .bg(theme.island())
             .child(self.toolbar(cx))
             .child(self.body(cx))
     }
@@ -1450,15 +1448,15 @@ mod tests {
         // --ansi-*; the pane must paint with the --terminal-ansi-* set.
         // Black stays pure black in both sets (the reference does the same),
         // every other slot carries its own light/dark value.
-        let light = crate::terminal::pane::ansi_slots_for_test(&crate::theme::Palette::LIGHT);
-        let dark = crate::terminal::pane::ansi_slots_for_test(&crate::theme::Palette::DARK);
+        let light = crate::terminal::pane::ansi_slots_for_test(&crate::theme::Palette::light());
+        let dark = crate::terminal::pane::ansi_slots_for_test(&crate::theme::Palette::dark());
         assert_eq!(light[0], dark[0], "terminal black is black in both sets");
         for (i, (l, d)) in light.iter().zip(dark.iter()).enumerate().skip(1) {
             assert_ne!(l, d, "slot {i} carries its own light/dark value");
         }
         // And the terminal set is not the run-console set: the two tokens
         // both palettes define separately.
-        let light = crate::theme::Palette::LIGHT;
+        let light = crate::theme::Palette::light();
         assert_ne!(light.terminal_ansi_red, light.ansi_red);
         assert_ne!(light.terminal_ansi_bright_blue, light.ansi_bright_blue);
     }

@@ -266,7 +266,7 @@ pub fn status_bar(theme: IslandsTheme, data: &StatusData, overrides: &BTreeMap<S
         let label = Label::new(text)
             .font_family(typography.font_ui)
             .text_size(px(typography.fs_ui))
-            .text_color(theme.ink_muted().hsla());
+            .text_color(theme.ink_muted());
         match widget.align {
             WidgetAlign::Left => left = left.child(label),
             WidgetAlign::Right => right = right.child(label),

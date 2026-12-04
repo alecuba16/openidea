@@ -489,13 +489,6 @@ pub struct FindToolWindow {
 }
 
 impl FindToolWindow {
-    /// Stores a new theme and repaints; the shell calls this when settings
-    /// swap the theme, so the find island follows like every other surface.
-    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
-    }
-
     /// The pane's focus root, for the shell's bottom-slot activation key
     /// (the run pane's pattern, run/pane.rs:192).
     pub fn focus_handle(&self) -> FocusHandle {
@@ -523,7 +516,7 @@ impl FindToolWindow {
             || self.cancel_focus_handle.contains_focused(window, cx)
     }
 
-    pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in Files…"));
         cx.subscribe(&query_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -538,9 +531,9 @@ impl FindToolWindow {
             }
         })
         .detach();
-        Self {
+        let this = Self {
             host,
-            theme,
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
             query_input,
             case_sensitive: false,
             whole_word: false,
@@ -569,7 +562,14 @@ impl FindToolWindow {
             confirm_replace_focus_handle: tabbable(cx),
             confirm_cancel_focus_handle: tabbable(cx),
             scroll_handle: ScrollHandle::new(),
-        }
+        };
+        // Repaint when the global Theme swaps (the React CSS-variable swap).
+        cx.observe_global::<ide_gpui::platform::theme::Theme>(|this, cx| {
+            this.theme = ide_gpui::platform::theme::theme(cx).clone();
+            cx.notify();
+        })
+        .detach();
+        this
     }
 
     fn pattern(&self, cx: &Context<Self>) -> String {
@@ -874,7 +874,7 @@ impl FindToolWindow {
     /// Each is a tab stop with its own focus handle (the stripe button
     /// pattern), Enter/space activates, focus visible is the accent wash.
     fn toggles(&self, cx: &Context<Self>) -> Div {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS.toolbar_button;
@@ -907,18 +907,18 @@ impl FindToolWindow {
                 .child(Label::new(toggle.label()).font_family(typography.font_ui).text_size(px(typography.fs_small)));
             button = if on {
                 button
-                    .bg(theme.accent().hsla())
-                    .text_color(theme.island().hsla())
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                    .bg(theme.accent())
+                    .text_color(theme.island())
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
             } else {
                 button
-                    .text_color(theme.ink_muted().hsla())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink_secondary().hsla()))
+                    .text_color(theme.ink_muted())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink_secondary()))
                     .focus_visible(|s| {
-                        s.bg(theme.palette.bg_stripe_hover.hsla())
-                            .text_color(theme.ink().hsla())
+                        s.bg(theme.palette.bg_stripe_hover)
+                            .text_color(theme.ink())
                             .border_1()
-                            .border_color(theme.focus_ring().hsla())
+                            .border_color(theme.focus_ring())
                     })
             };
             row = row.child(button);
@@ -937,17 +937,15 @@ impl FindToolWindow {
                     .flex()
                     .items_center()
                     .rounded(px(radius))
-                    .text_color(theme.ink_secondary().hsla())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
                     .on_click(cx.listener(|find, _: &ClickEvent, _, cx| find.cancel_search(cx)))
                     .on_key_down(cx.listener(|find, event: &KeyDownEvent, _, cx| {
                         if key_activates(event) {
                             find.cancel_search(cx);
                         }
                     }))
-                    .focus_visible(|s| {
-                        s.bg(theme.palette.bg_stripe_hover.hsla()).border_1().border_color(theme.focus_ring().hsla())
-                    })
+                    .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
                     .child(Label::new("Cancel").font_family(typography.font_ui).text_size(px(typography.fs_small))),
             );
         }
@@ -967,7 +965,7 @@ impl FindToolWindow {
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS.toolbar_button;
@@ -979,7 +977,7 @@ impl FindToolWindow {
             .px(px(spacing.two))
             .py(px(spacing.half))
             .border_b_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             .child(
                 div()
                     .id("find-query")
@@ -1011,17 +1009,15 @@ impl FindToolWindow {
                     .flex()
                     .items_center()
                     .rounded(px(radius))
-                    .text_color(theme.ink_secondary().hsla())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
                     .on_click(cx.listener(|find, _: &ClickEvent, _, cx| find.toggle_replace_mode(cx)))
                     .on_key_down(cx.listener(|find, event: &KeyDownEvent, _, cx| {
                         if key_activates(event) {
                             find.toggle_replace_mode(cx);
                         }
                     }))
-                    .focus_visible(|s| {
-                        s.bg(theme.palette.bg_stripe_hover.hsla()).border_1().border_color(theme.focus_ring().hsla())
-                    })
+                    .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
                     .child(Label::new("Replace").font_family(typography.font_ui).text_size(px(typography.fs_small))),
             )
     }
@@ -1030,7 +1026,7 @@ impl FindToolWindow {
     /// input plus its preserve-case toggle (the reference's Aa on the second
     /// field, Alt+E).
     fn replace_field(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS.toolbar_button;
@@ -1056,18 +1052,18 @@ impl FindToolWindow {
             .child(Label::new("Aa").font_family(typography.font_ui).text_size(px(typography.fs_small)));
         button = if on {
             button
-                .bg(theme.accent().hsla())
-                .text_color(theme.island().hsla())
-                .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                .bg(theme.accent())
+                .text_color(theme.island())
+                .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
         } else {
             button
-                .text_color(theme.ink_muted().hsla())
-                .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()).text_color(theme.ink_secondary().hsla()))
+                .text_color(theme.ink_muted())
+                .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink_secondary()))
                 .focus_visible(|s| {
-                    s.bg(theme.palette.bg_stripe_hover.hsla())
-                        .text_color(theme.ink().hsla())
+                    s.bg(theme.palette.bg_stripe_hover)
+                        .text_color(theme.ink())
                         .border_1()
-                        .border_color(theme.focus_ring().hsla())
+                        .border_color(theme.focus_ring())
                 })
         };
         div()
@@ -1078,7 +1074,7 @@ impl FindToolWindow {
             .px(px(spacing.two))
             .py(px(spacing.half))
             .border_b_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             .child(
                 div()
                     .id("find-replace-input")
@@ -1101,7 +1097,7 @@ impl FindToolWindow {
     }
 
     fn summary_row(&self) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let mut row = div()
@@ -1115,21 +1111,19 @@ impl FindToolWindow {
             .font_family(typography.font_ui)
             .text_size(px(typography.fs_ui));
         let (text, text_color) = if let Some(progress) = &self.replace_progress {
-            (Some(progress.clone()), theme.ink_muted().hsla())
+            (Some(progress.clone()), theme.ink_muted())
         } else if let Some(outcome) = &self.replace_outcome {
             match outcome {
                 // A warning when files failed or stayed unsaved, like the
                 // reference notification level.
-                ReplaceOutcome::Done { text, .. } => (Some(text.clone()), theme.ink_muted().hsla()),
-                ReplaceOutcome::Failed(message) => (Some(format!("Replace failed: {message}")), theme.danger().hsla()),
+                ReplaceOutcome::Done { text, .. } => (Some(text.clone()), theme.ink_muted()),
+                ReplaceOutcome::Failed(message) => (Some(format!("Replace failed: {message}")), theme.danger()),
             }
         } else {
             let text_color = match &self.results.outcome {
-                Some(SearchOutcome::Failed(_)) => theme.danger().hsla(),
-                Some(SearchOutcome::Complete { matches, files }) if *matches == 0 && *files == 0 => {
-                    theme.ink_faint().hsla()
-                }
-                _ => theme.ink_muted().hsla(),
+                Some(SearchOutcome::Failed(_)) => theme.danger(),
+                Some(SearchOutcome::Complete { matches, files }) if *matches == 0 && *files == 0 => theme.ink_faint(),
+                _ => theme.ink_muted(),
             };
             (self.summary_line(), text_color)
         };
@@ -1142,7 +1136,7 @@ impl FindToolWindow {
                 Label::new(format!("· {} excluded", self.marks.excluded.len()))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_ui))
-                    .text_color(theme.ink_faint().hsla()),
+                    .text_color(theme.ink_faint()),
             );
         }
         row
@@ -1151,7 +1145,7 @@ impl FindToolWindow {
     /// One match row: mono line number, mono line text, accent highlight on
     /// the UTF-16 match range. Click/Enter opens the file.
     fn match_row(&self, group_idx: usize, row_idx: usize, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let group = &self.results.groups[group_idx];
@@ -1199,8 +1193,8 @@ impl FindToolWindow {
             .items_center()
             .gap(px(spacing.one_half))
             .overflow_hidden()
-            .when(is_selected, |el| el.bg(theme.palette.bg_stripe_selected.hsla()))
-            .when(!is_selected, |el| el.hover(|s| s.bg(theme.palette.bg_tree_hover.hsla())))
+            .when(is_selected, |el| el.bg(theme.palette.bg_stripe_selected))
+            .when(!is_selected, |el| el.hover(|s| s.bg(theme.palette.bg_tree_hover)))
             // Excluded usages show struck through and dimmed, FTW styles.excluded;
             // replaced ones fade out until the re-search lands.
             .when(excluded || done, |el| el.opacity(0.5))
@@ -1218,7 +1212,7 @@ impl FindToolWindow {
                     .id(SharedString::from(format!("find-line-no-{group_idx}-{row_idx}")))
                     .font_family(typography.font_mono)
                     .text_size(px(typography.fs_ui))
-                    .text_color(theme.ink_faint().hsla()),
+                    .text_color(theme.ink_faint()),
             )
             .child(
                 div()
@@ -1231,26 +1225,26 @@ impl FindToolWindow {
                         Label::new(before.to_owned())
                             .font_family(typography.font_mono)
                             .text_size(px(typography.fs_code))
-                            .text_color(theme.ink().hsla()),
+                            .text_color(theme.ink()),
                     )
                     .child(
                         Label::new(matched.to_owned())
                             .font_family(typography.font_mono)
                             .text_size(px(typography.fs_code))
-                            .text_color(theme.accent().hsla())
+                            .text_color(theme.accent())
                             .when(excluded, |el| el.line_through()),
                     )
                     .child(
                         Label::new(after.to_owned())
                             .font_family(typography.font_mono)
                             .text_size(px(typography.fs_code))
-                            .text_color(theme.ink().hsla()),
+                            .text_color(theme.ink()),
                     ),
             )
     }
 
     fn group_rows(&self, group_idx: usize, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let group = &self.results.groups[group_idx];
@@ -1272,14 +1266,14 @@ impl FindToolWindow {
                             .id(("find-group-path", group_idx))
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small))
-                            .text_color(theme.ink_secondary().hsla()),
+                            .text_color(theme.ink_secondary()),
                     )
                     .child(
                         Label::new(group.matches.len().to_string())
                             .id(("find-group-count", group_idx))
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_tiny))
-                            .text_color(theme.ink_faint().hsla()),
+                            .text_color(theme.ink_faint()),
                     ),
             )
             .children((0..group.matches.len()).map(|row_idx| self.match_row(group_idx, row_idx, cx)))
@@ -1303,7 +1297,7 @@ fn key_activates(event: &KeyDownEvent) -> bool {
 
 impl Render for FindToolWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let body = if self.running.is_some() && self.results.groups.is_empty() {
             div()
@@ -1313,7 +1307,7 @@ impl Render for FindToolWindow {
                     Label::new("Searching…")
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink_muted().hsla()),
+                        .text_color(theme.ink_muted()),
                 )
                 .into_any_element()
         } else if self.results.groups.is_empty() {
@@ -1324,8 +1318,8 @@ impl Render for FindToolWindow {
                 None => "Type a query and press Enter to search the project".to_string(),
             };
             let color = match &self.results.outcome {
-                Some(SearchOutcome::Failed(_)) => theme.danger().hsla(),
-                _ => theme.ink_muted().hsla(),
+                Some(SearchOutcome::Failed(_)) => theme.danger(),
+                _ => theme.ink_muted(),
             };
             div()
                 .flex_1()
@@ -1360,7 +1354,7 @@ impl Render for FindToolWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.island().hsla())
+            .bg(theme.island())
             .child(self.header(cx))
             .when(self.replace_mode, |el| el.child(self.replace_field(cx)))
             .child(self.summary_row())
@@ -1393,10 +1387,10 @@ impl Render for FindToolWindow {
                                     styles
                                         .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
                                         .thumb(|thumb| {
-                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb)
                                         })
-                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
                                 })
                                 .viewport_from_layout(),
                         ),
@@ -1418,7 +1412,7 @@ impl FindToolWindow {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS.toolbar_button;
@@ -1442,15 +1436,12 @@ impl FindToolWindow {
                 }
             }))
             .on_click(cx.listener(move |find, _: &ClickEvent, window, cx| (on_click)(find, window, cx)))
-            .focus_visible(|s| {
-                s.bg(theme.palette.bg_stripe_hover.hsla()).border_1().border_color(theme.focus_ring().hsla())
-            })
+            .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
             .child(Label::new(label).font_family(typography.font_ui).text_size(px(typography.fs_small)));
         if disabled {
-            button = button.text_color(theme.ink_faint().hsla());
+            button = button.text_color(theme.ink_faint());
         } else {
-            button =
-                button.text_color(theme.ink_secondary().hsla()).hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()));
+            button = button.text_color(theme.ink_secondary()).hover(|s| s.bg(theme.palette.bg_tree_hover));
         }
         button
     }
@@ -1459,7 +1450,7 @@ impl FindToolWindow {
     /// a run is on, then Replace Selected (the lead row) and Replace All
     /// (after the confirm).
     fn replace_actions(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let mut bar = div()
             .id("find-replace-actions")
@@ -1469,7 +1460,7 @@ impl FindToolWindow {
             .px(px(spacing.two))
             .py(px(spacing.one))
             .border_t_1()
-            .border_color(theme.hairline().hsla());
+            .border_color(theme.hairline());
         let busy = self.replace_running.is_some();
         if busy {
             // Stop cancels between files, replaceFlow.ts run.cancel.
@@ -1533,7 +1524,7 @@ impl FindToolWindow {
     /// The Replace All confirm, ReplaceAllConfirmation.tsx: the counts line,
     /// the pattern/replacement values, and the notes; ok=Replace.
     fn confirm_replace_all_element(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS.dialog;
@@ -1565,7 +1556,7 @@ impl FindToolWindow {
             .flex()
             .items_center()
             .justify_center()
-            .bg(theme.palette.bg_scrim.hsla())
+            .bg(theme.palette.bg_scrim)
             .child(
                 div()
                     .id("find-replace-confirm-panel")
@@ -1575,17 +1566,17 @@ impl FindToolWindow {
                     .flex_col()
                     .gap(px(spacing.two))
                     .rounded(px(radius))
-                    .bg(theme.island().hsla())
+                    .bg(theme.island())
                     .border_1()
-                    .border_color(theme.hairline().hsla())
+                    .border_color(theme.hairline())
                     .shadow_md()
                     .child(
                         Label::new("Replace All")
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
-                            .text_color(theme.ink().hsla()),
+                            .text_color(theme.ink()),
                     )
-                    .child(label(question, false).text_color(theme.ink().hsla()))
+                    .child(label(question, false).text_color(theme.ink()))
                     .child(
                         div()
                             .id("find-replace-confirm-values")
@@ -1595,7 +1586,7 @@ impl FindToolWindow {
                             .py(px(spacing.two))
                             .px(px(spacing.three))
                             .rounded(px(IslandsTheme::RADIUS.small))
-                            .bg(theme.palette.bg_stripe_hover.hsla())
+                            .bg(theme.palette.bg_stripe_hover)
                             .child(
                                 div()
                                     .flex()
@@ -1604,9 +1595,9 @@ impl FindToolWindow {
                                         Label::new("Text to find")
                                             .font_family(typography.font_ui)
                                             .text_size(px(typography.fs_tiny))
-                                            .text_color(theme.ink_faint().hsla()),
+                                            .text_color(theme.ink_faint()),
                                     )
-                                    .child(label(pattern.clone(), true).text_color(theme.ink().hsla())),
+                                    .child(label(pattern.clone(), true).text_color(theme.ink())),
                             )
                             .child(
                                 div()
@@ -1616,9 +1607,9 @@ impl FindToolWindow {
                                         Label::new("Replace with")
                                             .font_family(typography.font_ui)
                                             .text_size(px(typography.fs_tiny))
-                                            .text_color(theme.ink_faint().hsla()),
+                                            .text_color(theme.ink_faint()),
                                     )
-                                    .child(label(replacement.clone(), true).text_color(theme.ink().hsla())),
+                                    .child(label(replacement.clone(), true).text_color(theme.ink())),
                             ),
                     )
                     .when(all_in_scope, |el| {
@@ -1626,7 +1617,7 @@ impl FindToolWindow {
                             Label::new("The search hit its limit, so it runs again to find any additional matches.")
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_small))
-                                .text_color(theme.ink_faint().hsla()),
+                                .text_color(theme.ink_faint()),
                         )
                     })
                     .when(!self.marks.excluded.is_empty(), |el| {
@@ -1634,7 +1625,7 @@ impl FindToolWindow {
                             Label::new("Excluded usages are skipped.")
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_small))
-                                .text_color(theme.ink_faint().hsla()),
+                                .text_color(theme.ink_faint()),
                         )
                     })
                     .child(

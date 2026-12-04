@@ -76,11 +76,11 @@ const ROW_INPUT_HEIGHT: f32 = 28.0;
 const PAGE_ROW_HEIGHT: f32 = 24.0;
 
 impl SettingsWindow {
-    pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = settings_get(host.host(), MAIN_WINDOW);
         let mut this = Self {
             host,
-            theme,
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
             page: PageId::Appearance,
             settings,
             rows: Vec::new(),
@@ -96,6 +96,12 @@ impl SettingsWindow {
             page_focus_handles: page_list().iter().map(|_| cx.focus_handle()).collect(),
         };
         this.build_rows(window, cx);
+        // Repaint when the global Theme swaps (the React CSS-variable swap).
+        cx.observe_global::<ide_gpui::platform::theme::Theme>(|this, cx| {
+            this.theme = ide_gpui::platform::theme::theme(cx).clone();
+            cx.notify();
+        })
+        .detach();
         this
     }
 
@@ -175,14 +181,6 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// Swaps the overlay's own theme when the shell does (whole-app swap on
-    /// ThemeModeChanged, or an OS-mode flip). Rows and colors re-render from
-    /// the new tokens; committed values are untouched.
-    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
-    }
-
     /// Claims window focus when the overlay opens, the reference's
     /// `[data-autofocus]` pattern: the first row input gets focus so keys land
     /// in a real control immediately, and Escape still closes via the overlay
@@ -206,7 +204,7 @@ impl SettingsWindow {
     /// One settings row: label, value input (Enter commits, the find window's
     /// wrapper-div key pattern), inline error or hint.
     fn row(&self, idx: usize, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let rows = active_page_rows(self.page);
@@ -225,7 +223,7 @@ impl SettingsWindow {
                     Label::new(spec.label)
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink().hsla()),
+                        .text_color(theme.ink()),
                 ),
             )
             .child(
@@ -247,8 +245,8 @@ impl SettingsWindow {
                     ),
             );
         let (note, color) = match &error {
-            Some((_, message)) => (message.clone(), theme.danger().hsla()),
-            None => (spec.hint.to_string(), theme.ink_faint().hsla()),
+            Some((_, message)) => (message.clone(), theme.danger()),
+            None => (spec.hint.to_string(), theme.ink_faint()),
         };
         row = row.child(
             div().id(SharedString::from(format!("{}-note", spec.key))).flex_1().min_w_0().overflow_hidden().child(
@@ -259,7 +257,7 @@ impl SettingsWindow {
     }
 
     fn page_list(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let mut list = div().id("settings-pages").flex().flex_col().gap(px(spacing.half)).p(px(spacing.one));
@@ -290,15 +288,13 @@ impl SettingsWindow {
                     Label::new(*title)
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(if selected { theme.ink().hsla() } else { theme.ink_secondary().hsla() }),
+                        .text_color(if selected { theme.ink() } else { theme.ink_secondary() }),
                 );
             item = if selected {
-                item.bg(theme.palette.bg_tree_selected.hsla())
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                item.bg(theme.palette.bg_tree_selected).focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
             } else {
-                item.hover(|s| s.bg(theme.palette.bg_tree_hover.hsla())).focus_visible(|s| {
-                    s.bg(theme.palette.bg_stripe_hover.hsla()).border_1().border_color(theme.focus_ring().hsla())
-                })
+                item.hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
             };
             list = list.child(item);
         }
@@ -312,7 +308,7 @@ fn key_activates(event: &KeyDownEvent) -> bool {
 
 impl Render for SettingsWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let error_banner = self.error.as_ref().map(|(_, message)| {
@@ -320,7 +316,7 @@ impl Render for SettingsWindow {
                 Label::new(message)
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))
-                    .text_color(theme.danger().hsla()),
+                    .text_color(theme.danger()),
             )
         });
         let close_focus = self.close_focus_handle.clone();
@@ -331,9 +327,9 @@ impl Render for SettingsWindow {
             .flex()
             .flex_col()
             .relative()
-            .bg(theme.palette.bg_dialog.hsla())
+            .bg(theme.palette.bg_dialog)
             .border_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             .rounded(px(IslandsTheme::RADIUS.island))
             .overflow_hidden()
             .shadow_lg()
@@ -345,13 +341,13 @@ impl Render for SettingsWindow {
                     .items_center()
                     .px(px(spacing.two))
                     .border_b_1()
-                    .border_color(theme.hairline().hsla())
+                    .border_color(theme.hairline())
                     .child(
                         Label::new("Settings")
                             .mr_auto()
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
-                            .text_color(theme.ink().hsla()),
+                            .text_color(theme.ink()),
                     )
                     .child(
                         div()
@@ -365,8 +361,8 @@ impl Render for SettingsWindow {
                             .flex()
                             .items_center()
                             .rounded(px(IslandsTheme::RADIUS.toolbar_button))
-                            .text_color(theme.ink_secondary().hsla())
-                            .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                            .text_color(theme.ink_secondary())
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsWindowEvent::Closed)))
                             .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
                                 if key_activates(event) {
@@ -374,9 +370,7 @@ impl Render for SettingsWindow {
                                 }
                             }))
                             .focus_visible(|s| {
-                                s.bg(theme.palette.bg_stripe_hover.hsla())
-                                    .border_1()
-                                    .border_color(theme.focus_ring().hsla())
+                                s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring())
                             })
                             .child(
                                 Label::new("Close").font_family(typography.font_ui).text_size(px(typography.fs_small)),
@@ -404,7 +398,7 @@ impl Render for SettingsWindow {
                             .w(px(LIST_WIDTH))
                             .h_full()
                             .border_r_1()
-                            .border_color(theme.hairline().hsla())
+                            .border_color(theme.hairline())
                             .child(
                                 div()
                                     .id("settings-list-col")
@@ -442,14 +436,10 @@ impl Render for SettingsWindow {
                                                         thumb
                                                             .inset(px(2.))
                                                             .radius(px(6.))
-                                                            .bg(theme.palette.scrollbar_thumb.hsla())
+                                                            .bg(theme.palette.scrollbar_thumb)
                                                     })
-                                                    .thumb_hover(|thumb| {
-                                                        thumb.bg(theme.palette.scrollbar_thumb_hover.hsla())
-                                                    })
-                                                    .thumb_active(|thumb| {
-                                                        thumb.bg(theme.palette.scrollbar_thumb_hover.hsla())
-                                                    })
+                                                    .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                                    .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
                                             })
                                             .viewport_from_layout(),
                                     ),
@@ -481,7 +471,7 @@ impl Render for SettingsWindow {
                                         Label::new(self.page.title())
                                             .font_family(typography.font_ui)
                                             .text_size(px(typography.fs_ui))
-                                            .text_color(theme.ink().hsla()),
+                                            .text_color(theme.ink()),
                                     )
                                     .children((0..self.rows.len()).map(|idx| self.row(idx, cx))),
                             )
@@ -506,14 +496,10 @@ impl Render for SettingsWindow {
                                                         thumb
                                                             .inset(px(2.))
                                                             .radius(px(6.))
-                                                            .bg(theme.palette.scrollbar_thumb.hsla())
+                                                            .bg(theme.palette.scrollbar_thumb)
                                                     })
-                                                    .thumb_hover(|thumb| {
-                                                        thumb.bg(theme.palette.scrollbar_thumb_hover.hsla())
-                                                    })
-                                                    .thumb_active(|thumb| {
-                                                        thumb.bg(theme.palette.scrollbar_thumb_hover.hsla())
-                                                    })
+                                                    .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                                    .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
                                             })
                                             .viewport_from_layout(),
                                     ),
@@ -530,7 +516,7 @@ impl Render for SettingsWindow {
             .flex()
             .items_center()
             .justify_center()
-            .bg(theme.frame().hsla().opacity(0.5))
+            .bg(theme.frame().opacity(0.5))
             .child(panel)
     }
 }

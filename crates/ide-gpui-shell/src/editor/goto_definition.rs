@@ -82,7 +82,6 @@ impl EventEmitter<DefinitionChooserEvent> for DefinitionChooser {}
 /// one row per target, Escape or the header button dismisses. Plain data in,
 /// list rendering out, no kit popup dependency.
 pub struct DefinitionChooser {
-    theme: IslandsTheme,
     targets: Vec<GotoTarget>,
     focus_handle: FocusHandle,
     /// Tracks the chooser list scroll for the themed scrollbar overlay.
@@ -90,8 +89,8 @@ pub struct DefinitionChooser {
 }
 
 impl DefinitionChooser {
-    pub fn new(theme: IslandsTheme, targets: Vec<GotoTarget>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { theme, targets, focus_handle: cx.focus_handle(), scroll_handle: ScrollHandle::new() }
+    pub fn new(targets: Vec<GotoTarget>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self { targets, focus_handle: cx.focus_handle(), scroll_handle: ScrollHandle::new() }
     }
 
     pub fn target_count(&self) -> usize {
@@ -101,16 +100,11 @@ impl DefinitionChooser {
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
     }
-
-    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
-    }
 }
 
 impl Render for DefinitionChooser {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let count = self.targets.len();
@@ -128,8 +122,8 @@ impl Render for DefinitionChooser {
                     .px(px(spacing.two))
                     .py(px(spacing.one))
                     .rounded(px(IslandsTheme::RADIUS.toolbar_button))
-                    .text_color(theme.ink().hsla())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                    .text_color(theme.ink())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(DefinitionChooserEvent::Chosen {
                             path: chosen.path.clone(),
@@ -160,7 +154,7 @@ impl Render for DefinitionChooser {
             .items_start()
             .justify_center()
             .pt(px(spacing.four + spacing.two))
-            .bg(theme.frame().hsla().opacity(0.5))
+            .bg(theme.frame().opacity(0.5))
             .child(
                 // Popup box carries the w/max_h + decoration; the inner panel
                 // is the scroll container. The overlay scrollbar hangs off
@@ -175,9 +169,9 @@ impl Render for DefinitionChooser {
                     .max_h(px(240.0))
                     .flex()
                     .flex_col()
-                    .bg(theme.island().hsla())
+                    .bg(theme.island())
                     .border_1()
-                    .border_color(theme.hairline().hsla())
+                    .border_color(theme.hairline())
                     .rounded(px(IslandsTheme::RADIUS.island))
                     .shadow_lg()
                     .child(
@@ -187,7 +181,7 @@ impl Render for DefinitionChooser {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .bg(theme.island().hsla())
+                            .bg(theme.island())
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll_handle)
                             .child(
@@ -196,12 +190,12 @@ impl Render for DefinitionChooser {
                                     .px(px(spacing.two))
                                     .py(px(spacing.two))
                                     .border_b_1()
-                                    .border_color(theme.hairline().hsla())
+                                    .border_color(theme.hairline())
                                     .child(
                                         Label::new(format!("Choose Definition ({count} found)"))
                                             .font_family(typography.font_ui)
                                             .text_size(px(typography.fs_ui))
-                                            .text_color(theme.ink().hsla()),
+                                            .text_color(theme.ink()),
                                     ),
                             )
                             .child(list),
@@ -228,13 +222,10 @@ impl Render for DefinitionChooser {
                                         styles
                                             .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
                                             .thumb(|thumb| {
-                                                thumb
-                                                    .inset(px(2.))
-                                                    .radius(px(6.))
-                                                    .bg(theme.palette.scrollbar_thumb.hsla())
+                                                thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb)
                                             })
-                                            .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                            .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                            .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                            .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
                                     })
                                     .viewport_from_layout(),
                             ),

@@ -33,24 +33,6 @@ use ide_host::ops::project::settings_get_global;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-/// Push IslandsTheme into the kit's global Theme so kit-owned chrome
-/// (find bar, hover popovers, completion, checkboxes, buttons) follows the
-/// app theme instead of the kit's boot default (ThemeMode::Light,
-/// gpui-kit theme init). Two steps, per the kit's edit contract: change()
-/// loads the mode's registered config first (the React app's equivalent is
-/// the :root[data-theme] attribute flip), then a separate Theme::update
-/// pushes the Islands mapping on top; a mode set inside the same edit
-/// would have the config apply overwrite the push (kit theme/mod.rs
-/// Theme::update doc). Called at boot and from apply_theme.
-fn sync_kit_theme(theme: &IslandsTheme, cx: &mut App) {
-    let mode = match theme.mode {
-        ThemeMode::Light => gpui_kit::component::theme::ThemeMode::Light,
-        ThemeMode::Dark => gpui_kit::component::theme::ThemeMode::Dark,
-    };
-    gpui_kit::component::theme::Theme::change(mode, None, cx);
-    gpui_kit::component::theme::Theme::update(cx, |kit| theme.apply_to_kit(kit));
-}
-
 /// Window state: opening (project loading), ready (workbench), or failed
 /// to open (inline error, no panic). Mirrors the React workbench boot path.
 struct Shell {
@@ -454,7 +436,7 @@ impl Shell {
         if targets.is_empty() {
             return;
         }
-        let chooser = cx.new(|cx| DefinitionChooser::new(self.theme, targets, window, cx));
+        let chooser = cx.new(|cx| DefinitionChooser::new(targets, window, cx));
         cx.subscribe_in(&chooser, window, |shell, _, event: &DefinitionChooserEvent, window, cx| match event {
             DefinitionChooserEvent::Chosen { path, line, col } => {
                 let host = shell.host.clone();
@@ -481,7 +463,7 @@ impl Shell {
     fn open_goto_dialog(&mut self, pane: &Entity<EditorPane>, window: &mut Window, cx: &mut Context<Self>) {
         let initial = pane.read(cx).cursor_position_for_dialog(cx);
         let total_lines = pane.read(cx).total_lines(cx);
-        let dialog = cx.new(|cx| GotoLineDialog::new(self.theme, total_lines, initial, window, cx));
+        let dialog = cx.new(|cx| GotoLineDialog::new(total_lines, initial, window, cx));
         cx.subscribe_in(&dialog, window, |shell, _, event: &GotoLineDialogEvent, window, cx| match event {
             GotoLineDialogEvent::GotoRequested(line, col) => {
                 // Route to the open pane if one still exists; cmd+g/cmd+l only
@@ -507,48 +489,22 @@ impl Shell {
         cx.notify();
     }
 
-    /// Swaps the whole workbench's theme: Shell first, then every child that
-    /// renders from a theme field (they hold copies, so each is pushed the new
-    /// one), the React app's instant CSS-variable swap equivalent.
+    /// Swaps the whole workbench's theme: one global switch, the React app's
+    /// instant CSS-variable swap equivalent. Every entity observes the global
+    /// and repaints itself.
     fn apply_theme(&mut self, mode: String, cx: &mut Context<Self>) {
         self.theme_mode = mode.clone();
         let resolved = self.resolve_theme_mode(&mode, cx);
-        self.theme = IslandsTheme::new(resolved);
-        sync_kit_theme(&self.theme, cx);
-        if let ShellState::Ready { tree, find, vcs, problems, history, structure, run, terminal, editor, .. } =
-            &self.state
-        {
-            tree.update(cx, |tree, cx| tree.set_theme(self.theme, cx));
-            find.update(cx, |find, cx| find.set_theme(self.theme, cx));
-            vcs.update(cx, |vcs, cx| vcs.set_theme(self.theme, cx));
-            problems.update(cx, |problems, cx| problems.set_theme(self.theme, cx));
-            history.update(cx, |history, cx| history.set_theme(self.theme, cx));
-            structure.update(cx, |structure, cx| structure.set_theme(self.theme, cx));
-            run.update(cx, |run, cx| run.set_theme(self.theme, cx));
-            terminal.update(cx, |terminal, cx| terminal.set_theme(self.theme, cx));
-            if let Some(pane) = editor {
-                pane.update(cx, |pane, cx| pane.set_theme(self.theme, cx));
-            }
-        }
-        if let Some(diff) = &self.diff_view {
-            diff.update(cx, |diff, cx| diff.set_theme(self.theme, cx));
-        }
-        if let Some(settings) = &self.settings_window {
-            settings.update(cx, |settings, cx| settings.set_theme(self.theme, cx));
-        }
-        if let Some(dialog) = &self.goto_dialog {
-            dialog.update(cx, |dialog, cx| dialog.set_theme(self.theme, cx));
-        }
-        if let Some(overlay) = &self.search_everywhere {
-            overlay.update(cx, |overlay, cx| overlay.set_theme(self.theme, cx));
-        }
+        let theme = IslandsTheme::new(resolved);
+        ide_gpui::platform::theme::switch(cx, theme.clone());
+        self.theme = theme;
         cx.notify();
     }
 
     /// Opens the settings overlay. The window entity owns Escape/Close; the
     /// shell only listens for the theme swap and the close.
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = cx.new(|cx| SettingsWindow::new(self.host.clone(), self.theme, window, cx));
+        let settings = cx.new(|cx| SettingsWindow::new(self.host.clone(), window, cx));
         cx.subscribe_in(&settings, window, |shell, _, event: &SettingsWindowEvent, window, cx| match event {
             SettingsWindowEvent::ThemeModeChanged(mode) => shell.apply_theme(mode.clone(), cx),
             SettingsWindowEvent::Closed => {
@@ -573,7 +529,7 @@ impl Shell {
     /// intellij-macos Meta+Shift+O), cmd+E on the empty-query recents state
     /// (navigate.recentFiles, Meta+E). All keeps the double-shift behavior.
     fn open_search_everywhere_on(&mut self, category: SeCategory, window: &mut Window, cx: &mut Context<Self>) {
-        let overlay = cx.new(|cx| SearchEverywhereOverlay::new(self.host.clone(), self.theme, window, cx));
+        let overlay = cx.new(|cx| SearchEverywhereOverlay::new(self.host.clone(), window, cx));
         cx.subscribe_in(&overlay, window, |shell, _, event: &SearchEverywhereEvent, window, cx| match event {
             SearchEverywhereEvent::Accepted { path, line, col } => {
                 let host = shell.host.clone();
@@ -614,6 +570,7 @@ impl Shell {
     fn resolve_theme_mode(&self, mode: &str, cx: &Context<Self>) -> ThemeMode {
         match mode {
             "dark" => ThemeMode::Dark,
+            "dark-hc" => ThemeMode::DarkHc,
             "system" => match cx.window_appearance() {
                 WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeMode::Dark,
                 _ => ThemeMode::Light,
@@ -649,7 +606,7 @@ impl Shell {
         } else {
             let host = self.host.clone();
             let view = cx.new(|cx| {
-                let mut view = DiffView::new(host, self.theme, cx);
+                let mut view = DiffView::new(host, cx);
                 view.load_input(input, cx);
                 view
             });
@@ -756,7 +713,7 @@ impl Shell {
             false
         };
         if !reuse {
-            let pane = editor_pane(host, self.theme, path, window, cx);
+            let pane = editor_pane(host, path, window, cx);
             self.subscribe_pane(&pane, window, cx);
             if let ShellState::Ready { editor, .. } = &mut self.state {
                 *editor = Some(pane);
@@ -991,6 +948,10 @@ impl Shell {
                 self.open_search_everywhere(window, cx);
                 Ok(())
             }
+            Action::Theme(mode) => {
+                self.apply_theme(mode.clone(), cx);
+                Ok(())
+            }
             Action::ExpectStatusBar(substr) => {
                 let text = self.uitest_status_text();
                 if text.contains(substr.as_str()) {
@@ -1189,7 +1150,7 @@ impl Shell {
             .items_center()
             .justify_center()
             .p(px(spacing.four))
-            .bg(self.theme.frame().hsla())
+            .bg(self.theme.frame())
             .child(Label::new(text).font_family(typography.font_ui).text_size(px(typography.fs_ui)).text_color(color))
     }
 
@@ -1199,7 +1160,7 @@ impl Shell {
     /// fixed-height child still shrinks unless it opts out (island() sets
     /// flex_1, so the strip must not go through it).
     fn tab_strip(&self, tabs: &TabsList, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let mut strip = div()
@@ -1215,7 +1176,7 @@ impl Shell {
             // the overflow dropdown is a later lane, scrolling is the r9 part.
             .overflow_x_scroll()
             .border_b_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             // Tab reordering drag: the reference's strip accepts the tab dnd
             // type (EditorArea.tsx:444-475 startPointerDrag); the payload is
             // the strip index, the drop moves the entry to the index it
@@ -1261,18 +1222,16 @@ impl Shell {
                 // label colour: the vcs decoration wins, else active ink vs
                 // secondary (Tabs.tsx:527 style={item.color}, EditorArea
                 // colors[i] off useFileDecorations).
-                .text_color(ink_color.hsla())
+                .text_color(ink_color)
                 // .selected: --bg-tab-selected with a 1px inset --border-tab-selected
                 // ring, its own colors not the tree selection wash
                 // (Tabs.module.css:58-62, tokens.css:450-451).
                 .when(entry.active, |el| {
-                    el.bg(theme.palette.bg_tab_selected.hsla())
-                        .border_1()
-                        .border_color(theme.palette.border_tab_selected.hsla())
+                    el.bg(theme.palette.bg_tab_selected).border_1().border_color(theme.palette.border_tab_selected)
                 })
                 // Tabs.module.css .tab:hover: bg-toolbar-hover; the selected
                 // tab keeps its pill and does not wash.
-                .when(!entry.active, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla())))
+                .when(!entry.active, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
                 .on_hover(cx.listener(move |shell, hovered: &bool, _, cx| {
                     // Tabs.module.css: the close X follows the row's hover; the
                     // active tab shows it without hovering.
@@ -1294,8 +1253,8 @@ impl Shell {
                     TabDrag {
                         from: idx,
                         label: label.clone().into(),
-                        ink: ink_color.hsla(),
-                        bg: if entry.active { theme.palette.bg_tab_selected.hsla() } else { theme.island().hsla() },
+                        ink: ink_color,
+                        bg: if entry.active { theme.palette.bg_tab_selected } else { theme.island() },
                     },
                     TabDragGhost::view as fn(&TabDrag, Point<Pixels>, &mut Window, &mut App) -> Entity<TabDragGhost>,
                 )
@@ -1330,7 +1289,7 @@ impl Shell {
                         .size(px(spacing.four))
                         .ml(px(spacing.one))
                         .rounded(px(IslandsTheme::RADIUS.selection))
-                        .hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla()))
+                        .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
                         .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| {
                             // Claim the click: unpinning must not fall through
                             // to the row's activate handler.
@@ -1340,12 +1299,7 @@ impl Shell {
                                 cx.notify();
                             }
                         }))
-                        .child(
-                            Icon::default()
-                                .data(PIN_SVG)
-                                .with_size(px(spacing.four))
-                                .text_color(theme.ink_faint().hsla()),
-                        ),
+                        .child(Icon::default().data(PIN_SVG).with_size(px(spacing.four)).text_color(theme.ink_faint())),
                 );
             }
             // The close X, Tabs.module.css .closeSlot/.close: a 16px slot with
@@ -1364,7 +1318,7 @@ impl Shell {
                         .rounded(px(IslandsTheme::RADIUS.selection))
                         // .close:hover grows the affordance; the row wash token
                         // keeps the hover baseline butterfly set.
-                        .hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla()))
+                        .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
                         .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
                             // Claim the click so the tab row's own activate
                             // handler never runs and reopens the closed file.
@@ -1376,7 +1330,7 @@ impl Shell {
                                 .id(("tab-close-x", idx))
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_small))
-                                .text_color(theme.ink_faint().hsla()),
+                                .text_color(theme.ink_faint()),
                         ),
                 );
             }
@@ -1394,9 +1348,9 @@ impl Shell {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .bg(self.theme.island().hsla())
+            .bg(self.theme.island())
             .border_1()
-            .border_color(self.theme.hairline().hsla())
+            .border_color(self.theme.hairline())
             .rounded(px(IslandsTheme::RADIUS.island))
             .overflow_hidden();
         if let Some(title) = title {
@@ -1410,13 +1364,13 @@ impl Shell {
                     .items_center()
                     .px(px(spacing.two))
                     .border_b_1()
-                    .border_color(self.theme.hairline().hsla())
+                    .border_color(self.theme.hairline())
                     .child(
                         Label::new(title)
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.ink().hsla()),
+                            .text_color(self.theme.ink()),
                     ),
             );
         }
@@ -1426,13 +1380,13 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
 
         let shell: AnyElement = match &self.state {
-            ShellState::Opening => self.centered_note("Opening project…", theme.ink_muted().hsla()).into_any_element(),
+            ShellState::Opening => self.centered_note("Opening project…", theme.ink_muted()).into_any_element(),
             ShellState::Failed(message) => {
-                self.centered_note(format!("Cannot open project: {message}"), theme.danger().hsla()).into_any_element()
+                self.centered_note(format!("Cannot open project: {message}"), theme.danger()).into_any_element()
             }
             ShellState::Ready {
                 name,
@@ -1483,7 +1437,7 @@ impl Render for Shell {
                             let strip = self.tab_strip(tabs, cx);
                             self.island(None).child(strip).child(pane.clone())
                         }
-                        None => self.island(None).child(editor_placeholder(self.theme)),
+                        None => self.island(None).child(editor_placeholder(self.theme.clone())),
                     }
                 };
                 // Stripe click/key activation routes through the shell's slot
@@ -1497,7 +1451,7 @@ impl Render for Shell {
                     .min_h_0()
                     .flex()
                     .gap(px(spacing.one))
-                    .child(stripes::left_stripe(theme, &stripe_focus, {
+                    .child(stripes::left_stripe(theme.clone(), &stripe_focus, {
                         let shell = cx.entity();
                         move |window, cx| {
                             // Stripe click = toggleToolWindow (ToolWindows.tsx:437):
@@ -1530,8 +1484,8 @@ impl Render for Shell {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .bg(theme.frame().hsla())
-                    .child(titlebar::title_bar(theme, name))
+                    .bg(theme.frame())
+                    .child(titlebar::title_bar(theme.clone(), name))
                     .child(
                         div()
                             .id("workbench-row")
@@ -1806,12 +1760,37 @@ impl Render for Shell {
     }
 }
 
+/// `<W>x<H>` in points, both positive. Fractional sizes are not a thing the
+/// gate needs; integers only.
+fn parse_window_size(spec: &str) -> Option<(f32, f32)> {
+    let (w, h) = spec.split_once('x')?;
+    let w: f32 = w.parse().ok()?;
+    let h: f32 = h.parse().ok()?;
+    (w > 0.0 && h > 0.0).then_some((w, h))
+}
+
 fn main() {
     // argv parsing: `--uitest <script>` opts into the in-app action
     // queue (R8-17); otherwise argv[1] is the project or the cwd, the
-    // spike brief's convention.
+    // spike brief's convention. `--uitest-size <W>x<H>` overrides the
+    // boot window size for parity-gate captures (default 1440x900).
     let mut argv = std::env::args().skip(1);
-    let first = argv.next();
+    let mut first = argv.next();
+    let mut uitest_size = (1440., 900.);
+    if first.as_deref() == Some("--uitest-size") {
+        let spec = argv.next().unwrap_or_else(|| {
+            eprintln!("--uitest-size needs <W>x<H>, e.g. 1728x1117");
+            std::process::exit(2);
+        });
+        uitest_size = match parse_window_size(&spec) {
+            Some(s) => s,
+            None => {
+                eprintln!("--uitest-size cannot parse '{spec}', expected <W>x<H>");
+                std::process::exit(2);
+            }
+        };
+        first = argv.next();
+    }
     let (project, uitest_script) = if first.as_deref() == Some("--uitest") {
         let script = argv.next();
         let project = argv
@@ -1835,8 +1814,10 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets::new(""))
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
-            sync_kit_theme(&IslandsTheme::new(ThemeMode::Light), cx);
-            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            // Boot default is light; the persisted setting applies once the
+            // project opens (the shell's startup settings read).
+            ide_gpui::platform::theme::init(cx, IslandsTheme::new(ThemeMode::Light));
+            let bounds = Bounds::centered(None, size(px(uitest_size.0), px(uitest_size.1)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions { title: Some("OpenIDEA".into()), ..Default::default() }),
@@ -1871,13 +1852,13 @@ fn main() {
                                     let name = snapshot.name.clone();
                                     let root = snapshot.root.clone();
                                     let tree: Entity<ProjectTree> =
-                                        cx.new(|cx| ProjectTree::new(host.clone(), shell.theme, snapshot, cx));
+                                        cx.new(|cx| ProjectTree::new(host.clone(), snapshot, cx));
                                     let find: Entity<FindToolWindow> =
-                                        cx.new(|cx| FindToolWindow::new(host.clone(), shell.theme, window, cx));
+                                        cx.new(|cx| FindToolWindow::new(host.clone(), window, cx));
                                     // VCS changes dock with the tree (left, order 1);
                                     // a changed file row opens like a tree row.
                                     let vcs: Entity<VcsToolWindow> =
-                                        cx.new(|cx| VcsToolWindow::new(host.clone(), shell.theme, window, cx));
+                                        cx.new(|cx| VcsToolWindow::new(host.clone(), window, cx));
                                     let vcs_host = host.clone();
                                     cx.subscribe_in(&vcs, window, move |shell, vcs, event, window, cx| match event {
                                         VcsToolWindowEvent::OpenFile(path) => {
@@ -1904,9 +1885,8 @@ fn main() {
                                     .detach();
                                     // Problems dock on the right; a row opens its
                                     // file at the problem's line (find-match path).
-                                    let problems: Entity<ProblemsToolWindow> = cx.new(|cx| {
-                                        ProblemsToolWindow::new(host.clone(), shell.theme, root.clone(), window, cx)
-                                    });
+                                    let problems: Entity<ProblemsToolWindow> =
+                                        cx.new(|cx| ProblemsToolWindow::new(host.clone(), root.clone(), window, cx));
                                     let problems_host = host.clone();
                                     cx.subscribe_in(&problems, window, move |shell, _, event, window, cx| {
                                         let ProblemsToolWindowEvent::OpenFile { path, line, col } = event;
@@ -1919,7 +1899,7 @@ fn main() {
                                     // click diffs that file at the commit (the
                                     // reference's commitFileDiffData flow).
                                     let history: Entity<HistoryToolWindow> =
-                                        cx.new(|cx| HistoryToolWindow::new(host.clone(), shell.theme, window, cx));
+                                        cx.new(|cx| HistoryToolWindow::new(host.clone(), window, cx));
                                     let history_host = host.clone();
                                     cx.subscribe_in(&history, window, move |shell, _, event, window, cx| {
                                         let HistoryToolWindowEvent::OpenCommitFileDiff {
@@ -1962,7 +1942,7 @@ fn main() {
                                     // feeds it the active doc on editor changes,
                                     // rows route back through open_editor_at.
                                     let structure: Entity<StructureToolWindow> =
-                                        cx.new(|cx| StructureToolWindow::new(host.clone(), shell.theme, window, cx));
+                                        cx.new(|cx| StructureToolWindow::new(host.clone(), window, cx));
                                     let structure_host = host.clone();
                                     cx.subscribe_in(&structure, window, move |shell, _, event, window, cx| {
                                         let StructureToolWindowEvent::GotoSymbol { path, line, col } = event;
@@ -1972,7 +1952,7 @@ fn main() {
                                     // Terminal shares the bottom dock with Find
                                     // (bottom, order 10); it spawns its shell itself.
                                     let terminal: Entity<TerminalPane> =
-                                        cx.new(|cx| TerminalPane::new(host.clone(), shell.theme, window, cx));
+                                        cx.new(|cx| TerminalPane::new(host.clone(), window, cx));
                                     // Run console, bottom dock order 5 (reference
                                     // registerToolWindow anchor "bottom", order 5,
                                     // index.ts:561-570): the shell loads the
@@ -1980,8 +1960,7 @@ fn main() {
                                     // hands the pane the defaultSelection pick
                                     // (store.ts:377); Start runs it, Stop stops it.
                                     // No config picker yet, honestly.
-                                    let run: Entity<RunPane> =
-                                        cx.new(|cx| RunPane::new(host.clone(), shell.theme, window, cx));
+                                    let run: Entity<RunPane> = cx.new(|cx| RunPane::new(host.clone(), window, cx));
                                     let run_host = host.clone();
                                     let run_pane = run.clone();
                                     cx.spawn(async move |this, cx| {
@@ -2110,7 +2089,7 @@ fn main() {
                     })
                     .detach();
                     let shell = Shell {
-                        theme: IslandsTheme::new(ThemeMode::Light),
+                        theme: ide_gpui::platform::theme::theme(cx).clone(),
                         state: ShellState::Opening,
                         host: shell_host.clone(),
                         goto_dialog: None,
@@ -2127,6 +2106,13 @@ fn main() {
                         left_window: LeftWindow::Project,
                         structure_visible: false,
                     };
+                    // The Shell's own theme copy follows the global too (its
+                    // render and the tab strip read it directly).
+                    cx.observe_global::<ide_gpui::platform::theme::Theme>(|shell: &mut Shell, cx| {
+                        shell.theme = ide_gpui::platform::theme::theme(cx).clone();
+                        cx.notify();
+                    })
+                    .detach();
                     // Live system-mode follow: registered once the shell entity
                     // exists (the observer callback only receives the App, so it
                     // needs the handle); it re-resolves only while the committed

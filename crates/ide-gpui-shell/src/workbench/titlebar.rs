@@ -28,7 +28,7 @@ pub fn title_bar(theme: IslandsTheme, project: &str) -> impl IntoElement {
                 .font_family(typography.font_ui)
                 .text_size(px(typography.fs_ui))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.ink().hsla()),
+                .text_color(theme.ink()),
         )
 }
 

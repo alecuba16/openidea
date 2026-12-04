@@ -10,7 +10,7 @@ pub mod commit;
 use crate::diff::DiffSource;
 use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::tabbable;
-use crate::theme::{Color, IslandsTheme};
+use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
@@ -66,7 +66,7 @@ impl From<ide_vcs::ChangeKind> for ChangeKind {
 /// --vcs-ignored, conflicts --vcs-conflict.
 impl ChangeKind {
     /// The theme token the React UI paints this kind with, exact tokens.css values.
-    pub fn token(self, theme: &IslandsTheme) -> crate::theme::Color {
+    pub fn token(self, theme: &IslandsTheme) -> gpui_kit::Hsla {
         match self {
             Self::Modified | Self::Renamed => theme.palette.vcs_modified,
             Self::Added => theme.palette.vcs_added,
@@ -407,7 +407,7 @@ fn commit_success_note(files: usize) -> String {
 }
 
 impl VcsToolWindow {
-    pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Plain Enter inserts lines; the Commit button and the row activation
         // keys stay the explicit submit gestures this round.
         let message = cx.new(|cx| {
@@ -430,7 +430,7 @@ impl VcsToolWindow {
             cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Author date"));
         let mut this = Self {
             host,
-            theme,
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: VcsState::Loading,
             branch: None,
             _load: None,
@@ -477,15 +477,14 @@ impl VcsToolWindow {
             }
         });
         this._events = Some(event_task);
+        // Repaint when the global Theme swaps (the React CSS-variable swap).
+        cx.observe_global::<ide_gpui::platform::theme::Theme>(|this, cx| {
+            this.theme = ide_gpui::platform::theme::theme(cx).clone();
+            cx.notify();
+        })
+        .detach();
         this.refresh(cx);
         this
-    }
-
-    /// Theme swap from the shell: the window holds its own copy, so a new
-    /// one is pushed in (the tree/find pane pattern).
-    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
     }
 
     /// Reloads the branch label and the status. Runs the host ops on the host
@@ -800,11 +799,12 @@ impl VcsToolWindow {
     /// 3 next to the 14px checkbox, CommitView.module.css:61-67): the letter
     /// in its --vcs-* kind colour, fs-tiny.
     fn badge(&self, kind: ChangeKind, _cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let color = kind.token(&theme);
-        let tint = Color::rgba8((color.rgba & 0xFFFFFF00) | 0x29).hsla(); // 16% alpha, the reference's color-mix 16%
-        let letter = color.hsla();
+        // 16% alpha, the reference's color-mix 16% (CommitView.module.css).
+        let tint = color.opacity(0.16);
+        let letter = color;
         div()
             .id(format!("vcs-badge-{}", kind.badge()))
             .flex()
@@ -827,7 +827,7 @@ impl VcsToolWindow {
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS.toolbar_button;
@@ -846,13 +846,13 @@ impl VcsToolWindow {
             .px(px(spacing.two))
             .py(px(spacing.half))
             .border_b_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             .child(
                 Label::new(branch)
                     .id("vcs-branch")
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_ui))
-                    .text_color(theme.ink_secondary().hsla()),
+                    .text_color(theme.ink_secondary()),
             )
             .child(div().id("vcs-header-spacer").flex_1())
             .child(
@@ -867,23 +867,21 @@ impl VcsToolWindow {
                     .flex()
                     .items_center()
                     .rounded(px(radius))
-                    .text_color(theme.ink_secondary().hsla())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
                     .on_click(cx.listener(|vcs, _: &ClickEvent, _, cx| vcs.refresh(cx)))
                     .on_key_down(cx.listener(|vcs, event: &KeyDownEvent, _, cx| {
                         if key_activates(event) {
                             vcs.refresh(cx);
                         }
                     }))
-                    .focus_visible(|s| {
-                        s.bg(theme.palette.bg_stripe_hover.hsla()).border_1().border_color(theme.focus_ring().hsla())
-                    })
+                    .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
                     .child(Label::new("Refresh").font_family(typography.font_ui).text_size(px(typography.fs_small))),
             )
     }
 
     fn group_header(&self, group: Group, files: &[FileRow], cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let id: gpui_kit::gpui::SharedString = format!("vcs-group-{}", group.label()).into();
@@ -912,20 +910,20 @@ impl VcsToolWindow {
                 Label::new(group.label())
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))
-                    .text_color(theme.ink_secondary().hsla()),
+                    .text_color(theme.ink_secondary()),
             )
             .child(
                 Label::new(files.len().to_string())
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_tiny))
-                    .text_color(theme.ink_faint().hsla()),
+                    .text_color(theme.ink_faint()),
             )
     }
 
     /// One file row: kind badge, name, directory or rename detail. Click and
     /// Enter/space open the file; each row is a tab stop with visible focus.
     fn file_row(&self, row: &FileRow, index: usize, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let kind = row.effective_kind();
@@ -936,8 +934,8 @@ impl VcsToolWindow {
         // Deleted files keep the React UI's muted file-name treatment; every
         // other kind keeps the normal ink, the badge carries the colour.
         let name_color = match kind {
-            Some(ChangeKind::Deleted) => theme.ink_muted().hsla(),
-            _ => theme.ink().hsla(),
+            Some(ChangeKind::Deleted) => theme.ink_muted(),
+            _ => theme.ink(),
         };
         let mut element = div()
             .id(format!("vcs-row-{index}"))
@@ -948,7 +946,7 @@ impl VcsToolWindow {
             .items_center()
             .gap(px(spacing.one_half))
             .overflow_hidden()
-            .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+            .hover(|s| s.bg(theme.palette.bg_tree_hover))
             .on_click(cx.listener(move |vcs, _: &ClickEvent, _, cx| {
                 vcs.activate_row(&click_row, cx);
             }))
@@ -969,9 +967,10 @@ impl VcsToolWindow {
                 .on_click(cx.listener(move |vcs, _: &bool, _, cx| vcs.toggle_row(check_path.clone(), cx))),
         );
         if let Some(focus) = focus {
-            element = element.track_focus(&focus).tab_index(0).focus_visible(|s| {
-                s.bg(theme.palette.bg_stripe_hover.hsla()).border_1().border_color(theme.focus_ring().hsla())
-            });
+            element = element
+                .track_focus(&focus)
+                .tab_index(0)
+                .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()));
         }
         if let Some(kind) = kind {
             element = element.child(self.badge(kind, cx));
@@ -995,14 +994,14 @@ impl VcsToolWindow {
                     Label::new(detail)
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_tiny))
-                        .text_color(theme.ink_faint().hsla()),
+                        .text_color(theme.ink_faint()),
                 ),
         );
         element
     }
 
     fn body(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
         match &self.state {
@@ -1057,10 +1056,10 @@ impl VcsToolWindow {
                                     styles
                                         .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
                                         .thumb(|thumb| {
-                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb)
                                         })
-                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
                                 })
                                 .viewport_from_layout(),
                         ),
@@ -1070,8 +1069,8 @@ impl VcsToolWindow {
             state => {
                 let note = state.empty_note().unwrap_or_else(|| "No changes".to_string());
                 let color = match state {
-                    VcsState::Failed(_) => theme.danger().hsla(),
-                    _ => theme.ink_muted().hsla(),
+                    VcsState::Failed(_) => theme.danger(),
+                    _ => theme.ink_muted(),
                 };
                 div()
                     .flex_1()
@@ -1093,18 +1092,18 @@ impl VcsToolWindow {
     /// and the Commit button the reference disables when there is nothing to
     /// commit or the message is blank (canCommit).
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS.toolbar_button;
         let message = self.message.read(cx).value().to_string();
         let busy = self._commit.is_some();
         let enabled = commit::can_commit(&message, &self.commit_plan(), busy, self.settings.amend);
-        let note_color = if self.commit_failed { theme.danger().hsla() } else { theme.ink_muted().hsla() };
+        let note_color = if self.commit_failed { theme.danger() } else { theme.ink_muted() };
         div()
             .id("vcs-commit")
             .border_t_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             .p(px(spacing.two))
             .flex()
             .flex_col()
@@ -1122,13 +1121,13 @@ impl VcsToolWindow {
                             Label::new(format!("Amend: {}", preview.summary))
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_small))
-                                .text_color(theme.ink_secondary().hsla()),
+                                .text_color(theme.ink_secondary()),
                         )
                         .child(
                             Label::new(preview.head.chars().take(8).collect::<String>())
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_tiny))
-                                .text_color(theme.ink_faint().hsla()),
+                                .text_color(theme.ink_faint()),
                         ),
                 )
             })
@@ -1154,7 +1153,7 @@ impl VcsToolWindow {
                         Label::new("Amend")
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small))
-                            .text_color(theme.ink_secondary().hsla()),
+                            .text_color(theme.ink_secondary()),
                     )
                     .child(
                         Checkbox::new(SharedString::from("vcs-signoff-check"))
@@ -1170,7 +1169,7 @@ impl VcsToolWindow {
                         Label::new("Sign-off")
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small))
-                            .text_color(theme.ink_secondary().hsla()),
+                            .text_color(theme.ink_secondary()),
                     )
                     .child(Input::new(&self.author_input).aria_label("Author").h(px(SUMMARY_HEIGHT)).flex_1().min_w_0())
                     .child(
@@ -1181,7 +1180,7 @@ impl VcsToolWindow {
             // passed note or the problems list, danger ink when blocked.
             .when_some(self.checks_result.clone(), |this, problems| {
                 let blocked = commit::checks_block(&problems);
-                let color = if blocked { theme.danger().hsla() } else { theme.warning().hsla() };
+                let color = if blocked { theme.danger() } else { theme.warning() };
                 let lines = if problems.is_empty() {
                     vec!["Commit checks passed".to_string()]
                 } else {
@@ -1217,7 +1216,7 @@ impl VcsToolWindow {
                     // DOM Button => tab stop (CommitView.tsx:1789-1791).
                     .track_focus(&self.commit_focus_handle)
                     .tab_index(0)
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                     .h(px(SUMMARY_HEIGHT))
                     .px(px(spacing.two))
                     .flex()
@@ -1228,13 +1227,9 @@ impl VcsToolWindow {
                     // the label --fg-button-primary; disabled goes ghost like
                     // the reference's Button.module.css.
                     .when(enabled, |s| {
-                        s.bg(theme.accent().hsla())
-                            .text_color(theme.palette.fg_on_accent.hsla())
-                            .hover(|h| h.opacity(0.9))
+                        s.bg(theme.accent()).text_color(theme.palette.fg_on_accent).hover(|h| h.opacity(0.9))
                     })
-                    .when(!enabled, |s| {
-                        s.text_color(theme.ink_faint().hsla()).border_1().border_color(theme.hairline().hsla())
-                    })
+                    .when(!enabled, |s| s.text_color(theme.ink_faint()).border_1().border_color(theme.hairline()))
                     .on_click(cx.listener(|vcs, _: &ClickEvent, window, cx| vcs.commit(window, cx)))
                     .on_key_down(cx.listener(|vcs, event: &KeyDownEvent, window, cx| {
                         if key_activates(event) {
@@ -1266,7 +1261,7 @@ fn key_activates(event: &KeyDownEvent) -> bool {
 
 impl Render for VcsToolWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         div()
             .id("vcs-tool-window")
             .track_focus(&self.focus_handle)
@@ -1275,7 +1270,7 @@ impl Render for VcsToolWindow {
             .flex()
             .flex_col()
             .relative()
-            .bg(theme.island().hsla())
+            .bg(theme.island())
             .child(self.header(cx))
             .child(self.body(cx))
             .child(self.footer(cx))
@@ -1285,11 +1280,15 @@ impl Render for VcsToolWindow {
 #[cfg(test)]
 mod tests {
     use super::{ChangeGroups, ChangeKind, FileRow, HostHandle, VcsState, diff_source_of, load_changes};
-    use crate::theme::{Color, IslandsTheme};
+    use crate::theme::IslandsTheme;
     use std::path::PathBuf;
 
     fn row(rel: &str, staged: Option<ChangeKind>, unstaged: Option<ChangeKind>) -> FileRow {
         FileRow { path: PathBuf::from("/p").join(rel), rel_path: rel.to_string(), staged, unstaged, renamed_from: None }
+    }
+
+    fn rgba(hex: u32) -> gpui_kit::Hsla {
+        gpui_kit::rgba(hex).into()
     }
 
     #[test]
@@ -1323,8 +1322,8 @@ mod tests {
         let light = IslandsTheme::light();
         let dark = IslandsTheme::dark();
         for (kind, light_hex, dark_hex) in cases {
-            assert_eq!(kind.token(&light), Color::opaque(light_hex));
-            assert_eq!(kind.token(&dark), Color::opaque(dark_hex));
+            assert_eq!(kind.token(&light), rgba(light_hex << 8 | 0xff));
+            assert_eq!(kind.token(&dark), rgba(dark_hex << 8 | 0xff));
         }
         // Renamed shares the modified token (KIND_COLOR, model.ts).
         assert_eq!(ChangeKind::Renamed.token(&light), ChangeKind::Modified.token(&light));

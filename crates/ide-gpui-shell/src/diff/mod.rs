@@ -261,14 +261,20 @@ fn whitespace_setting(policy: WhitespacePolicy) -> &'static str {
 impl EventEmitter<DiffViewEvent> for DiffView {}
 
 impl DiffView {
-    pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<HostHandle>, cx: &mut Context<Self>) -> Self {
         // The stored layout and ignore policy win on creation
         // (loadDiffOptions, diffOptions.ts:74-79); settings_get is a cheap
         // read the shell runs on menu builds too.
         let stored = settings_get_global(host.host()).vcs.diff;
+        // Repaint when the global Theme swaps (the React CSS-variable swap).
+        cx.observe_global::<ide_gpui::platform::theme::Theme>(|this, cx| {
+            this.theme = ide_gpui::platform::theme::theme(cx).clone();
+            cx.notify();
+        })
+        .detach();
         Self {
             host,
-            theme,
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
             source: None,
             state: DiffState::NoFile,
             _load: None,
@@ -535,13 +541,6 @@ impl DiffView {
         }
     }
 
-    /// Theme swap from the shell (the tree/find pane pattern); additive
-    /// for the R8-22 wiring, deer's module.
-    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
-    }
-
     /// The view's focus root, for the shell's editor-slot focus handling.
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
@@ -643,7 +642,7 @@ impl DiffView {
     /// are diffOptions.ts IGNORE_OPTIONS:33-38). Rendered as a small menu
     /// under a header button here; clicking a row applies and reloads.
     fn whitespace_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let current = self.whitespace;
         let row = |label: &str, policy: WhitespacePolicy, cx: &mut Context<Self>| {
@@ -653,12 +652,12 @@ impl DiffView {
                 .px(px(IslandsTheme::SPACING.two))
                 .py(px(IslandsTheme::SPACING.one))
                 .cursor_pointer()
-                .when(selected, |s| s.bg(theme.palette.bg_elev.hsla()))
+                .when(selected, |s| s.bg(theme.palette.bg_elev))
                 .child(
                     Label::new(label)
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_small))
-                        .text_color(if selected { theme.ink().hsla() } else { theme.ink_muted().hsla() }),
+                        .text_color(if selected { theme.ink() } else { theme.ink_muted() }),
                 )
                 .on_click(cx.listener(move |view, _event, _window, cx| {
                     view.set_whitespace(policy, cx);
@@ -676,9 +675,9 @@ impl DiffView {
             .flex_col()
             .py(px(IslandsTheme::SPACING.one))
             .rounded_md()
-            .bg(theme.island().hsla())
+            .bg(theme.island())
             .border_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             .shadow_md()
             .child(row("Do not ignore", WhitespacePolicy::None, cx))
             .child(row("Trim spaces", WhitespacePolicy::Trim, cx))
@@ -691,7 +690,7 @@ impl DiffView {
     /// hunk via vcs_stage_hunks; no unstage counterpart in the host ops
     /// (only whole-file vcs_unstage), so the popup offers staging only.
     fn stage_button(&self, hunk: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let disabled = self.staging;
         div()
@@ -704,7 +703,7 @@ impl DiffView {
             .rounded_md()
             .when(disabled, |s| s.opacity(0.5))
             .when(!disabled, |s| {
-                s.cursor_pointer().hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla())).on_click(cx.listener(
+                s.cursor_pointer().hover(|s| s.bg(theme.palette.bg_toolbar_hover)).on_click(cx.listener(
                     move |view, _event, _window, cx| {
                         view.stage_hunk(hunk, cx);
                     },
@@ -714,7 +713,7 @@ impl DiffView {
                 Label::new("Stage hunk")
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_tiny))
-                    .text_color(theme.ink_muted().hsla()),
+                    .text_color(theme.ink_muted()),
             )
     }
 
@@ -728,19 +727,19 @@ impl DiffView {
     /// gutter stripe (--gutter-added/-deleted, DiffEditor.module.css:433-442),
     /// drawn as a leading 1px band on the row here.
     fn row(&self, row: &DiffRow) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let (bg, fg) = match row.kind {
-            RowKind::Added => (theme.palette.diff_inserted.hsla(), theme.ink().hsla()),
-            RowKind::Removed => (theme.palette.diff_deleted.hsla(), theme.ink().hsla()),
-            RowKind::HunkHeader => (theme.palette.diff_modified.hsla(), theme.ink().hsla()),
-            _ => (gpui_kit::gpui::Hsla::default(), theme.ink().hsla()),
+            RowKind::Added => (theme.palette.diff_inserted, theme.ink()),
+            RowKind::Removed => (theme.palette.diff_deleted, theme.ink()),
+            RowKind::HunkHeader => (theme.palette.diff_modified, theme.ink()),
+            _ => (gpui_kit::gpui::Hsla::default(), theme.ink()),
         };
         // --gutter-added on `+`, --gutter-deleted on `-` (tokens.css:120-121,
         // both palettes carry the pair).
         let stripe = match row.kind {
-            RowKind::Added => Some(theme.palette.gutter_added.hsla()),
-            RowKind::Removed => Some(theme.palette.gutter_deleted.hsla()),
+            RowKind::Added => Some(theme.palette.gutter_added),
+            RowKind::Removed => Some(theme.palette.gutter_deleted),
             _ => None,
         };
         let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
@@ -749,7 +748,7 @@ impl DiffView {
                 Label::new(text)
                     .font_family(typography.font_mono)
                     .text_size(px(typography.fs_code))
-                    .text_color(theme.palette.fg_line_number.hsla()),
+                    .text_color(theme.palette.fg_line_number),
             )
         };
         let text = div().flex_1().overflow_hidden().child(
@@ -774,18 +773,18 @@ impl DiffView {
     /// keeps its height but paints nothing (the padded short side of a
     /// change block, PaddedPanes, DiffEditor.tsx:929).
     fn split_cell(&self, cell: &SplitCell, side_old: bool) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let empty = div().h(px(typography.lh_code));
         let Some(row) = cell.row.as_ref() else { return empty.into_any_element() };
         let (bg, fg) = match row.kind {
-            RowKind::Added => (theme.palette.diff_inserted.hsla(), theme.ink().hsla()),
-            RowKind::Removed => (theme.palette.diff_deleted.hsla(), theme.ink().hsla()),
-            _ => (gpui_kit::gpui::Hsla::default(), theme.ink().hsla()),
+            RowKind::Added => (theme.palette.diff_inserted, theme.ink()),
+            RowKind::Removed => (theme.palette.diff_deleted, theme.ink()),
+            _ => (gpui_kit::gpui::Hsla::default(), theme.ink()),
         };
         let stripe = match row.kind {
-            RowKind::Added => Some(theme.palette.gutter_added.hsla()),
-            RowKind::Removed => Some(theme.palette.gutter_deleted.hsla()),
+            RowKind::Added => Some(theme.palette.gutter_added),
+            RowKind::Removed => Some(theme.palette.gutter_deleted),
             _ => None,
         };
         let number = side_old.then_some(row.old_line).flatten().or(row.new_line);
@@ -801,7 +800,7 @@ impl DiffView {
                     Label::new(number.map(|n| n.to_string()).unwrap_or_default())
                         .font_family(typography.font_mono)
                         .text_size(px(typography.fs_code))
-                        .text_color(theme.palette.fg_line_number.hsla()),
+                        .text_color(theme.palette.fg_line_number),
                 ),
             )
             .child(
@@ -822,7 +821,7 @@ impl DiffView {
     /// The two sides live in one row element each, so they scroll together
     /// by construction (the reference's syncScroll default, diffOptions.ts:42).
     fn split_body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let stageable = self.stageable;
         let popup = self.hunk_popup;
@@ -843,13 +842,13 @@ impl DiffView {
                             .id(SharedString::from(format!("split-hunk-{i}")))
                             .flex()
                             .h(px(typography.lh_code))
-                            .bg(theme.palette.diff_modified.hsla())
+                            .bg(theme.palette.diff_modified)
                             .child(
                                 Label::new(row.text.clone())
                                     .font_family(typography.font_mono)
                                     .text_size(px(typography.fs_code))
                                     .line_height(relative(typography.lh_code / typography.fs_code))
-                                    .text_color(theme.ink().hsla()),
+                                    .text_color(theme.ink()),
                             )
                             .into_any_element();
                         // The stage action rides the header band like the
@@ -873,7 +872,7 @@ impl DiffView {
                         .child(self.split_cell(&left, true))
                         // The center divider, the panes' hairline
                         // (DiffEditor.module.css split separators).
-                        .child(div().w(px(1.0)).flex_none().bg(theme.hairline().hsla()))
+                        .child(div().w(px(1.0)).flex_none().bg(theme.hairline()))
                         .child(self.split_cell(&right, false))
                         .into_any_element(),
                 }
@@ -883,7 +882,7 @@ impl DiffView {
 
     /// The body: rows, or the honest note.
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let stageable = self.stageable;
         let popup = self.hunk_popup;
@@ -922,8 +921,8 @@ impl DiffView {
             _ => {
                 let note = self.state.empty_note().unwrap_or_else(|| "No changes".to_string());
                 let color = match self.state {
-                    DiffState::Failed(_) => theme.danger().hsla(),
-                    _ => theme.ink_muted().hsla(),
+                    DiffState::Failed(_) => theme.danger(),
+                    _ => theme.ink_muted(),
                 };
                 div()
                     .flex_1()
@@ -1115,13 +1114,13 @@ fn mode_button(
         .py(px(IslandsTheme::SPACING.half))
         .rounded_md()
         .cursor_pointer()
-        .when(pressed, |s| s.bg(theme.palette.bg_elev.hsla()))
-        .hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla()))
+        .when(pressed, |s| s.bg(theme.palette.bg_elev))
+        .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
         .child(
             Label::new(label)
                 .font_family(typography.font_ui)
                 .text_size(px(typography.fs_small))
-                .text_color(if pressed { theme.ink().hsla() } else { theme.ink_muted().hsla() }),
+                .text_color(if pressed { theme.ink() } else { theme.ink_muted() }),
         )
         .on_click(cx.listener(move |view, _event, _window, cx| {
             view.set_mode(mode, cx);
@@ -1130,7 +1129,7 @@ fn mode_button(
 
 impl Render for DiffView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let title = self.title().unwrap_or_else(|| "Diff".to_string());
         let counter = self.chunk_counter();
         // hunk_popup doubles as the gear-menu flag: Some(usize::MAX) means the
@@ -1148,12 +1147,12 @@ impl Render for DiffView {
             .px(px(IslandsTheme::SPACING.one_half))
             .py(px(IslandsTheme::SPACING.half))
             .border_b_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             .child(
                 Label::new(title)
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))
-                    .text_color(theme.ink_secondary().hsla()),
+                    .text_color(theme.ink_secondary()),
             )
             .when_some(counter, |h, count| {
                 // The chunk counter, margin-inline-start auto in the
@@ -1163,15 +1162,15 @@ impl Render for DiffView {
                         Label::new(count)
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small))
-                            .text_color(theme.ink_muted().hsla()),
+                            .text_color(theme.ink_muted()),
                     ),
                 )
             })
             // The layout toggles, the reference toolbar's two pressed-state
             // buttons "Side-by-side Viewer" / "Unified Viewer"
             // (DiffEditor.tsx:1946-1962).
-            .child(mode_button("Side-by-side", DiffMode::Split, self.mode, theme, typography, cx))
-            .child(mode_button("Unified", DiffMode::Unified, self.mode, theme, typography, cx))
+            .child(mode_button("Side-by-side", DiffMode::Split, self.mode, theme.clone(), typography, cx))
+            .child(mode_button("Unified", DiffMode::Unified, self.mode, theme.clone(), typography, cx))
             // The gear, diff.showSettings's trigger in the reference's
             // toolbar (intellij-macos.ts:456); here it opens the whitespace
             // menu, the options that live in the header.
@@ -1183,12 +1182,12 @@ impl Render for DiffView {
                     .py(px(IslandsTheme::SPACING.half))
                     .rounded_md()
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla()))
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
                     .child(
                         Label::new("⚙")
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small))
-                            .text_color(theme.ink_muted().hsla()),
+                            .text_color(theme.ink_muted()),
                     )
                     .on_click(cx.listener(|view, _event, _window, cx| {
                         view.hunk_popup = if view.hunk_popup == Some(usize::MAX) { None } else { Some(usize::MAX) };
@@ -1203,7 +1202,7 @@ impl Render for DiffView {
             .flex()
             .flex_col()
             .relative()
-            .bg(theme.island().hsla())
+            .bg(theme.island())
             .child(header)
             .children(menu)
             .child(
@@ -1244,10 +1243,10 @@ impl Render for DiffView {
                                     styles
                                         .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
                                         .thumb(|thumb| {
-                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb)
                                         })
-                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
                                 })
                                 .viewport_from_layout(),
                         ),

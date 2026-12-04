@@ -92,19 +92,16 @@ pub fn project_stripe_button(
                 .font_weight(FontWeight::SEMIBOLD),
         );
     if active {
-        button = button.bg(theme.accent().hsla()).text_color(theme.island().hsla());
+        button = button.bg(theme.accent()).text_color(theme.island());
     } else {
         button = button
-            .text_color(theme.ink_muted().hsla())
-            .hover(|s| s.bg(theme.palette.bg_stripe_hover.hsla()).text_color(theme.ink_secondary().hsla()));
+            .text_color(theme.ink_muted())
+            .hover(|s| s.bg(theme.palette.bg_stripe_hover).text_color(theme.ink_secondary()));
     }
     // Focus visible: the accent wash on the button, keyboard-only (DESIGN.md
     // focus ring; a true 2px outline is a kit/style gap to report).
     button.focus_visible(|s| {
-        s.bg(theme.palette.bg_stripe_hover.hsla())
-            .text_color(theme.ink().hsla())
-            .border_1()
-            .border_color(theme.focus_ring().hsla())
+        s.bg(theme.palette.bg_stripe_hover).text_color(theme.ink()).border_1().border_color(theme.focus_ring())
     })
 }
 

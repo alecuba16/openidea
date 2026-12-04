@@ -23,6 +23,9 @@
 //! click_vcs <name>            activate the visible VCS change row named <name>
 //!                             (last path segment), same routing as a click
 //! se_open                     open Search Everywhere
+//! theme <light|dark|dark-hc|system>
+//!                             swap the workbench theme mid-run, the same
+//!                             path the settings switch uses
 //! wait <ms>                   pause the runner <ms> before the next action
 //!                             (an explicit sleep on top of the per-action
 //!                             1ms yield; A10-f1: adjacent actions otherwise
@@ -52,6 +55,7 @@ pub enum Action {
     EditorType(String),
     Key(String),
     SeOpen,
+    Theme(String),
     WaitMs(u64),
     ExpectStatusBar(String),
     ExpectStatusBarNot(String),
@@ -69,6 +73,7 @@ impl Action {
             Action::EditorType(_) => "editor_type",
             Action::Key(_) => "key",
             Action::SeOpen => "se_open",
+            Action::Theme(_) => "theme",
             Action::WaitMs(_) => "wait",
             Action::ExpectStatusBar(_) => "expect_status_bar",
             Action::ExpectStatusBarNot(_) => "expect_status_bar_not",
@@ -109,6 +114,13 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
             "se_open" => {
                 no_arg(verb, rest, idx)?;
                 Action::SeOpen
+            }
+            "theme" => {
+                let mode = arg(verb, rest, idx)?;
+                if !matches!(mode.as_str(), "light" | "dark" | "dark-hc" | "system") {
+                    return Err(format!("line {}: theme needs light|dark|dark-hc|system, got '{}'", idx + 1, mode));
+                }
+                Action::Theme(mode)
             }
             "wait" => {
                 let ms = arg(verb, rest, idx)?;
@@ -256,6 +268,14 @@ mod tests {
     fn blank_and_comment_lines_are_skipped() {
         let actions = parse("\n# a\n   \n# b\nse_open\n").unwrap();
         assert_eq!(actions, vec![Action::SeOpen]);
+    }
+
+    #[test]
+    fn theme_parses_the_four_modes_and_rejects_others() {
+        for mode in ["light", "dark", "dark-hc", "system"] {
+            assert_eq!(parse(&format!("theme {mode}\n")).unwrap(), vec![Action::Theme(mode.into())]);
+        }
+        assert_eq!(parse("theme neon\n").unwrap_err(), "line 1: theme needs light|dark|dark-hc|system, got 'neon'");
     }
 
     #[test]

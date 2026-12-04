@@ -4,7 +4,7 @@
 //! `HostHandle::list_dir`, single selection, keyboard navigation.
 
 use crate::host::{HostHandle, ProjectSnapshot};
-use crate::theme::{Color, IslandsTheme};
+use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable};
@@ -308,11 +308,11 @@ pub enum ProjectTreeEvent {
 impl gpui_kit::gpui::EventEmitter<ProjectTreeEvent> for ProjectTree {}
 
 impl ProjectTree {
-    pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, snapshot: ProjectSnapshot, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<HostHandle>, snapshot: ProjectSnapshot, cx: &mut Context<Self>) -> Self {
         let model = TreeModel::new(snapshot.root.clone());
         let mut tree = Self {
             host,
-            theme,
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
             snapshot,
             model,
             selected: None,
@@ -323,19 +323,18 @@ impl ProjectTree {
             focus_handle: cx.focus_handle(),
         };
         let root = tree.model.root().to_path_buf();
+        // Repaint when the global Theme swaps (the React CSS-variable swap).
+        cx.observe_global::<ide_gpui::platform::theme::Theme>(|tree, cx| {
+            tree.theme = ide_gpui::platform::theme::theme(cx).clone();
+            cx.notify();
+        })
+        .detach();
         tree.fetch(root, cx);
         tree
     }
 
     pub fn project_name(&self) -> &str {
         &self.snapshot.name
-    }
-
-    /// Stores a new theme and repaints; the shell calls this when settings
-    /// swap the theme, so the tree island follows like every other surface.
-    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
     }
 
     /// The island's focus handle, so the workbench chrome can focus the tree
@@ -580,7 +579,7 @@ impl ProjectTree {
         }
     }
 
-    fn row_bg(&self, row: &Row, focused: bool) -> Option<Color> {
+    fn row_bg(&self, row: &Row, focused: bool) -> Option<gpui_kit::Hsla> {
         if Some(&row.path) == self.selected.as_ref() {
             Some(if focused { self.theme.selection_wash() } else { self.theme.palette.bg_tree_selected_inactive })
         } else {
@@ -591,7 +590,7 @@ impl ProjectTree {
     /// Loading row under an expanded dir whose listing is in flight
     /// (Tree.tsx's synthetic loading row, `.loading` fg-faint).
     fn render_loading_row(&self, depth: usize, idx: usize) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         div()
             .id(("loading-row", idx))
@@ -601,13 +600,13 @@ impl ProjectTree {
             .flex()
             .items_center()
             .gap(px(IslandsTheme::SPACING.one))
-            .child(Icon::default().data(SPINNER_SVG).with_size(px(12.)).text_color(theme.ink_faint().hsla()))
+            .child(Icon::default().data(SPINNER_SVG).with_size(px(12.)).text_color(theme.ink_faint()))
             .child(
                 Label::new("Loading…")
                     .id(("loading-label", idx))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_ui))
-                    .text_color(theme.ink_faint().hsla()),
+                    .text_color(theme.ink_faint()),
             )
     }
 
@@ -622,7 +621,7 @@ impl ProjectTree {
         idx: usize,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let dir = dir.to_path_buf();
         div()
@@ -639,7 +638,7 @@ impl ProjectTree {
                     .id(("error-label", idx))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_ui))
-                    .text_color(theme.danger().hsla()),
+                    .text_color(theme.danger()),
             )
             // Click re-fetches: the reference's reload affordance for failed
             // listings lives in refresh actions, not the tree row; this keeps
@@ -651,21 +650,19 @@ impl ProjectTree {
     }
 
     fn render_row(&self, row: Row, focused: bool, idx: usize, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let selected = Some(&row.path) == self.selected.as_ref();
         let chevron = if row.is_dir {
             let data = if self.model.is_expanded(&row.path) { CHEVRON_DOWN_SVG } else { CHEVRON_RIGHT_SVG };
-            div()
-                .flex_none()
-                .child(Icon::default().data(data).with_size(px(ICON_SIZE)).text_color(theme.ink_muted().hsla()))
+            div().flex_none().child(Icon::default().data(data).with_size(px(ICON_SIZE)).text_color(theme.ink_muted()))
         } else {
             div().flex_none()
         };
         let kind_icon = Icon::default()
             .data(if row.is_dir { FOLDER_SVG } else { FILE_SVG })
             .with_size(px(ICON_SIZE))
-            .text_color(theme.ink_muted().hsla());
+            .text_color(theme.ink_muted());
         div()
             .id(("row", idx))
             .h(px(ROW_HEIGHT))
@@ -681,8 +678,8 @@ impl ProjectTree {
             .items_center()
             .gap(px(spacing.one))
             .overflow_hidden()
-            .when_some(self.row_bg(&row, focused), |el, bg| el.bg(bg.hsla()))
-            .hover(|s| if selected { s } else { s.bg(theme.palette.bg_tree_hover.hsla()) })
+            .when_some(self.row_bg(&row, focused), |el, bg| el.bg(bg))
+            .hover(|s| if selected { s } else { s.bg(theme.palette.bg_tree_hover) })
             .on_click(cx.listener(move |tree, _: &ClickEvent, _, cx| {
                 tree.activate_row(&row.path.clone(), cx);
             }))
@@ -700,7 +697,7 @@ impl ProjectTree {
                 .id(("label", idx))
                 .font_family(typography.font_ui)
                 .text_size(px(typography.fs_ui))
-                .text_color(self.theme.palette.fg_strong.hsla())
+                .text_color(self.theme.palette.fg_strong)
                 .into_any_element(),
             Some((before, hit, after)) => div()
                 .id(("label-hl", idx))
@@ -713,21 +710,21 @@ impl ProjectTree {
                         .id(("label-pre", idx))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(self.theme.palette.fg_strong.hsla()),
+                        .text_color(self.theme.palette.fg_strong),
                 )
                 .child(
                     Label::new(hit)
                         .id(("label-hit", idx))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(self.theme.accent().hsla()),
+                        .text_color(self.theme.accent()),
                 )
                 .child(
                     Label::new(after)
                         .id(("label-post", idx))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(self.theme.palette.fg_strong.hsla()),
+                        .text_color(self.theme.palette.fg_strong),
                 )
                 .into_any_element(),
         }
@@ -736,7 +733,7 @@ impl ProjectTree {
 
 impl Render for ProjectTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let focused = self.focus_handle.contains_focused(window, cx);
@@ -768,7 +765,7 @@ impl Render for ProjectTree {
                     Label::new("Loading project…")
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink_muted().hsla()),
+                        .text_color(theme.ink_muted()),
                 )
                 .into_any_element()
         } else {
@@ -783,7 +780,7 @@ impl Render for ProjectTree {
                         Label::new("No matches")
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
-                            .text_color(theme.ink_faint().hsla()),
+                            .text_color(theme.ink_faint()),
                     )
                     .into_any_element()
             } else if filtered.len() <= 1 && !self.speed.is_active() {
@@ -794,7 +791,7 @@ impl Render for ProjectTree {
                         Label::new(format!("Nothing to show in {}", self.project_name()))
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
-                            .text_color(theme.ink_muted().hsla()),
+                            .text_color(theme.ink_muted()),
                     )
                     .into_any_element()
             } else {
@@ -842,7 +839,7 @@ impl Render for ProjectTree {
             .flex()
             .flex_col()
             .when(focused, |el| {
-                el.border_1().border_color(theme.palette.focus_ring_soft.hsla()).rounded(px(IslandsTheme::RADIUS.small))
+                el.border_1().border_color(theme.palette.focus_ring_soft).rounded(px(IslandsTheme::RADIUS.small))
             })
             .child(body)
             // The SpeedSearch chip floats over the rows top-left, the
@@ -863,9 +860,9 @@ impl Render for ProjectTree {
                         .max_w(relative(1.0))
                         .px(px(spacing.two + spacing.half))
                         .rounded(px(IslandsTheme::RADIUS.control))
-                        .bg(theme.palette.bg_popup.hsla())
+                        .bg(theme.palette.bg_popup)
                         .border_1()
-                        .border_color(theme.palette.border_popup.hsla())
+                        .border_color(theme.palette.border_popup)
                         .shadow_sm()
                         .overflow_hidden()
                         .child(
@@ -873,14 +870,14 @@ impl Render for ProjectTree {
                                 .id("tree-speed-label")
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_ui))
-                                .text_color(theme.ink_muted().hsla()),
+                                .text_color(theme.ink_muted()),
                         )
                         .child(
                             Label::new(self.speed.query().to_owned())
                                 .id("tree-speed-query")
                                 .font_family(typography.font_mono)
                                 .text_size(px(typography.fs_ui))
-                                .text_color(theme.ink().hsla()),
+                                .text_color(theme.ink()),
                         ),
                 )
             })
@@ -896,11 +893,9 @@ impl Render for ProjectTree {
                         .styles(|styles| {
                             styles
                                 .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
-                                .thumb(|thumb| {
-                                    thumb.inset(px(2.)).radius(px(5.)).bg(theme.palette.scrollbar_thumb.hsla())
-                                })
-                                .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                .thumb(|thumb| thumb.inset(px(2.)).radius(px(5.)).bg(theme.palette.scrollbar_thumb))
+                                .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
                         })
                         .viewport_from_layout(),
                 ),
@@ -1028,9 +1023,7 @@ mod tests {
     #[test]
     fn dark_theme_frame_differs_from_light() {
         // Pins that the two theme modes really produce different palettes;
-        // set_theme stores what it is given, so a shell swap changes what
-        // the tree renders. The notify call needs a GPUI context, untestable
-        // at unit level here.
+        // the global Theme switch swaps what the tree renders.
         let light = IslandsTheme::light();
         let dark = IslandsTheme::dark();
         assert_ne!(light.frame(), dark.frame());

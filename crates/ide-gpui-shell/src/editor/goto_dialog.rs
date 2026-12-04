@@ -55,7 +55,6 @@ const PANEL_WIDTH: f32 = 340.0;
 const INPUT_HEIGHT: f32 = 26.0;
 
 pub struct GotoLineDialog {
-    theme: IslandsTheme,
     input: Entity<InputState>,
     /// Total document line count for the "of N lines" hint; rendered only
     /// when the caller knows it.
@@ -69,7 +68,6 @@ impl GotoLineDialog {
     /// show but the coordinator asked for; pass `None` when the document is
     /// unknown and the hint is omitted.
     pub fn new(
-        theme: IslandsTheme,
         total_lines: Option<usize>,
         initial: Option<(usize, usize)>,
         window: &mut Window,
@@ -86,7 +84,6 @@ impl GotoLineDialog {
         cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
 
         Self {
-            theme,
             input,
             total_lines,
             focus_handle: cx.focus_handle(),
@@ -140,13 +137,6 @@ impl GotoLineDialog {
         });
     }
 
-    /// Stores a new theme and repaints; the shell calls this when settings
-    /// swap the theme.
-    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
-    }
-
     /// The note under the input: the parse error when the input is invalid
     /// (danger color), the "of N lines" hint when known, nothing otherwise.
     fn note(&self, invalid: bool) -> Option<(String, bool)> {
@@ -157,7 +147,7 @@ impl GotoLineDialog {
     }
 
     fn panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let text = self.current_value(cx);
@@ -170,9 +160,9 @@ impl GotoLineDialog {
             .w(px(PANEL_WIDTH))
             .flex()
             .flex_col()
-            .bg(theme.island().hsla())
+            .bg(theme.island())
             .border_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             .rounded(px(IslandsTheme::RADIUS.island))
             .overflow_hidden()
             .shadow_lg()
@@ -184,13 +174,13 @@ impl GotoLineDialog {
                     .items_center()
                     .px(px(spacing.two))
                     .border_b_1()
-                    .border_color(theme.hairline().hsla())
+                    .border_color(theme.hairline())
                     .child(
                         Label::new("Go to Line:Column")
                             .mr_auto()
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
-                            .text_color(theme.ink().hsla()),
+                            .text_color(theme.ink()),
                     )
                     .child(
                         div()
@@ -204,8 +194,8 @@ impl GotoLineDialog {
                             .flex()
                             .items_center()
                             .rounded(px(IslandsTheme::RADIUS.toolbar_button))
-                            .text_color(theme.ink_secondary().hsla())
-                            .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                            .text_color(theme.ink_secondary())
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(GotoLineDialogEvent::Closed)))
                             .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
                                 if matches!(event.keystroke.key.as_ref(), "enter" | "space") {
@@ -213,9 +203,7 @@ impl GotoLineDialog {
                                 }
                             }))
                             .focus_visible(|s| {
-                                s.bg(theme.palette.bg_stripe_hover.hsla())
-                                    .border_1()
-                                    .border_color(theme.focus_ring().hsla())
+                                s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring())
                             })
                             .child(
                                 Label::new("Close").font_family(typography.font_ui).text_size(px(typography.fs_small)),
@@ -234,7 +222,7 @@ impl GotoLineDialog {
                             .id("goto-line-label")
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
-                            .text_color(theme.ink().hsla())
+                            .text_color(theme.ink())
                             .child(Label::new("Line and column")),
                     )
                     .child(
@@ -264,11 +252,7 @@ impl GotoLineDialog {
                                 Label::new(text)
                                     .font_family(typography.font_ui)
                                     .text_size(px(typography.fs_small))
-                                    .text_color(if is_error {
-                                        theme.danger().hsla()
-                                    } else {
-                                        theme.ink_faint().hsla()
-                                    }),
+                                    .text_color(if is_error { theme.danger() } else { theme.ink_faint() }),
                             )
                     })),
             )
@@ -277,7 +261,7 @@ impl GotoLineDialog {
 
 impl Render for GotoLineDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
         // Modal overlay: frame scrim, centered panel, the settings window's
         // pattern. Escape closes at the root; the panel keeps its own
         // focusable controls.
@@ -289,7 +273,7 @@ impl Render for GotoLineDialog {
             .flex()
             .items_center()
             .justify_center()
-            .bg(theme.frame().hsla().opacity(0.5))
+            .bg(theme.frame().opacity(0.5))
             .child(self.panel(cx))
     }
 }

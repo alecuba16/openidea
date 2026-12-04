@@ -367,13 +367,7 @@ pub struct ProblemsToolWindow {
 }
 
 impl ProblemsToolWindow {
-    pub fn new(
-        host: Arc<HostHandle>,
-        theme: IslandsTheme,
-        root: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(host: Arc<HostHandle>, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut events = host.subscribe();
         let event_task = cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -391,9 +385,15 @@ impl ProblemsToolWindow {
                 }
             }
         });
+        // Repaint when the global Theme swaps (the React CSS-variable swap).
+        cx.observe_global::<ide_gpui::platform::theme::Theme>(|this, cx| {
+            this.theme = ide_gpui::platform::theme::theme(cx).clone();
+            cx.notify();
+        })
+        .detach();
         Self {
             host,
-            theme,
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: ProblemsState::default(),
             root,
             show: ShowFilter::default(),
@@ -413,12 +413,6 @@ impl ProblemsToolWindow {
             preview_scroll_handle: ScrollHandle::new(),
             row_focus_handles: Vec::new(),
         }
-    }
-
-    /// Theme swap from the shell (the tree/find pane pattern).
-    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
     }
 
     /// Folds one Diagnostics event in; first event flips Loading to Live.
@@ -541,14 +535,14 @@ impl ProblemsToolWindow {
 
     fn severity_color(&self, severity: Severity) -> gpui_kit::gpui::Hsla {
         match severity {
-            Severity::Error => self.theme.danger().hsla(),
-            Severity::Warning => self.theme.warning().hsla(),
-            Severity::Info | Severity::Hint => self.theme.ink_secondary().hsla(),
+            Severity::Error => self.theme.danger(),
+            Severity::Warning => self.theme.warning(),
+            Severity::Info | Severity::Hint => self.theme.ink_secondary(),
         }
     }
 
     fn group_header(&self, path: &Path, count: usize, collapsed: bool, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let row = row_height(&self.theme);
@@ -563,7 +557,7 @@ impl ProblemsToolWindow {
             .items_center()
             .gap(px(spacing.one_half))
             .overflow_hidden()
-            .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+            .hover(|s| s.bg(theme.palette.bg_tree_hover))
             .on_click(cx.listener(move |problems, _: &ClickEvent, _, cx| {
                 problems.toggle_group(toggle_path.clone(), cx);
             }))
@@ -571,26 +565,26 @@ impl ProblemsToolWindow {
                 Label::new(if collapsed { "\u{25B8}" } else { "\u{25BE}" })
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))
-                    .text_color(theme.ink_faint().hsla()),
+                    .text_color(theme.ink_faint()),
             )
             .child(
                 Label::new(rel)
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))
-                    .text_color(theme.ink_secondary().hsla()),
+                    .text_color(theme.ink_secondary()),
             )
             .child(
                 Label::new(count.to_string())
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_tiny))
-                    .text_color(theme.ink_faint().hsla()),
+                    .text_color(theme.ink_faint()),
             )
     }
 
     /// One problem row: severity label, line:col, message. Click and
     /// Enter/space open the file at the problem; each row is a tab stop.
     fn problem_row(&self, row: &ProblemRow, index: usize, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let focus = self.row_focus_handles.get(index).cloned();
@@ -608,7 +602,7 @@ impl ProblemsToolWindow {
             .items_center()
             .gap(px(spacing.one_half))
             .overflow_hidden()
-            .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+            .hover(|s| s.bg(theme.palette.bg_tree_hover))
             .on_click(cx.listener(move |problems, _: &ClickEvent, _, cx| {
                 problems.select_row(&click_row, cx);
                 problems.activate_row(path.clone(), line, col, cx);
@@ -628,20 +622,21 @@ impl ProblemsToolWindow {
                 Label::new(row.position())
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_tiny))
-                    .text_color(theme.ink_faint().hsla()),
+                    .text_color(theme.ink_faint()),
             )
             .child(
                 div().flex_1().min_w_0().overflow_hidden().child(
                     Label::new(row.message.clone())
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink().hsla()),
+                        .text_color(theme.ink()),
                 ),
             );
         if let Some(focus) = focus {
-            element = element.track_focus(&focus).tab_index(0).focus_visible(|s| {
-                s.bg(theme.palette.bg_stripe_hover.hsla()).border_1().border_color(theme.focus_ring().hsla())
-            });
+            element = element
+                .track_focus(&focus)
+                .tab_index(0)
+                .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()));
         }
         element
     }
@@ -649,7 +644,7 @@ impl ProblemsToolWindow {
     /// The toolbar: Expand/Collapse All + the three show toggles with counts,
     /// ProblemsView.tsx:250-266.
     fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let counts = match &self.state {
@@ -670,7 +665,7 @@ impl ProblemsToolWindow {
             .gap(px(spacing.one))
             .px(px(spacing.two))
             .border_b_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             .child(self.tool_button(
                 "Expand All",
                 &self.expand_focus_handle,
@@ -700,14 +695,14 @@ impl ProblemsToolWindow {
                     .gap(px(spacing.half))
                     .px(px(spacing.two))
                     .rounded(px(IslandsTheme::RADIUS.control))
-                    .when(pressed, |el| el.bg(theme.palette.bg_tree_selected.hsla()))
-                    .when(!pressed, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla())))
+                    .when(pressed, |el| el.bg(theme.palette.bg_tree_selected))
+                    .when(!pressed, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
                     .role(Role::Button)
                     // DOM button => tab stop, and the pressed toggles must
                     // keep the focus ring visible (ProblemsView.tsx:255-262).
                     .track_focus(self.toggle_focus_handles.get(index).expect("three severity toggles"))
                     .tab_index(0)
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                     .on_click(cx.listener(move |problems, _: &ClickEvent, _, cx| {
                         problems.toggle_show(group, cx);
                     }))
@@ -722,7 +717,7 @@ impl ProblemsToolWindow {
                         Label::new(format!("{label} {count}"))
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small))
-                            .text_color(if pressed { theme.ink().hsla() } else { theme.ink_secondary().hsla() }),
+                            .text_color(if pressed { theme.ink() } else { theme.ink_secondary() }),
                     ),
             );
         }
@@ -743,7 +738,7 @@ impl ProblemsToolWindow {
         let focus = focus.clone();
         let handler = std::rc::Rc::new(handler);
         let key_handler = handler.clone();
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
         div()
@@ -753,11 +748,11 @@ impl ProblemsToolWindow {
             .items_center()
             .px(px(spacing.two))
             .rounded(px(IslandsTheme::RADIUS.control))
-            .hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla()))
+            .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
             .role(Role::Button)
             .track_focus(&focus)
             .tab_index(0)
-            .focus_visible(|s| s.border_1().border_color(theme.focus_ring().hsla()))
+            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
             .on_click(move |event: &ClickEvent, window, cx| handler(event, window, cx))
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 // Click and keyboard activation both fire
@@ -770,12 +765,12 @@ impl ProblemsToolWindow {
                 Label::new(label.to_string())
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))
-                    .text_color(theme.ink_secondary().hsla()),
+                    .text_color(theme.ink_secondary()),
             )
     }
 
     fn body(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
         match &self.state {
@@ -797,7 +792,7 @@ impl ProblemsToolWindow {
                             Label::new("No problems match the filters")
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_ui))
-                                .text_color(theme.ink_muted().hsla()),
+                                .text_color(theme.ink_muted()),
                         )
                         .into_any_element();
                 }
@@ -844,10 +839,10 @@ impl ProblemsToolWindow {
                                     styles
                                         .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
                                         .thumb(|thumb| {
-                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb)
                                         })
-                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
                                 })
                                 .viewport_from_layout(),
                         ),
@@ -863,7 +858,7 @@ impl ProblemsToolWindow {
                         Label::new(note)
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
-                            .text_color(theme.ink_muted().hsla()),
+                            .text_color(theme.ink_muted()),
                     )
                     .into_any_element()
             }
@@ -890,7 +885,7 @@ impl ProblemsToolWindow {
 
 impl Render for ProblemsToolWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         div()
             .id("problems-tool-window")
             .role(Role::Group)
@@ -900,7 +895,7 @@ impl Render for ProblemsToolWindow {
             .flex()
             .flex_col()
             .relative()
-            .bg(theme.island().hsla())
+            .bg(theme.island())
             .child(self.toolbar(cx))
             .child(self.body(cx))
             .children(self.preview_pane().map(|pane| {
@@ -931,13 +926,10 @@ impl Render for ProblemsToolWindow {
                                         styles
                                             .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
                                             .thumb(|thumb| {
-                                                thumb
-                                                    .inset(px(2.))
-                                                    .radius(px(6.))
-                                                    .bg(theme.palette.scrollbar_thumb.hsla())
+                                                thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb)
                                             })
-                                            .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                            .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                            .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                            .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
                                     })
                                     .viewport_from_layout(),
                             ),
@@ -951,7 +943,7 @@ impl ProblemsToolWindow {
     /// selected problem's file around its line, center line emphasized.
     /// None while nothing is selected or loaded: the list is the pane.
     fn preview_pane(&self) -> Option<impl IntoElement> {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let text = match &self.preview {
@@ -964,14 +956,14 @@ impl ProblemsToolWindow {
                         .flex_none()
                         .h(px(PREVIEW_HEIGHT))
                         .border_t_1()
-                        .border_color(theme.hairline().hsla())
+                        .border_color(theme.hairline())
                         .p(px(spacing.two))
                         .child(
                             Label::new(e.clone())
                                 .id("problems-preview-error")
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_small))
-                                .text_color(theme.danger().hsla()),
+                                .text_color(theme.danger()),
                         ),
                 );
             }
@@ -986,7 +978,7 @@ impl ProblemsToolWindow {
             .overflow_y_scroll()
             .track_scroll(&self.preview_scroll_handle)
             .border_t_1()
-            .border_color(theme.hairline().hsla())
+            .border_color(theme.hairline())
             .px(px(spacing.two))
             .py(px(spacing.one))
             .flex()
@@ -1003,14 +995,14 @@ impl ProblemsToolWindow {
                             .id(gpui_kit::gpui::SharedString::from(format!("problems-preview-no-{no}")))
                             .font_family(typography.font_mono)
                             .text_size(px(typography.fs_small))
-                            .text_color(theme.ink_faint().hsla()),
+                            .text_color(theme.ink_faint()),
                     )
                     .child(
                         Label::new(line)
                             .id(gpui_kit::gpui::SharedString::from(format!("problems-preview-text-{no}")))
                             .font_family(typography.font_mono)
                             .text_size(px(typography.fs_small))
-                            .text_color(if center { theme.ink().hsla() } else { theme.ink_secondary().hsla() }),
+                            .text_color(if center { theme.ink() } else { theme.ink_secondary() }),
                     )
             }));
         Some(pane)
@@ -1027,8 +1019,8 @@ mod tests {
     #[test]
     fn row_height_follows_density_tokens() {
         use crate::theme::{Density, IslandsTheme, ThemeMode};
-        let normal = IslandsTheme::with_density(ThemeMode::Light, Density::Normal);
-        let compact = IslandsTheme::with_density(ThemeMode::Light, Density::Compact);
+        let normal = IslandsTheme::new(ThemeMode::Light).with_density(Density::Normal);
+        let compact = IslandsTheme::new(ThemeMode::Light).with_density(Density::Compact);
         assert_eq!(row_height(&normal), 24.0, "--h-row normal (tokens.css:354)");
         assert_eq!(row_height(&compact), 22.0, "--h-row compact (tokens.css:1593)");
     }

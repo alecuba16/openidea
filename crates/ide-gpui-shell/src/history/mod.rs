@@ -263,10 +263,10 @@ pub struct HistoryToolWindow {
 }
 
 impl HistoryToolWindow {
-    pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<HostHandle>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut window = Self {
             host,
-            theme,
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: HistoryState::Loading,
             generation: 0,
             finished: false,
@@ -278,14 +278,14 @@ impl HistoryToolWindow {
             _page_load: None,
             _file_loads: Vec::new(),
         };
+        // Repaint when the global Theme swaps (the React CSS-variable swap).
+        cx.observe_global::<ide_gpui::platform::theme::Theme>(|window, cx| {
+            window.theme = ide_gpui::platform::theme::theme(cx).clone();
+            cx.notify();
+        })
+        .detach();
         window.refresh(cx);
         window
-    }
-
-    /// Theme swap from the shell (the tree/find pane pattern).
-    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
@@ -418,7 +418,7 @@ impl HistoryToolWindow {
     }
 
     fn body(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         match &self.state {
@@ -426,13 +426,13 @@ impl HistoryToolWindow {
                 Label::new("Loading history…")
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_ui))
-                    .text_color(theme.ink_muted().hsla()),
+                    .text_color(theme.ink_muted()),
             ),
             HistoryState::Failed(e) => div().id("history-error").flex_1().p(px(spacing.two)).child(
                 Label::new(e.clone())
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_ui))
-                    .text_color(theme.danger().hsla()),
+                    .text_color(theme.danger()),
             ),
             HistoryState::Loaded(rows) if rows.is_empty() => {
                 // No commits: a fresh repo or no git at all, not an error.
@@ -440,7 +440,7 @@ impl HistoryToolWindow {
                     Label::new("No commits")
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink_muted().hsla()),
+                        .text_color(theme.ink_muted()),
                 )
             }
             HistoryState::Loaded(rows) => {
@@ -462,7 +462,7 @@ impl HistoryToolWindow {
                             .items_center()
                             .gap(px(spacing.one))
                             .overflow_hidden()
-                            .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
                             .on_click(cx.listener(move |history, _: &ClickEvent, _, cx| {
                                 history.toggle_row(idx, cx);
                             }))
@@ -471,14 +471,14 @@ impl HistoryToolWindow {
                                     .id(("history-hash", idx))
                                     .font_family(typography.font_mono)
                                     .text_size(px(typography.fs_small))
-                                    .text_color(theme.ink_faint().hsla()),
+                                    .text_color(theme.ink_faint()),
                             )
                             .child(
                                 Label::new(row.summary.clone())
                                     .id(("history-summary", idx))
                                     .font_family(typography.font_ui)
                                     .text_size(px(typography.fs_small))
-                                    .text_color(theme.ink().hsla()),
+                                    .text_color(theme.ink()),
                             )
                             .child(div().id(("history-tail", idx)).flex_1())
                             .child(
@@ -486,14 +486,14 @@ impl HistoryToolWindow {
                                     .id(("history-author", idx))
                                     .font_family(typography.font_ui)
                                     .text_size(px(typography.fs_small))
-                                    .text_color(theme.ink_secondary().hsla()),
+                                    .text_color(theme.ink_secondary()),
                             )
                             .child(
                                 Label::new(format_date(row.time_ms))
                                     .id(("history-date", idx))
                                     .font_family(typography.font_ui)
                                     .text_size(px(typography.fs_small))
-                                    .text_color(theme.ink_faint().hsla()),
+                                    .text_color(theme.ink_faint()),
                             );
                         let mut col = div().id(("history-row-col", idx)).flex().flex_col().child(commit_row);
                         // Expanded: the commit's changed files under the row.
@@ -516,7 +516,7 @@ impl HistoryToolWindow {
                                                 .items_center()
                                                 .gap(px(spacing.one))
                                                 .overflow_hidden()
-                                                .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                                                .hover(|s| s.bg(theme.palette.bg_tree_hover))
                                                 .on_click(cx.listener(move |history, _: &ClickEvent, _, cx| {
                                                     let _ = history;
                                                     if let Some(event) =
@@ -530,14 +530,14 @@ impl HistoryToolWindow {
                                                         .id(("history-file-kind", idx))
                                                         .font_family(typography.font_ui)
                                                         .text_size(px(typography.fs_small))
-                                                        .text_color(theme.ink_faint().hsla()),
+                                                        .text_color(theme.ink_faint()),
                                                 )
                                                 .child(
                                                     Label::new(f.path.clone())
                                                         .id(("history-file-path", idx))
                                                         .font_family(typography.font_mono)
                                                         .text_size(px(typography.fs_small))
-                                                        .text_color(theme.ink().hsla()),
+                                                        .text_color(theme.ink()),
                                                 )
                                         })
                                         .collect::<Vec<_>>()
@@ -557,7 +557,7 @@ impl HistoryToolWindow {
                                                 .id(("history-files-loading-label", idx))
                                                 .font_family(typography.font_ui)
                                                 .text_size(px(typography.fs_small))
-                                                .text_color(theme.ink_muted().hsla()),
+                                                .text_color(theme.ink_muted()),
                                         ),
                                 );
                             } else {
@@ -578,7 +578,7 @@ impl HistoryToolWindow {
                             .items_center()
                             .justify_center()
                             .overflow_hidden()
-                            .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
                             .on_click(cx.listener(|history, _: &ClickEvent, _, cx| {
                                 history.load_more(cx);
                             }))
@@ -587,7 +587,7 @@ impl HistoryToolWindow {
                                     .id("history-load-more-label")
                                     .font_family(typography.font_ui)
                                     .text_size(px(typography.fs_small))
-                                    .text_color(theme.ink_muted().hsla()),
+                                    .text_color(theme.ink_muted()),
                             ),
                     );
                 }
@@ -620,10 +620,10 @@ impl HistoryToolWindow {
                                     styles
                                         .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
                                         .thumb(|thumb| {
-                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb.hsla())
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb)
                                         })
-                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
-                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover.hsla()))
+                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
                                 })
                                 .viewport_from_layout(),
                         ),
@@ -635,7 +635,7 @@ impl HistoryToolWindow {
 
 impl Render for HistoryToolWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         // Refresh, GitLog's toolbar refresh action (VCS tool window's button
@@ -662,7 +662,7 @@ impl Render for HistoryToolWindow {
                     .justify_end()
                     .px(px(spacing.two))
                     .border_b_1()
-                    .border_color(theme.hairline().hsla())
+                    .border_color(theme.hairline())
                     .child(
                         div()
                             .id("history-refresh")
@@ -671,7 +671,7 @@ impl Render for HistoryToolWindow {
                             .items_center()
                             .px(px(spacing.two))
                             .rounded(px(IslandsTheme::RADIUS.control))
-                            .hover(|s| s.bg(theme.palette.bg_toolbar_hover.hsla()))
+                            .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
                             .role(Role::Button)
                             .on_click(cx.listener(|history, _: &ClickEvent, _, cx| {
                                 history.refresh(cx);
@@ -681,7 +681,7 @@ impl Render for HistoryToolWindow {
                                     .id("history-refresh-label")
                                     .font_family(typography.font_ui)
                                     .text_size(px(typography.fs_small))
-                                    .text_color(theme.ink_secondary().hsla()),
+                                    .text_color(theme.ink_secondary()),
                             ),
                     ),
             )
@@ -696,8 +696,8 @@ mod tests {
     #[test]
     fn row_height_follows_density_tokens() {
         use crate::theme::{Density, IslandsTheme, ThemeMode};
-        let normal = IslandsTheme::with_density(ThemeMode::Light, Density::Normal);
-        let compact = IslandsTheme::with_density(ThemeMode::Light, Density::Compact);
+        let normal = IslandsTheme::new(ThemeMode::Light).with_density(Density::Normal);
+        let compact = IslandsTheme::new(ThemeMode::Light).with_density(Density::Compact);
         assert_eq!(row_height(&normal), 24.0, "--h-row normal (tokens.css:354)");
         assert_eq!(row_height(&compact), 22.0, "--h-row compact (tokens.css:1593)");
     }

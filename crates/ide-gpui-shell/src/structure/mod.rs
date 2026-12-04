@@ -168,10 +168,10 @@ pub struct StructureToolWindow {
 }
 
 impl StructureToolWindow {
-    pub fn new(host: Arc<HostHandle>, theme: IslandsTheme, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<HostHandle>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut window = Self {
             host,
-            theme,
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: StructureState::NoFile,
             selected: None,
             ranges: Vec::new(),
@@ -181,14 +181,14 @@ impl StructureToolWindow {
             _load: None,
             _events: None,
         };
+        // Repaint when the global Theme swaps (the React CSS-variable swap).
+        cx.observe_global::<ide_gpui::platform::theme::Theme>(|window, cx| {
+            window.theme = ide_gpui::platform::theme::theme(cx).clone();
+            cx.notify();
+        })
+        .detach();
         window.listen_host(cx);
         window
-    }
-
-    /// Theme swap from the shell (the tree/find pane pattern).
-    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
@@ -324,7 +324,7 @@ impl StructureToolWindow {
     }
 
     fn body(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         match &self.state {
@@ -333,7 +333,7 @@ impl StructureToolWindow {
                     Label::new("No file open")
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink_muted().hsla()),
+                        .text_color(theme.ink_muted()),
                 )
             }
             StructureState::Loading(_) => {
@@ -341,7 +341,7 @@ impl StructureToolWindow {
                     Label::new("Loading symbols…")
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink_muted().hsla()),
+                        .text_color(theme.ink_muted()),
                 )
             }
             StructureState::Failed(_, e) => {
@@ -349,7 +349,7 @@ impl StructureToolWindow {
                     Label::new(e.clone())
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(theme.danger().hsla()),
+                        .text_color(theme.danger()),
                 )
             }
             StructureState::Loaded(path, rows) if rows.is_empty() => {
@@ -360,7 +360,7 @@ impl StructureToolWindow {
                     Label::new(format!("No symbols in {}", path.display()))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink_muted().hsla()),
+                        .text_color(theme.ink_muted()),
                 )
             }
             StructureState::Loaded(path, rows) => {
@@ -380,7 +380,7 @@ impl StructureToolWindow {
                             .id("structure-root-name")
                             .font_family(typography.font_mono)
                             .text_size(px(typography.fs_small))
-                            .text_color(theme.ink_secondary().hsla()),
+                            .text_color(theme.ink_secondary()),
                     );
                 // Relative wrapper so the overlay scrollbar hangs off the
                 // rows box, not the panel: the overlay's layout bounds must
@@ -417,11 +417,9 @@ impl StructureToolWindow {
                                     .gap(px(spacing.one))
                                     .overflow_hidden()
                                     .when(selected, |el| {
-                                        el.bg(theme.palette.bg_tree_selected.hsla())
-                                            .border_l_2()
-                                            .border_color(theme.accent().hsla())
+                                        el.bg(theme.palette.bg_tree_selected).border_l_2().border_color(theme.accent())
                                     })
-                                    .hover(|s| s.bg(theme.palette.bg_tree_hover.hsla()))
+                                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
                                     .on_click(cx.listener(move |structure, _: &ClickEvent, _, cx| {
                                         structure.selected = Some(idx);
                                         cx.notify();
@@ -432,18 +430,14 @@ impl StructureToolWindow {
                                             .id(("structure-kind", idx))
                                             .font_family(typography.font_ui)
                                             .text_size(px(typography.fs_small))
-                                            .text_color(theme.ink_faint().hsla()),
+                                            .text_color(theme.ink_faint()),
                                     )
                                     .child(
                                         Label::new(row.name.clone())
                                             .id(("structure-name", idx))
                                             .font_family(typography.font_ui)
                                             .text_size(px(typography.fs_small))
-                                            .text_color(if selected {
-                                                theme.accent().hsla()
-                                            } else {
-                                                theme.ink().hsla()
-                                            }),
+                                            .text_color(if selected { theme.accent() } else { theme.ink() }),
                                     )
                                     .when_some(row.detail.clone(), |el, detail| {
                                         el.child(
@@ -451,7 +445,7 @@ impl StructureToolWindow {
                                                 .id(("structure-detail", idx))
                                                 .font_family(typography.font_ui)
                                                 .text_size(px(typography.fs_small))
-                                                .text_color(theme.ink_faint().hsla()),
+                                                .text_color(theme.ink_faint()),
                                         )
                                     })
                             })),
@@ -472,14 +466,10 @@ impl StructureToolWindow {
                                     styles
                                         .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
                                         .thumb(|thumb| {
-                                            thumb.inset(px(2.)).radius(px(6.)).bg(self
-                                                .theme
-                                                .palette
-                                                .scrollbar_thumb
-                                                .hsla())
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(self.theme.palette.scrollbar_thumb)
                                         })
-                                        .thumb_hover(|thumb| thumb.bg(self.theme.palette.scrollbar_thumb_hover.hsla()))
-                                        .thumb_active(|thumb| thumb.bg(self.theme.palette.scrollbar_thumb_hover.hsla()))
+                                        .thumb_hover(|thumb| thumb.bg(self.theme.palette.scrollbar_thumb_hover))
+                                        .thumb_active(|thumb| thumb.bg(self.theme.palette.scrollbar_thumb_hover))
                                 })
                                 .viewport_from_layout(),
                         ),
@@ -534,13 +524,13 @@ impl Render for StructureToolWindow {
                     .items_center()
                     .px(px(IslandsTheme::SPACING.two))
                     .border_b_1()
-                    .border_color(self.theme.hairline().hsla())
+                    .border_color(self.theme.hairline())
                     .child(
                         Label::new("Structure")
                             .id("structure-title")
                             .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
                             .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
-                            .text_color(self.theme.ink_secondary().hsla()),
+                            .text_color(self.theme.ink_secondary()),
                     )
                     .role(Role::Heading),
             )
@@ -556,8 +546,8 @@ mod tests {
     #[test]
     fn row_height_follows_density_tokens() {
         use crate::theme::{Density, IslandsTheme, ThemeMode};
-        let normal = IslandsTheme::with_density(ThemeMode::Light, Density::Normal);
-        let compact = IslandsTheme::with_density(ThemeMode::Light, Density::Compact);
+        let normal = IslandsTheme::new(ThemeMode::Light).with_density(Density::Normal);
+        let compact = IslandsTheme::new(ThemeMode::Light).with_density(Density::Compact);
         assert_eq!(row_height(&normal), 24.0, "--h-row normal (tokens.css:354)");
         assert_eq!(row_height(&compact), 22.0, "--h-row compact (tokens.css:1593)");
     }

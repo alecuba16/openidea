@@ -183,10 +183,7 @@ pub(crate) fn render_strip(
     // color drives bg (rendered at 20% mix, transparent here for the
     // idle ghost), foreground the ink, hover the hover bg.
     let icon_variant = |cx: &App| {
-        ButtonCustomVariant::new(cx)
-            .color(p.danger.hsla().alpha(0.))
-            .foreground(p.fg_muted.hsla())
-            .hover(p.bg_toolbar_hover.hsla())
+        ButtonCustomVariant::new(cx).color(p.danger.alpha(0.)).foreground(p.fg_muted).hover(p.bg_toolbar_hover)
     };
 
     // Input.module.css .framed (:23-34) + .searchField (:52-58): the pill
@@ -210,11 +207,11 @@ pub(crate) fn render_strip(
     let field =
         |input: Entity<InputState>, aria: &'static str, focused: bool, invalid: bool, toggle: Option<Button>| {
             let frame = if invalid {
-                p.danger.hsla()
+                p.danger
             } else if focused {
-                p.focus_ring.hsla()
+                p.focus_ring
             } else {
-                p.border_button.hsla()
+                p.border_button
             };
             let radius = px(IslandsTheme::RADIUS.control);
             div()
@@ -227,7 +224,7 @@ pub(crate) fn render_strip(
                 .pl(px(8.))
                 .pr(px(4.))
                 .rounded(radius)
-                .bg(p.bg_field.hsla())
+                .bg(p.bg_field)
                 .border_1()
                 .border_color(frame)
                 .when(focused || invalid, |el| {
@@ -277,7 +274,7 @@ pub(crate) fn render_strip(
         .track_focus(&case_focus)
         .xsmall()
         .compact()
-        .custom(icon_variant(cx).active(p.accent.hsla().opacity(0.15)))
+        .custom(icon_variant(cx).active(p.accent.opacity(0.15)))
         .selected(case_pressed)
         .toggled(case_pressed)
         .on_click(cx.listener(move |pane, _, _, cx| {
@@ -325,7 +322,7 @@ pub(crate) fn render_strip(
         .min_w(px(5.0 * ty.fs_small))
         .px(px(s.one))
         .text_size(px(ty.fs_small))
-        .text_color(if search_none { p.danger.hsla() } else { p.fg_subtle.hsla() })
+        .text_color(if search_none { p.danger } else { p.fg_subtle })
         .font_features(gpui_kit::FontFeatures(std::sync::Arc::new(vec![("tnum".to_string(), 1)])))
         .flex()
         .items_center()
@@ -385,10 +382,10 @@ pub(crate) fn render_strip(
                 .xsmall()
                 .compact()
                 .secondary()
-                .bg(p.bg_button.hsla())
+                .bg(p.bg_button)
                 .border_1()
-                .border_color(p.border_button.hsla())
-                .text_color(p.fg_strong.hsla())
+                .border_color(p.border_button)
+                .text_color(p.fg_strong)
                 .disabled(query.is_empty() || matches == 0)
                 .on_click(cx.listener(move |pane, _, window, cx| {
                     let replacement = pane.replacement(cx);
@@ -431,9 +428,9 @@ pub(crate) fn render_strip(
         .flex_shrink_0()
         .py(px(s.one_half))
         .px(px(s.two))
-        .bg(p.bg_editor_inline.hsla())
+        .bg(p.bg_editor_inline)
         .border_b_1()
-        .border_color(p.border_editor_tabs.hsla())
+        .border_color(p.border_editor_tabs)
         .child(find_row)
         .children(replace_row)
 }

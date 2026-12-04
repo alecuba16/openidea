@@ -12,11 +12,21 @@ pub mod settings;
 pub mod structure;
 pub mod tabs;
 pub mod terminal;
-pub mod theme;
 pub mod tree;
 pub mod uitest;
 pub mod vcs;
 pub mod workbench;
+
+/// The one theme definition, `ide_gpui::platform::theme::Theme`. The old
+/// shell-side `IslandsTheme` name stays as an alias so call sites read the
+/// same. `Palette`/`ThemeMode`/`Density` re-export from the same module;
+/// colors are `Hsla` now, not the deleted `theme::Color` wrapper.
+pub mod theme {
+    pub use ide_gpui::platform::theme::{Density, Palette, Theme, ThemeMode, Typography};
+
+    /// The Islands workbench theme, `ide_gpui::platform::theme::Theme`.
+    pub type IslandsTheme = Theme;
+}
 
 use gpui_kit::gpui::FocusHandle;
 

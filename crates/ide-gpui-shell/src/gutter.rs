@@ -82,9 +82,9 @@ impl GutterMark {
 /// the reference skipping severities missing from MARK_COLOR.
 pub fn mark_color(theme: &IslandsTheme, severity: Severity) -> Option<gpui_kit::gpui::Hsla> {
     match severity {
-        Severity::Error => Some(theme.danger().hsla()),
-        Severity::Warning => Some(theme.warning().hsla()),
-        Severity::Info => Some(theme.palette.accent.hsla()),
+        Severity::Error => Some(theme.danger()),
+        Severity::Warning => Some(theme.warning()),
+        Severity::Info => Some(theme.palette.accent),
         Severity::Hint => None,
     }
 }
@@ -127,31 +127,26 @@ pub fn line_decoration(theme: &IslandsTheme, mark: &GutterMark) -> Option<LineDe
 /// reserves the column for every row so the gutter keeps its width while
 /// marked rows scroll in and out (line_decorations.rs has_gutter_icons).
 pub struct GutterLineDecorations {
-    theme: IslandsTheme,
     marks: Rc<RefCell<Vec<GutterMark>>>,
 }
 
 impl GutterLineDecorations {
-    pub fn new(theme: IslandsTheme, marks: Rc<RefCell<Vec<GutterMark>>>) -> Self {
-        Self { theme, marks }
+    pub fn new(marks: Rc<RefCell<Vec<GutterMark>>>) -> Self {
+        Self { marks }
     }
 
-    /// The decorations for `rows` straight from the marks snapshot. The
-    /// trait impl is a one-line pass-through so the row filter stays
-    /// testable without a GPUI app.
-    pub fn visible_decorations(&self, rows: Range<usize>) -> Vec<LineDecoration> {
+    /// The decorations for `rows` straight from the marks snapshot, painted
+    /// with the live global theme. The trait impl is a one-line pass-through
+    /// so the row filter stays testable without a GPUI app.
+    pub fn visible_decorations(&self, rows: Range<usize>, theme: &IslandsTheme) -> Vec<LineDecoration> {
         let marks = self.marks.borrow();
-        marks
-            .iter()
-            .filter(|mark| rows.contains(&mark.row()))
-            .filter_map(|mark| line_decoration(&self.theme, mark))
-            .collect()
+        marks.iter().filter(|mark| rows.contains(&mark.row())).filter_map(|mark| line_decoration(theme, mark)).collect()
     }
 }
 
 impl LineDecorationProvider for GutterLineDecorations {
-    fn line_decorations(&self, rows: Range<usize>, _cx: &gpui_kit::App) -> Vec<LineDecoration> {
-        self.visible_decorations(rows)
+    fn line_decorations(&self, rows: Range<usize>, cx: &gpui_kit::App) -> Vec<LineDecoration> {
+        self.visible_decorations(rows, ide_gpui::platform::theme::theme(cx))
     }
 
     fn has_gutter_icons(&self) -> bool {
@@ -273,7 +268,7 @@ mod tests {
     fn band_colors_are_the_severity_tokens_at_a_low_alpha() {
         let theme = IslandsTheme::light();
         let error = mark_band_color(&theme, Severity::Error).unwrap();
-        let solid = theme.danger().hsla();
+        let solid = theme.danger();
         assert_eq!(error.h, solid.h);
         assert!((error.a - solid.a * MARK_BAND_ALPHA).abs() < 1e-6);
         assert!(error.a < solid.a);
@@ -298,14 +293,14 @@ mod tests {
             GutterMark { line: 3, severity: Severity::Hint },
             GutterMark { line: 5, severity: Severity::Warning },
         ];
-        let provider = GutterLineDecorations::new(theme, Rc::new(RefCell::new(marks)));
+        let provider = GutterLineDecorations::new(Rc::new(RefCell::new(marks)));
         assert!(provider.has_gutter_icons());
         // Rows 2..5 hold the hint (row 2, no decoration) and the warning
         // (row 4); the error on row 0 is out of range.
-        let decorations = provider.visible_decorations(2..5);
+        let decorations = provider.visible_decorations(2..5, &theme);
         assert_eq!(decorations.len(), 1);
         assert_eq!(decorations[0].row(), 4);
-        let decorations = provider.visible_decorations(0..2);
+        let decorations = provider.visible_decorations(0..2, &theme);
         assert_eq!(decorations.len(), 1);
         assert_eq!(decorations[0].row(), 0);
     }

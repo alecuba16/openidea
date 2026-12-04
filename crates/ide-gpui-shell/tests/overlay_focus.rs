@@ -9,7 +9,6 @@ use gpui_kit::{
 };
 
 use ide_gpui_shell::host::{HostHandle, ProjectSnapshot};
-use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
 use ide_gpui_shell::tree::ProjectTree;
 
 /// The shell's overlay-focus pattern in miniature: a tree island below, an
@@ -98,15 +97,18 @@ fn open_harness(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<H
     let snapshot = ProjectSnapshot { name: "t".into(), root: base.clone(), trusted: true };
     std::fs::write(base.join("zeta.rs"), "fn main() {}").unwrap();
     std::fs::create_dir_all(base.join("alpha")).unwrap();
-    let theme = IslandsTheme::new(ThemeMode::Light);
     let (window, harness) = cx.update(|cx| {
+        ide_gpui::platform::theme::init(
+            cx,
+            ide_gpui::platform::theme::Theme::new(ide_gpui::platform::theme::ThemeMode::Light),
+        );
         let bounds = Bounds { origin: Default::default(), size: size(px(800.), px(600.)) };
         let (window, content) = gpui_kit::open_window(
             WindowOptions { window_bounds: Some(gpui_kit::WindowBounds::Windowed(bounds)), ..Default::default() },
             cx,
             |_window, cx| {
                 cx.new(|cx| {
-                    let tree = cx.new(|cx| ProjectTree::new(host.clone(), theme, snapshot, cx));
+                    let tree = cx.new(|cx| ProjectTree::new(host.clone(), snapshot, cx));
                     Harness { tree, overlay: None }
                 })
             },

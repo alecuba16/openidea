@@ -315,14 +315,8 @@ async fn sync_and_save(
 
 /// Integration hook for main.rs: builds the pane entity, the async open is
 /// already running when it returns.
-pub fn editor_pane(
-    host: &HostHandle,
-    theme: IslandsTheme,
-    path: PathBuf,
-    window: &Window,
-    cx: &mut App,
-) -> Entity<EditorPane> {
-    cx.new(|cx| EditorPane::new(host, theme, path, window, cx))
+pub fn editor_pane(host: &HostHandle, path: PathBuf, window: &Window, cx: &mut App) -> Entity<EditorPane> {
+    cx.new(|cx| EditorPane::new(host, path, window, cx))
 }
 
 /// What the editor pane tells the workbench about. The pane never renders
@@ -374,7 +368,7 @@ pub fn editor_placeholder(theme: IslandsTheme) -> impl IntoElement {
         Label::new("Select a file in the project tree")
             .font_family(ty.font_ui)
             .text_size(px(ty.fs_ui))
-            .text_color(theme.ink_muted().hsla()),
+            .text_color(theme.ink_muted()),
     )
 }
 
@@ -391,10 +385,6 @@ pub struct EditorPane {
     /// Doc ops run through `host.blocking` (tokio `spawn_blocking`), which
     /// needs the host runtime's context; GPUI's executor threads have none.
     runtime: tokio::runtime::Handle,
-    /// Theme the pane renders from; the shell pushes a new one when the
-    /// settings swap the theme so every island follows, like the React CSS
-    /// variable swap.
-    theme: IslandsTheme,
     path: PathBuf,
     state: PaneState,
     sync: Option<DocSync>,
@@ -437,7 +427,7 @@ enum PaneState {
 }
 
 impl EditorPane {
-    pub fn new(host: &HostHandle, theme: IslandsTheme, path: PathBuf, window: &Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: &HostHandle, path: PathBuf, window: &Window, cx: &mut Context<Self>) -> Self {
         // The spawn requires 'static, so it holds its own Arc<Host> clone,
         // not the borrowed handle. The runtime handle comes with it: doc ops
         // need the host runtime's context, GPUI executor threads have none.
@@ -476,7 +466,6 @@ impl EditorPane {
         Self {
             host,
             runtime,
-            theme,
             path,
             state: PaneState::Loading,
             sync: None,
@@ -535,7 +524,7 @@ impl EditorPane {
                 // only swaps the shared marks after each diagnostics batch.
                 let gutter_collection = editor.update(cx, |state, cx| {
                     state.create_line_decorations_collection(
-                        Rc::new(GutterLineDecorations::new(self.theme, self.gutter_marks.clone())),
+                        Rc::new(GutterLineDecorations::new(self.gutter_marks.clone())),
                         cx,
                     )
                 });
@@ -1144,26 +1133,11 @@ impl EditorPane {
         }
         cx.notify();
     }
-
-    /// Stores a new theme and repaints; the shell calls this when settings
-    /// swap the theme. The gutter provider re-registers so its bands and
-    /// icons follow the new palette too (line decorations keep no theme of
-    /// their own).
-    pub fn set_theme(&mut self, theme: IslandsTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        if let Some(collection) = &self.gutter_collection
-            && let PaneState::Ready { editor, .. } = &self.state
-        {
-            let provider = Rc::new(GutterLineDecorations::new(theme, self.gutter_marks.clone()));
-            editor.update(cx, |_, cx| collection.set_provider(provider, cx));
-        }
-        cx.notify();
-    }
 }
 
 impl Render for EditorPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
         let ty = &IslandsTheme::TYPOGRAPHY;
         // EditorArea.tsx has no per-file header strip above the editor: the
         // file name lives on the tab, cursor and dirty state on the status
@@ -1174,7 +1148,7 @@ impl Render for EditorPane {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.island().hsla());
+            .bg(theme.island());
         match &self.state {
             PaneState::Loading => pane.child(
                 div()
@@ -1182,7 +1156,7 @@ impl Render for EditorPane {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(theme.ink_muted().hsla())
+                    .text_color(theme.ink_muted())
                     .child(Label::new("Loading...")),
             ),
             PaneState::Failed(message) => pane.child(
@@ -1191,7 +1165,7 @@ impl Render for EditorPane {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(theme.danger().hsla())
+                    .text_color(theme.danger())
                     .child(Label::new(message.clone())),
             ),
             PaneState::Ready { editor, .. } => {
@@ -1213,8 +1187,8 @@ impl Render for EditorPane {
                             // numbers, themed like every other ink.
                             .gutter_style(
                                 GutterStyle::default()
-                                    .with_line_number_color(theme.palette.fg_line_number.hsla())
-                                    .with_active_line_number_color(theme.palette.fg_line_number_current.hsla()),
+                                    .with_line_number_color(theme.palette.fg_line_number)
+                                    .with_active_line_number_color(theme.palette.fg_line_number_current),
                             ),
                     ),
                 )
