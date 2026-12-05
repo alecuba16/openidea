@@ -363,6 +363,40 @@ impl LiveContext {
     pub fn pane_focus(&self, pane: &str, focus: bool) {
         self.set(&format!("focus.{pane}"), ContextValue::Bool(focus));
     }
+
+    /// The plain-input gate (D3/D4, keymap.ts:696-702 `isPlainTextField`):
+    /// the port's text inputs publish it on focus in/out, standing in for
+    /// TS's DOM check — `true` means a plain input owns focus, so printable
+    /// keystrokes route to it and `when` clauses see the editor off.
+    pub fn plain_input_focus(&self, focus: bool) {
+        self.set("plainInputFocus", ContextValue::Bool(focus));
+    }
+
+    /// The popup-layer count gate (ui/popupState.ts:20 `popupOpen`).
+    pub fn popup_open(&self, open: bool) {
+        self.set("popupOpen", ContextValue::Bool(open));
+    }
+
+    /// The per-key focus adjustment of `whenContextForKey` (keymap.ts:706-712,
+    /// D4): with focus in a plain input (or a popup up while focus is outside
+    /// the editor), a key belongs to the focused control, so `when` clauses
+    /// evaluate as if the editor did not have focus; `keyWhen` still sees the
+    /// raw context (keymap.ts:716). Returns the adjusted snapshot when the
+    /// overlay applies, else the context unchanged (the TS `closest
+    /// ".cm-editor"` early return: focus in the editor keeps the facts).
+    pub fn when_context_for_key(&self, editor_text_focus: bool) -> ContextKeys {
+        let ctx = self.snapshot();
+        let plain = get_context(&ctx, "plainInputFocus").is_some_and(|v| v.truthy());
+        let popup = get_context(&ctx, "popupOpen").is_some_and(|v| v.truthy());
+        if editor_text_focus || (!plain && !popup) {
+            return ctx;
+        }
+        let mut adjusted = ctx.clone();
+        set_context(&mut adjusted, "editorTextFocus", ContextValue::Bool(false));
+        set_context(&mut adjusted, "diffEditorFocus", ContextValue::Bool(false));
+        set_context(&mut adjusted, "suspendEditorKeys", ContextValue::Bool(true));
+        adjusted
+    }
 }
 
 #[cfg(test)]
@@ -574,5 +608,49 @@ mod tests {
         assert_eq!(get_context(&keys, "focus.run"), Some(&ContextValue::Bool(true)));
         live.clear("findBarOpen");
         assert!(get_context(&live.snapshot(), "findBarOpen").is_none());
+    }
+
+    #[test]
+    fn publishers_expose_the_plain_input_and_popup_gates() {
+        let live = LiveContext::default();
+        live.plain_input_focus(true);
+        live.popup_open(true);
+        let keys = live.snapshot();
+        assert_eq!(get_context(&keys, "plainInputFocus"), Some(&ContextValue::Bool(true)));
+        assert_eq!(get_context(&keys, "popupOpen"), Some(&ContextValue::Bool(true)));
+    }
+
+    #[test]
+    fn when_context_stays_raw_with_editor_focus_or_no_overlay_trigger() {
+        // keymap.ts:708-709: the editor's own keys keep the facts, and a key
+        // with neither a plain input nor a popup keeps them too.
+        let live = LiveContext::default();
+        live.set("editorTextFocus", ContextValue::Bool(true));
+        live.popup_open(true);
+        assert_eq!(live.when_context_for_key(true).get("editorTextFocus"), Some(&ContextValue::Bool(true)));
+        live.clear("editorTextFocus");
+        live.clear("popupOpen");
+        assert!(!live.when_context_for_key(false).contains_key("suspendEditorKeys"));
+    }
+
+    #[test]
+    fn when_context_overlays_the_editor_keys_off_for_plain_inputs_and_popups() {
+        // keymap.ts:710-712: with a plain input focused or a popup up, `when`
+        // clauses see the editor off and keys suspended; the raw snapshot
+        // the caller already holds stays untouched.
+        let live = LiveContext::default();
+        live.set("editorTextFocus", ContextValue::Bool(true));
+        live.set("diffEditorFocus", ContextValue::Bool(true));
+        live.plain_input_focus(true);
+        let ctx = live.when_context_for_key(false);
+        assert_eq!(ctx.get("editorTextFocus"), Some(&ContextValue::Bool(false)));
+        assert_eq!(ctx.get("diffEditorFocus"), Some(&ContextValue::Bool(false)));
+        assert_eq!(ctx.get("suspendEditorKeys"), Some(&ContextValue::Bool(true)));
+        live.clear("plainInputFocus");
+        live.popup_open(true);
+        let ctx = live.when_context_for_key(false);
+        assert_eq!(ctx.get("editorTextFocus"), Some(&ContextValue::Bool(false)));
+        // The live keys themselves are unchanged (the TS spreads `{ ...ctx }`).
+        assert_eq!(get_context(&live.snapshot(), "editorTextFocus"), Some(&ContextValue::Bool(true)));
     }
 }

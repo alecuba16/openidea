@@ -6700,6 +6700,7 @@ dependencies = [
  "gpui-kit",
  "ide-core",
  "ide-host",
+ "ide-jsonrpc",
  "ide-language",
  "parking_lot 0.12.5",
  "serde",

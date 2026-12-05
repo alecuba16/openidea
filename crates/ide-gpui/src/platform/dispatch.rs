@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::actions::ActionRegistry;
-use super::context::ContextKeys;
+use super::context::{ContextKeys, get_context};
 use super::keymap::{Binding, Key, Modifier, Stroke};
 
 /// How long IDEA waits for the second stroke of a chord (CHORD_TIMEOUT,
@@ -445,16 +445,41 @@ impl KeyDispatcher {
         self.recognizer.tap.is_some()
     }
 
+    /// Whether a chord's first stroke is held (the adapter's AltGr gate: TS
+    /// consults `isAltGrTyping` only outside a pending chord, keymap.ts:988).
+    pub fn chord_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// `onKeyDown` (keymap.ts:966-1085). Callers feed every keydown; the
     /// returned [`Outcome`] decides whether to stop propagation (everything
     /// but [`Outcome::PassThrough`] consumed the key, matching the
     /// preventDefault/stopPropagation calls of keymap.ts:1060-1061, 1072-1073
     /// and 1080-1083 — and the absence of one when nothing matched).
+    ///
+    /// Callers without the D4 focus overlay: `when` and `keyWhen` both see
+    /// `ctx` (the pre-D4 behavior).
     pub fn dispatch_key(
         &mut self,
         input: &KeyInput,
         registry: &ActionRegistry,
         ctx: &ContextKeys,
+        repeat: bool,
+    ) -> Outcome {
+        self.dispatch_key_with(input, registry, ctx, ctx, repeat)
+    }
+
+    /// [`Dispatcher::dispatch_key`] with the split contexts of
+    /// `actionEnabledForKey` (keymap.ts:716): `when` against `when_ctx`
+    /// (the `whenContextForKey` overlay, D4), `keyWhen` against the raw
+    /// `ctx`. The plain-input gate of keymap.ts:988-995 (D3) also runs
+    /// here, off the raw context's `plainInputFocus`.
+    pub fn dispatch_key_with(
+        &mut self,
+        input: &KeyInput,
+        registry: &ActionRegistry,
+        ctx: &ContextKeys,
+        when_ctx: &ContextKeys,
         repeat: bool,
     ) -> Outcome {
         let now = (self.now)();
@@ -491,6 +516,29 @@ impl KeyDispatcher {
         let Some(stroke) = stroke_of(input) else {
             return Outcome::PassThrough;
         };
+        // The D3 plain-input gate (keymap.ts:988-995, inside `if (!chord)`):
+        // with a plain input focused, native Backspace/Delete stay in the
+        // field, and a key with no command modifier that is not a bare
+        // Shift+F-key or Escape never reaches the binding table. Editor keys
+        // themselves keep their routing (the `closest(".cm-editor")` rule):
+        // the gate holds only while `plainInputFocus` is on.
+        let plain_input = get_context(ctx, "plainInputFocus").is_some_and(|v| v.truthy()) && self.pending.is_empty();
+        if plain_input {
+            // The TS exempts `.xterm` targets from the deletion rule
+            // (keymap.ts:989): the terminal keeps its own Backspace routing,
+            // published here as `terminalFocus`.
+            let terminal = get_context(ctx, "terminalFocus").is_some_and(|v| v.truthy());
+            let deletion = matches!(input.key.as_str(), "Backspace" | "Delete") && !input.shift && !terminal;
+            let command_mod = input.ctrl || input.alt || input.meta;
+            let f_key_or_escape = (input.key.len() > 1
+                && input.key.starts_with('F')
+                && input.key[1..].bytes().all(|b| b.is_ascii_digit())
+                && input.key[1..].len() <= 2)
+                || input.key == "Escape";
+            if deletion || (!command_mod && !f_key_or_escape) {
+                return Outcome::PassThrough;
+            }
+        }
         if self.is_claimed(&stroke) {
             return Outcome::PassThrough;
         }
@@ -498,12 +546,17 @@ impl KeyDispatcher {
         let mut strokes = self.pending.clone();
         strokes.push(stroke);
         for id in self.table.candidates(&strokes, registry, ctx) {
-            let enabled = registry.with_action(&id, |a| a.is_key_enabled(ctx)).unwrap_or(false);
+            // `actionEnabledForKey` (keymap.ts:716): `when` (via
+            // `is_key_enabled`'s `is_enabled`) against the focus-adjusted
+            // context, `keyWhen` against the raw one — `candidates` ordered
+            // on the raw `keyWhen` already.
+            let enabled = registry.with_action(&id, |a| a.is_key_enabled_with(when_ctx, ctx)).unwrap_or(false);
             if enabled {
                 self.reset(now);
                 // `executeActionFrom("keyboard", id)` (keymap.ts:1067): run it,
-                // not just resolve it.
-                if registry.execute(&id, ctx).is_ok() {
+                // not just resolve it. The run re-checks `when` against the
+                // same adjusted context (actions.ts `runAction`).
+                if registry.execute(&id, when_ctx).is_ok() {
                     return Outcome::Executed(id);
                 }
             }
@@ -835,5 +888,95 @@ mod tests {
         assert_eq!(d.dispatch_key(&shift, &registry, &none, false), Outcome::PassThrough);
         let ran = d.key_up(&shift, &registry, &none);
         assert_eq!(ran, None);
+    }
+
+    #[test]
+    fn plain_input_routes_printable_keys_to_the_field() {
+        // keymap.ts:988-995: an editor cursor binding (Ctrl+Right) still
+        // resolves with a plain input focused, but a printable key stays in
+        // the field.
+        let table = table(&[("editor.wordRight", "Ctrl+Right")]);
+        let registry = ActionRegistry::default();
+        registry.register(spec("editor.wordRight")).unwrap();
+        let plain = keys(&[("plainInputFocus", ContextValue::Bool(true))]);
+        let (mut d, _) = dispatcher(table, &[0, 10]);
+        let right = KeyInput::new("Right", true, false, false, false);
+        assert_eq!(d.dispatch_key(&right, &registry, &plain, false), Outcome::Executed("editor.wordRight".into()));
+        let letter = KeyInput::new("a", false, false, false, false);
+        assert_eq!(d.dispatch_key(&letter, &registry, &plain, false), Outcome::PassThrough);
+    }
+
+    #[test]
+    fn plain_input_keeps_native_backspace_and_delete() {
+        // keymap.ts:989: the deletion rule checks only shiftKey, never the
+        // command modifiers — Ctrl+Backspace (native delete-word) stays in
+        // the field like the bare key.
+        let table = table(&[("editor.deleteLine", "Ctrl+Backspace")]);
+        let registry = ActionRegistry::default();
+        registry.register(spec("editor.deleteLine")).unwrap();
+        let plain = keys(&[("plainInputFocus", ContextValue::Bool(true))]);
+        let (mut d, _) = dispatcher(table, &[0, 10]);
+        let bs = KeyInput::new("Backspace", false, false, false, false);
+        assert_eq!(d.dispatch_key(&bs, &registry, &plain, false), Outcome::PassThrough);
+        let cmd_bs = KeyInput::new("Backspace", true, false, false, false);
+        assert_eq!(d.dispatch_key(&cmd_bs, &registry, &plain, false), Outcome::PassThrough);
+        let shift_bs = KeyInput::new("Backspace", false, false, true, false);
+        assert_eq!(d.dispatch_key(&shift_bs, &registry, &plain, false), Outcome::PassThrough);
+        // The same key with the field unfocused reaches its binding.
+        let none = ContextKeys::new();
+        assert_eq!(d.dispatch_key(&cmd_bs, &registry, &none, false), Outcome::Executed("editor.deleteLine".into()));
+    }
+
+    #[test]
+    fn plain_input_exempts_f_keys_and_escape() {
+        // Shift+F10 and Escape still reach the binding table (keymap.ts:990-995):
+        // help and dismissal work while typing in a field.
+        let table = table(&[("menu.show", "Shift+F10"), ("actions.escape", "Escape")]);
+        let registry = ActionRegistry::default();
+        registry.register(spec("menu.show")).unwrap();
+        registry.register(spec("actions.escape")).unwrap();
+        let plain = keys(&[("plainInputFocus", ContextValue::Bool(true))]);
+        let (mut d, _) = dispatcher(table, &[0, 10, 20]);
+        let f10 = KeyInput::new("F10", false, false, true, false);
+        assert_eq!(d.dispatch_key(&f10, &registry, &plain, false), Outcome::Executed("menu.show".into()));
+        let esc = KeyInput::new("Escape", false, false, false, false);
+        assert_eq!(d.dispatch_key(&esc, &registry, &plain, false), Outcome::Executed("actions.escape".into()));
+    }
+
+    #[test]
+    fn plain_input_gate_holds_only_outside_chords() {
+        // keymap.ts:985-987: the gate runs in the `!chord` arm; the second
+        // stroke of Ctrl+X Ctrl+C lands even with a plain input focused.
+        let table = table(&[("editor.exit", "Ctrl+X Ctrl+C")]);
+        let registry = ActionRegistry::default();
+        registry.register(spec("editor.exit")).unwrap();
+        let plain = keys(&[("plainInputFocus", ContextValue::Bool(true))]);
+        let (mut d, _) = dispatcher(table, &[0, 10, 20]);
+        let x = KeyInput::new("x", true, false, false, false);
+        assert_eq!(d.dispatch_key(&x, &registry, &plain, false), Outcome::Consumed);
+        let c = KeyInput::new("c", true, false, false, false);
+        assert_eq!(d.dispatch_key(&c, &registry, &plain, false), Outcome::Executed("editor.exit".into()));
+    }
+
+    #[test]
+    fn when_clauses_see_the_focus_adjusted_context_but_key_when_stays_raw() {
+        // keymap.ts:706-716: a `when: editorTextFocus` binding skips the key
+        // with a plain input focused (D4), while a `keyWhen` clause keeps
+        // reading the raw context and still passes.
+        let table = table(&[("editor.claim", "Ctrl+R")]);
+        let registry = ActionRegistry::default();
+        let s = spec("editor.claim");
+        registry
+            .register(ActionSpec { when: Some("editorTextFocus".into()), key_when: Some("projectOpen".into()), ..s })
+            .unwrap();
+        let raw = keys(&[("editorTextFocus", ContextValue::Bool(true)), ("projectOpen", ContextValue::Bool(true))]);
+        // The D4 overlay for a key with focus in a plain input.
+        let mut when_ctx = raw.clone();
+        when_ctx.insert("editorTextFocus".into(), ContextValue::Bool(false));
+        let (mut d, _) = dispatcher(table, &[0, 10]);
+        let r = KeyInput::new("r", true, false, false, false);
+        assert_eq!(d.dispatch_key_with(&r, &registry, &raw, &when_ctx, false), Outcome::PassThrough);
+        // Without the overlay the binding runs.
+        assert_eq!(d.dispatch_key(&r, &registry, &raw, false), Outcome::Executed("editor.claim".into()));
     }
 }

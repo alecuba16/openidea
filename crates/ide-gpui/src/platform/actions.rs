@@ -113,7 +113,14 @@ impl Action {
 
     /// `isActionKeyEnabled` (actions.ts:271-273): `when` and `keyWhen`.
     pub fn is_key_enabled(&self, ctx: &ContextKeys) -> bool {
-        self.is_enabled(ctx) && evaluate(&self.key_when, ctx)
+        self.is_key_enabled_with(ctx, ctx)
+    }
+
+    /// [`Action::is_key_enabled`] with `actionEnabledForKey`'s split
+    /// contexts (keymap.ts:716): `when` against `when_ctx`, `keyWhen`
+    /// against the raw `ctx`.
+    pub fn is_key_enabled_with(&self, when_ctx: &ContextKeys, ctx: &ContextKeys) -> bool {
+        self.is_enabled(when_ctx) && evaluate(&self.key_when, ctx)
     }
 
     /// `actionToggled` (actions.ts:276-283): `None` when the action is not
