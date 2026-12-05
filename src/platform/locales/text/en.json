@@ -5769,5 +5769,8 @@
   "Listener": "Listener",
   "Enter a port between 1 and 65535.": "Enter a port between 1 and 65535.",
   "Used when --port and OPENIDEA_PORT are absent.": "Used when --port and OPENIDEA_PORT are absent.",
-  "Used when --host and OPENIDEA_HOST are absent.": "Used when --host and OPENIDEA_HOST are absent."
+  "Used when --host and OPENIDEA_HOST are absent.": "Used when --host and OPENIDEA_HOST are absent.",
+  "Agent notice: information": "Information",
+  "Agent notice: warning": "Warning",
+  "Agent notice: error": "Error"
 }
