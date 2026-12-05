@@ -16,6 +16,7 @@
 use crate::search_everywhere::SeCategory;
 use gpui_kit::App;
 use ide_gpui::platform::actions::{self, ActionSpec};
+use ide_gpui::platform::i18n;
 use std::sync::Mutex;
 
 /// The when clause every editor-scoped action shares, the TS registration's
@@ -111,8 +112,11 @@ fn spec(id: &str, title: &str, when: Option<&str>, key_when: Option<&str>, actio
 
 /// Register one spec. A malformed when clause is a developer error
 /// surfaced in the log, never a boot panic (RegisterError's intent,
-/// actions.rs:137-140).
-fn register(cx: &App, spec: ActionSpec) {
+/// actions.rs:137-140). The title is the catalog key: resolved here at
+/// registration, through the startup locale (i18n::init precedes install,
+/// main.rs) — the reference resolves titles when actions register.
+fn register(cx: &App, mut spec: ActionSpec) {
+    spec.title = i18n::text_catalogs(cx).tx(&spec.title, &[]);
     if let Err(e) = actions::registry(cx).register(spec) {
         tracing::warn!("action registration failed: {e}");
     }

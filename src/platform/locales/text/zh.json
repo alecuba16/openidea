@@ -12342,5 +12342,11 @@
   "Symbols: no symbols": "符号：没有符号",
   "Symbols: {message}": "符号：{message}",
   "Recent Files: {message}": "最近的文件：{message}",
-  "Showing {n} recent files, more available": "正在显示 {n} 个最近的文件，还有更多"
+  "Showing {n} recent files, more available": "正在显示 {n} 个最近的文件，还有更多",
+  "Git": "Git",
+  "Go to Declaration": "前往声明",
+  "Run Cell and Select Below": "运行单元格并选择下方",
+  "Opening project…": "正在打开项目…",
+  "Cannot open project: {message}": "无法打开项目：{message}",
+  "{file_name} ({left} ↔ {right})": "{file_name}（{left} ↔ {right}）"
 }

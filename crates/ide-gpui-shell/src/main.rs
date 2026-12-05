@@ -8,6 +8,7 @@ use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, WindowOptions, div, px,
 };
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::key_adapter;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_gpui_shell::diff::{DiffInput, DiffSource, DiffView, DiffViewEvent};
@@ -765,7 +766,9 @@ impl Shell {
                     // diffTitle's side-pair shape, diffInput.ts:194-201:
                     // the file name between the side labels, parent sliced to
                     // 8, the commit's short id right; absent sides carry the
-                    // reference's text labels (diffInput.ts:340-352).
+                    // reference's text labels (diffInput.ts:340-352). Key
+                    // and params, rendered through the catalogs at the
+                    // update so the title follows the active locale.
                     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let left_label = parent
                         .as_ref()
@@ -776,14 +779,24 @@ impl Shell {
                     } else {
                         short_id.clone()
                     };
-                    let title = format!("{file_name} ({left_label} \u{2194} {right_label})");
-                    Some(DiffInput::compare_texts_titled(before, after, None, title))
+                    let title_key = "{file_name} ({left} ↔ {right})";
+                    let title_params = vec![
+                        ("file_name", file_name),
+                        ("left", left_label),
+                        ("right", right_label),
+                    ];
+                    Some((before, after, title_key, title_params))
                 }
                 _ => None,
             };
             this.update_in(cx, move |shell, window, cx| {
                 match input {
-                    Some(input) => shell.open_diff_input(input, window, cx),
+                    Some((before, after, title_key, title_params)) => {
+                        let borrowed: Vec<(&str, &str)> =
+                            title_params.iter().map(|(n, v)| (*n, v.as_str())).collect();
+                        let title = i18n::text_catalogs(cx).tx(title_key, &borrowed);
+                        shell.open_diff_input(DiffInput::compare_texts_titled(before, after, None, title), window, cx);
+                    }
                     // Both op paths return Err when the read fails; the
                     // reference shows the diff window's error state, the
                     // port has no notification surface yet, so the honest
@@ -1640,10 +1653,16 @@ impl Render for Shell {
         let spacing = IslandsTheme::SPACING;
 
         let shell: AnyElement = match &self.state {
-            ShellState::Opening => self.centered_note("Opening project…", theme.ink_muted()).into_any_element(),
-            ShellState::Failed(message) => {
-                self.centered_note(format!("Cannot open project: {message}"), theme.danger()).into_any_element()
+            ShellState::Opening => {
+                self.centered_note(i18n::text_catalogs(cx).tx("Opening project…", &[]), theme.ink_muted())
+                    .into_any_element()
             }
+            ShellState::Failed(message) => self
+                .centered_note(
+                    i18n::text_catalogs(cx).tx("Cannot open project: {message}", &[("message", message.as_str())]),
+                    theme.danger(),
+                )
+                .into_any_element(),
             ShellState::Ready {
                 name,
                 tree,
@@ -1989,24 +2008,18 @@ fn main() {
             ide_gpui::platform::theme::init(cx, IslandsTheme::new(ThemeMode::Light));
             let sink_for = ide_gpui::platform::ipc::init(cx);
             ide_gpui::platform::actions::init(cx);
-            // The dispatcher consumes keys through the registered actions
-            // from here on; the preset is the same intellij-macos table the
-            // TS app ships.
-            ide_gpui::platform::key_adapter::init(
-                cx,
-                ide_gpui::platform::dispatch::BindingTable::from_preset("intellij-macos"),
-            );
-            ide_gpui_shell::actions::install(cx);
-            ide_gpui::platform::key_adapter::enable(cx);
             // The catalogs load from the same JSON the TS app reads; the
-            // system language decides the active locale (i18n.ts).
+            // system language decides the active locale (i18n.ts). Loaded
+            // BEFORE actions install so their titles render through the
+            // startup locale (the reference resolves titles at registration
+            // the same way).
             let system_language = std::env::var("LANG")
                 .unwrap_or_else(|_| "en".to_string())
                 .split('.')
                 .next()
                 .unwrap_or("en")
                 .to_string();
-            if let Err(e) = ide_gpui::platform::i18n::init(
+            if let Err(e) = i18n::init(
                 cx,
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
                 None,
@@ -2014,6 +2027,15 @@ fn main() {
             ) {
                 tracing::warn!("text catalogs unavailable: {e}");
             }
+            // The dispatcher consumes keys through the registered actions
+            // from here on; the preset is the same intellij-macos table the
+            // TS app ships.
+            key_adapter::init(
+                cx,
+                ide_gpui::platform::dispatch::BindingTable::from_preset("intellij-macos"),
+            );
+            ide_gpui_shell::actions::install(cx);
+            ide_gpui::platform::key_adapter::enable(cx);
             let bounds = Bounds::centered(None, size(px(uitest_size.0), px(uitest_size.1)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
