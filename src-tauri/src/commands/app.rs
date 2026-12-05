@@ -1,5 +1,6 @@
 use crate::state::AppState;
 use ide_command::desktop_command;
+use ide_core::error::ErrorKind;
 use ide_core::settings::Settings;
 use ide_core::{EventSink, IdeError, IdeResult};
 use ide_language::LanguageInfo;
@@ -501,8 +502,46 @@ pub async fn xcode_app_icon() -> Option<String> {
     tauri::async_runtime::spawn_blocking(crate::xcode_icon::data_url).await.ok().flatten()
 }
 
+/// Launches the WIP GPUI shell (`openidea-gpui`) for the current project, when this build
+/// ships it. Dev builds keep it next to the app binary; `OPENIDEA_GPUI_BINARY` points at it.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn app_launch_gpui_shell(window: Window) -> IdeResult<()> {
+    let state = window.state::<AppState>();
+    state.note_ipc();
+    let binary =
+        std::env::var_os("OPENIDEA_GPUI_BINARY").map(std::path::PathBuf::from).filter(|p| p.is_file()).or_else(|| {
+            let exe = std::env::current_exe().ok()?;
+            let name = if cfg!(windows) { "openidea-gpui.exe" } else { "openidea-gpui" };
+            exe.parent()?.join(name).is_file().then(|| exe.parent().unwrap().join(name))
+        });
+    let Some(binary) = binary else {
+        return Err(IdeError::new(
+            ErrorKind::Unavailable,
+            "This build does not include the GPUI shell; set OPENIDEA_GPUI_BINARY or use a dev build",
+        ));
+    };
+    let root = state.project(window.label()).ok().filter(|p| !p.light).map(|p| p.root.clone());
+    let mut command = std::process::Command::new(&binary);
+    if let Some(root) = &root {
+        command.arg(root);
+    }
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        command.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    }
+    command.spawn().map_err(|e| IdeError::new(ErrorKind::Io, format!("{}: {e}", binary.display())))?;
+    Ok(())
+}
+
 ide_command::desktop_domain!(
     app_info,
+    app_launch_gpui_shell,
     languages,
     light_edit_open,
     light_edit_open_untitled,

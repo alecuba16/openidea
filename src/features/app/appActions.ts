@@ -27,6 +27,15 @@ export async function showLog(): Promise<void> {
   }
 }
 
+export async function launchGpuiShell(): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await call(commands.appLaunchGpuiShell());
+  } catch (e) {
+    notifications().notify({ level: "error", title: t("app.gpui.failed"), body: errorText(e) });
+  }
+}
+
 /**
  * Edit menu items on Windows/Linux (macOS uses native roles). They act on the
  * focused element like the native commands would. Undo / Redo in an editor go
@@ -114,6 +123,13 @@ export function appActions(): Action[] {
       category: t("app.category.help"),
       keywords: ["log", "logs", "openidea.log"],
       run: showLog,
+    },
+    {
+      id: "help.launchGpuiShell",
+      title: t("app.action.launchGpuiShell"),
+      category: t("app.category.help"),
+      keywords: ["gpui", "shell", "wip"],
+      run: launchGpuiShell,
     },
     edit("edit.undo", "undo", "app.action.undo"),
     edit("edit.redo", "redo", "app.action.redo"),

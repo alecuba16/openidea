@@ -351,6 +351,11 @@ export const commands = {
 	 *  with `app_restart`. One install runs at a time.
 	 */
 	appInstallUpdate: (source: UpdateSource, request: RequestId, onProgress: Channel<UpdateProgress>) => typedError<null, IdeError>(__TAURI_INVOKE("app_install_update", { source, request, onProgress })),
+	/**
+	 *  Launches the WIP GPUI shell (`openidea-gpui`) for the current project, when this build
+	 *  ships it. Dev builds keep it next to the app binary; `OPENIDEA_GPUI_BINARY` points at it.
+	 */
+	appLaunchGpuiShell: () => typedError<null, IdeError>(__TAURI_INVOKE("app_launch_gpui_shell")),
 	appLogLocation: () => typedError<LogLocation, IdeError>(__TAURI_INVOKE("app_log_location")),
 	/**
 	 *  Snapshot of process memory and subsystem sizes, summed over all projects.
