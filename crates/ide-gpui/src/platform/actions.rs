@@ -12,6 +12,10 @@
 //! Where titles localize: the registry, at registration and relocalize
 //! (mirroring `registerAction`/`localize`, actions.ts:110-164), so specs
 //! always carry the source (English) title; callers never pre-translate.
+//! Known gap: the TS also tries the `action.<id>` message-catalog entry
+//! before the text catalog (actions.ts:105-107); the Rust port carries
+//! only the text catalog (i18n.rs), so `action.*` keys would not apply
+//! until message catalogs arrive with the feature that needs them.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -25,7 +29,7 @@ use super::i18n;
 
 /// Title localization: maps a source (English) title to its display form
 /// (`tx`, actions.ts:103). Passed as a closure because gpui globals only
-/// resolve through an `App`; [`registry_tx`] supplies the installed catalog's
+/// resolve through an `App`; [`catalog_tx`] supplies the installed catalog's
 /// `tx`, and tests can pass their own.
 fn catalog_tx(cx: &App) -> impl Fn(&str) -> String + '_ {
     let catalogs = i18n::text_catalogs(cx);
@@ -60,10 +64,11 @@ pub struct Action {
     /// Dotted, stable id, e.g. `navigate.searchEverywhere`.
     pub id: String,
     /// Display title: localized from the source (`tx`) at registration and
-    /// on [`ActionRegistry::relocalize`], or the current `retitle` override
-    /// (`localize`, actions.ts:110-114). Interior-mutable because retitle and
-    /// relocalize rewrite it without re-registering the action.
-    pub title: RwLock<String>,
+    /// on [`ActionRegistry::relocalize`], or from the current `retitle`
+    /// override (`localize`, actions.ts:110-114). Private: only the registry
+    /// writes it, keeping `title_overrides`/`source_title` and the display
+    /// copy in sync; read through [`Action::title`].
+    title: RwLock<String>,
     /// Title as written (English), kept for re-localization on locale change
     /// (`sources`, actions.ts:92).
     pub source_title: String,
@@ -83,8 +88,10 @@ pub struct Action {
     pub enabled: Option<EnabledFn>,
     /// Extra condition for keyboard shortcuts only (actions.ts:47-49).
     pub key_when: Option<WhenExpr>,
-    /// Extra search terms for the Actions tab.
-    pub keywords: Vec<String>,
+    /// Extra search terms for the Actions tab, with the English title
+    /// appended after localization moved it (`localize`, actions.ts:120).
+    /// Private for the same reason as `title`.
+    keywords: RwLock<Vec<String>>,
     /// The title comes from outside the IDE (a plugin) and is shown as
     /// written (actions.ts:53).
     pub verbatim: bool,
@@ -106,7 +113,7 @@ impl fmt::Debug for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Action")
             .field("id", &self.id)
-            .field("title", &*self.title.read())
+            .field("title", &self.title())
             .field("category", &self.category)
             .field("when", &self.when)
             .field("visible_when", &self.visible_when)
@@ -122,6 +129,12 @@ impl Action {
     /// The display title (the localized / overridden copy, actions.ts:110-125).
     pub fn title(&self) -> String {
         self.title.read().clone()
+    }
+
+    /// The search terms for the Actions tab (localized keywords plus the
+    /// English title once localization moved it, actions.ts:120).
+    pub fn keywords(&self) -> Vec<String> {
+        self.keywords.read().clone()
     }
 
     /// `isActionEnabled` (actions.ts:255-263): the `when` clause over the
@@ -236,9 +249,11 @@ pub struct ActionRegistry {
 impl Global for ActionRegistry {}
 
 impl ActionRegistry {
-    /// The display title for `source_title`: the current `retitle` override
-    /// as written, else `tx(source_title)`; verbatim skips the catalog
-    /// (`localize`, actions.ts:110-114).
+    /// `localize` (actions.ts:110-114) minus the `action.<id>` message-catalog
+    /// entry (deliberately out, see the module doc): the `retitle` override
+    /// if set — through `tx` when not verbatim, since the TS runs the
+    /// override text through `localized(null, override)` — else the source
+    /// title through `tx`; verbatim skips the catalog entirely.
     fn resolve_title(
         &self,
         tx: Option<&dyn Fn(&str) -> String>,
@@ -246,22 +261,36 @@ impl ActionRegistry {
         source_title: &str,
         verbatim: bool,
     ) -> String {
-        if let Some(override_title) = self.title_overrides.read().get(id) {
-            return override_title.clone();
-        }
-        if verbatim {
-            return source_title.to_string();
-        }
-        match tx {
-            Some(tx) => tx(source_title),
+        let raw = match self.title_overrides.read().get(id) {
+            Some(override_title) if verbatim => return override_title.clone(),
+            Some(override_title) => override_title.clone(),
+            None if verbatim => return source_title.to_string(),
             None => source_title.to_string(),
+        };
+        match tx {
+            Some(tx) => tx(&raw),
+            None => raw,
+        }
+    }
+
+    /// Resolves and applies one action's localization: the display title,
+    /// and the English text joining `keywords` when the title moved
+    /// (`localize`, actions.ts:110-125).
+    fn apply_localization(&self, action: &Arc<Action>, tx: Option<&dyn Fn(&str) -> String>) {
+        let resolved = self.resolve_title(tx, &action.id, &action.source_title, action.verbatim);
+        let english =
+            self.title_overrides.read().get(action.id.as_str()).cloned().unwrap_or_else(|| action.source_title.clone());
+        *action.title.write() = resolved.clone();
+        if tx.is_some() && resolved != english && !action.keywords.read().contains(&english) {
+            action.keywords.write().push(english);
         }
     }
 
     /// `retitleAction` (actions.ts:137-143): shows `id` as `title` (English
-    /// text, shown as written; not the id's catalog entry) while its state
-    /// calls for it; `None` returns to the registered title. A same-value
-    /// call is a no-op.
+    /// text, translated through the text catalog when not verbatim; the
+    /// id's `action.<id>` catalog entry is what stays skipped) while its
+    /// state calls for it; `None` returns to the registered title. A
+    /// same-value call is a no-op.
     pub fn retitle(&self, tx: Option<&dyn Fn(&str) -> String>, id: &str, title: Option<&str>) {
         {
             let mut overrides = self.title_overrides.write();
@@ -278,8 +307,7 @@ impl ActionRegistry {
             }
         }
         if let Some(action) = self.actions.read().get(id) {
-            let resolved = self.resolve_title(tx, id, &action.source_title, action.verbatim);
-            *action.title.write() = resolved;
+            self.apply_localization(action, tx);
         }
     }
 
@@ -288,8 +316,7 @@ impl ActionRegistry {
     /// `set_locale` (i18n has no notification layer yet).
     pub fn relocalize(&self, tx: Option<&dyn Fn(&str) -> String>) {
         for action in self.actions.read().values() {
-            let resolved = self.resolve_title(tx, &action.id, &action.source_title, action.verbatim);
-            *action.title.write() = resolved;
+            self.apply_localization(action, tx);
         }
     }
 
@@ -308,10 +335,9 @@ impl ActionRegistry {
         let when = parse(&spec.when).map_err(|when| RegisterError { id: spec.id.clone(), when })?;
         let visible_when = parse(&spec.visible_when).map_err(|when| RegisterError { id: spec.id.clone(), when })?;
         let key_when = parse(&spec.key_when).map_err(|when| RegisterError { id: spec.id.clone(), when })?;
-        let title = self.resolve_title(tx, &spec.id, &spec.title, spec.verbatim);
         let action = Arc::new(Action {
             id: spec.id,
-            title: RwLock::new(title),
+            title: RwLock::new(String::new()),
             source_title: spec.title,
             category: spec.category,
             description: spec.description,
@@ -320,7 +346,7 @@ impl ActionRegistry {
             visible_when,
             enabled: spec.enabled,
             key_when,
-            keywords: spec.keywords,
+            keywords: RwLock::new(spec.keywords),
             verbatim: spec.verbatim,
             hidden: spec.hidden,
             keymap: spec.keymap,
@@ -328,6 +354,7 @@ impl ActionRegistry {
             indicates_running: spec.indicates_running,
             run: spec.run,
         });
+        self.apply_localization(&action, tx);
         self.actions.write().insert(action.id.clone(), action);
         Ok(())
     }
@@ -654,19 +681,50 @@ mod tests {
         reg.register_with(None, spec("view.toolwindows")).unwrap();
         reg.retitle(None, "view.toolwindows", Some("Restore Tool Windows"));
         assert_eq!(reg.with_action("view.toolwindows", |a| a.title()), Some("Restore Tool Windows".to_string()));
-        // An override is text, shown as written even when the tx would
-        // localize it (actions.ts:113-114).
-        let zh = zh_tx;
-        reg.retitle(Some(&zh), "view.toolwindows", Some("Large Files"));
-        assert_eq!(reg.with_action("view.toolwindows", |a| a.title()), Some("Large Files".to_string()));
         // A same-value call is a no-op; clearing returns to the source's
         // localized form.
-        reg.retitle(Some(&zh), "view.toolwindows", Some("Large Files"));
-        assert_eq!(reg.with_action("view.toolwindows", |a| a.title()), Some("Large Files".to_string()));
-        reg.retitle(Some(&zh), "view.toolwindows", None);
+        reg.retitle(None, "view.toolwindows", Some("Restore Tool Windows"));
+        assert_eq!(reg.with_action("view.toolwindows", |a| a.title()), Some("Restore Tool Windows".to_string()));
+        reg.retitle(None, "view.toolwindows", None);
         assert_eq!(reg.with_action("view.toolwindows", |a| a.title()), Some("Title view.toolwindows".to_string()));
         // Retitling an unknown id is a no-op (no panic).
         reg.retitle(None, "nope", Some("Whatever"));
+    }
+
+    #[test]
+    fn override_text_goes_through_the_catalog_when_not_verbatim() {
+        // actions.ts:112-114: the override replaces the title BEFORE tx runs
+        // (`localized(null, override)`), so catalog text in an override
+        // localizes; only the `action.<id>` entry stays skipped.
+        let reg = ActionRegistry::default();
+        reg.register_with(Some(&en_tx), ActionSpec { title: "Large Files".into(), ..spec("vcs.largeFiles") }).unwrap();
+        reg.retitle(Some(&zh_tx), "vcs.largeFiles", Some("Large Files"));
+        assert_eq!(reg.with_action("vcs.largeFiles", |a| a.title()), Some("大文件".to_string()));
+        // Unknown override text stays as written (tx passthrough).
+        reg.retitle(Some(&zh_tx), "vcs.largeFiles", Some("No catalog ever had this text zqx"));
+        assert_eq!(
+            reg.with_action("vcs.largeFiles", |a| a.title()),
+            Some("No catalog ever had this text zqx".to_string())
+        );
+        reg.retitle(Some(&zh_tx), "vcs.largeFiles", None);
+        // Clearing returns to the registered title, localized in the CURRENT
+        // locale (zh): still 大文件. Only the override is gone. (A second
+        // clear with the en tx is a same-value no-op, so going back to
+        // English goes through relocalize instead.)
+        assert_eq!(reg.with_action("vcs.largeFiles", |a| a.title()), Some("大文件".to_string()));
+        reg.relocalize(Some(&en_tx));
+        assert_eq!(reg.with_action("vcs.largeFiles", |a| a.title()), Some("Large Files".to_string()));
+    }
+
+    #[test]
+    fn verbatim_override_stays_as_written() {
+        // Verbatim never reaches tx (actions.ts:114: `title` stays undefined,
+        // so `action.title` is the raw override).
+        let reg = ActionRegistry::default();
+        reg.register_with(Some(&zh_tx), ActionSpec { title: "Large Files".into(), verbatim: true, ..spec("plugin.a") })
+            .unwrap();
+        reg.retitle(Some(&zh_tx), "plugin.a", Some("Large Files"));
+        assert_eq!(reg.with_action("plugin.a", |a| a.title()), Some("Large Files".to_string()));
     }
 
     #[test]
@@ -676,5 +734,42 @@ mod tests {
         reg.retitle(None, "vcs.largeFiles", Some("Old Large Files"));
         reg.relocalize(Some(&zh_tx));
         assert_eq!(reg.with_action("vcs.largeFiles", |a| a.title()), Some("Old Large Files".to_string()));
+    }
+
+    #[test]
+    fn translated_title_joins_keywords_once() {
+        // actions.ts:120: a localized title appends the English text so
+        // Search Everywhere matches it; repeated relocalize must not
+        // duplicate it.
+        let reg = ActionRegistry::default();
+        reg.register_with(Some(&en_tx), ActionSpec { title: "Large Files".into(), ..spec("vcs.largeFiles") }).unwrap();
+        assert_eq!(reg.with_action("vcs.largeFiles", |a| a.keywords()), Some(Vec::<String>::new()));
+        reg.relocalize(Some(&zh_tx));
+        assert_eq!(reg.with_action("vcs.largeFiles", |a| a.keywords()), Some(vec!["Large Files".to_string()]));
+        reg.relocalize(Some(&zh_tx));
+        assert_eq!(reg.with_action("vcs.largeFiles", |a| a.keywords()), Some(vec!["Large Files".to_string()]));
+        // Back to English: the English title IS the display title again,
+        // the keyword stays (harmless, and the TS keeps it too).
+        reg.relocalize(Some(&en_tx));
+        assert_eq!(reg.with_action("vcs.largeFiles", |a| a.keywords()), Some(vec!["Large Files".to_string()]));
+        // No translation, no keyword.
+        reg.register_with(
+            Some(&zh_tx),
+            ActionSpec { title: "No catalog ever had this text zqx".into(), ..spec("plain.q") },
+        )
+        .unwrap();
+        assert_eq!(reg.with_action("plain.q", |a| a.keywords()), Some(Vec::<String>::new()));
+        // Verbatim never moves the title, so keywords stay as registered.
+        reg.register_with(
+            Some(&zh_tx),
+            ActionSpec {
+                title: "Large Files".into(),
+                keywords: vec!["plugin".into()],
+                verbatim: true,
+                ..spec("plugin.b")
+            },
+        )
+        .unwrap();
+        assert_eq!(reg.with_action("plugin.b", |a| a.keywords()), Some(vec!["plugin".to_string()]));
     }
 }
