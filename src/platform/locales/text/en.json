@@ -5549,5 +5549,15 @@
   "Show Context Actions": "Show Context Actions",
   "Intentions": "Intentions",
   "Collapse": "Collapse",
-  "Expand": "Expand"
+  "Expand": "Expand",
+  "Accept Yours (Conflict at Caret)": "Accept Yours (Conflict at Caret)",
+  "Accept Theirs (Conflict at Caret)": "Accept Theirs (Conflict at Caret)",
+  "Accept Both (Conflict at Caret)": "Accept Both (Conflict at Caret)",
+  "Accept Both": "Accept Both",
+  "Next Conflict Marker": "Next Conflict Marker",
+  "Previous Conflict Marker": "Previous Conflict Marker",
+  "Merge": "Merge",
+  "All changes processed": "All changes processed",
+  "{pending} change left": "{pending} change left",
+  "{pending} changes left": "{pending} changes left"
 }

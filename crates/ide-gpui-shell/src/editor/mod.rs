@@ -11,6 +11,9 @@ pub mod goto_definition;
 pub mod goto_dialog;
 pub mod highlighting_level;
 pub mod hover;
+pub mod merge;
+pub mod merge_toolbar;
+pub mod motions;
 pub mod save_all;
 pub mod semantic;
 pub mod snippet;
@@ -86,6 +89,36 @@ pub fn kit_language(id: &LanguageId) -> &'static str {
 
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
+}
+
+/// The byte offset of a kit `Position` (0-based line, UTF-16 col) in `text`:
+/// the merge blocks' byte coordinates and the toolbar's caret rule meet
+/// here. Past-the-end lines/cols clamp to the text length, so a caret at
+/// any visible position maps to a real offset.
+fn position_to_byte_offset(text: &str, position: Position) -> usize {
+    let mut offset = 0usize;
+    let mut line = 0u32;
+    let mut col_units = 0u32;
+    for ch in text.chars() {
+        if line > position.line {
+            break;
+        }
+        if line == position.line && col_units >= position.character {
+            break;
+        }
+        if ch == '\n' {
+            if line == position.line {
+                break;
+            }
+            line += 1;
+            col_units = 0;
+            offset += 1;
+        } else {
+            col_units += ch.len_utf16() as u32;
+            offset += ch.len_utf8();
+        }
+    }
+    offset.min(text.len())
 }
 
 /// The buffer value expressed as one full-document replacement of `old`.
@@ -458,6 +491,13 @@ pub struct EditorPane {
     /// completed push (expect_semantic_tokens).
     semantic_gate: Arc<semantic::SemanticGate>,
     semantic_token_count: Arc<std::sync::atomic::AtomicUsize>,
+    /// The merge editor state (merge.rs): the conflict blocks parsed from
+    /// the last sync point, empty when the buffer carries none. The toolbar
+    /// renders from this and the accept path re-parses after each
+    /// resolution, so the state never goes stale under a typed edit — every
+    /// edit batch re-parses (Spec 3), an incomplete marker set drops to
+    /// empty and the toolbar leaves with it.
+    merge_blocks: Vec<merge::ConflictBlock>,
     /// The last editorTextFocus value published, so render publishes
     /// transitions only (the terminalFocus cache shape, terminal/pane.rs).
     published_focus: bool,
@@ -564,6 +604,7 @@ impl EditorPane {
             save_error: None,
             pending_goto: None,
             find_strip: None,
+            merge_blocks: Vec::new(),
             cursor: Position::new(0, 0),
             _load: Some(load),
             _save: None,
@@ -683,7 +724,9 @@ impl EditorPane {
                 // focus ran against a Loading pane (no kit editor, a no-op);
                 // the pane takes focus the moment it is ready.
                 editor.read(cx).focus_handle(cx).clone().focus(window, cx);
+                let merge_blocks = merge::parse_conflicts(&doc.text);
                 self.state = PaneState::Ready { doc, editor };
+                self.merge_blocks = merge_blocks;
                 self.gutter_collection = Some(gutter_collection);
                 self.diagnostics_collection = Some(diagnostics_collection);
                 if let Some(target) = self.pending_goto.take() {
@@ -710,6 +753,10 @@ impl EditorPane {
         let batch = edits_to_change_set(&doc.text, event.edits());
         doc.text = batch.resulting_text.clone();
         sync.send(batch);
+        // The merge state follows the buffer: markers can be typed in or
+        // broken by any edit, so every batch re-parses (conflicts.ts has no
+        // incremental model either; parseConflicts runs on change).
+        self.merge_blocks = merge::parse_conflicts(&doc.text);
         // document.ts:501/516: every edit bumps the counter (stales any
         // in-flight answer) and re-schedules the debounced folding fetch.
         self.fold_guard.edited();
@@ -815,6 +862,62 @@ impl EditorPane {
             self.cursor = target.position();
             cx.notify();
         }
+    }
+
+    /// Resolves the toolbar's target block (merge_toolbar::target_block on
+    /// the caret position) and applies the result through the same DocSync
+    /// path a typed edit takes: the ChangeSet replaces the block's range
+    /// (UTF-16 offsets, merge.rs), doc.text moves to the resulting buffer,
+    /// sync.send carries it to the host. `reversed` is false: the pane has
+    /// no rebase detection yet (merge.rs gap), accept is plain ours/theirs.
+    /// No block at/after the caret: no-op, conflictsUi's empty-block guard.
+    pub fn merge_accept(&mut self, how: merge::Resolution, _window: &mut Window, cx: &mut Context<Self>) {
+        let caret = self.cursor_position(cx);
+        let PaneState::Ready { doc, .. } = &mut self.state else { return };
+        let Some(sync) = &self.sync else { return };
+        if doc.read_only {
+            return;
+        }
+        let caret_byte = position_to_byte_offset(&doc.text, caret);
+        let Some(block) = merge_toolbar::target_block(&self.merge_blocks, caret_byte) else {
+            return;
+        };
+        // merge.rs: None means the block went stale under a typed edit; the
+        // re-parse on the next batch will rebuild, this click is a no-op.
+        let Some((changes, resulting)) = merge::accept_change(&doc.text, block, how, false) else {
+            return;
+        };
+        sync.send(EditBatch { base_text: doc.text.clone(), changes, resulting_text: resulting.clone() });
+        doc.text = resulting;
+        self.merge_blocks = merge::parse_conflicts(&doc.text);
+        cx.notify();
+    }
+
+    /// Steps the caret to the next (true) or previous (false) conflict
+    /// block's ours side (mergeActions.ts's gotoConflict: the caret lands
+    /// on the block start, line after the marker).
+    pub fn merge_step(&mut self, forward: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, doc, .. } = &self.state else { return };
+        let caret = self.cursor_position(cx);
+        let caret_byte = position_to_byte_offset(&doc.text, caret);
+        let blocks = &self.merge_blocks;
+        let next = if forward {
+            blocks.iter().find(|b| b.from > caret_byte)
+        } else {
+            blocks.iter().rev().find(|b| b.from < caret_byte)
+        };
+        if let Some(block) = next {
+            let target = merge::block_caret_position(&doc.text, block);
+            editor.update(cx, |state, cx| state.set_cursor_position(target, _window, cx));
+            self.cursor = target;
+            cx.notify();
+        }
+    }
+
+    /// The merge state's summary when the buffer carries conflict blocks
+    /// (the uitest surface, expect_merge_pending).
+    pub fn merge_summary(&self) -> Option<merge::MergeSummary> {
+        (!self.merge_blocks.is_empty()).then(|| merge::MergeSummary::of(&self.merge_blocks))
     }
 
     /// Jump to a position in the open document. `line` and `col` are 0-based
@@ -1481,8 +1584,17 @@ impl Render for EditorPane {
                     .as_ref()
                     .filter(|_| editor.read(cx).search_session().is_active())
                     .map(|strip| find_strip::render_strip(self, &theme, strip, window, cx));
+                // The merge toolbar paints while the buffer carries conflict
+                // blocks (MergeToolbar.tsx's row above the code). The strip is
+                // stateless: render reads the summary straight off
+                // `merge_blocks` and clicks land in the pane's own methods,
+                // so it mounts and unmounts with the parse, nothing kept.
+                let merge_strip = (!self.merge_blocks.is_empty()).then(|| {
+                    let summary = merge::MergeSummary::of(&self.merge_blocks);
+                    merge_toolbar::render_toolbar(&summary, &theme, cx)
+                });
                 pane.child(
-                    div().flex_1().min_h_0().flex().flex_col().children(strip).child(
+                    div().flex_1().min_h_0().flex().flex_col().children(merge_strip).children(strip).child(
                         Editor::new(editor)
                             // The kit's Input::render does size_full then
                             // h_auto for multi-line editors (input.rs:936),

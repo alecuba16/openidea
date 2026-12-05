@@ -16,7 +16,9 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Disableable as _, IconName, Selectable as _, Sizable, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, Window, div, px, relative};
+use gpui_kit::{
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, Window, div, px, relative,
+};
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::key_adapter;
 
@@ -183,7 +185,7 @@ pub(crate) fn render_strip(
     strip: &Entity<FindStrip>,
     window: &Window,
     cx: &mut Context<EditorPane>,
-) -> impl IntoElement {
+) -> AnyElement {
     let (query, replace_mode, case_insensitive, matches, current) = pane.find_snapshot(cx);
     let p = &theme.palette;
     let s = IslandsTheme::SPACING;
@@ -469,6 +471,7 @@ pub(crate) fn render_strip(
         .border_color(p.border_editor_tabs)
         .child(find_row)
         .children(replace_row)
+        .into_any_element()
 }
 
 #[cfg(test)]

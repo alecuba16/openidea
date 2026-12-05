@@ -77,6 +77,11 @@ pub enum ShellAction {
     UnfoldAtCaret,
     FoldAll,
     UnfoldAll,
+    /// Merge editor: resolve the conflict block at the caret, or step the
+    /// caret between blocks (merge.rs / merge_toolbar.rs). TS registers all
+    /// five palette-only; editorTextFocus gates them.
+    MergeAccept(crate::editor::merge::Resolution),
+    MergeStep(bool),
     /// Inert by construction: the drain never acts on these — the specs
     /// exist so the preset bindings resolve (ledger MISSING-3 closes as
     /// REGISTERED-INERT), and `notebookFocus` never publishes true, so the
@@ -298,6 +303,54 @@ fn install_vcs(cx: &App) {
     register(
         cx,
         spec("run.rerun", "Rerun", Some("projectOpen && activeToolWindow == 'run'"), None, ShellAction::Rerun),
+    );
+    // mergeActions.ts / conflictsUi.ts resolveAtCaret + gotoConflict:
+    // palette-only in TS (no preset binds them), titles verbatim from
+    // actions.tsx:1653-1684. The `Rebase` variant needs no spec: no TS
+    // action maps to it (resolveAtCaret hardcodes plain ours/theirs).
+    register(
+        cx,
+        spec(
+            "vcs.acceptYours",
+            "Accept Yours (Conflict at Caret)",
+            Some("editorTextFocus"),
+            None,
+            ShellAction::MergeAccept(crate::editor::merge::Resolution::Ours),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.acceptTheirs",
+            "Accept Theirs (Conflict at Caret)",
+            Some("editorTextFocus"),
+            None,
+            ShellAction::MergeAccept(crate::editor::merge::Resolution::Theirs),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.acceptBoth",
+            "Accept Both (Conflict at Caret)",
+            Some("editorTextFocus"),
+            None,
+            ShellAction::MergeAccept(crate::editor::merge::Resolution::Both),
+        ),
+    );
+    register(
+        cx,
+        spec("vcs.nextConflict", "Next Conflict Marker", Some("editorTextFocus"), None, ShellAction::MergeStep(true)),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.prevConflict",
+            "Previous Conflict Marker",
+            Some("editorTextFocus"),
+            None,
+            ShellAction::MergeStep(false),
+        ),
     );
 }
 

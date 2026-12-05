@@ -12351,5 +12351,6 @@
   "Run Cell and Select Below": "运行单元格并选择下方",
   "Opening project…": "正在打开项目…",
   "Cannot open project: {message}": "无法打开项目：{message}",
-  "{file_name} ({left} ↔ {right})": "{file_name}（{left} ↔ {right}）"
+  "{file_name} ({left} ↔ {right})": "{file_name}（{left} ↔ {right}）",
+  "Accept Both": "全部接受"
 }

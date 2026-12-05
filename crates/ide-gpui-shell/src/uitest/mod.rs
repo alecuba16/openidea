@@ -106,6 +106,9 @@ pub enum Action {
     /// The semantic-token count assert: how many tokens the last completed
     /// provider answer carried (S5's push surface).
     ExpectSemanticTokens(usize),
+    /// The merge-state assert: the toolbar's remaining conflict count
+    /// (S9's merge summary surface).
+    ExpectMergePending(usize),
     PressModifier(String),
     ReleaseModifier(String),
     PresetSwitch(String),
@@ -139,6 +142,7 @@ impl Action {
             Action::ExpectOverlayNot(_) => "expect_overlay_not",
             Action::ExpectGutterMarks(_) => "expect_gutter_marks",
             Action::ExpectSemanticTokens(_) => "expect_semantic_tokens",
+            Action::ExpectMergePending(_) => "expect_merge_pending",
             Action::PressModifier(_) => "press_modifier",
             Action::ReleaseModifier(_) => "release_modifier",
             Action::PresetSwitch(_) => "preset_switch",
@@ -218,6 +222,15 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                             idx + 1,
                             n
                         ));
+                    }
+                }
+            }
+            "expect_merge_pending" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectMergePending(n),
+                    Err(_) => {
+                        return Err(format!("line {}: expect_merge_pending needs a count, got '{}'", idx + 1, n));
                     }
                 }
             }
@@ -780,6 +793,13 @@ mod tests {
         assert_eq!(parse("expect_semantic_tokens 10\n").unwrap(), vec![Action::ExpectSemanticTokens(10)]);
         assert!(parse("expect_semantic_tokens x\n").is_err());
         assert!(parse("expect_semantic_tokens\n").is_err());
+    }
+
+    #[test]
+    fn expect_merge_pending_parses_a_count() {
+        assert_eq!(parse("expect_merge_pending 2\n").unwrap(), vec![Action::ExpectMergePending(2)]);
+        assert!(parse("expect_merge_pending x\n").is_err());
+        assert!(parse("expect_merge_pending\n").is_err());
     }
 
     #[test]

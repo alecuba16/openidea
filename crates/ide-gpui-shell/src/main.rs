@@ -1142,6 +1142,20 @@ impl Shell {
                     Err(format!("expect_semantic_tokens: expected at least {min}, last push carried {got}"))
                 }
             }
+            Action::ExpectMergePending(want) => {
+                let Some(pane) = self.uitest_editor() else {
+                    return Err("expect_merge_pending: no editor open".into());
+                };
+                let got = pane.read(cx).merge_summary();
+                match got {
+                    Some(summary) if summary.pending == *want => Ok(()),
+                    Some(summary) => Err(format!(
+                        "expect_merge_pending: expected {} conflicts, toolbar counts {}",
+                        want, summary.pending
+                    )),
+                    None => Err("expect_merge_pending: buffer carries no conflict blocks".into()),
+                }
+            }
         }
     }
 
@@ -1720,6 +1734,16 @@ impl Shell {
             A::UnfoldAll => {
                 if let Some(pane) = self.ready_editor() {
                     pane.update(cx, |pane, cx| pane.unfold_all(window, cx));
+                }
+            }
+            A::MergeAccept(how) => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.merge_accept(how, window, cx));
+                }
+            }
+            A::MergeStep(forward) => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.merge_step(forward, window, cx));
                 }
             }
             // Registered-inert (MISSING-3): the specs exist so the preset
