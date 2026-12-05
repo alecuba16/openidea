@@ -1514,7 +1514,13 @@ impl Render for Shell {
                                     .child(bottom_row),
                             ),
                     )
-                    .child(statusbar::status_bar_with_menu(theme, status, &host_handle(cx), window, cx));
+                    .child(statusbar::status_bar_with_menu(
+                        theme,
+                        status,
+                        &ide_gpui::platform::ipc::host(cx),
+                        window,
+                        cx,
+                    ));
                 workbench.into_any_element()
             }
         };
@@ -2101,7 +2107,7 @@ fn main() {
                                     })
                                     .detach();
                                     // Status bar loads its real data off the render thread.
-                                    let status_host = host.clone();
+                                    let status_host = ide_gpui::platform::ipc::host(cx);
                                     let project_name = name.clone();
                                     cx.spawn(async move |this, cx| {
                                         let branch = statusbar::collect_branch(&status_host).await;

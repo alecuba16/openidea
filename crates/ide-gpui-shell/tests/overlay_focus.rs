@@ -102,6 +102,10 @@ fn open_harness(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<H
             cx,
             ide_gpui::platform::theme::Theme::new(ide_gpui::platform::theme::ThemeMode::Light),
         );
+        // The tree reads the backend through the ipc global (boot path does
+        // this in main); install the harness's host the same way or the
+        // first `fetch` panics on the missing global.
+        ide_gpui::platform::ipc::set_host(cx, host.host().clone());
         let bounds = Bounds { origin: Default::default(), size: size(px(800.), px(600.)) };
         let (window, content) = gpui_kit::open_window(
             WindowOptions { window_bounds: Some(gpui_kit::WindowBounds::Windowed(bounds)), ..Default::default() },

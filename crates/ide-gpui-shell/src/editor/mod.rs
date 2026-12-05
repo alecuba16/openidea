@@ -28,8 +28,10 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
+
+use ide_gpui::platform::ipc;
 
 /// What `doc_open` returned, reduced to what the pane shows. Plain data, no
 /// GPUI state: unit-testable without a window.
@@ -315,8 +317,8 @@ async fn sync_and_save(
 
 /// Integration hook for main.rs: builds the pane entity, the async open is
 /// already running when it returns.
-pub fn editor_pane(host: &HostHandle, path: PathBuf, window: &Window, cx: &mut App) -> Entity<EditorPane> {
-    cx.new(|cx| EditorPane::new(host, path, window, cx))
+pub fn editor_pane(_host: &HostHandle, path: PathBuf, window: &Window, cx: &mut App) -> Entity<EditorPane> {
+    cx.new(|cx| EditorPane::new(_host, path, window, cx))
 }
 
 /// What the editor pane tells the workbench about. The pane never renders
@@ -372,6 +374,9 @@ pub fn editor_placeholder(theme: IslandsTheme) -> impl IntoElement {
     )
 }
 
+/// Queued diagnostics batches the handler pushes and the drain task takes.
+type DiagnosticsQueue = Arc<Mutex<Vec<(String, Vec<Diagnostic>)>>>;
+
 /// One open document in a kit code editor: loads via `doc_open`, forwards
 /// every edit batch to the host through `DocSync`, saves on cmd-s/ctrl-s.
 ///
@@ -408,9 +413,14 @@ pub struct EditorPane {
     _save: Option<Task<()>>,
     /// Same for the in-flight lsp_goto.
     _goto: Option<Task<()>>,
-    /// Same for the diagnostics event loop (same IdeEvent broadcast the
-    /// problems tool window drinks from).
+    /// Same for the diagnostics drain task.
     _diagnostics: Option<Task<()>>,
+    /// Keeps the EventBus subscription alive; dropping unsubscribes.
+    _events: Option<ipc::Subscription>,
+    /// Queued diagnostics batches the handler pushes and the drain task takes.
+    _diagnostics_pending: DiagnosticsQueue,
+    /// Wakes the drain task when a batch is queued.
+    _diagnostics_notify: Arc<tokio::sync::Notify>,
     /// This file's diagnostics per producer, storeDiagnostics rules: a batch
     /// fully replaces its producer's slice, an empty batch deletes it.
     diagnostics_by_source: BTreeMap<String, Vec<Diagnostic>>,
@@ -427,13 +437,13 @@ enum PaneState {
 }
 
 impl EditorPane {
-    pub fn new(host: &HostHandle, path: PathBuf, window: &Window, cx: &mut Context<Self>) -> Self {
-        // The spawn requires 'static, so it holds its own Arc<Host> clone,
-        // not the borrowed handle. The runtime handle comes with it: doc ops
-        // need the host runtime's context, GPUI executor threads have none.
-        let runtime = host.runtime().clone();
-        let mut events = host.subscribe();
-        let host = host.host().clone();
+    pub fn new(_host: &HostHandle, path: PathBuf, window: &Window, cx: &mut Context<Self>) -> Self {
+        // The pane sources the backend itself (ipc.ts `hosts()`), like the
+        // problems tool window; the handle parameter stays for main.rs's call
+        // sites until their own item swaps them.
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let host = host.clone();
         let load_host = host.clone();
         let load_runtime = runtime.clone();
         let path_for_load = path.clone();
@@ -447,20 +457,40 @@ impl EditorPane {
             // and skips cleanly when the pane was dropped meanwhile.
             let _ = this.update_in(cx, |pane, window, cx| pane.loaded(opened, window, cx));
         });
+        // The Diagnostics event's `event.type` tag (event_tag, ipc.ts
+        // dispatch): the handler queues, a drain task applies on the main
+        // thread, the polling-free replacement of the broadcast recv() loop
+        // (problems/mod.rs owns the same shape).
+        let pending: DiagnosticsQueue = Arc::default();
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let handler_pending = pending.clone();
+        let handler_notify = notify.clone();
+        // The drain owns clones; the originals keep the queue and the Notify
+        // alive in the struct for the pane's lifetime (the async move below
+        // would consume them).
+        let drain_pending = Arc::clone(&pending);
+        let drain_notify = Arc::clone(&notify);
         let marks_path = path.clone();
+        let events = cx.global::<ipc::EventBus>().subscribe(
+            MAIN_WINDOW,
+            "diagnostics",
+            Arc::new(move |event: &IdeEvent| {
+                let IdeEvent::Diagnostics { path, source, items } = event else { return };
+                if path.as_ref() == marks_path {
+                    handler_pending.lock().unwrap().push((source.clone(), items.clone()));
+                    handler_notify.notify_one();
+                }
+            }),
+        );
         let diagnostics = cx.spawn_in(window, async move |this, cx| {
             loop {
-                match events.recv().await {
-                    Ok(IdeEvent::Diagnostics { path, source, items }) if path.as_ref() == marks_path => {
-                        let _ = this.update_in(cx, |pane, _window, cx| {
-                            pane.apply_diagnostics(source, items, cx);
-                        });
+                drain_notify.notified().await;
+                let batch = std::mem::take(&mut *drain_pending.lock().unwrap());
+                let _ = this.update_in(cx, |pane, _window, cx| {
+                    for (source, items) in batch {
+                        pane.apply_diagnostics(source, items, cx);
                     }
-                    // The host went away: stop listening instead of spinning.
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Ok(_) => continue,
-                }
+                });
             }
         });
         Self {
@@ -479,6 +509,9 @@ impl EditorPane {
             _save: None,
             _goto: None,
             _diagnostics: Some(diagnostics),
+            _events: Some(events),
+            _diagnostics_pending: pending,
+            _diagnostics_notify: notify,
             diagnostics_by_source: BTreeMap::new(),
             gutter_marks: Rc::new(RefCell::new(Vec::new())),
             gutter_collection: None,
@@ -765,14 +798,16 @@ impl EditorPane {
             self.request_goto_definition(window, cx);
         } else if let Some(replace_mode) = doc_search_shortcut(keystroke.modifiers.platform, &keystroke.key) {
             self.open_doc_search(replace_mode, window, cx);
-        } else if keystroke.key == "k" && keystroke.modifiers.platform {
-            // cmd+k, hover.ts quickDocumentation on the caret: the kit's own
-            // show_hover anchors the popover and drops stale answers (caret
-            // moved, buffer edited) on its own. No provider set (no host
-            // hover) stays a quiet no-op there.
+        } else if (keystroke.key == "f1" && keystroke.modifiers == gpui_kit::Modifiers::default())
+            || (keystroke.key == "j" && keystroke.modifiers.control)
+        {
+            // F1 / ctrl+j, intellij-macos.ts:92 code.quickDocumentation on
+            // the caret. F1 is bare (intellij-macos binds no modifier for
+            // it); the kit's own show_hover anchors the popover and drops
+            // stale answers (caret moved, buffer edited) on its own.
             self.show_hover_at_caret(window, cx);
-        } else if keystroke.modifiers.platform && keystroke.key == "space" {
-            // cmd+space: completion.ts's explicit request at the caret. The
+        } else if keystroke.key == "space" && keystroke.modifiers.control {
+            // ctrl+space: completion.ts's explicit request at the caret. The
             // kit's show_completions takes the identifier prefix as the
             // query and closes nothing when the host answers empty.
             if let PaneState::Ready { editor, .. } = &self.state {
@@ -1180,6 +1215,11 @@ impl Render for EditorPane {
                 pane.child(
                     div().flex_1().min_h_0().flex().flex_col().children(strip).child(
                         Editor::new(editor)
+                            // The kit's Input::render does size_full then
+                            // h_auto for multi-line editors (input.rs:936),
+                            // collapsing the frame to content height; the
+                            // pane owns the island's vertical extent.
+                            .h(relative(1.))
                             .font_family(ty.font_mono)
                             .text_size(px(ty.fs_code))
                             .line_height(relative(ty.lh_code / ty.fs_code))
@@ -1204,10 +1244,11 @@ impl Render for EditorPane {
 #[cfg(test)]
 mod tests {
     use super::{
-        DocHandle, DocSync, GotoTarget, HostHandle, doc_search_shortcut, edits_to_change_set, full_replace_change_set,
+        DocHandle, DocSync, GotoTarget, doc_search_shortcut, edits_to_change_set, full_replace_change_set,
         kit_language, sync_and_save,
     };
     use crate::host::MAIN_WINDOW;
+    use crate::test_host::TestHost;
     use gpui_kit::component::input::{InputEdit, Rope};
     use ide_core::error::ErrorKind;
     use ide_core::{ChangeSet, LanguageId, TextChange};
@@ -1326,27 +1367,21 @@ mod tests {
         assert_eq!(batch.resulting_text, after);
     }
 
-    fn test_host() -> (tempfile::TempDir, HostHandle, std::path::PathBuf) {
-        let base = tempfile::tempdir().unwrap();
-        let root = base.path().join("project");
-        std::fs::create_dir_all(&root).unwrap();
-        let file = root.join("a.rs");
-        std::fs::write(&file, "fn main() {}").unwrap();
-        let host = HostHandle::new(base.path()).unwrap();
-        host.runtime().block_on(host.open_project(root.clone())).unwrap();
-        (base, host, file)
+    fn test_host() -> (TestHost, std::path::PathBuf) {
+        let (host, root) = TestHost::with_temp_base();
+        (host, root.join("a.rs"))
     }
 
     #[test]
     fn live_sync_applies_batches_and_save_writes_disk() {
-        let (_base, host, file) = test_host();
+        let (host, file) = test_host();
         let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
 
         // Same path the pane uses: batch conversion against doc.text, then
         // DocSync's serialized worker.
         let sync =
             DocSync::start(host.host().clone(), host.runtime().clone(), doc.id, doc.base_version, doc.text.clone());
-        let batch1 = edits_to_change_set(&doc.text, &[edit(10, 10, 20, "fn main() let x = 1; {}")]);
+        let batch1 = edits_to_change_set(&doc.text, &[edit(10, 10, 21, "fn main() let x = 1; {}")]);
         sync.send(batch1.clone());
         let base2 = batch1.resulting_text.clone();
         let batch2 = edits_to_change_set(&base2, &[edit(3, 3, 4, "fn  main() let x = 1; {}")]);
@@ -1373,13 +1408,11 @@ mod tests {
 
         host.runtime().block_on(doc_save(host_ref, MAIN_WINDOW, doc.id)).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), batch2.resulting_text);
-
-        host.shutdown();
     }
 
     #[test]
     fn out_of_sync_between_batches_recovers_via_snapshot_resync() {
-        let (_base, host, file) = test_host();
+        let (host, file) = test_host();
         let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
         let host_ref = host.host();
 
@@ -1406,63 +1439,35 @@ mod tests {
             }
         }
         assert!(saw, "outOfSync must recover with the editor text authoritative");
-
-        host.shutdown();
     }
 
     #[test]
     fn doc_handle_open_reads_text_language_and_readonly_from_the_host() {
-        let base = tempfile::tempdir().unwrap();
-        let root = base.path().join("project");
-        std::fs::create_dir_all(&root).unwrap();
-        let file = root.join("a.rs");
-        std::fs::write(&file, "fn main() {}").unwrap();
+        let (host, _file) = test_host();
 
-        let host = HostHandle::new(base.path()).unwrap();
-        host.runtime().block_on(host.open_project(root.clone())).unwrap();
-
-        let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
+        let doc = host.runtime().block_on(DocHandle::open(&host, _file.clone())).unwrap();
         assert_eq!(doc.text, "fn main() {}");
         assert_eq!(doc.language, LanguageId::new("rust"));
         assert!(!doc.read_only);
-
-        host.shutdown();
     }
 
     #[test]
     fn doc_handle_carries_the_host_doc_id_and_base_version() {
-        let base = tempfile::tempdir().unwrap();
-        let root = base.path().join("project");
-        std::fs::create_dir_all(&root).unwrap();
-        let file = root.join("a.rs");
-        std::fs::write(&file, "let x = 1;").unwrap();
+        let (host, _file) = test_host();
 
-        let host = HostHandle::new(base.path()).unwrap();
-        host.runtime().block_on(host.open_project(root.clone())).unwrap();
-
-        let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
+        let doc = host.runtime().block_on(DocHandle::open(&host, _file.clone())).unwrap();
 
         let host_ref = host.host();
         let snapshot = host.runtime().block_on(doc_snapshot(host_ref, MAIN_WINDOW, doc.id)).unwrap();
         assert_eq!(doc.id, snapshot.id, "DocHandle must carry the host's DocId");
         assert_eq!(doc.base_version, snapshot.version);
-
-        host.shutdown();
     }
 
     #[test]
     fn doc_handle_open_failure_is_reported_not_panicked() {
-        let base = tempfile::tempdir().unwrap();
-        let root = base.path().join("project");
-        std::fs::create_dir_all(&root).unwrap();
-
-        let host = HostHandle::new(base.path()).unwrap();
-        host.runtime().block_on(host.open_project(root.clone())).unwrap();
-
+        let (host, root) = TestHost::with_temp_base();
         let missing = host.runtime().block_on(DocHandle::open(&host, root.join("nope.rs")));
         assert!(missing.is_err(), "opening a nonexistent file must be an error");
-
-        host.shutdown();
     }
 
     #[test]
@@ -1487,14 +1492,7 @@ mod tests {
 
     #[test]
     fn sync_and_save_writes_the_buffer_and_reports_a_closed_document_as_an_error() {
-        let base = tempfile::tempdir().unwrap();
-        let root = base.path().join("project");
-        std::fs::create_dir_all(&root).unwrap();
-        let file = root.join("a.rs");
-        std::fs::write(&file, "fn main() {}").unwrap();
-
-        let host = HostHandle::new(base.path()).unwrap();
-        host.runtime().block_on(host.open_project(root.clone())).unwrap();
+        let (host, file) = test_host();
 
         let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
         let edited = "fn main() { let x = 1; }".to_string();
@@ -1508,20 +1506,11 @@ mod tests {
         host.runtime().block_on(doc_close(host_ref, MAIN_WINDOW, doc.id)).unwrap();
         let closed = host.runtime().block_on(sync_and_save(host_ref, doc.id, doc.base_version, &edited, "more"));
         assert!(closed.is_err(), "saving a closed document must fail");
-
-        host.shutdown();
     }
 
     #[test]
     fn out_of_sync_edit_is_retried_against_a_fresh_snapshot_without_losing_the_buffer() {
-        let base = tempfile::tempdir().unwrap();
-        let root = base.path().join("project");
-        std::fs::create_dir_all(&root).unwrap();
-        let file = root.join("a.rs");
-        std::fs::write(&file, "fn main() {}").unwrap();
-
-        let host = HostHandle::new(base.path()).unwrap();
-        host.runtime().block_on(host.open_project(root.clone())).unwrap();
+        let (host, file) = test_host();
 
         let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
         let host_ref = host.host();
@@ -1538,23 +1527,14 @@ mod tests {
             host.runtime().block_on(sync_and_save(host_ref, doc.id, doc.base_version, &doc.text, &value)).unwrap();
         assert!(version >= bumped);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), value);
-
-        host.shutdown();
     }
 
     #[test]
     fn out_of_sync_error_kind_is_what_doc_edit_rejects_stale_versions_with() {
         // Pins the error contract the retry path branches on.
-        let base = tempfile::tempdir().unwrap();
-        let root = base.path().join("project");
-        std::fs::create_dir_all(&root).unwrap();
-        let file = root.join("a.rs");
-        std::fs::write(&file, "one").unwrap();
+        let (host, _file) = test_host();
 
-        let host = HostHandle::new(base.path()).unwrap();
-        host.runtime().block_on(host.open_project(root.clone())).unwrap();
-
-        let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
+        let doc = host.runtime().block_on(DocHandle::open(&host, _file.clone())).unwrap();
         let host_ref = host.host();
         let first = super::full_replace_change_set(&doc.text, "two");
         host.runtime().block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, doc.base_version, first)).unwrap();
@@ -1563,7 +1543,5 @@ mod tests {
         let rejected =
             host.runtime().block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, doc.base_version, stale)).unwrap_err();
         assert_eq!(rejected.kind, ErrorKind::OutOfSync);
-
-        host.shutdown();
     }
 }
