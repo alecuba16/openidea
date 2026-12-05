@@ -7630,7 +7630,6 @@
   "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.": "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.",
   "Always rejected here, even when allowed. Supports * and ? wildcards.": "Always rejected here, even when allowed. Supports * and ? wildcards.",
   "Default agent": "Default agent",
-  "Last used": "Last used",
   "Applies when starting a new task; the agent you pick during a task is kept for the next one.": "Applies when starting a new task; the agent you pick during a task is kept for the next one.",
   "Clicking a task in another project": "Clicking a task in another project",
   "Focus the window already showing it, or switch this window to its project.": "Focus the window already showing it, or switch this window to its project.",
@@ -7638,5 +7637,8 @@
   "Switch this window to its project": "Switch this window to its project",
   "Agents panel lists tasks from": "Agents panel lists tasks from",
   "Could not open the project": "Could not open the project",
-  "Panel": "Panel"
+  "Panel": "Panel",
+  "New window": "New window",
+  "Current window": "Current window",
+  "Attach to current project": "Attach to current project"
 }
