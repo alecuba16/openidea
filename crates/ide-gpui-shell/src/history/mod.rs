@@ -13,6 +13,7 @@ use gpui_kit::{
     App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
+use ide_gpui::platform::ipc;
 use ide_vcs::{Commit, LogQuery};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -223,27 +224,29 @@ pub fn toggle_expanded(rows: &mut [CommitRow], expanded: &mut Vec<usize>, at: us
 
 /// Spawns `vcs_log` on the host runtime, the vcs/mod.rs spawn pattern: the op
 /// takes no RequestId, staleness is dropped by a generation counter at fold.
-pub async fn load_log(host: &HostHandle, query: LogQuery) -> ide_core::IdeResult<Vec<Commit>> {
-    let inner = host.host().clone();
+pub async fn load_log(host: &Arc<ide_host::Host>, query: LogQuery) -> ide_core::IdeResult<Vec<Commit>> {
     // vcs_log hits tokio spawn_blocking inside the op, so it must run inside
     // the host runtime, never a bare GPUI executor thread.
-    host.runtime()
+    let inner = host.clone();
+    host.runtime
         .spawn(async move { ide_host::ops::vcs::vcs_log(&inner, MAIN_WINDOW, None, query).await })
         .await
         .map_err(|e| ide_core::error::IdeError::internal(e.to_string()))?
 }
 
 /// Spawns `vcs_commit_files` for one commit's expand.
-pub async fn load_commit_files(host: &HostHandle, commit: String) -> ide_core::IdeResult<Vec<ide_vcs::ChangedFile>> {
-    let inner = host.host().clone();
-    host.runtime()
+pub async fn load_commit_files(
+    host: &Arc<ide_host::Host>,
+    commit: String,
+) -> ide_core::IdeResult<Vec<ide_vcs::ChangedFile>> {
+    let inner = host.clone();
+    host.runtime
         .spawn(async move { ide_host::ops::vcs::vcs_commit_files(&inner, MAIN_WINDOW, None, commit).await })
         .await
         .map_err(|e| ide_core::error::IdeError::internal(e.to_string()))?
 }
 
 pub struct HistoryToolWindow {
-    host: Arc<HostHandle>,
     theme: IslandsTheme,
     state: HistoryState,
     /// Generation counter: a refresh bumps it, stale folds drop.
@@ -263,9 +266,8 @@ pub struct HistoryToolWindow {
 }
 
 impl HistoryToolWindow {
-    pub fn new(host: Arc<HostHandle>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(_host: Arc<HostHandle>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut window = Self {
-            host,
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: HistoryState::Loading,
             generation: 0,
@@ -308,7 +310,7 @@ impl HistoryToolWindow {
         self.loading_more = false;
         cx.notify();
 
-        let host = self.host.clone();
+        let host = ipc::host(cx);
         let generation = self.generation;
         let query = LogQuery { skip: 0, limit: PAGE_LIMIT, ..Default::default() };
         let load = cx.spawn(async move |this, cx| {
@@ -338,7 +340,7 @@ impl HistoryToolWindow {
         let skip = next_skip(rows);
         self.loading_more = true;
         cx.notify();
-        let host = self.host.clone();
+        let host = ipc::host(cx);
         let generation = self.generation;
         let query = LogQuery { skip, limit: PAGE_LIMIT, ..Default::default() };
         let load = cx.spawn(async move |this, cx| {
@@ -385,7 +387,7 @@ impl HistoryToolWindow {
         {
             return;
         }
-        let host = self.host.clone();
+        let host = ipc::host(cx);
         let commit = match &self.state {
             HistoryState::Loaded(rows) => rows[at].id.clone(),
             _ => return,

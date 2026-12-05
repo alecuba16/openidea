@@ -23,6 +23,7 @@ use gpui_kit::{
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::IdeEvent;
+use ide_gpui::platform::ipc;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -306,10 +307,9 @@ impl EventEmitter<VcsToolWindowEvent> for VcsToolWindow {}
 
 /// Spawns `vcs_status` on the host runtime (never a GPUI executor thread) and
 /// converts the ide-vcs rows into this module's `FileRow`s.
-pub async fn load_changes(host: &HostHandle) -> ide_core::IdeResult<VcsState> {
-    let inner = host.host().clone();
-    let handle = host.runtime().clone();
-    handle
+pub async fn load_changes(host: &Arc<ide_host::Host>) -> ide_core::IdeResult<VcsState> {
+    let inner = host.clone();
+    host.runtime
         .spawn(async move {
             // No repository and no working-copy backend: the not-a-repository state.
             let probe = inner.clone();
@@ -344,14 +344,19 @@ pub async fn load_changes(host: &HostHandle) -> ide_core::IdeResult<VcsState> {
 /// inclusion checkboxes, commit message and Commit button, loading/empty/error
 /// states, rows that open their file.
 pub struct VcsToolWindow {
-    host: Arc<HostHandle>,
     theme: IslandsTheme,
     state: VcsState,
     branch: Option<BranchState>,
     /// Drain task while a status load runs; holds it so it is not dropped.
     _load: Option<Task<()>>,
-    /// Consumes the host's IdeEvent broadcast; VcsChanged triggers a refresh.
-    _events: Option<Task<()>>,
+    /// The VcsChanged subscription; `onIdeEvent` of ipc.ts.
+    _events: Option<ipc::Subscription>,
+    /// Applies the refreshes the bus handler queued, on the main thread.
+    _drain: Option<Task<()>>,
+    /// Refreshes waiting for the drain task, filled on the main thread.
+    _pending: Arc<std::sync::Mutex<u32>>,
+    /// Wakes the drain when the handler queued a refresh.
+    _notify: Arc<tokio::sync::Notify>,
     focus_handle: FocusHandle,
     /// Tracks the changes list scroll for the themed scrollbar overlay.
     scroll_handle: ScrollHandle,
@@ -407,7 +412,7 @@ fn commit_success_note(files: usize) -> String {
 }
 
 impl VcsToolWindow {
-    pub fn new(host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(_host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Plain Enter inserts lines; the Commit button and the row activation
         // keys stay the explicit submit gestures this round.
         let message = cx.new(|cx| {
@@ -428,13 +433,19 @@ impl VcsToolWindow {
             cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Name <mail@example.com>"));
         let author_date_input =
             cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Author date"));
+        let pending: Arc<std::sync::Mutex<u32>> = Arc::new(std::sync::Mutex::new(0));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let handler_pending = pending.clone();
+        let handler_notify = notify.clone();
         let mut this = Self {
-            host,
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: VcsState::Loading,
             branch: None,
             _load: None,
             _events: None,
+            _drain: None,
+            _pending: pending.clone(),
+            _notify: notify.clone(),
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
             // Toolbar refresh is a DOM IconButton, a tab stop in the
@@ -460,23 +471,31 @@ impl VcsToolWindow {
             committed_anyway: false,
             _amend_load: None,
         };
-        let mut events = this.host.subscribe();
-        let event_task = cx.spawn_in(window, async move |this, cx| {
+        // The VcsChanged event's `event.type` tag (event_tag, ipc.ts
+        // dispatch): the handler queues a refresh, the drain task runs it on
+        // the main thread, the polling-free replacement of the broadcast
+        // recv() loop. A burst collapses into one refresh per wake.
+        let events = cx.global::<ipc::EventBus>().subscribe(
+            MAIN_WINDOW,
+            "vcsChanged",
+            Arc::new(move |_event: &IdeEvent| {
+                *handler_pending.lock().unwrap() += 1;
+                handler_notify.notify_one();
+            }),
+        );
+        let drain = cx.spawn(async move |this, cx| {
             loop {
-                match events.recv().await {
-                    Ok(IdeEvent::VcsChanged { .. }) => {
-                        let _ = this.update_in(cx, |vcs, _window, cx| {
-                            vcs.refresh(cx);
-                        });
-                    }
-                    // The host went away: stop listening instead of spinning.
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Ok(_) => continue,
+                notify.notified().await;
+                let batch = std::mem::replace(&mut *pending.lock().unwrap(), 0);
+                for _ in 0..batch {
+                    let _ = this.update(cx, |vcs: &mut Self, cx| {
+                        vcs.refresh(cx);
+                    });
                 }
             }
         });
-        this._events = Some(event_task);
+        this._events = Some(events);
+        this._drain = Some(drain);
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|this, cx| {
             this.theme = ide_gpui::platform::theme::theme(cx).clone();
@@ -494,7 +513,7 @@ impl VcsToolWindow {
         self.row_focus_handles.clear();
         cx.notify();
 
-        let host = self.host.clone();
+        let host = ipc::host(cx);
         let load = cx.spawn(async move |this, cx| {
             let (state, branch) = tokio::join!(load_changes(&host), collect_branch(&host));
             let state = state.unwrap_or_else(|e| VcsState::Failed(e.to_string()));
@@ -685,7 +704,7 @@ impl VcsToolWindow {
             },
             ..settings
         };
-        let host = self.host.clone();
+        let host = ipc::host(cx);
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = commit::run_commit(&host, message, &plan, &settings).await;
             let _ = this.update_in(cx, |vcs, _window, cx| {
@@ -751,10 +770,10 @@ impl VcsToolWindow {
         }
         self.draft_message = self.message.read(cx).value().to_string();
         cx.notify();
-        let host = self.host.clone();
+        let host = ipc::host(cx);
         let load = cx.spawn_in(window, async move |this, cx| {
-            let inner = host.host().clone();
-            let runtime = host.runtime().clone();
+            let inner = host.clone();
+            let runtime = host.runtime.clone();
             let head = runtime
                 .spawn(async move {
                     let query = ide_vcs::LogQuery { branch: Some("HEAD".into()), limit: 1, ..Default::default() };
@@ -1279,7 +1298,8 @@ impl Render for VcsToolWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChangeGroups, ChangeKind, FileRow, HostHandle, VcsState, diff_source_of, load_changes};
+    use super::{ChangeGroups, ChangeKind, FileRow, VcsState, diff_source_of, load_changes};
+    use crate::test_host::TestHost;
     use crate::theme::IslandsTheme;
     use std::path::PathBuf;
 
@@ -1431,23 +1451,19 @@ mod tests {
         (base, root)
     }
 
-    pub(super) fn open_host(root: &std::path::Path) -> HostHandle {
-        let base = tempfile::tempdir().unwrap();
-        let host = HostHandle::new(base.path()).unwrap();
-        std::mem::forget(base);
-        host.runtime().block_on(host.open_project(root.to_path_buf())).unwrap();
-        host
+    pub(super) fn open_host(root: &std::path::Path) -> TestHost {
+        TestHost::adopting_base(root)
     }
 
     #[test]
     fn status_of_a_real_repository_reports_the_changes() {
-        let (base, root) = temp_repo();
+        let (_base, root) = temp_repo();
         let host = open_host(&root);
         // Two changes: one modified tracked file, one untracked file.
         std::fs::write(root.join("committed.txt"), "one\ntwo\n").unwrap();
         std::fs::write(root.join("fresh.txt"), "new\n").unwrap();
 
-        let state = host.runtime().block_on(load_changes(&host));
+        let state = host.runtime().block_on(load_changes(host.host()));
         let groups = match state {
             Ok(VcsState::Loaded(groups)) => groups,
             other => panic!("expected a loaded status, got {other:?}"),
@@ -1460,9 +1476,6 @@ mod tests {
         let unversioned = &groups.groups[1].1;
         assert_eq!(unversioned[0].rel_path, "fresh.txt");
         assert_eq!(unversioned[0].effective_kind(), Some(ChangeKind::Untracked));
-
-        host.shutdown();
-        drop(base);
     }
 
     #[test]
@@ -1471,10 +1484,8 @@ mod tests {
         let root = base.path().join("plain");
         std::fs::create_dir_all(&root).unwrap();
         let host = open_host(&root);
-        let state = host.runtime().block_on(load_changes(&host));
+        let state = host.runtime().block_on(load_changes(host.host()));
         assert!(matches!(state, Ok(VcsState::NotRepository)), "got {state:?}");
-        host.shutdown();
-        drop(base);
     }
 
     #[test]

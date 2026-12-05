@@ -20,6 +20,7 @@ use gpui_kit::{
     Context, EventEmitter, InteractiveElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
     Window, div, px, relative,
 };
+use ide_gpui::platform::ipc;
 use ide_host::ops::project::{settings_get_global, settings_set};
 use ide_workspace::settings::SettingsScope;
 use parser::{ParsedDiff, RowKind};
@@ -129,7 +130,6 @@ impl DiffState {
 
 /// The diff view entity: owns the load task so it is never dropped mid-flight.
 pub struct DiffView {
-    host: Arc<HostHandle>,
     theme: IslandsTheme,
     source: Option<DiffInput>,
     state: DiffState,
@@ -261,11 +261,11 @@ fn whitespace_setting(policy: WhitespacePolicy) -> &'static str {
 impl EventEmitter<DiffViewEvent> for DiffView {}
 
 impl DiffView {
-    pub fn new(host: Arc<HostHandle>, cx: &mut Context<Self>) -> Self {
+    pub fn new(_host: Arc<HostHandle>, cx: &mut Context<Self>) -> Self {
         // The stored layout and ignore policy win on creation
         // (loadDiffOptions, diffOptions.ts:74-79); settings_get is a cheap
         // read the shell runs on menu builds too.
-        let stored = settings_get_global(host.host()).vcs.diff;
+        let stored = settings_get_global(&ipc::host(cx)).vcs.diff;
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|this, cx| {
             this.theme = ide_gpui::platform::theme::theme(cx).clone();
@@ -273,7 +273,6 @@ impl DiffView {
         })
         .detach();
         Self {
-            host,
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             source: None,
             state: DiffState::NoFile,
@@ -324,7 +323,7 @@ impl DiffView {
         self.current_hunk = None;
         self.pending_file = 0;
         cx.notify();
-        let host = self.host.clone();
+        let host = ipc::host(cx);
         let policy = self.whitespace;
         // vcs_diff_text's blocking work runs through tokio::task::spawn_blocking
         // (ide-host ops/mod.rs:160), which wants an ambient runtime context;
@@ -334,7 +333,7 @@ impl DiffView {
         // reactor running" (abort 134, quorum-A-r6 f4). The host runtime
         // outlives the window; spawn the load there like vcs_status
         // (vcs/mod.rs:306-310).
-        let runtime = host.runtime().clone();
+        let runtime = host.runtime.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = runtime
                 .spawn(async move { load_input(&host, &input, policy).await })
@@ -408,8 +407,8 @@ impl DiffView {
             return;
         }
         self.whitespace = policy;
-        let inner = self.host.host().clone();
-        let runtime = self.host.runtime().clone();
+        let inner = ipc::host(cx);
+        let runtime = inner.runtime.clone();
         // Detached: the write runs on the host runtime's blocking pool,
         // never the render thread (ADR-001 D1).
         runtime.spawn_blocking(move || {
@@ -442,8 +441,8 @@ impl DiffView {
             return;
         }
         self.mode = mode;
-        let inner = self.host.host().clone();
-        let runtime = self.host.runtime().clone();
+        let inner = ipc::host(cx);
+        let runtime = inner.runtime.clone();
         // Detached: the write runs on the host runtime's blocking pool,
         // never the render thread (ADR-001 D1).
         runtime.spawn_blocking(move || {
@@ -487,11 +486,10 @@ impl DiffView {
         self.staging = true;
         self.hunk_popup = None;
         cx.notify();
-        let host = self.host.clone();
+        let host = ipc::host(cx);
         let path = source.path.clone();
         let task = cx.spawn(async move |this, cx| {
-            let result =
-                ide_host::ops::vcs::vcs_stage_hunks(host.host(), MAIN_WINDOW, path.clone(), vec![hunk as u32]).await;
+            let result = ide_host::ops::vcs::vcs_stage_hunks(&host, MAIN_WINDOW, path.clone(), vec![hunk as u32]).await;
             let _ = this.update(cx, |view, cx| {
                 view.staging = false;
                 match result {
@@ -943,16 +941,15 @@ impl DiffView {
 /// runtime (ide-host/src/ops/vcs/commands.rs). A compare pair: the raw
 /// before/after texts (replace_preview's ReplacePreview) run through Myers
 /// and format as git's unified diff, then the same parser reads it.
-pub async fn load_diff(host: &HostHandle, source: &DiffSource) -> DiffState {
+pub async fn load_diff(host: &Arc<ide_host::Host>, source: &DiffSource) -> DiffState {
     load_input(host, &DiffInput::Source(source.clone()), WhitespacePolicy::None).await
 }
 
 /// Same, for any input (the view's load_input runs this).
-pub async fn load_input(host: &HostHandle, input: &DiffInput, policy: WhitespacePolicy) -> DiffState {
+pub async fn load_input(host: &Arc<ide_host::Host>, input: &DiffInput, policy: WhitespacePolicy) -> DiffState {
     match input {
         DiffInput::Source(source) => {
-            let text =
-                ide_host::ops::vcs::vcs_diff_text(host.host(), MAIN_WINDOW, source.path.clone(), source.staged).await;
+            let text = ide_host::ops::vcs::vcs_diff_text(host, MAIN_WINDOW, source.path.clone(), source.staged).await;
             match text {
                 // The Git variant's hunks come from the backend; only the
                 // blank-hunk drop is view-side (the backend text has no

@@ -1,7 +1,7 @@
 //! Project tree tool window, GPUI port of `src/features/project-tree` (Project view)
 //! inside a single spike island. Behavior mirrors the React tree (`src/ui/Tree.tsx`
 //! key handling, model.ts dirs-first natural order): lazy expansion through
-//! `HostHandle::list_dir`, single selection, keyboard navigation.
+//! the project's exclude globs, single selection, keyboard navigation.
 
 use crate::host::{HostHandle, ProjectSnapshot};
 use crate::theme::IslandsTheme;
@@ -13,10 +13,19 @@ use gpui_kit::{
     ClickEvent, Context, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
+use ide_gpui::platform::ipc;
 use ide_vfs::{EntryKind, FileEntry};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// The tree's listing: the fs_read_dir op, the same command the TS
+/// project-tree uses (project-tree/fs.ts:31, store.ts:776). VERIFY-1 ruling:
+/// parity rides the op's exclude-glob anchoring and watcher read-through,
+/// not HostHandle::list_dir's legacy semantics.
+async fn list_dir(host: &ide_host::Host, path: PathBuf) -> ide_core::IdeResult<Vec<ide_vfs::FileEntry>> {
+    ide_host::ops::fs::fs_read_dir(host, crate::host::MAIN_WINDOW, path).await
+}
 
 /// Row height: one text line plus comfortable click target, DESIGN.md row rhythm.
 const ROW_HEIGHT: f32 = 24.0;
@@ -275,10 +284,9 @@ impl SpeedSearch {
     }
 }
 
-/// The GPUI entity around [`TreeModel`]: owns the host handle, drives listings,
-/// renders rows. One selection for the whole tree, like the React view.
+/// The GPUI entity around [`TreeModel`]: drives listings, renders rows. One
+/// selection for the whole tree, like the React view.
 pub struct ProjectTree {
-    host: Arc<HostHandle>,
     theme: IslandsTheme,
     snapshot: ProjectSnapshot,
     model: TreeModel,
@@ -308,10 +316,9 @@ pub enum ProjectTreeEvent {
 impl gpui_kit::gpui::EventEmitter<ProjectTreeEvent> for ProjectTree {}
 
 impl ProjectTree {
-    pub fn new(host: Arc<HostHandle>, snapshot: ProjectSnapshot, cx: &mut Context<Self>) -> Self {
+    pub fn new(_host: Arc<HostHandle>, snapshot: ProjectSnapshot, cx: &mut Context<Self>) -> Self {
         let model = TreeModel::new(snapshot.root.clone());
         let mut tree = Self {
-            host,
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             snapshot,
             model,
@@ -387,15 +394,16 @@ impl ProjectTree {
         &self.speed
     }
 
-    /// Lists `dir` on the host runtime and folds the result into the model.
-    /// Never blocks the render thread: the await hops through `Host::blocking`.
+    /// Lists `dir` and folds the result into the model. Never blocks the
+    /// render thread: disk work runs on the host runtime's blocking pool
+    /// (ADR-001 D1).
     fn fetch(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         self.loading.insert(dir.clone());
         cx.notify();
-        let host = self.host.clone();
+        let host = ipc::host(cx);
         let target = dir.clone();
         cx.spawn(async move |this, cx| {
-            let result = host.list_dir(target.clone()).await;
+            let result = list_dir(&host, target.clone()).await;
             this.update(cx, |tree, cx| {
                 tree.loading.remove(&target);
                 match result {

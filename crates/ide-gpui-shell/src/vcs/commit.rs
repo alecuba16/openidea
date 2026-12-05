@@ -8,10 +8,11 @@
 //! (amendTarget, AmendTargetMenu.tsx) are non-goals this round.
 
 use super::{ChangeKind, FileRow};
-use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::host::MAIN_WINDOW;
 use ide_core::ipc_path::IpcPath;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// The Git author override (CommitAuthor, CommitAuthorFields.tsx:20-23):
 /// `Name <email>` plus an optional ISO-8601 date; blank author keeps the
@@ -418,7 +419,7 @@ pub enum CommitResult {
 /// Partial hunks and amend-of-older-commits are reference features this
 /// slice leaves out.
 pub async fn run_commit(
-    host: &HostHandle,
+    host: &Arc<ide_host::Host>,
     message: String,
     plan: &CommitPlan,
     settings: &CommitSettings,
@@ -429,13 +430,12 @@ pub async fn run_commit(
     if message.is_empty() && !settings.amend {
         return Err(ide_core::IdeError::invalid("commit message is empty"));
     }
-    let inner = host.host().clone();
     // The repo root the commit goes to, read off the host thread like
     // load_changes does: the primary repository of the open project.
-    let repo: Option<PathBuf> = inner
-        .clone()
+    let captured = host.clone();
+    let repo: Option<PathBuf> = host
         .blocking(move || {
-            let project = inner.project(MAIN_WINDOW)?;
+            let project = captured.project(MAIN_WINDOW)?;
             Ok(project.repos().primary().map(|r| r.root().to_path_buf()))
         })
         .await
@@ -452,8 +452,7 @@ pub async fn run_commit(
         ..Default::default()
     };
     let files = plan.included;
-    let host = host.host().clone();
-    match ide_host::ops::vcs::vcs_commit(&host, MAIN_WINDOW, repo, message, options).await {
+    match ide_host::ops::vcs::vcs_commit(host, MAIN_WINDOW, repo, message, options).await {
         Ok(head) => Ok(CommitResult::Committed { head, files }),
         Err(e) => Ok(CommitResult::Failed(e.to_string())),
     }
@@ -633,11 +632,11 @@ mod tests {
 
     #[test]
     fn a_real_commit_of_a_checked_change_lands_in_git() {
-        let (base, root) = super::super::tests::temp_repo();
+        let (_base, root) = super::super::tests::temp_repo();
         let host = super::super::tests::open_host(&root);
         // One modified tracked file, checked by default.
         std::fs::write(root.join("committed.txt"), "one\ntwo\n").unwrap();
-        let state = host.runtime().block_on(super::super::load_changes(&host)).unwrap();
+        let state = host.runtime().block_on(super::super::load_changes(host.host())).unwrap();
         let rows = match state {
             super::super::VcsState::Loaded(groups) => {
                 groups.groups.iter().flat_map(|(_, files)| files.iter().cloned()).collect::<Vec<_>>()
@@ -651,7 +650,7 @@ mod tests {
 
         let result = host
             .runtime()
-            .block_on(run_commit(&host, "second commit".into(), &plan, &CommitSettings::default()))
+            .block_on(run_commit(host.host(), "second commit".into(), &plan, &CommitSettings::default()))
             .unwrap();
         let CommitResult::Committed { files, .. } = result else { panic!("expected a commit, got {result:?}") };
         assert_eq!(files, 1);
@@ -660,21 +659,18 @@ mod tests {
             std::process::Command::new("git").args(["log", "-1", "--pretty=%s"]).current_dir(&root).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "second commit");
         // The status after it has nothing left.
-        let state = host.runtime().block_on(super::super::load_changes(&host)).unwrap();
+        let state = host.runtime().block_on(super::super::load_changes(host.host())).unwrap();
         assert!(matches!(state, super::super::VcsState::Loaded(ref g) if g.is_empty()));
-
-        host.shutdown();
-        drop(base);
     }
 
     #[test]
     fn an_empty_message_is_rejected_before_the_backend_sees_it() {
-        let (base, root) = super::super::tests::temp_repo();
+        let (_base, root) = super::super::tests::temp_repo();
         let host = super::super::tests::open_host(&root);
         std::fs::write(root.join("committed.txt"), "one\ntwo\n").unwrap();
         let plan = CommitPlan { included: 1, ..Default::default() };
-        assert!(host.runtime().block_on(run_commit(&host, "   ".into(), &plan, &CommitSettings::default())).is_err());
-        host.shutdown();
-        drop(base);
+        assert!(
+            host.runtime().block_on(run_commit(host.host(), "   ".into(), &plan, &CommitSettings::default())).is_err()
+        );
     }
 }
