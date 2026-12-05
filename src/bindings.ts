@@ -17054,6 +17054,8 @@ export type Settings_Deserialize = {
 	database?: DatabaseSettings,
 	/**  Settings › Settings Sync (global only, never synced itself). */
 	settingsSync?: SettingsSyncSettings,
+	/**  Settings › Web Server (global only): `openidea-server --web` sign-in. */
+	webServer?: WebServerSettings,
 	/**  Plugin settings (`[contributes.settings]`): plugin id → its values by key. */
 	plugins?: { [key in string]: { [key in string]: unknown } },
 };
@@ -17137,6 +17139,8 @@ export type Settings_Serialize = {
 	database: DatabaseSettings,
 	/**  Settings › Settings Sync (global only, never synced itself). */
 	settingsSync: SettingsSyncSettings,
+	/**  Settings › Web Server (global only): `openidea-server --web` sign-in. */
+	webServer: WebServerSettings,
 	/**  Plugin settings (`[contributes.settings]`): plugin id → its values by key. */
 	plugins: { [key in string]: { [key in string]: unknown } },
 };
@@ -19018,6 +19022,18 @@ export type WebReferenceKind =
 "anchor" | 
 /**  `var(--name)`: the custom property's declarations. */
 "cssVariable";
+
+export type WebServerSettings = {
+	/**  Web sign-in username. `user` by default. */
+	username?: string,
+	/**  Web sign-in password. `user` by default. */
+	password?: string,
+	/**
+	 *  Fixed access token accepted in addition to sign-in (`?token=` links,
+	 *  Bearer header). Empty means the login form is the only way in.
+	 */
+	token?: string,
+};
 
 export type WebsocketReady = {
 	pluginId: string,
