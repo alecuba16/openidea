@@ -204,6 +204,14 @@ export interface ValidSettings extends WorkflowSettings {
     /** Exposed IDE Tools turned off: neither listed to clients nor run. */
     disabledTools: string[];
   };
+  /** Remote Development › Web Server (global). */
+  webServer: {
+    username: string;
+    password: string;
+    token: string;
+    port: number;
+    host: string;
+  };
 }
 
 /** One `languageServers.<name>` entry; every field optional, like in settings.toml. */
@@ -705,6 +713,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       defaults: agentDefaults(agents.defaults),
       mcpServers: agentMcpServers(agents.mcpServers),
       mcpRegistryUrl: typeof agents.mcpRegistryUrl === "string" ? agents.mcpRegistryUrl.trim() : "",
+      defaultAgent: typeof agents.defaultAgent === "string" ? agents.defaultAgent.trim() : "",
       skills: agentSkillPolicies(agents.skills),
       memory: agentMemorySettings(agents.memory),
       plugins: agentPluginSettings(agents.plugins),
