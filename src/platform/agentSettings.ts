@@ -60,6 +60,15 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
     otlpEndpoint: "",
     otlpHeaders: {},
   },
+  statusBar: {
+    show: true,
+    onlyWhenActive: false,
+    scope: "current",
+  },
+  placement: {
+    topMenu: "left-before-project",
+    panel: "left",
+  },
 };
 
 function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
@@ -74,6 +83,14 @@ function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgen
     observability: {
       ...DEFAULT_AGENT_SETTINGS.observability,
       ...Object.fromEntries(Object.entries(s?.observability ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    statusBar: {
+      ...DEFAULT_AGENT_SETTINGS.statusBar,
+      ...Object.fromEntries(Object.entries(s?.statusBar ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    placement: {
+      ...DEFAULT_AGENT_SETTINGS.placement,
+      ...Object.fromEntries(Object.entries(s?.placement ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
   };
 }
