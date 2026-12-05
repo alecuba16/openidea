@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Notify;
 
+/// The host plus its thread plumbing, as [`TestHost::spawn_host_thread`] returns it.
+type SpawnedHost = (Arc<Host>, tokio::runtime::Handle, Arc<Notify>, std::thread::JoinHandle<()>);
+
 /// Host plus the pieces that keep it alive. Dropping stops the runtime
 /// thread and joins it, so a leaked runtime never accumulates across a
 /// suite (VERIFY-2).
@@ -81,10 +84,7 @@ impl TestHost {
 
     /// Builds the host under `base` and opens `root` in `MAIN_WINDOW` with
     /// the auto-trust the shell's boot path applies (host/mod.rs §1.3).
-    fn opening(
-        base: &Path,
-        root: &Path,
-    ) -> IdeResult<(Arc<Host>, tokio::runtime::Handle, Arc<Notify>, std::thread::JoinHandle<()>)> {
+    fn opening(base: &Path, root: &Path) -> IdeResult<SpawnedHost> {
         let (host, runtime, stop, thread) = Self::spawn_host_thread(base)?;
         let opened = runtime.block_on(open_project(&host, MAIN_WINDOW, root.to_path_buf()))?;
         if !opened.trusted {
@@ -99,9 +99,7 @@ impl TestHost {
     /// do not read events), then parked until the stop notify. The shutdown
     /// await happens inside `block_on` so the runtime drives
     /// fire-and-forget blocking work to completion before the thread ends.
-    fn spawn_host_thread(
-        base: &Path,
-    ) -> IdeResult<(Arc<Host>, tokio::runtime::Handle, Arc<Notify>, std::thread::JoinHandle<()>)> {
+    fn spawn_host_thread(base: &Path) -> IdeResult<SpawnedHost> {
         let base = base.to_path_buf();
         let (done_tx, done_rx) = std::sync::mpsc::channel::<IdeResult<(Arc<Host>, tokio::runtime::Handle)>>();
         let stop = Arc::new(Notify::new());

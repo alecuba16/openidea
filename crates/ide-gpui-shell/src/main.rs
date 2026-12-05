@@ -14,7 +14,6 @@ use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::history::{HistoryToolWindow, HistoryToolWindowEvent};
-use ide_gpui_shell::host::HostHandle;
 use ide_gpui_shell::host::MAIN_WINDOW;
 use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
 use ide_gpui_shell::run::{RunPane, default_selection};
@@ -1820,6 +1819,32 @@ fn parse_window_size(spec: &str) -> Option<(f32, f32)> {
     (w > 0.0 && h > 0.0).then_some((w, h))
 }
 
+/// Opens the boot project with the auto-trust the old `HostHandle::open_project`
+/// folded in (host/mod.rs): the open runs on the host's blocking pool, then
+/// `project_trust_set` flips `lsp.set_execution_allowed` — without it every
+/// fresh project boots untrusted and every LSP surface stays honest-empty
+/// (trust.rs:349/365, ide-lsp lib.rs:907). Async op outside the blocking
+/// closure; the snapshot folds name/root/trusted for the tree.
+async fn open_boot_project(
+    host: &std::sync::Arc<ide_host::Host>,
+    project: std::path::PathBuf,
+) -> ide_core::IdeResult<ide_gpui_shell::host::ProjectSnapshot> {
+    let opener = host.clone();
+    let opened =
+        host.blocking(move || opener.open_project(ide_gpui::platform::window::WindowRegistry::MAIN, &project)).await?;
+    let root = opened.root.clone();
+    if !opened.is_trusted() {
+        // One-project decision, never folder-wide; a failed trust set must
+        // not block the boot — the tree still renders untrusted.
+        ide_host::ops::project::project_trust_set(host, opened.root.clone(), true, false).await.ok();
+    }
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.to_string_lossy().into_owned());
+    Ok(ide_gpui_shell::host::ProjectSnapshot { name, root, trusted: opened.is_trusted() })
+}
+
 fn main() {
     // argv parsing: `--uitest <script>` opts into the in-app action
     // queue (R8-17); otherwise argv[1] is the project or the cwd, the
@@ -1924,8 +1949,6 @@ fn main() {
             // (openidea_gpui.rs:123-139).
             // SinkFactory is a Send+Sync Box, moved into the worker thread.
             let sink_for_thread = sink_for;
-            let host_slot: Arc<Mutex<Option<Arc<HostHandle>>>> = Arc::new(Mutex::new(None));
-            let host_for_window = host_slot.clone();
             std::thread::spawn(move || {
                 let _guard = handle.enter();
                 let config_dir = base.join("config");
@@ -1949,10 +1972,9 @@ fn main() {
                     project_environment: false,
                 }));
                 ide_gpui::platform::ipc::set_host_on_main(host.clone());
-                // The Shell holds HostHandle until the Phase-2 sweep swaps the
-                // feature constructors to `ipc::host(cx)`: the handle's ops
-                // hop through `Host::blocking` on the same leaked runtime.
-                *host_for_window.lock().unwrap() = Some(Arc::new(HostHandle::adopt(host)));
+                // The worker installs the host as the ipc global; the boot
+                // open-project spawn polls the global until it lands (the
+                // set travels the DELIVERY drain, ipc.rs).
             });
             // The uitest runner (R8-17) needs the Shell entity itself; the kit's
             // open_window returns the Root wrapper, so the build closure leaks
@@ -1967,16 +1989,20 @@ fn main() {
                     // slot until the host is installed, then runs. The window
                     // shows a real loading state meanwhile, never a blocked
                     // render thread (D1).
-                    let host_slot = host_slot.clone();
                     let project = project.clone();
                     cx.spawn(async move |this, cx| {
+                        // The window opens before the worker thread's host lands
+                        // (the platform boot's point): this spawn polls the ipc
+                        // global until the worker installs it, then opens the
+                        // project. The window shows a real loading state
+                        // meanwhile, never a blocked render thread (D1).
                         let host = loop {
-                            if let Some(host) = host_slot.lock().unwrap().clone() {
+                            if let Some(host) = cx.update(|cx| ide_gpui::platform::ipc::try_host(cx)) {
                                 break host;
                             }
                             _ = cx.background_executor().timer(std::time::Duration::from_millis(5)).await;
                         };
-                        let opened = host.open_project(project).await;
+                        let opened = open_boot_project(&host, project).await;
                         this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
                             match opened {
                                 Ok(snapshot) => {
@@ -2164,11 +2190,11 @@ fn main() {
                                     // host op: cx.spawn is GPUI's executor, not tokio.
                                     let theme_host = host.clone();
                                     cx.spawn(async move |this, cx| {
-                                        let runtime = theme_host.runtime().clone();
+                                        let runtime = theme_host.runtime.clone();
                                         let mode = runtime
                                             .spawn_blocking(move || {
                                                 ide_host::ops::project::settings_get(
-                                                    theme_host.host(),
+                                                    &theme_host,
                                                     ide_gpui_shell::host::MAIN_WINDOW,
                                                 )
                                                 .appearance
@@ -2489,7 +2515,7 @@ fn main() {
                             }
                             Action::PressModifier(name) | Action::ReleaseModifier(name) => {
                                 let pressing = matches!(action, Action::PressModifier(_));
-                                let res = held.update(&name, pressing);
+                                let res = held.update(name, pressing);
                                 let res = res.and_then(|word| {
                                     if word != "shift" {
                                         // ctrl/alt/cmd: tracked for pairing; the

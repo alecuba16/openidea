@@ -48,6 +48,13 @@ pub fn host(cx: &App) -> Arc<Host> {
     cx.global::<IdeHost>().0.clone()
 }
 
+/// Some when the backend host has landed on the main loop; the boot polls
+/// this before the first [`host`] read (the global lands via the DELIVERY
+/// drain, so absence is normal in the boot window).
+pub fn try_host(cx: &App) -> Option<Arc<Host>> {
+    cx.try_global::<IdeHost>().map(|h| h.0.clone())
+}
+
 /// A command call's result: the command's return value serialized. Every
 /// result in the IPC contract is serializable (specta generates the TS types
 /// from the same impls), and the remote protocol passes the same JSON.
