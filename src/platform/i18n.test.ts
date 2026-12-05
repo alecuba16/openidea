@@ -310,6 +310,7 @@ describe("catalogs", () => {
     "macOS",
     // GitHub's product name, the title of its tool window.
     "GitHub Actions",
+    "Git",
     "Visual Studio",
     // The version control system's name, and a property name as a field's placeholder.
     "Subversion",
@@ -337,6 +338,10 @@ describe("catalogs", () => {
     "ASCII",
     "ID:",
     "Code Vision",
+    // The find/replace case-sensitivity toggle's glyph label (Aa / ab / .*).
+    "Aa",
+    // The rename diff's old-to-new revision arrow, no words of its own.
+    "{old} -> {new}",
     "JUnit",
     "HotSwap",
     "⌘Enter",

@@ -318,6 +318,7 @@ pub fn ownership_of(path: &Path) -> IdeResult<Option<OwnedWorktree>> {
         repo_root: marker.repo_root,
         branch,
     }))
+}
 
 /// Validates and opens an existing managed worktree under `worktrees_dir` so a new task can
 /// reuse it. Rejects paths outside `worktrees_dir`, non-directories, non-linked repositories,

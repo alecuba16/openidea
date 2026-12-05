@@ -20,7 +20,7 @@ const vars = {
   "netbeans-windows": "netbeansWindows",
 };
 
-const cache = {};
+const cache: Record<string, Record<string, string[]>> = {};
 function load(name) {
   if (cache[name]) return cache[name];
   const src = readFileSync(`${KEYMAPS_DIR}/${name}.ts`, "utf8");
@@ -44,10 +44,10 @@ function load(name) {
     const translated = Object.fromEntries(
       Object.entries(load("vscode-macos")).map(([id, keys]) => [
         id,
-        keys.map(withCtrl).filter((k) => k !== null),
+        keys.map(withCtrl).filter((k: string | null): k is string => k !== null),
       ]),
     );
-    const body = m[2].replace(/\.\.\.translated,/g, "");
+    const body = m[2]!.replace(/\.\.\.translated,/g, "");
     cache[name] = { ...translated, ...eval(`(${body})`) };
     return cache[name];
   }
@@ -56,7 +56,7 @@ function load(name) {
   return cache[name];
 }
 
-const out = {};
+const out: Record<string, Record<string, string[]>> = {};
 for (const name of [...Object.keys(vars), "vscode-windows"]) out[name] = load(name);
 writeFileSync(OUT, JSON.stringify(out, null, 1) + "\n");
 for (const [preset, map] of Object.entries(out)) console.log(`${preset}: ${Object.keys(map).length} actions`);

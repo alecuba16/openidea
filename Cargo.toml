@@ -57,7 +57,6 @@ ide-jvm-inspect = { path = "crates/ide-jvm-inspect" }
 ide-jdwp = { path = "crates/ide-jdwp" }
 ide-heap = { path = "crates/ide-heap" }
 ide-streams = { path = "crates/ide-streams" }
-ide-gpui = { path = "crates/ide-gpui" }
 
 # ui (GPUI frontend)
 gpui-kit = { version = "0.12", features = ["syntect"] }
@@ -84,7 +83,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # text & fs
-ropey = { version = "1.6", default-features = false }
 encoding_rs = "0.8"
 chardetng = "0.1"
 ignore = "0.4"

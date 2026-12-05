@@ -45,8 +45,8 @@ CLAUDE.local.md
 # Local reference screenshots
 pycharm-screenshots/
 
-# Local app bundle from scripts/make-app.sh
-build/
+# Local app bundle from scripts/make-app.sh (root only; tracked build-feature sources live elsewhere)
+/build/
 .uitest-dumps/
 
 # Session scratch: research digests and the locally signed server binary
