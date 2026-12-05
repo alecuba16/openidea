@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_DOGFOOD_APP_NAME,
   DOGFOOD_SERVER_TARGETS,
+  bundleGpuiShell,
   deferRestartArgs,
   dogfoodBuildEnv,
   dogfoodCliArgs,
@@ -14,6 +15,7 @@ import {
   dogfoodServerTargetDir,
   dogfoodTauriConfig,
   generateDogfoodIcons,
+  gpuiShellBinaryPath,
   installDogfood,
   parseDogfoodArgs,
   runParallelTasks,
@@ -221,6 +223,37 @@ describe("dogfood local, servers and all", () => {
       process.env.DOGFOOD_INSTALL_DIR = destDir;
       installDogfood(fakeRoot, "openidea_dogfood", "darwin", join(fakeRoot, "target"));
       expect(existsSync(join(destDir, "openidea_dogfood.app", "Contents", "MacOS", "openidea"))).toBe(true);
+    } finally {
+      if (prevInstallDir === undefined) delete process.env.DOGFOOD_INSTALL_DIR;
+      else process.env.DOGFOOD_INSTALL_DIR = prevInstallDir;
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("names the GPUI shell binary per platform and skips its build on DOGFOOD_GPUI=0", () => {
+    expect(gpuiShellBinaryPath(join("/repo"), join("/repo", "target"))).toBe(
+      process.platform === "win32"
+        ? join("/repo", "target", "release", "openidea-gpui.exe")
+        : join("/repo", "target", "release", "openidea-gpui"),
+    );
+    expect(bundleGpuiShell(join("/repo"), { DOGFOOD_GPUI: "0" })).toBe(false);
+  });
+
+  it("installs the GPUI shell inside the macOS .app bundle for the Help menu launch", () => {
+    if (process.platform !== "darwin") return;
+    const tempDir = mkdtempSync(join(tmpdir(), "openidea-dogfood-gpui-"));
+    const prevInstallDir = process.env.DOGFOOD_INSTALL_DIR;
+    try {
+      const fakeRoot = join(tempDir, "repo");
+      const fakeBundle = join(fakeRoot, "target", "release", "bundle", "macos", "openidea_dogfood.app");
+      mkdirSync(join(fakeBundle, "Contents", "MacOS"), { recursive: true });
+      writeFileSync(join(fakeBundle, "Contents", "MacOS", "openidea"), "#!/bin/sh\n");
+      // The release binary `bundleGpuiShell` builds, resolved through the install targetDir.
+      writeFileSync(gpuiShellBinaryPath(fakeRoot, join(fakeRoot, "target")), "#!/bin/sh\n");
+      const destDir = join(tempDir, "Applications");
+      process.env.DOGFOOD_INSTALL_DIR = destDir;
+      installDogfood(fakeRoot, "openidea_dogfood", "darwin", join(fakeRoot, "target"));
+      expect(existsSync(join(destDir, "openidea_dogfood.app", "Contents", "MacOS", "openidea-gpui"))).toBe(true);
     } finally {
       if (prevInstallDir === undefined) delete process.env.DOGFOOD_INSTALL_DIR;
       else process.env.DOGFOOD_INSTALL_DIR = prevInstallDir;
