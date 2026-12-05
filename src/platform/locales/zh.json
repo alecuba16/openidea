@@ -286,6 +286,7 @@
   "window.caption.close": "关闭",
   "menu.help.keymapReference": "快捷键参考",
   "menu.help.showLog": "{os, select, macos {在访达中显示日志} windows {在资源管理器中显示日志} other {在文件管理器中显示日志}}",
+  "menu.help.launchGpuiShell": "启动 WIP GPUI Shell",
   "menu.native.bringAllToFront": "前置全部窗口",
   "menu.native.copy": "拷贝",
   "menu.native.cut": "剪切",

@@ -286,6 +286,7 @@
   "window.caption.close": "Close",
   "menu.help.keymapReference": "Keymap Reference",
   "menu.help.showLog": "{os, select, macos {Show Log in Finder} windows {Show Log in Explorer} other {Show Log in Files}}",
+  "menu.help.launchGpuiShell": "Launch WIP GPUI Shell",
   "menu.native.bringAllToFront": "Bring All to Front",
   "menu.native.copy": "Copy",
   "menu.native.cut": "Cut",
