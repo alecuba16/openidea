@@ -89,7 +89,7 @@ impl DiffInput {
                 }
             }
             Self::CompareTexts { title, .. } => match title {
-                Some(caller) => ("{caller}".into(), vec![("caller", caller.clone())]),
+                Some(caller) => (caller.clone(), Vec::new()),
                 None => ("Replace preview".into(), Vec::new()),
             },
         }
@@ -1423,8 +1423,11 @@ index 111..222 100644
         let source = DiffSource { path: PathBuf::from("/repo/src/mod.rs"), staged: false };
         let staged = DiffSource { path: PathBuf::from("/repo/src/mod.rs"), staged: true };
         let title_parts = |s: &DiffSource| DiffInput::Source(s.clone()).title_parts();
-        assert_eq!(title_parts(&source), ("mod.rs", vec![]));
-        assert_eq!(title_parts(&staged), ("{name} (staged)", vec![("name", "mod.rs".into())]));
+        assert_eq!(title_parts(&source), ("mod.rs".to_string(), vec![]));
+        assert_eq!(
+            title_parts(&staged),
+            ("{name} (staged)".to_string(), vec![("name", "mod.rs".into())])
+        );
         // The compare pair's label (load_input's title branch).
         assert_eq!(
             DiffInput::compare_texts(String::new(), String::new(), None).file_name(),
@@ -1436,7 +1439,7 @@ index 111..222 100644
         let title_parts_of = |input: &DiffInput| input.title_parts();
         assert_eq!(
             title_parts_of(&DiffInput::compare_texts(String::new(), String::new(), None)),
-            ("Replace preview", vec![])
+            ("Replace preview".to_string(), vec![])
         );
         assert_eq!(
             title_parts_of(&DiffInput::compare_texts_titled(
@@ -1445,7 +1448,7 @@ index 111..222 100644
                 None,
                 "mod.rs (12345678 <-> abc1234)".into()
             )),
-            ("mod.rs (12345678 <-> abc1234)", vec![])
+            ("mod.rs (12345678 <-> abc1234)".to_string(), vec![])
         );
     }
 

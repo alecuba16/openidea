@@ -1246,9 +1246,12 @@ mod tests {
         )
         .expect("English catalog loads");
         let render = |key: &str| catalog.tx(key, &[]);
-        assert_eq!(ProblemsState::Loading.empty_note_parts().map(|(k, _)| render(k)), Some("Waiting for diagnostics…"));
+        assert_eq!(
+            ProblemsState::Loading.empty_note_parts().map(|(k, _)| render(k)),
+            Some("Waiting for diagnostics…".to_string())
+        );
         let mut state = ProblemsState::Live(ProblemsStore::default());
-        assert_eq!(state.empty_note_parts().map(|(k, _)| render(k)), Some("No problems found"));
+        assert_eq!(state.empty_note_parts().map(|(k, _)| render(k)), Some("No problems found".to_string()));
         let mut store = ProblemsStore::default();
         store.replace(PathBuf::from("/p/a.rs"), "s".into(), &[item("boom", Severity::Error)]);
         state = ProblemsState::Live(store);
