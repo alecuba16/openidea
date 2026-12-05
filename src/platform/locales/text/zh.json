@@ -14408,5 +14408,7 @@
   "Open in another window": "在另一个窗口中打开",
   "Could not open the worktree window": "无法打开工作树窗口",
   "Open this task in its project window": "在项目窗口中打开此任务",
-  "{used} of {total}": "{used} / {total}"
+  "{used} of {total}": "{used} / {total}",
+  "All projects": "所有项目",
+  "Workers": "工作进程"
 }
