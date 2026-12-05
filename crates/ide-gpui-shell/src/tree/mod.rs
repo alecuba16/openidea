@@ -12,6 +12,7 @@ use gpui_kit::{
     ClickEvent, Context, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_vfs::{EntryKind, FileEntry};
@@ -604,7 +605,7 @@ impl ProjectTree {
 
     /// Loading row under an expanded dir whose listing is in flight
     /// (Tree.tsx's synthetic loading row, `.loading` fg-faint).
-    fn render_loading_row(&self, depth: usize, idx: usize) -> impl IntoElement {
+    fn render_loading_row(&self, depth: usize, idx: usize, cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         div()
@@ -617,7 +618,7 @@ impl ProjectTree {
             .gap(px(IslandsTheme::SPACING.one))
             .child(Icon::default().data(SPINNER_SVG).with_size(px(12.)).text_color(theme.ink_faint()))
             .child(
-                Label::new("Loading…")
+                Label::new(i18n::text_catalogs(cx).tx("Loading…", &[]))
                     .id(("loading-label", idx))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_ui))
@@ -649,7 +650,7 @@ impl ProjectTree {
             .gap(px(IslandsTheme::SPACING.one))
             .overflow_hidden()
             .child(
-                Label::new(format!("Cannot read the folder: {message}"))
+                Label::new(i18n::text_catalogs(cx).tx("Cannot read the folder: {message}", &[("message", message)]))
                     .id(("error-label", idx))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_ui))
@@ -764,7 +765,7 @@ impl Render for ProjectTree {
                 return None;
             }
             if self.loading.contains(dir) {
-                Some(self.render_loading_row(depth + 1, depth).into_any_element())
+                Some(self.render_loading_row(depth + 1, depth, cx).into_any_element())
             } else {
                 self.errors
                     .get(dir)
@@ -777,7 +778,7 @@ impl Render for ProjectTree {
                 .flex_1()
                 .p(px(spacing.two))
                 .child(
-                    Label::new("Loading project…")
+                    Label::new(i18n::text_catalogs(cx).tx("Loading project…", &[]))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
                         .text_color(theme.ink_muted()),
@@ -792,7 +793,7 @@ impl Render for ProjectTree {
                     .flex_1()
                     .p(px(spacing.two))
                     .child(
-                        Label::new("No matches")
+                        Label::new(i18n::text_catalogs(cx).tx("No matches", &[]))
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
                             .text_color(theme.ink_faint()),
@@ -803,7 +804,7 @@ impl Render for ProjectTree {
                     .flex_1()
                     .p(px(spacing.two))
                     .child(
-                        Label::new(format!("Nothing to show in {}", self.project_name()))
+                        Label::new(i18n::text_catalogs(cx).tx("Nothing to show in {view}", &[("view", self.project_name())]))
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
                             .text_color(theme.ink_muted()),
@@ -881,7 +882,7 @@ impl Render for ProjectTree {
                         .shadow_sm()
                         .overflow_hidden()
                         .child(
-                            Label::new("Search")
+                            Label::new(i18n::text_catalogs(cx).tx("Search", &[]))
                                 .id("tree-speed-label")
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_ui))
