@@ -292,8 +292,15 @@ pub struct SearchEverywhereOverlay {
     /// The field is empty, SearchEverywhere.tsx's empty-query state: only the
     /// Files group renders, fed by nav::recent_files.
     recents_mode: bool,
-    /// The in-flight drain tasks, kept so they are not dropped.
-    _drains: Vec<Task<()>>,
+    /// In-flight drain tasks, one per stream, kept so they are not
+    /// dropped. A new run replaces its predecessor's task (dropping cancels
+    /// the await; the folds' stale guards would drop the result anyway), so
+    /// finished handles never accumulate.
+    _recents_drain: Option<Task<()>>,
+    _text_drain: Option<Task<()>>,
+    _files_drain: Option<Task<()>>,
+    _symbols_drain: Option<Task<()>>,
+    _preview_drain: Option<Task<()>>,
     focus_handle: FocusHandle,
 }
 
@@ -754,7 +761,11 @@ impl SearchEverywhereOverlay {
             category: SeCategory::All,
             filters: SeFilters::default(),
             recents_mode: true,
-            _drains: Vec::new(),
+            _recents_drain: None,
+            _text_drain: None,
+            _files_drain: None,
+            _symbols_drain: None,
+            _preview_drain: None,
             focus_handle: cx.focus_handle(),
         };
         // Repaint when the global Theme swaps (the React CSS-variable swap).
@@ -818,7 +829,7 @@ impl SearchEverywhereOverlay {
                 cx.notify();
             });
         });
-        self._drains.push(drain);
+        self._recents_drain = Some(drain);
     }
 
     fn run_search(&mut self, pattern: &str, cx: &mut Context<Self>) {
@@ -845,7 +856,7 @@ impl SearchEverywhereOverlay {
                 this.fold_drained(request, result, events, cx);
             });
         });
-        self._drains.push(drain);
+        self._text_drain = Some(drain);
 
         // Files and Symbols, SearchEverywhere.tsx's nav sections: same query,
         // own spawn, results dropped at fold time when a newer query ran.
@@ -857,7 +868,7 @@ impl SearchEverywhereOverlay {
                 this.fold_nav(NavOutcome::Files(result), pattern, cx);
             });
         });
-        self._drains.push(drain);
+        self._files_drain = Some(drain);
 
         let pattern = self.live_query.clone();
         let spawn = spawn_find_symbols(cx, pattern.clone());
@@ -867,7 +878,7 @@ impl SearchEverywhereOverlay {
                 this.fold_nav(NavOutcome::Symbols(result), pattern, cx);
             });
         });
-        self._drains.push(drain);
+        self._symbols_drain = Some(drain);
     }
 
     fn fold_nav(&mut self, outcome: NavOutcome, query: String, cx: &mut Context<Self>) {
@@ -1013,7 +1024,7 @@ impl SearchEverywhereOverlay {
                 cx.notify();
             });
         });
-        self._drains.push(drain);
+        self._preview_drain = Some(drain);
     }
 
     /// The file and line the preview should show, previewOf's port

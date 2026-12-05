@@ -12,7 +12,7 @@ use super::grid::{AnsiSlot, Attrs, Bg, Cell, Fg, Row};
 use super::session::{
     OutputQueue, TerminalSession, TerminalSessionState, kill_terminal, resize_terminal, spawn_terminal, write_terminal,
 };
-use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::host::MAIN_WINDOW;
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
@@ -55,7 +55,6 @@ impl EventEmitter<TerminalPaneEvent> for TerminalPane {}
 /// toolbar with New/Kill. The pane is the focus root: clicking it focuses,
 /// typed keys go to the PTY.
 pub struct TerminalPane {
-    host: Arc<HostHandle>,
     theme: IslandsTheme,
     state: TerminalSessionState,
     session: Option<TerminalSession>,
@@ -135,20 +134,15 @@ struct Geometry {
 }
 
 /// Convenience constructor mirroring the editor's `editor_pane`.
-pub fn terminal_pane(
-    host: Arc<HostHandle>,
-    window: &mut Window,
-    cx: &mut Context<TerminalPane>,
-) -> Entity<TerminalPane> {
-    cx.new(|cx| TerminalPane::new(host, window, cx))
+pub fn terminal_pane(window: &mut Window, cx: &mut Context<TerminalPane>) -> Entity<TerminalPane> {
+    cx.new(|cx| TerminalPane::new(window, cx))
 }
 
 impl TerminalPane {
-    pub fn new(_host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let exit_watch =
             cx.global::<ipc::EventBus>().subscribe(MAIN_WINDOW, "terminalExited", Arc::new(|_: &IdeEvent| {}));
         let mut pane = Self {
-            host: Arc::new(HostHandle::adopt(ipc::host(cx))),
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: TerminalSessionState::Spawning,
             session: None,
@@ -196,15 +190,14 @@ impl TerminalPane {
             || self.kill_focus_handle.contains_focused(window, cx)
     }
 
-    fn runtime(&self) -> tokio::runtime::Handle {
-        self.host.runtime().clone()
+    fn runtime(&self, cx: &App) -> tokio::runtime::Handle {
+        ipc::host(cx).runtime.clone()
     }
 
-    /// The backend host as `&Arc<Host>`: the handle is the adopted host
-    /// global, so this is `ipc::host` without a `cx` (call sites without an
-    /// `App` in scope).
-    fn host_host(&self) -> Arc<ide_host::Host> {
-        self.host.host().clone()
+    /// The backend host as `Arc<Host>`: the host global, looked up where
+    /// the call site has no `App` in scope beyond the passed `cx`.
+    fn host_host(&self, cx: &App) -> Arc<ide_host::Host> {
+        ipc::host(cx)
     }
 
     /// Spawns a fresh PTY session in the project root, replacing any live
@@ -212,7 +205,7 @@ impl TerminalPane {
     /// runtime, only the state fold hops back to the pane. The project root
     /// comes from the host global, same as `settings_get` below.
     fn spawn_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.kill_if_running();
+        self.kill_if_running(cx);
         self.state = TerminalSessionState::Spawning;
         self.session = None;
         self.exit_code = None;
@@ -247,7 +240,7 @@ impl TerminalPane {
                     session.grid.feed(chunk.as_bytes());
                 }
                 if let Some(geo) = self.geometry {
-                    self.resize_grid_and_pty(&mut session, geo);
+                    self.resize_grid_and_pty(&mut session, geo, cx);
                 }
                 self.session = Some(session);
                 self.state = TerminalSessionState::Running;
@@ -352,23 +345,23 @@ impl TerminalPane {
 
     /// Kills the running session; the exit lands through the event watch.
     fn kill_session(&mut self, cx: &mut Context<Self>) {
-        self.kill_if_running();
+        self.kill_if_running(cx);
         cx.notify();
     }
 
-    fn kill_if_running(&mut self) {
+    fn kill_if_running(&mut self, cx: &App) {
         if let (true, Some(session)) = (matches!(self.state, TerminalSessionState::Running), &self.session) {
-            kill_terminal(&self.host_host(), &self.runtime(), session.id);
+            kill_terminal(&self.host_host(cx), &self.runtime(cx), session.id);
         }
     }
 
     /// Resizes the grid and tells the PTY, when the geometry changed.
-    fn resize_grid_and_pty(&mut self, session: &mut TerminalSession, geo: Geometry) {
+    fn resize_grid_and_pty(&mut self, session: &mut TerminalSession, geo: Geometry, cx: &App) {
         if session.grid.cols() == geo.cols as usize && session.grid.rows() == geo.rows as usize {
             return;
         }
         session.grid.resize(geo.cols as usize, geo.rows as usize);
-        resize_terminal(&self.host_host(), &self.runtime(), session.id, geo.cols, geo.rows);
+        resize_terminal(&self.host_host(cx), &self.runtime(cx), session.id, geo.cols, geo.rows);
     }
 
     /// Grid cell foreground to theme color. Defaults map to the ink family;
@@ -693,7 +686,7 @@ impl TerminalPane {
         let app_cursor_keys = session.grid.cursor_key_mode();
         let data = keystroke_to_bytes(&event.keystroke, app_cursor_keys);
         if !data.is_empty() {
-            write_terminal(&self.host_host(), &self.runtime(), session.id, data);
+            write_terminal(&self.host_host(cx), &self.runtime(cx), session.id, data);
             // Typing during a history scroll snaps back to the bottom.
             self.scroll = 0.0;
             // xterm drops the selection when input arrives; simplest parity.
@@ -706,12 +699,12 @@ impl TerminalPane {
     /// The committed composition goes to the PTY verbatim, one chunk per
     /// commit (session.ts:833 `this.send(data)` -> input; CompositionHelper
     /// compositionend -> coreService.triggerData).
-    fn send_composition(&mut self, text: &str) {
+    fn send_composition(&mut self, text: &str, cx: &App) {
         let Some(session) = &self.session else { return };
         if !matches!(self.state, TerminalSessionState::Running) || text.is_empty() {
             return;
         }
-        write_terminal(&self.host_host(), &self.runtime(), session.id, text.to_string());
+        write_terminal(&self.host_host(cx), &self.runtime(cx), session.id, text.to_string());
         // Typing during a history scroll snaps back to the bottom.
         self.scroll = 0.0;
     }
@@ -892,8 +885,8 @@ impl TerminalPane {
         let changed = self.geometry.map(|g| g.cols != geo.cols || g.rows != geo.rows).unwrap_or(true);
         self.geometry = Some(geo);
         if changed {
-            let host = self.host_host();
-            let runtime = self.runtime();
+            let host = self.host_host(cx);
+            let runtime = self.runtime(cx);
             if let Some(session) = self.session.as_mut()
                 && (session.grid.cols() != geo.cols as usize || session.grid.rows() != geo.rows as usize)
             {
@@ -1251,7 +1244,7 @@ impl EntityInputHandler for TerminalPane {
         // A commit without a mark: send straight through (imeInput.ts:110
         // insertText without compositionstart goes to `send`).
         self.preedit = None;
-        self.send_composition(text);
+        self.send_composition(text, cx);
         cx.notify();
     }
 

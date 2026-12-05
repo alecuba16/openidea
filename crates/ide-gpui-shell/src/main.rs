@@ -2044,7 +2044,7 @@ fn main() {
                                     // Terminal shares the bottom dock with Find
                                     // (bottom, order 10); it spawns its shell itself.
                                     let terminal: Entity<TerminalPane> =
-                                        cx.new(|cx| TerminalPane::new(host.clone(), window, cx));
+                                        cx.new(|cx| TerminalPane::new(window, cx));
                                     // Run console, bottom dock order 5 (reference
                                     // registerToolWindow anchor "bottom", order 5,
                                     // index.ts:561-570): the shell loads the
@@ -2052,7 +2052,7 @@ fn main() {
                                     // hands the pane the defaultSelection pick
                                     // (store.ts:377); Start runs it, Stop stops it.
                                     // No config picker yet, honestly.
-                                    let run: Entity<RunPane> = cx.new(|cx| RunPane::new(host.clone(), window, cx));
+                                    let run: Entity<RunPane> = cx.new(|cx| RunPane::new(window, cx));
                                     let run_host = host.clone();
                                     let run_pane = run.clone();
                                     cx.spawn(async move |this, cx| {

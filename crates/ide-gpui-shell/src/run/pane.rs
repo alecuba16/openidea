@@ -25,7 +25,7 @@
 
 use super::console::{ConsoleLine, ConsoleModel, LineKind, SpanStyle};
 use super::session::{RunSession, RunState, close_stdin, send_stdin, start_run, stop_run};
-use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::host::MAIN_WINDOW;
 use crate::tabbable;
 use crate::terminal::AnsiSlot;
 use crate::theme::IslandsTheme;
@@ -80,7 +80,6 @@ impl EventEmitter<RunPaneEvent> for RunPane {}
 /// toolbar with a config picker, Start/Stop, Clear and Follow. The pane is
 /// the focus root: clicking it focuses.
 pub struct RunPane {
-    host: Arc<HostHandle>,
     theme: IslandsTheme,
     state: RunState,
     session: Option<RunSession>,
@@ -139,12 +138,12 @@ pub struct RunPane {
 }
 
 /// Convenience constructor mirroring the terminal's `terminal_pane`.
-pub fn run_pane(host: Arc<HostHandle>, window: &mut Window, cx: &mut App) -> Entity<RunPane> {
-    cx.new(|cx| RunPane::new(host, window, cx))
+pub fn run_pane(window: &mut Window, cx: &mut App) -> Entity<RunPane> {
+    cx.new(|cx| RunPane::new(window, cx))
 }
 
 impl RunPane {
-    pub fn new(_host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stdin_input = cx.new(|cx| InputState::new(window, cx).placeholder("Send to stdin…"));
         cx.subscribe(&stdin_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -153,7 +152,6 @@ impl RunPane {
         })
         .detach();
         Self {
-            host: Arc::new(HostHandle::adopt(ipc::host(cx))),
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: RunState::Failed(NOT_STARTED.into()),
             session: None,
@@ -253,15 +251,14 @@ impl RunPane {
             || self.pause_focus_handle.contains_focused(window, cx)
     }
 
-    fn runtime(&self) -> tokio::runtime::Handle {
-        self.host.runtime().clone()
+    fn runtime(&self, cx: &App) -> tokio::runtime::Handle {
+        ipc::host(cx).runtime.clone()
     }
 
-    /// The backend host as `&Arc<Host>`: the handle is the adopted host
-    /// global, so this is `ipc::host` without a `cx` (call sites without an
-    /// `App` in scope).
-    fn host_host(&self) -> Arc<ide_host::Host> {
-        self.host.host().clone()
+    /// The backend host as `Arc<Host>`: the host global, looked up where
+    /// the call site has no `App` in scope beyond the passed `cx`.
+    fn host_host(&self, cx: &App) -> Arc<ide_host::Host> {
+        ipc::host(cx)
     }
 
     /// Starts the selected config (reference `startRun(row.config)`,
@@ -278,7 +275,7 @@ impl RunPane {
         if self.state.is_live()
             && let Some(session) = &self.session
         {
-            stop_run(&self.host_host(), &self.runtime(), session.id());
+            stop_run(&self.host_host(cx), &self.runtime(cx), session.id());
         }
         self.console = ConsoleModel::default();
         self.state = RunState::Starting;
@@ -395,7 +392,7 @@ impl RunPane {
     /// Stops the running session; the exit lands through the event watch.
     fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = &self.session {
-            stop_run(&self.host_host(), &self.runtime(), session.id());
+            stop_run(&self.host_host(cx), &self.runtime(cx), session.id());
         }
         cx.notify();
     }
@@ -430,7 +427,7 @@ impl RunPane {
         }
         // The reference's green echo: store.ts:1943 wraps the line in SGR 32.
         self.console.feed(OutputChunk::Stdout { text: format!("\u{1b}[32m{text}\u{1b}[39m\n") });
-        send_stdin(&self.host_host(), &self.runtime(), id, format!("{text}\n"));
+        send_stdin(&self.host_host(cx), &self.runtime(cx), id, format!("{text}\n"));
         if self.follow {
             self.scroll.scroll_to_bottom();
         }
@@ -441,7 +438,7 @@ impl RunPane {
     /// the row goes away until the next run.
     fn eof_stdin(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.session.as_ref().map(RunSession::id) else { return };
-        close_stdin(&self.host_host(), &self.runtime(), id);
+        close_stdin(&self.host_host(cx), &self.runtime(cx), id);
         self.stdin_closed = true;
         cx.notify();
     }
