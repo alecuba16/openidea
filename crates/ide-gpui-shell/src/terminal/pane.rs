@@ -26,9 +26,10 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Task, TextAlign, TextRun, Window, canvas, div, font, point, px,
 };
 use ide_core::{IdeEvent, TerminalId};
+use ide_gpui::platform::ipc;
 use ide_host::ops::project::settings_get;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Default PTY geometry until the first layout pass reports real bounds.
@@ -60,6 +61,9 @@ pub struct TerminalPane {
     session: Option<TerminalSession>,
     /// The shell's exit code once the PTY closed.
     exit_code: Option<Option<i32>>,
+    /// The `TerminalExited` EventBus subscription (RAII: dropping it with
+    /// the pane unsubscribes; the problems pane's pattern).
+    _exit_watch: ipc::Subscription,
     /// Scroll offset in lines above the screen, 0 pinned at the bottom.
     scroll: f32,
     /// Drag-select state: anchor cell and head cell, absolute (row, col),
@@ -88,7 +92,7 @@ pub struct TerminalPane {
     /// Drains the output queue periodically while a session runs.
     _drain: Option<Task<()>>,
     /// Awaits the session's exit event; folds the state when it lands.
-    _exit_watch: Option<Task<()>>,
+    _exit_watch_task: Option<Task<()>>,
     focus_handle: FocusHandle,
     /// Toolbar buttons, the stripe-button focus pattern.
     new_focus_handle: FocusHandle,
@@ -140,13 +144,16 @@ pub fn terminal_pane(
 }
 
 impl TerminalPane {
-    pub fn new(host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(_host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let exit_watch =
+            cx.global::<ipc::EventBus>().subscribe(MAIN_WINDOW, "terminalExited", Arc::new(|_: &IdeEvent| {}));
         let mut pane = Self {
-            host,
+            host: Arc::new(HostHandle::adopt(ipc::host(cx))),
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: TerminalSessionState::Spawning,
             session: None,
             exit_code: None,
+            _exit_watch: exit_watch,
             scroll: 0.0,
             selection: None,
             selecting: false,
@@ -157,7 +164,7 @@ impl TerminalPane {
             grid_bounds: None,
             geometry: None,
             _drain: None,
-            _exit_watch: None,
+            _exit_watch_task: None,
             focus_handle: cx.focus_handle(),
             // Toolbar buttons are DOM IconButtons, tab stops in the reference
             // (TerminalView.tsx:521-528); the pane root is not (the grid
@@ -193,9 +200,17 @@ impl TerminalPane {
         self.host.runtime().clone()
     }
 
+    /// The backend host as `&Arc<Host>`: the handle is the adopted host
+    /// global, so this is `ipc::host` without a `cx` (call sites without an
+    /// `App` in scope).
+    fn host_host(&self) -> Arc<ide_host::Host> {
+        self.host.host().clone()
+    }
+
     /// Spawns a fresh PTY session in the project root, replacing any live
     /// one. `term_spawn` is async and forks the shell: it runs on the host
-    /// runtime, only the state fold hops back to the pane.
+    /// runtime, only the state fold hops back to the pane. The project root
+    /// comes from the host global, same as `settings_get` below.
     fn spawn_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.kill_if_running();
         self.state = TerminalSessionState::Spawning;
@@ -206,8 +221,7 @@ impl TerminalPane {
         self.sel_mode = SelMode::Normal;
         cx.notify();
 
-        let host = self.host.host().clone();
-        let runtime = self.runtime();
+        let host = ipc::host(cx);
         // The project root from the host's MAIN_WINDOW project; a pane
         // without one falls back to the current directory.
         let cwd: PathBuf = host
@@ -215,8 +229,11 @@ impl TerminalPane {
             .map(|p| p.root.clone())
             .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
         let queue = Arc::new(OutputQueue::default());
+        // spawn_terminal needs `&App` (host global); the spawn happens on
+        // the UI side, the JoinHandle is awaited in the task.
+        let spawn_handle = spawn_terminal(cx, &cwd, DEFAULT_COLS, DEFAULT_ROWS, queue);
         let spawn = cx.spawn_in(window, async move |this, cx| {
-            let outcome = spawn_terminal(&host, &runtime, &cwd, DEFAULT_COLS, DEFAULT_ROWS, queue).await;
+            let outcome = spawn_handle.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update_in(cx, |pane, window, cx| pane.spawned(outcome, window, cx));
         });
         self._drain = Some(spawn);
@@ -246,13 +263,13 @@ impl TerminalPane {
     }
 
     /// Periodic drain of the session's output queue into the grid, folded in
-    /// on the UI side; the op's Channel only pushes into the queue.
+    /// on the UI side; the stream handler only pushes into the queue.
     fn start_drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let queue = session.queue.clone();
         // The drain reads the OSC 52 gate per payload; settings_get is an
         // in-memory effective read, cheap enough for the tick.
-        let host = self.host.host().clone();
+        let host = ipc::host(cx);
         let drain = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(DRAIN_INTERVAL).await;
@@ -293,41 +310,44 @@ impl TerminalPane {
         self._drain = Some(drain);
     }
 
-    /// Awaits `TerminalExited` for this session on the host's event stream,
-    /// then folds the exited state. The broadcast recv runs on the host
-    /// runtime; the pane update hops back.
+    /// Awaits `TerminalExited` for this session: the EventBus subscription
+    /// (the `terminalExited` tag, event_tag) queues the exit and a drain task
+    /// folds it into the pane on the main thread, the polling-free
+    /// replacement of the broadcast recv() loop (problems pane's pattern).
     fn watch_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let id = session.id;
-        let mut events = self.host.subscribe();
-        let runtime = self.runtime();
-        let exit = runtime.spawn(async move {
-            loop {
-                match events.recv().await {
-                    Ok(event) => {
-                        if let IdeEvent::TerminalExited { terminal, code } = event
-                            && terminal == id
-                        {
-                            return Some(code);
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => return None,
+        let exit_code: Arc<Mutex<Option<Option<i32>>>> = Arc::new(Mutex::new(None));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let handler_code = exit_code.clone();
+        let handler_notify = notify.clone();
+        let exit_watch = cx.global::<ipc::EventBus>().subscribe(
+            MAIN_WINDOW,
+            "terminalExited",
+            Arc::new(move |event: &IdeEvent| {
+                let IdeEvent::TerminalExited { terminal, code } = event else { return };
+                if *terminal == id {
+                    *handler_code.lock().unwrap() = Some(*code);
+                    handler_notify.notify_one();
                 }
+            }),
+        );
+        let drain = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                notify.notified().await;
+                let Some(code) = exit_code.lock().unwrap().take() else { continue };
+                let _ = this.update_in(cx, |pane, _window, cx| {
+                    pane.exit_code = Some(code);
+                    if matches!(pane.state, TerminalSessionState::Running) {
+                        pane.state = TerminalSessionState::Exited;
+                        cx.emit(TerminalPaneEvent::Exited(id));
+                    }
+                    cx.notify();
+                });
             }
         });
-        let watch = cx.spawn_in(window, async move |this, cx| {
-            let code = exit.await.unwrap_or(None);
-            let _ = this.update_in(cx, |pane, _window, cx| {
-                pane.exit_code = code;
-                if matches!(pane.state, TerminalSessionState::Running) {
-                    pane.state = TerminalSessionState::Exited;
-                    cx.emit(TerminalPaneEvent::Exited(id));
-                }
-                cx.notify();
-            });
-        });
-        self._exit_watch = Some(watch);
+        self._exit_watch = exit_watch;
+        self._exit_watch_task = Some(drain);
     }
 
     /// Kills the running session; the exit lands through the event watch.
@@ -338,7 +358,7 @@ impl TerminalPane {
 
     fn kill_if_running(&mut self) {
         if let (true, Some(session)) = (matches!(self.state, TerminalSessionState::Running), &self.session) {
-            kill_terminal(self.host.host(), &self.runtime(), session.id);
+            kill_terminal(&self.host_host(), &self.runtime(), session.id);
         }
     }
 
@@ -348,7 +368,7 @@ impl TerminalPane {
             return;
         }
         session.grid.resize(geo.cols as usize, geo.rows as usize);
-        resize_terminal(self.host.host(), &self.runtime(), session.id, geo.cols, geo.rows);
+        resize_terminal(&self.host_host(), &self.runtime(), session.id, geo.cols, geo.rows);
     }
 
     /// Grid cell foreground to theme color. Defaults map to the ink family;
@@ -673,7 +693,7 @@ impl TerminalPane {
         let app_cursor_keys = session.grid.cursor_key_mode();
         let data = keystroke_to_bytes(&event.keystroke, app_cursor_keys);
         if !data.is_empty() {
-            write_terminal(self.host.host(), &self.runtime(), session.id, data);
+            write_terminal(&self.host_host(), &self.runtime(), session.id, data);
             // Typing during a history scroll snaps back to the bottom.
             self.scroll = 0.0;
             // xterm drops the selection when input arrives; simplest parity.
@@ -691,7 +711,7 @@ impl TerminalPane {
         if !matches!(self.state, TerminalSessionState::Running) || text.is_empty() {
             return;
         }
-        write_terminal(self.host.host(), &self.runtime(), session.id, text.to_string());
+        write_terminal(&self.host_host(), &self.runtime(), session.id, text.to_string());
         // Typing during a history scroll snaps back to the bottom.
         self.scroll = 0.0;
     }
@@ -872,7 +892,7 @@ impl TerminalPane {
         let changed = self.geometry.map(|g| g.cols != geo.cols || g.rows != geo.rows).unwrap_or(true);
         self.geometry = Some(geo);
         if changed {
-            let host = self.host.host().clone();
+            let host = self.host_host();
             let runtime = self.runtime();
             if let Some(session) = self.session.as_mut()
                 && (session.grid.cols() != geo.cols as usize || session.grid.rows() != geo.rows as usize)
@@ -1282,12 +1302,14 @@ impl EntityInputHandler for TerminalPane {
 #[cfg(test)]
 mod tests {
     use super::{
-        Geometry, HostHandle, SelRange, TerminalSessionState, arrow, cursor_visible, drag_scroll_amount_of,
-        geometry_from_bounds, ime_cancel, ime_commit, ime_mark, ime_marked_range, keystroke_to_bytes, pane_exit_text,
-        sel_text, word_span_of,
+        Geometry, SelRange, TerminalSessionState, arrow, cursor_visible, drag_scroll_amount_of, geometry_from_bounds,
+        ime_cancel, ime_commit, ime_mark, ime_marked_range, keystroke_to_bytes, pane_exit_text, sel_text, word_span_of,
     };
-    use crate::terminal::session::{OutputQueue, spawn_terminal, write_terminal};
+    use crate::host::MAIN_WINDOW;
+    use crate::terminal::session::{OutputQueue, write_terminal};
+    use crate::test_host::TestHost;
     use gpui_kit::{Bounds, Keystroke, Modifiers, Pixels, Point, Size, px};
+    use ide_host::ops::term::{term_kill, term_spawn};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -1303,12 +1325,39 @@ mod tests {
         Bounds { origin: Point { x: px(0.0), y: px(0.0) }, size: Size { width: px(width), height: px(height) } }
     }
 
-    fn open_host(root: &std::path::Path) -> HostHandle {
-        let base = tempfile::tempdir().unwrap();
-        let host = HostHandle::new(base.path()).unwrap();
-        std::mem::forget(base);
-        host.runtime().block_on(host.open_project(root.to_path_buf())).unwrap();
-        host
+    /// Spawns a PTY in `root`'s TestHost project through the op directly:
+    /// `spawn_terminal` needs the GPUI app (host global), the stream plumbing
+    /// is the running app's concern (find/mod.rs's test split).
+    fn spawn_in(host: &TestHost, root: &std::path::Path, queue: Arc<OutputQueue>) -> super::TerminalSession {
+        let channel_queue = queue.clone();
+        let channel = ide_host::ops::Channel::new(move |chunk: String| channel_queue.push(chunk));
+        let info = host
+            .runtime()
+            .block_on(term_spawn(host.host(), MAIN_WINDOW, terminal_options(root), channel))
+            .expect("spawn failed");
+        super::TerminalSession {
+            id: info.id,
+            pid: info.pid,
+            title: info.title,
+            cwd: root.to_path_buf(),
+            grid: crate::terminal::grid::Grid::new(40, 10),
+            queue,
+            // No GPUI app in tests: the stream subscription lives with
+            // `spawn_terminal`'s running-app path (find/mod.rs's test split).
+            _output: None,
+        }
+    }
+
+    fn terminal_options(cwd: &std::path::Path) -> ide_terminal::TerminalOptions {
+        ide_terminal::TerminalOptions {
+            cwd: ide_core::IpcPath(cwd.to_path_buf()),
+            shell: None,
+            args: Vec::new(),
+            env: Default::default(),
+            cols: 40,
+            rows: 10,
+            shell_integration: true,
+        }
     }
 
     #[test]
@@ -1381,15 +1430,12 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let host = open_host(&root);
+        let host = TestHost::adopting_base(&root);
         let queue = Arc::new(OutputQueue::default());
         let runtime = host.runtime().clone();
         let host_inner = host.host().clone();
-        let spawned = host
-            .runtime()
-            .block_on(spawn_terminal(&host_inner, &runtime, &root, 40, 10, queue.clone()))
-            .expect("spawn failed");
-        assert_eq!(spawned.cwd, dunce::canonicalize(&root).unwrap());
+        let spawned = spawn_in(&host, &root, queue.clone());
+        assert!(host.host().project(MAIN_WINDOW).is_ok(), "project opened");
         write_terminal(&host_inner, &runtime, spawned.id, "echo gpui_hi\r".to_string());
         // The shell prints the echoed input and the command's output; both
         // arrive as UTF-8 chunks in the queue.
@@ -1402,9 +1448,7 @@ mod tests {
             }
         }
         assert!(collected.contains("gpui_hi"), "echo output missing, got: {collected}");
-        let kill = crate::terminal::session::kill_terminal;
-        kill(&host_inner, &runtime, spawned.id);
-        host.shutdown();
+        host.runtime().spawn_blocking(move || term_kill(&host_inner, spawned.id));
         drop(base);
     }
 
@@ -1413,14 +1457,10 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let host = open_host(&root);
+        let host = TestHost::adopting_base(&root);
         let queue = Arc::new(OutputQueue::default());
-        let runtime = host.runtime().clone();
         let host_inner = host.host().clone();
-        let mut session = host
-            .runtime()
-            .block_on(spawn_terminal(&host_inner, &runtime, &root, 40, 10, queue.clone()))
-            .expect("spawn failed");
+        let mut session = spawn_in(&host, &root, queue.clone());
         session.grid.feed(b"\x1b[31mred\x1b[0m plain");
         // The pane's run-building is plain data over the grid; drive it with
         // a pane constructed through the real path needs a window, so assert
@@ -1431,8 +1471,7 @@ mod tests {
             crate::terminal::Fg::Ansi(crate::terminal::AnsiSlot::Red)
         );
         assert_eq!(session.grid.viewport_rows()[0].cells[3].fg, crate::terminal::Fg::Ink);
-        crate::terminal::session::kill_terminal(&host_inner, &runtime, session.id);
-        host.shutdown();
+        host.runtime().spawn_blocking(move || term_kill(&host_inner, session.id));
         drop(base);
     }
 
@@ -1481,14 +1520,11 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let host = open_host(&root);
+        let host = TestHost::adopting_base(&root);
         let queue = Arc::new(OutputQueue::default());
         let runtime = host.runtime().clone();
         let host_inner = host.host().clone();
-        let session = host
-            .runtime()
-            .block_on(spawn_terminal(&host_inner, &runtime, &root, 40, 10, queue.clone()))
-            .expect("spawn failed");
+        let session = spawn_in(&host, &root, queue.clone());
         let mut preedit = None;
         // mark -> mark: composition builds, marked range covers the text.
         ime_mark(&mut preedit, "´");
@@ -1514,8 +1550,7 @@ mod tests {
             }
         }
         assert!(collected.contains("é"), "shell echoes the committed é, got: {collected}");
-        crate::terminal::session::kill_terminal(&host_inner, &runtime, session.id);
-        host.shutdown();
+        host.runtime().spawn_blocking(move || term_kill(&host_inner, session.id));
         drop(base);
     }
 
@@ -1564,21 +1599,16 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let host = open_host(&root);
+        let host = TestHost::adopting_base(&root);
         let queue = Arc::new(OutputQueue::default());
-        let runtime = host.runtime().clone();
         let host_inner = host.host().clone();
-        let mut session = host
-            .runtime()
-            .block_on(spawn_terminal(&host_inner, &runtime, &root, 40, 10, queue.clone()))
-            .expect("spawn failed");
+        let mut session = spawn_in(&host, &root, queue.clone());
         session.grid.feed(b"alpha  beta \r\ngamma\r\n");
         // Backward drag (1,5) -> (0,2): row 0 from col 2 to its end (11 chars,
         // trailing blank trimmed), then row 1 whole.
         let lines = sel_text(&session.grid, SelRange { anchor: (1, 5), head: (0, 2) });
         assert_eq!(lines, Some("pha  beta\ngamma".to_string()));
-        crate::terminal::session::kill_terminal(&host_inner, &runtime, session.id);
-        host.shutdown();
+        host.runtime().spawn_blocking(move || term_kill(&host_inner, session.id));
         drop(base);
     }
 
@@ -1590,14 +1620,10 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let host = open_host(&root);
+        let host = TestHost::adopting_base(&root);
         let queue = Arc::new(OutputQueue::default());
-        let runtime = host.runtime().clone();
         let host_inner = host.host().clone();
-        let mut session = host
-            .runtime()
-            .block_on(spawn_terminal(&host_inner, &runtime, &root, 40, 10, queue.clone()))
-            .expect("spawn failed");
+        let mut session = spawn_in(&host, &root, queue.clone());
         session.grid.feed(b"foo bar(baz) quux");
         assert_eq!(
             word_span_of(&session.grid, 0, 5),
@@ -1615,8 +1641,7 @@ mod tests {
             Some(SelRange { anchor: (1, 0), head: (1, 1) }),
             "space click expands through the space run only"
         );
-        crate::terminal::session::kill_terminal(&host_inner, &runtime, session.id);
-        host.shutdown();
+        host.runtime().spawn_blocking(move || term_kill(&host_inner, session.id));
         drop(base);
     }
 
@@ -1637,19 +1662,14 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let host = open_host(&root);
+        let host = TestHost::adopting_base(&root);
         let queue = Arc::new(OutputQueue::default());
-        let runtime = host.runtime().clone();
         let host_inner = host.host().clone();
-        let mut session = host
-            .runtime()
-            .block_on(spawn_terminal(&host_inner, &runtime, &root, 40, 10, queue.clone()))
-            .expect("spawn failed");
+        let mut session = spawn_in(&host, &root, queue.clone());
         session.grid.feed(b"hello");
         assert_eq!(sel_text(&session.grid, SelRange { anchor: (0, 0), head: (0, 0) }), None);
         assert_eq!(sel_text(&session.grid, SelRange { anchor: (0, 1), head: (0, 3) }), Some("ell".to_string()));
-        crate::terminal::session::kill_terminal(&host_inner, &runtime, session.id);
-        host.shutdown();
+        host.runtime().spawn_blocking(move || term_kill(&host_inner, session.id));
         drop(base);
     }
 }

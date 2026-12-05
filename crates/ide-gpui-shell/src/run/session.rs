@@ -11,17 +11,21 @@
 
 use super::console::OutputQueue;
 use crate::host::MAIN_WINDOW;
+use gpui_kit::App;
 use ide_core::RunId;
-use ide_host::ops::Channel;
+use ide_gpui::platform::ipc;
 use ide_host::ops::run::{run_close_stdin, run_start, run_stdin, run_stop};
 use ide_run::{OutputChunk, RunConfig, RunInfo};
 use std::sync::Arc;
 
 /// A live run handle owned by the pane: the host id, the info `run_start`
-/// answered with, and the queue the Channel pushes output chunks into.
+/// answered with, the queue the output stream pushes chunks into, and the
+/// stream subscription (RAII: dropping it stops delivery; the request id
+/// passed to `run_start` keeps `run_stop`/cancel semantics as today).
 pub struct RunSession {
     pub info: RunInfo,
     pub queue: Arc<OutputQueue>,
+    pub _output: Option<ipc::StreamSubscription>,
 }
 
 impl RunSession {
@@ -128,35 +132,33 @@ pub fn default_selection(configs: &[RunConfig]) -> Option<RunConfig> {
     configs.iter().max_by_key(|config| score(config)).cloned()
 }
 
-/// Starts `config` through `run_start`, running on the host runtime: the op
-/// is async and spawns the process, it must not run on the render thread.
-/// The output Channel forwards each chunk into `queue`.
+/// Starts `config` through `run_start`, on the host runtime: the op is
+/// async and spawns the process, it must not run on the render thread.
+/// The output stream forwards each chunk into `queue`; the request id the
+/// op receives is the stream's, so cancelling it stops both producer and
+/// delivery (find/mod.rs `spawn_search` shape: sync fn, JoinHandle out).
 ///
 /// No before-launch handling here: the caller passes the config the host
 /// should run as-is. The reference's `prepareLaunch` (before launch tasks,
 /// cmake build fallback) is the store's job, not this bridge's.
-pub async fn start_run(
-    host: &Arc<ide_host::Host>,
-    runtime: &tokio::runtime::Handle,
-    config: RunConfig,
-) -> StartOutcome {
-    let start = runtime
-        .spawn({
-            let host = host.clone();
-            async move {
-                let queue = Arc::new(OutputQueue::default());
-                let channel_queue = queue.clone();
-                let on_output = Channel::new(move |chunk: OutputChunk| channel_queue.push(chunk));
-                let info = run_start(&host, MAIN_WINDOW, config, on_output, None).await?;
-                Ok::<RunSession, ide_core::IdeError>(RunSession { info, queue })
-            }
-        })
-        .await;
-    match start {
-        Ok(Ok(session)) => Ok(session),
-        Ok(Err(e)) => Err(e.to_string()),
-        Err(e) => Err(e.to_string()),
-    }
+pub fn start_run(cx: &App, config: RunConfig) -> tokio::task::JoinHandle<StartOutcome> {
+    let host = ipc::host(cx);
+    let runtime = host.runtime.clone();
+    let queue = Arc::new(OutputQueue::default());
+    let request = ipc::next_request_id();
+    let stream = ipc::Stream::new(cx, request);
+    let channel_queue = queue.clone();
+    let subscription = stream.subscribe(Arc::new(move |value: &serde_json::Value| {
+        let Ok(chunk) = serde_json::from_value::<OutputChunk>(value.clone()) else { return };
+        channel_queue.push(chunk);
+    }));
+    let channel = stream.ops_channel::<OutputChunk>();
+    runtime.spawn(async move {
+        let Ok(info) = run_start(&host, MAIN_WINDOW, config, channel, Some(request)).await else {
+            return Err("run_start failed".to_string());
+        };
+        Ok(RunSession { info, queue, _output: Some(subscription) })
+    })
 }
 
 /// Stops the run `id`. `run_stop` is a sync host op; it runs on the host

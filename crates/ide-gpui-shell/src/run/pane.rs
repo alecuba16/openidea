@@ -25,7 +25,7 @@
 
 use super::console::{ConsoleLine, ConsoleModel, LineKind, SpanStyle};
 use super::session::{RunSession, RunState, close_stdin, send_stdin, start_run, stop_run};
-use crate::host::HostHandle;
+use crate::host::{HostHandle, MAIN_WINDOW};
 use crate::tabbable;
 use crate::terminal::AnsiSlot;
 use crate::theme::IslandsTheme;
@@ -40,8 +40,9 @@ use gpui_kit::{
     Render, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeEvent, RunId};
+use ide_gpui::platform::ipc;
 use ide_run::OutputChunk;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How often a running session's output queue is drained (the terminal
@@ -112,8 +113,11 @@ pub struct RunPane {
     stdin_closed: bool,
     /// Drains the output queue periodically while a session runs.
     _drain: Option<Task<()>>,
-    /// Awaits the run's exit event; folds the state when it lands.
-    _exit_watch: Option<Task<()>>,
+    /// The `RunExited` EventBus subscription; dropped with the pane, the
+    /// problems pane's RAII pattern.
+    _exit_watch: ipc::Subscription,
+    /// Folds queued `RunExited` events into the pane on the main thread.
+    _exit_watch_task: Option<Task<()>>,
     /// Loads the config list off-thread once the project is open.
     _config_load: Option<Task<()>>,
     focus_handle: FocusHandle,
@@ -140,7 +144,7 @@ pub fn run_pane(host: Arc<HostHandle>, window: &mut Window, cx: &mut App) -> Ent
 }
 
 impl RunPane {
-    pub fn new(host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(_host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stdin_input = cx.new(|cx| InputState::new(window, cx).placeholder("Send to stdin…"));
         cx.subscribe(&stdin_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -149,7 +153,7 @@ impl RunPane {
         })
         .detach();
         Self {
-            host,
+            host: Arc::new(HostHandle::adopt(ipc::host(cx))),
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: RunState::Failed(NOT_STARTED.into()),
             session: None,
@@ -163,7 +167,8 @@ impl RunPane {
             stdin_input,
             stdin_closed: false,
             _drain: None,
-            _exit_watch: None,
+            _exit_watch: cx.global::<ipc::EventBus>().subscribe(MAIN_WINDOW, "runExited", Arc::new(|_: &IdeEvent| {})),
+            _exit_watch_task: None,
             _config_load: None,
             focus_handle: cx.focus_handle(),
             // Toolbar controls are DOM-button tab stops (RunWidget.tsx's
@@ -252,6 +257,13 @@ impl RunPane {
         self.host.runtime().clone()
     }
 
+    /// The backend host as `&Arc<Host>`: the handle is the adopted host
+    /// global, so this is `ipc::host` without a `cx` (call sites without an
+    /// `App` in scope).
+    fn host_host(&self) -> Arc<ide_host::Host> {
+        self.host.host().clone()
+    }
+
     /// Starts the selected config (reference `startRun(row.config)`,
     /// ConfigChooser.tsx:255), showing its name on the toolbar. The start
     /// is async: it runs on the host runtime, only the state fold hops
@@ -266,7 +278,7 @@ impl RunPane {
         if self.state.is_live()
             && let Some(session) = &self.session
         {
-            stop_run(self.host.host(), &self.runtime(), session.id());
+            stop_run(&self.host_host(), &self.runtime(), session.id());
         }
         self.console = ConsoleModel::default();
         self.state = RunState::Starting;
@@ -277,10 +289,11 @@ impl RunPane {
         self.paused = None;
         cx.notify();
 
-        let host = self.host.host().clone();
-        let runtime = self.runtime();
+        // start_run needs `&App` (host global); the spawn happens on the UI
+        // side, the JoinHandle is awaited in the task.
+        let start_handle = start_run(cx, config);
         let start = cx.spawn_in(window, async move |this, cx| {
-            let outcome = start_run(&host, &runtime, config).await;
+            let outcome = start_handle.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update_in(cx, |pane, window, cx| pane.started(outcome, window, cx));
         });
         self._drain = Some(start);
@@ -308,7 +321,7 @@ impl RunPane {
     }
 
     /// Periodic drain of the session's output queue into the console model,
-    /// folded in on the UI side; the op's Channel only pushes into the queue.
+    /// folded in on the UI side; the stream handler only pushes into the queue.
     fn start_drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let queue = session.queue.clone();
@@ -339,47 +352,50 @@ impl RunPane {
         self._drain = Some(drain);
     }
 
-    /// Awaits `RunExited` for this run on the host's event stream, then
-    /// folds the exited state and flushes open lines. The broadcast recv
-    /// runs on the host runtime; the pane update hops back.
+    /// Awaits `RunExited` for this run: the EventBus subscription (the
+    /// `runExited` tag, event_tag) queues the exit and a drain task folds it
+    /// into the pane on the main thread, the polling-free replacement of
+    /// the broadcast recv() loop (problems pane's pattern).
     fn watch_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let id = session.id();
-        let mut events = self.host.subscribe();
-        let runtime = self.runtime();
-        let exit = runtime.spawn(async move {
-            loop {
-                match events.recv().await {
-                    Ok(event) => {
-                        if let IdeEvent::RunExited { run, code } = event
-                            && run == id
-                        {
-                            return Some(code);
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => return None,
+        let exit_code: Arc<Mutex<Option<Option<i32>>>> = Arc::new(Mutex::new(None));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let handler_code = exit_code.clone();
+        let handler_notify = notify.clone();
+        let exit_watch = cx.global::<ipc::EventBus>().subscribe(
+            MAIN_WINDOW,
+            "runExited",
+            Arc::new(move |event: &IdeEvent| {
+                let IdeEvent::RunExited { run, code } = event else { return };
+                if *run == id {
+                    *handler_code.lock().unwrap() = Some(*code);
+                    handler_notify.notify_one();
                 }
+            }),
+        );
+        let drain = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                notify.notified().await;
+                let Some(code) = exit_code.lock().unwrap().take() else { continue };
+                let _ = this.update_in(cx, |pane, _window, cx| {
+                    if pane.state.is_live() {
+                        pane.console.flush_open();
+                        pane.state = pane.state.on_exit(code);
+                        cx.emit(RunPaneEvent::Exited { run: id, code });
+                    }
+                    cx.notify();
+                });
             }
         });
-        let watch = cx.spawn_in(window, async move |this, cx| {
-            let code: Option<i32> = exit.await.ok().flatten().flatten();
-            let _ = this.update_in(cx, |pane, _window, cx| {
-                if pane.state.is_live() {
-                    pane.console.flush_open();
-                    pane.state = pane.state.on_exit(code);
-                    cx.emit(RunPaneEvent::Exited { run: id, code });
-                }
-                cx.notify();
-            });
-        });
-        self._exit_watch = Some(watch);
+        self._exit_watch = exit_watch;
+        self._exit_watch_task = Some(drain);
     }
 
     /// Stops the running session; the exit lands through the event watch.
     fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = &self.session {
-            stop_run(self.host.host(), &self.runtime(), session.id());
+            stop_run(&self.host_host(), &self.runtime(), session.id());
         }
         cx.notify();
     }
@@ -414,7 +430,7 @@ impl RunPane {
         }
         // The reference's green echo: store.ts:1943 wraps the line in SGR 32.
         self.console.feed(OutputChunk::Stdout { text: format!("\u{1b}[32m{text}\u{1b}[39m\n") });
-        send_stdin(self.host.host(), &self.runtime(), id, format!("{text}\n"));
+        send_stdin(&self.host_host(), &self.runtime(), id, format!("{text}\n"));
         if self.follow {
             self.scroll.scroll_to_bottom();
         }
@@ -425,7 +441,7 @@ impl RunPane {
     /// the row goes away until the next run.
     fn eof_stdin(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.session.as_ref().map(RunSession::id) else { return };
-        close_stdin(self.host.host(), &self.runtime(), id);
+        close_stdin(&self.host_host(), &self.runtime(), id);
         self.stdin_closed = true;
         cx.notify();
     }
