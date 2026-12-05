@@ -2000,6 +2000,7 @@ mod tests {
             path: PathBuf::from("/p").join(rel).into(),
             rel_path: rel.into(),
             range: Range::new(Pos::new(line, col), Pos::new(line, col + 4)),
+            definition: true,
             score: 1,
             indices: Vec::new(),
         }

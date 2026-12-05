@@ -171,18 +171,11 @@ impl FileRow {
         }
     }
 
-    /// The rename detail: `old -> new` (CommitView's moved-file line; the
-    /// port-only shape, the reference's is `← old`). Key and params only,
-    /// so tests render them through any catalog (`TextCatalog::load`).
-    pub fn rename_parts(&self) -> Option<(&'static str, Vec<(&'static str, String)>)> {
-        self.renamed_from
-            .as_ref()
-            .map(|old| ("{old} -> {new}", vec![("old", old.clone()), ("new", self.rel_path.clone())]))
-    }
-
-    /// The rename detail through the active catalogs.
-    pub fn rename_detail(&self, cx: &App) -> Option<String> {
-        self.rename_parts().map(|(key, params)| tx(cx, key, &params))
+    /// The rename detail: `← old` (amendPreview.ts:36 renders the raw
+    /// fragment `{old}`-free: `` `← ${file.oldPath}` ``). Raw, not catalog —
+    /// the reference never routes it through t().
+    pub fn rename_detail(&self) -> Option<String> {
+        self.renamed_from.as_ref().map(|old| format!("← {old}"))
     }
 }
 
@@ -997,7 +990,7 @@ impl VcsToolWindow {
         let kind = row.effective_kind();
         let click_row = row.clone();
         let key_row = row.clone();
-        let detail = row.rename_detail(cx).unwrap_or_else(|| row.directory().to_string());
+        let detail = row.rename_detail().unwrap_or_else(|| row.directory().to_string());
         let focus = self.row_focus_handles.get(index).cloned();
         // Deleted files keep the React UI's muted file-name treatment; every
         // other kind keeps the normal ink, the badge carries the colour.
@@ -1481,14 +1474,11 @@ mod tests {
         let file = row("src/vcs/mod.rs", Some(ChangeKind::Renamed), None);
         assert_eq!(file.name(), "mod.rs");
         assert_eq!(file.directory(), "src/vcs");
-        assert_eq!(file.rename_parts(), None);
+        assert_eq!(file.rename_detail(), None);
 
         let mut moved = row("src/new.rs", Some(ChangeKind::Renamed), None);
         moved.renamed_from = Some("src/old.rs".into());
-        assert_eq!(
-            moved.rename_parts(),
-            Some(("{old} -> {new}", vec![("old", "src/old.rs".into()), ("new", "src/new.rs".into())]))
-        );
+        assert_eq!(moved.rename_detail(), Some("← src/old.rs".into()));
         assert_eq!(moved.directory(), "src");
 
         let root = row("README.md", None, Some(ChangeKind::Untracked));

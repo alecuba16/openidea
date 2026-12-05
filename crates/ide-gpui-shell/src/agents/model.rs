@@ -363,6 +363,7 @@ pub fn test_task(id: &str, status: AgentStatus) -> AgentTask {
         status,
         isolation: Isolation::Local,
         cwd: ide_core::IpcPath(std::path::PathBuf::from("/tmp")),
+        prompt_suggestions: Box::default(),
         branch: None,
         base: None,
         base_commit: None,

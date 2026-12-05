@@ -1,7 +1,9 @@
 //! The database tool window lane (wave 6b B1/B7/B8): the result grid
 //! primitive first, then data sources + schema tree, then query console.
 
+pub mod console;
 pub mod grid;
 pub mod model;
+pub mod results;
 pub mod sources;
 pub mod tree;
