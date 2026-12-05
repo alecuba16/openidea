@@ -7,7 +7,6 @@
 //! PageUp/PageDown and cmd+Up/Down group jumps, the reference's chrome.
 
 use crate::find::{ROW_HEIGHT, SearchOutcome, SearchResults, build_query};
-use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
@@ -20,6 +19,7 @@ use gpui_kit::{
 };
 use ide_core::{IdeError, RequestId, SymbolKind};
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::fs::fs_read_text;
 use ide_host::ops::nav::{find_files, find_symbols, recent_files};
 use ide_host::ops::search::SearchEvent;
@@ -201,7 +201,7 @@ pub fn search_query_with_masks(pattern: &str, mask: &str) -> ide_search::SearchQ
 pub fn spawn_recent_files(cx: &App) -> tokio::task::JoinHandle<ide_core::IdeResult<Vec<ide_core::IpcPath>>> {
     let host = ipc::host(cx);
     let runtime = host.runtime.clone();
-    runtime.spawn(async move { recent_files(&host, MAIN_WINDOW) })
+    runtime.spawn(async move { recent_files(&host, WindowRegistry::MAIN) })
 }
 
 /// Spawns `fs::fs_read_text` for the preview pane, SearchEverywhere.tsx's
@@ -211,7 +211,7 @@ pub fn spawn_recent_files(cx: &App) -> tokio::task::JoinHandle<ide_core::IdeResu
 pub fn spawn_read_text(cx: &App, path: PathBuf) -> tokio::task::JoinHandle<ide_core::IdeResult<String>> {
     let host = ipc::host(cx);
     let runtime = host.runtime.clone();
-    runtime.spawn(async move { fs_read_text(&host, MAIN_WINDOW, path).await })
+    runtime.spawn(async move { fs_read_text(&host, WindowRegistry::MAIN, path).await })
 }
 
 /// Spawns `nav::find_files` on the host runtime, find/mod.rs spawn pattern:
@@ -223,7 +223,7 @@ pub fn spawn_find_files(
 ) -> tokio::task::JoinHandle<ide_core::IdeResult<Vec<ide_index::FileMatch>>> {
     let host = ipc::host(cx);
     let runtime = host.runtime.clone();
-    runtime.spawn(async move { find_files(&host, MAIN_WINDOW, query, FILE_LIMIT).await })
+    runtime.spawn(async move { find_files(&host, WindowRegistry::MAIN, query, FILE_LIMIT).await })
 }
 
 /// Spawns `nav::find_symbols` the same way. SymbolFilter::All: the overlay
@@ -231,7 +231,8 @@ pub fn spawn_find_files(
 pub fn spawn_find_symbols(cx: &App, query: String) -> tokio::task::JoinHandle<ide_core::IdeResult<Vec<SymbolMatch>>> {
     let host = ipc::host(cx);
     let runtime = host.runtime.clone();
-    runtime.spawn(async move { find_symbols(&host, MAIN_WINDOW, query, SymbolFilter::All, SYMBOL_LIMIT).await })
+    runtime
+        .spawn(async move { find_symbols(&host, WindowRegistry::MAIN, query, SymbolFilter::All, SYMBOL_LIMIT).await })
 }
 
 pub struct SearchEverywhereOverlay {
@@ -807,7 +808,7 @@ impl SearchEverywhereOverlay {
         self.rebuild_rows(cx);
         cx.notify();
 
-        let root = ipc::host(cx).project(MAIN_WINDOW).map(|p| p.root.clone()).unwrap_or_default();
+        let root = ipc::host(cx).project(WindowRegistry::MAIN).map(|p| p.root.clone()).unwrap_or_default();
         let spawn = spawn_recent_files(cx);
         let drain = cx.spawn(async move |this, cx| {
             let result = spawn.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));

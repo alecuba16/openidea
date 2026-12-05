@@ -10,7 +10,6 @@ pub mod hover;
 
 use crate::editor::find_strip::FindStrip;
 use crate::gutter::{GutterLineDecorations, GutterMark};
-use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::Focusable;
 use gpui_kit::component::input::{
@@ -22,6 +21,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, KeyDownEvent, Task, Window, div, px, relative};
 use ide_core::error::ErrorKind;
 use ide_core::{ChangeSet, Diagnostic, DocId, IdeError, IdeEvent, IdeResult, LanguageId, TextChange};
+use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::doc::{doc_edit, doc_open, doc_save, doc_snapshot};
 use ide_workspace::DocumentInfo;
 use std::cell::RefCell;
@@ -57,7 +57,7 @@ impl DocHandle {
     }
 
     pub async fn open(host: &Arc<ide_host::Host>, path: PathBuf) -> IdeResult<Self> {
-        let info = doc_open(host, MAIN_WINDOW, path).await?;
+        let info = doc_open(host, WindowRegistry::MAIN, path).await?;
         Ok(Self::new(info))
     }
 }
@@ -247,7 +247,7 @@ impl DocSync {
         if batch.base_text != *base_text {
             // Editor moved past our tracked base (dropped batch or fallback):
             // resync the base from the host before applying.
-            let info = doc_snapshot(host.as_ref(), MAIN_WINDOW, doc).await?;
+            let info = doc_snapshot(host.as_ref(), WindowRegistry::MAIN, doc).await?;
             *base_version = info.version;
             *base_text = info.text;
         }
@@ -257,14 +257,14 @@ impl DocSync {
             } else {
                 full_replace_change_set(base_text, &batch.resulting_text)
             };
-            match doc_edit(host.as_ref(), MAIN_WINDOW, doc, *base_version, changes).await {
+            match doc_edit(host.as_ref(), WindowRegistry::MAIN, doc, *base_version, changes).await {
                 Ok(version) => {
                     *base_version = version;
                     *base_text = batch.resulting_text.clone();
                     return Ok(version);
                 }
                 Err(e) if e.kind == ErrorKind::OutOfSync => {
-                    let info = doc_snapshot(host.as_ref(), MAIN_WINDOW, doc).await?;
+                    let info = doc_snapshot(host.as_ref(), WindowRegistry::MAIN, doc).await?;
                     *base_version = info.version;
                     *base_text = info.text;
                 }
@@ -295,17 +295,17 @@ async fn sync_and_save(
     for _ in 0..2 {
         if base_text == value {
             // Already synced live; only save.
-            doc_save(host, MAIN_WINDOW, doc).await?;
+            doc_save(host, WindowRegistry::MAIN, doc).await?;
             return Ok(base_version);
         }
         let changes = full_replace_change_set(&base_text, value);
-        match doc_edit(host, MAIN_WINDOW, doc, base_version, changes).await {
+        match doc_edit(host, WindowRegistry::MAIN, doc, base_version, changes).await {
             Ok(version) => {
-                doc_save(host, MAIN_WINDOW, doc).await?;
+                doc_save(host, WindowRegistry::MAIN, doc).await?;
                 return Ok(version);
             }
             Err(e) if e.kind == ErrorKind::OutOfSync => {
-                let info = doc_snapshot(host, MAIN_WINDOW, doc).await?;
+                let info = doc_snapshot(host, WindowRegistry::MAIN, doc).await?;
                 base_version = info.version;
                 base_text = info.text;
             }
@@ -448,7 +448,7 @@ impl EditorPane {
         let path_for_load = path.clone();
         let load = cx.spawn_in(window, async move |this, cx| {
             let opened = load_runtime
-                .spawn(async move { doc_open(&load_host, MAIN_WINDOW, path_for_load).await })
+                .spawn(async move { doc_open(&load_host, WindowRegistry::MAIN, path_for_load).await })
                 .await
                 .unwrap_or_else(|e| Err(IdeError::internal(e.to_string())))
                 .map(DocHandle::new);
@@ -471,7 +471,7 @@ impl EditorPane {
         let drain_notify = Arc::clone(&notify);
         let marks_path = path.clone();
         let events = cx.global::<ipc::EventBus>().subscribe(
-            MAIN_WINDOW,
+            WindowRegistry::MAIN,
             "diagnostics",
             Arc::new(move |event: &IdeEvent| {
                 let IdeEvent::Diagnostics { path, source, items } = event else { return };
@@ -1268,11 +1268,11 @@ mod tests {
         DocHandle, DocSync, GotoTarget, doc_search_shortcut, edits_to_change_set, full_replace_change_set,
         kit_language, sync_and_save,
     };
-    use crate::host::MAIN_WINDOW;
     use crate::test_host::TestHost;
     use gpui_kit::component::input::{InputEdit, Rope};
     use ide_core::error::ErrorKind;
     use ide_core::{ChangeSet, LanguageId, TextChange};
+    use ide_gpui::platform::window::WindowRegistry;
     use ide_host::ops::doc::{doc_close, doc_edit, doc_save, doc_snapshot};
 
     fn edit(start: usize, old_end: usize, new_end: usize, after: &str) -> (InputEdit, Rope) {
@@ -1413,7 +1413,7 @@ mod tests {
         let mut saw = false;
         for _ in 0..100 {
             std::thread::sleep(std::time::Duration::from_millis(20));
-            let snap = host.runtime().block_on(doc_snapshot(host_ref, MAIN_WINDOW, doc.id)).unwrap();
+            let snap = host.runtime().block_on(doc_snapshot(host_ref, WindowRegistry::MAIN, doc.id)).unwrap();
             if snap.text == batch2.resulting_text {
                 saw = true;
                 break;
@@ -1422,12 +1422,13 @@ mod tests {
         assert!(saw, "live sync must land both batches in the host document");
 
         // Version tracked: doc_edit with the live base succeeds without outOfSync.
-        let snap = host.runtime().block_on(doc_snapshot(host_ref, MAIN_WINDOW, doc.id)).unwrap();
+        let snap = host.runtime().block_on(doc_snapshot(host_ref, WindowRegistry::MAIN, doc.id)).unwrap();
         let guard = full_replace_change_set(&snap.text, &snap.text);
-        let version = host.runtime().block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, snap.version, guard)).unwrap();
+        let version =
+            host.runtime().block_on(doc_edit(host_ref, WindowRegistry::MAIN, doc.id, snap.version, guard)).unwrap();
         assert!(version >= snap.version);
 
-        host.runtime().block_on(doc_save(host_ref, MAIN_WINDOW, doc.id)).unwrap();
+        host.runtime().block_on(doc_save(host_ref, WindowRegistry::MAIN, doc.id)).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), batch2.resulting_text);
     }
 
@@ -1439,7 +1440,8 @@ mod tests {
 
         // Another writer bumps the version between batch 1 and batch 2.
         let other = full_replace_change_set(&doc.text, "// touched externally");
-        let bumped = host.runtime().block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, doc.base_version, other)).unwrap();
+        let bumped =
+            host.runtime().block_on(doc_edit(host_ref, WindowRegistry::MAIN, doc.id, doc.base_version, other)).unwrap();
         assert!(bumped > doc.base_version);
 
         // The stale batch hits outOfSync; the worker resyncs from the snapshot
@@ -1453,7 +1455,7 @@ mod tests {
         let mut saw = false;
         for _ in 0..100 {
             std::thread::sleep(std::time::Duration::from_millis(20));
-            let snap = host.runtime().block_on(doc_snapshot(host_ref, MAIN_WINDOW, doc.id)).unwrap();
+            let snap = host.runtime().block_on(doc_snapshot(host_ref, WindowRegistry::MAIN, doc.id)).unwrap();
             if snap.text == expected {
                 saw = true;
                 break;
@@ -1479,7 +1481,7 @@ mod tests {
         let doc = host.runtime().block_on(DocHandle::open(host.host(), _file.clone())).unwrap();
 
         let host_ref = host.host();
-        let snapshot = host.runtime().block_on(doc_snapshot(host_ref, MAIN_WINDOW, doc.id)).unwrap();
+        let snapshot = host.runtime().block_on(doc_snapshot(host_ref, WindowRegistry::MAIN, doc.id)).unwrap();
         assert_eq!(doc.id, snapshot.id, "DocHandle must carry the host's DocId");
         assert_eq!(doc.base_version, snapshot.version);
     }
@@ -1524,7 +1526,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
 
         // A closed document cannot be saved: a real error, not a fake success.
-        host.runtime().block_on(doc_close(host_ref, MAIN_WINDOW, doc.id)).unwrap();
+        host.runtime().block_on(doc_close(host_ref, WindowRegistry::MAIN, doc.id)).unwrap();
         let closed = host.runtime().block_on(sync_and_save(host_ref, doc.id, doc.base_version, &edited, "more"));
         assert!(closed.is_err(), "saving a closed document must fail");
     }
@@ -1538,7 +1540,8 @@ mod tests {
 
         // Another writer bumps the version past doc.base_version.
         let other = super::full_replace_change_set(&doc.text, "// touched externally");
-        let bumped = host.runtime().block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, doc.base_version, other)).unwrap();
+        let bumped =
+            host.runtime().block_on(doc_edit(host_ref, WindowRegistry::MAIN, doc.id, doc.base_version, other)).unwrap();
         assert!(bumped > doc.base_version);
 
         // Saving with the stale base_version hits outOfSync; the retry refetches
@@ -1558,11 +1561,13 @@ mod tests {
         let doc = host.runtime().block_on(DocHandle::open(host.host(), _file.clone())).unwrap();
         let host_ref = host.host();
         let first = super::full_replace_change_set(&doc.text, "two");
-        host.runtime().block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, doc.base_version, first)).unwrap();
+        host.runtime().block_on(doc_edit(host_ref, WindowRegistry::MAIN, doc.id, doc.base_version, first)).unwrap();
 
         let stale = super::full_replace_change_set(&doc.text, "three");
-        let rejected =
-            host.runtime().block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, doc.base_version, stale)).unwrap_err();
+        let rejected = host
+            .runtime()
+            .block_on(doc_edit(host_ref, WindowRegistry::MAIN, doc.id, doc.base_version, stale))
+            .unwrap_err();
         assert_eq!(rejected.kind, ErrorKind::OutOfSync);
     }
 }

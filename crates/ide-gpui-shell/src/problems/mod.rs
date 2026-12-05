@@ -3,7 +3,6 @@
 //! the host's IdeEvent broadcast (the same stream the React app's
 //! diagnostics.ts consumes), full per-(file, producer) replacements.
 
-use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
@@ -15,6 +14,7 @@ use gpui_kit::{
 };
 use ide_core::{Diagnostic, IdeEvent, Severity};
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::window::WindowRegistry;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -270,7 +270,7 @@ fn severity_rank(severity: Severity) -> u8 {
 pub fn spawn_read_text(cx: &App, path: PathBuf) -> tokio::task::JoinHandle<ide_core::IdeResult<String>> {
     let host = ipc::host(cx);
     let runtime = host.runtime.clone();
-    runtime.spawn(async move { ide_host::ops::fs::fs_read_text(&host, MAIN_WINDOW, path).await })
+    runtime.spawn(async move { ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, path).await })
 }
 
 /// The preview's visible lines around `line` (0-based input, 1-based out),
@@ -388,7 +388,7 @@ impl ProblemsToolWindow {
         let struct_pending = pending.clone();
         let struct_notify = notify.clone();
         let events = cx.global::<ipc::EventBus>().subscribe(
-            MAIN_WINDOW,
+            WindowRegistry::MAIN,
             "diagnostics",
             Arc::new(move |event: &IdeEvent| {
                 let IdeEvent::Diagnostics { path, source, items } = event else { return };

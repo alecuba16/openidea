@@ -3,7 +3,6 @@
 //! available, tree-sitter otherwise, commands.rs:132). Click/Enter a row
 //! jumps to the symbol's selection range; the shell owns the open path.
 
-use crate::host::MAIN_WINDOW;
 use crate::search_everywhere::kind_label;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
@@ -16,6 +15,7 @@ use gpui_kit::{
 };
 use ide_core::{IdeEvent, OutlineItem};
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::window::WindowRegistry;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -283,14 +283,14 @@ impl StructureToolWindow {
         let notify_dirty = notify.clone();
         let bus = cx.global::<ipc::EventBus>();
         self._patched = Some(bus.subscribe(
-            MAIN_WINDOW,
+            WindowRegistry::MAIN,
             "docPatched",
             Arc::new(move |_event: &IdeEvent| {
                 notify_patched.notify_one();
             }),
         ));
         self._dirty = Some(bus.subscribe(
-            MAIN_WINDOW,
+            WindowRegistry::MAIN,
             "docDirty",
             Arc::new(move |_event: &IdeEvent| {
                 notify_dirty.notify_one();
@@ -513,9 +513,9 @@ pub async fn load_outline(
         .spawn(async move {
             let doc = match doc {
                 Some(doc) => doc,
-                None => ide_host::ops::doc::doc_open(&host, MAIN_WINDOW, path.clone()).await?.id,
+                None => ide_host::ops::doc::doc_open(&host, WindowRegistry::MAIN, path.clone()).await?.id,
             };
-            ide_host::ops::doc::doc_outline(&host, MAIN_WINDOW, doc).await
+            ide_host::ops::doc::doc_outline(&host, WindowRegistry::MAIN, doc).await
         })
         .await
         .map_err(|e| ide_core::error::IdeError::internal(e.to_string()))?

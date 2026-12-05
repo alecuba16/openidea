@@ -10,7 +10,6 @@ mod split;
 
 pub use split::{SplitCell, SplitRow};
 
-use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
@@ -21,6 +20,7 @@ use gpui_kit::{
     Window, div, px, relative,
 };
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::project::{settings_get_global, settings_set};
 use ide_workspace::settings::SettingsScope;
 use parser::{ParsedDiff, RowKind};
@@ -414,7 +414,7 @@ impl DiffView {
         runtime.spawn_blocking(move || {
             let _ = settings_set(
                 &inner,
-                MAIN_WINDOW,
+                WindowRegistry::MAIN,
                 SettingsScope::Global,
                 IGNORE_WHITESPACE_KEY.to_string(),
                 serde_json::json!(whitespace_setting(policy)).to_string(),
@@ -452,7 +452,7 @@ impl DiffView {
             };
             let _ = settings_set(
                 &inner,
-                MAIN_WINDOW,
+                WindowRegistry::MAIN,
                 SettingsScope::Global,
                 VIEWER_MODE_KEY.to_string(),
                 serde_json::json!(raw).to_string(),
@@ -489,7 +489,8 @@ impl DiffView {
         let host = ipc::host(cx);
         let path = source.path.clone();
         let task = cx.spawn(async move |this, cx| {
-            let result = ide_host::ops::vcs::vcs_stage_hunks(&host, MAIN_WINDOW, path.clone(), vec![hunk as u32]).await;
+            let result =
+                ide_host::ops::vcs::vcs_stage_hunks(&host, WindowRegistry::MAIN, path.clone(), vec![hunk as u32]).await;
             let _ = this.update(cx, |view, cx| {
                 view.staging = false;
                 match result {
@@ -949,7 +950,8 @@ pub async fn load_diff(host: &Arc<ide_host::Host>, source: &DiffSource) -> DiffS
 pub async fn load_input(host: &Arc<ide_host::Host>, input: &DiffInput, policy: WhitespacePolicy) -> DiffState {
     match input {
         DiffInput::Source(source) => {
-            let text = ide_host::ops::vcs::vcs_diff_text(host, MAIN_WINDOW, source.path.clone(), source.staged).await;
+            let text =
+                ide_host::ops::vcs::vcs_diff_text(host, WindowRegistry::MAIN, source.path.clone(), source.staged).await;
             match text {
                 // The Git variant's hunks come from the backend; only the
                 // blank-hunk drop is view-side (the backend text has no

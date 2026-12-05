@@ -8,13 +8,13 @@ use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, WindowOptions, div, px,
 };
+use ide_gpui::platform::window::WindowRegistry;
 use ide_gpui_shell::diff::{DiffInput, DiffSource, DiffView, DiffViewEvent};
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::history::{HistoryToolWindow, HistoryToolWindowEvent};
-use ide_gpui_shell::host::MAIN_WINDOW;
 use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
 use ide_gpui_shell::run::{RunPane, default_selection};
 use ide_gpui_shell::search_everywhere::{DoubleShift, SeCategory, SearchEverywhereEvent, SearchEverywhereOverlay};
@@ -644,7 +644,7 @@ impl Shell {
                 Some(parent) => {
                     ide_host::ops::vcs::vcs_file_at(
                         host.as_ref(),
-                        MAIN_WINDOW,
+                        WindowRegistry::MAIN,
                         before_path.clone(),
                         Some(parent.clone()),
                     )
@@ -654,9 +654,13 @@ impl Shell {
             };
             // The after side reads the commit's own tree; a deleted file has
             // none and the label says so (diffInput.ts:345-352).
-            let right =
-                ide_host::ops::vcs::vcs_file_at(host.as_ref(), MAIN_WINDOW, path.clone(), Some(commit_id.clone()))
-                    .await;
+            let right = ide_host::ops::vcs::vcs_file_at(
+                host.as_ref(),
+                WindowRegistry::MAIN,
+                path.clone(),
+                Some(commit_id.clone()),
+            )
+            .await;
             let input = match (left, right) {
                 (Ok(Some(before)), Ok(after)) => {
                     let after = after.unwrap_or_default();
@@ -826,7 +830,7 @@ impl Shell {
         // an ambient runtime; the host runtime's own spawn_blocking instead,
         // no ambient context on the render thread assumed.
         host.runtime.spawn_blocking(move || {
-            let _ = ide_host::ops::nav::mark_recent(&marking, MAIN_WINDOW, path);
+            let _ = ide_host::ops::nav::mark_recent(&marking, WindowRegistry::MAIN, path);
         });
     }
 
@@ -2071,7 +2075,7 @@ fn main() {
                                         // project root here, not in the tool window
                                         // (diffInput.ts:337-358).
                                         let root = history_host
-                                            .project(MAIN_WINDOW)
+                                            .project(WindowRegistry::MAIN)
                                             .map(|project| project.root.clone())
                                             .unwrap_or_default();
                                         let joined = root.join(path);
@@ -2120,7 +2124,7 @@ fn main() {
                                         let run_inner = run_host.clone();
                                         let configs = run_host
                                             .blocking(move || {
-                                                ide_host::ops::run::configs(&run_inner, MAIN_WINDOW)
+                                                ide_host::ops::run::configs(&run_inner, WindowRegistry::MAIN)
                                             })
                                             .await
                                             .ok()
@@ -2195,7 +2199,7 @@ fn main() {
                                             .spawn_blocking(move || {
                                                 ide_host::ops::project::settings_get(
                                                     &theme_host,
-                                                    ide_gpui_shell::host::MAIN_WINDOW,
+                                                    ide_gpui::platform::window::WindowRegistry::MAIN,
                                                 )
                                                 .appearance
                                                 .theme

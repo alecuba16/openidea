@@ -16,11 +16,11 @@
 //! (editorSettings.ts:246) vs the kit's fixed 150, and the reference's
 //! `quickDocOnHover` preference has no kit-side gate.
 
-use crate::host::MAIN_WINDOW;
 use anyhow::Result;
 use gpui_kit::component::input::{HoverProvider, Rope, RopeExt};
 use gpui_kit::{App, AsyncApp, Task, Window};
 use ide_core::{DocId, IdeResult, Pos, RequestId};
+use ide_gpui::platform::window::WindowRegistry;
 use ide_lsp::types::Hover;
 use lsp_types::Position as LspPosition;
 use std::ops::Range;
@@ -79,7 +79,7 @@ pub fn word_range(text: &Rope, offset: usize) -> Range<usize> {
 /// host runtime's context (the GPUI executor threads) hop through the
 /// provider's `Handle` instead, same reason request_save does.
 pub async fn hover_at(host: &ide_host::Host, doc: DocId, request: RequestId, pos: Pos) -> IdeResult<Option<Hover>> {
-    ide_host::ops::lsp::lsp_hover(host, MAIN_WINDOW, request, doc, pos).await
+    ide_host::ops::lsp::lsp_hover(host, WindowRegistry::MAIN, request, doc, pos).await
 }
 
 /// The provider wired into the kit editor's `Lsp` config (`lsp_mut`), the

@@ -12,7 +12,6 @@ use super::grid::{AnsiSlot, Attrs, Bg, Cell, Fg, Row};
 use super::session::{
     OutputQueue, TerminalSession, TerminalSessionState, kill_terminal, resize_terminal, spawn_terminal, write_terminal,
 };
-use crate::host::MAIN_WINDOW;
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
@@ -29,6 +28,7 @@ use ide_core::{IdeEvent, TerminalId};
 use ide_gpui::platform::context::ContextValue;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::key_adapter;
+use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::project::settings_get;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -146,7 +146,7 @@ pub fn terminal_pane(window: &mut Window, cx: &mut Context<TerminalPane>) -> Ent
 impl TerminalPane {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let exit_watch =
-            cx.global::<ipc::EventBus>().subscribe(MAIN_WINDOW, "terminalExited", Arc::new(|_: &IdeEvent| {}));
+            cx.global::<ipc::EventBus>().subscribe(WindowRegistry::MAIN, "terminalExited", Arc::new(|_: &IdeEvent| {}));
         let mut pane = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: TerminalSessionState::Spawning,
@@ -221,10 +221,10 @@ impl TerminalPane {
         cx.notify();
 
         let host = ipc::host(cx);
-        // The project root from the host's MAIN_WINDOW project; a pane
+        // The project root from the host's main-window project; a pane
         // without one falls back to the current directory.
         let cwd: PathBuf = host
-            .project(MAIN_WINDOW)
+            .project(WindowRegistry::MAIN)
             .map(|p| p.root.clone())
             .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
         let queue = Arc::new(OutputQueue::default());
@@ -287,7 +287,7 @@ impl TerminalPane {
                         // Tools › Terminal's osc52Clipboard
                         // (session.ts:486, default true).
                         if let Some(text) = session.grid.take_osc52() {
-                            let enabled = settings_get(&host, MAIN_WINDOW).terminal.osc52_clipboard;
+                            let enabled = settings_get(&host, WindowRegistry::MAIN).terminal.osc52_clipboard;
                             if enabled {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                             }
@@ -321,7 +321,7 @@ impl TerminalPane {
         let handler_code = exit_code.clone();
         let handler_notify = notify.clone();
         let exit_watch = cx.global::<ipc::EventBus>().subscribe(
-            MAIN_WINDOW,
+            WindowRegistry::MAIN,
             "terminalExited",
             Arc::new(move |event: &IdeEvent| {
                 let IdeEvent::TerminalExited { terminal, code } = event else { return };
@@ -1316,10 +1316,10 @@ mod tests {
         Geometry, SelRange, TerminalSessionState, arrow, cursor_visible, drag_scroll_amount_of, geometry_from_bounds,
         ime_cancel, ime_commit, ime_mark, ime_marked_range, keystroke_to_bytes, pane_exit_text, sel_text, word_span_of,
     };
-    use crate::host::MAIN_WINDOW;
     use crate::terminal::session::{OutputQueue, write_terminal};
     use crate::test_host::TestHost;
     use gpui_kit::{Bounds, Keystroke, Modifiers, Pixels, Point, Size, px};
+    use ide_gpui::platform::window::WindowRegistry;
     use ide_host::ops::term::{term_kill, term_spawn};
     use std::sync::Arc;
     use std::time::Duration;
@@ -1344,7 +1344,7 @@ mod tests {
         let channel = ide_host::ops::Channel::new(move |chunk: String| channel_queue.push(chunk));
         let info = host
             .runtime()
-            .block_on(term_spawn(host.host(), MAIN_WINDOW, terminal_options(root), channel))
+            .block_on(term_spawn(host.host(), WindowRegistry::MAIN, terminal_options(root), channel))
             .expect("spawn failed");
         super::TerminalSession {
             id: info.id,
@@ -1446,7 +1446,7 @@ mod tests {
         let runtime = host.runtime().clone();
         let host_inner = host.host().clone();
         let spawned = spawn_in(&host, &root, queue.clone());
-        assert!(host.host().project(MAIN_WINDOW).is_ok(), "project opened");
+        assert!(host.host().project(WindowRegistry::MAIN).is_ok(), "project opened");
         write_terminal(&host_inner, &runtime, spawned.id, "echo gpui_hi\r".to_string());
         // The shell prints the echoed input and the command's output; both
         // arrive as UTF-8 chunks in the queue.

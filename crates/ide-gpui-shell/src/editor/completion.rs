@@ -23,6 +23,7 @@ use anyhow::Result;
 use gpui_kit::component::input::{CompletionProvider, EditorState, Rope, RopeExt};
 use gpui_kit::gpui::{App, Task, Window};
 use ide_core::{DocId, Pos, RequestId};
+use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::lsp::lsp_completion;
 use ide_lsp::types::{CompletionItem as HostItem, CompletionKind, CompletionList, Markup};
 use lsp_types::{
@@ -94,7 +95,7 @@ impl CompletionProvider for HostCompletionProvider {
         // GPUI-side Task only awaits the join handle.
         cx.spawn(async move |_| {
             let list = runtime
-                .spawn(async move { lsp_completion(&host, crate::host::MAIN_WINDOW, request, doc, pos, None).await })
+                .spawn(async move { lsp_completion(&host, WindowRegistry::MAIN, request, doc, pos, None).await })
                 .await
                 .map_err(anyhow::Error::new)?
                 .map_err(anyhow::Error::new)?;

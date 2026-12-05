@@ -14,6 +14,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::window::WindowRegistry;
 use ide_vfs::{EntryKind, FileEntry};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -23,7 +24,7 @@ use std::path::{Path, PathBuf};
 /// parity rides the op's exclude-glob anchoring and watcher read-through,
 /// not HostHandle::list_dir's legacy semantics.
 async fn list_dir(host: &ide_host::Host, path: PathBuf) -> ide_core::IdeResult<Vec<ide_vfs::FileEntry>> {
-    ide_host::ops::fs::fs_read_dir(host, crate::host::MAIN_WINDOW, path).await
+    ide_host::ops::fs::fs_read_dir(host, WindowRegistry::MAIN, path).await
 }
 
 /// Row height: one text line plus comfortable click target, DESIGN.md row rhythm.

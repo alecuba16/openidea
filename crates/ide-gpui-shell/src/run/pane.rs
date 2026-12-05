@@ -25,7 +25,6 @@
 
 use super::console::{ConsoleLine, ConsoleModel, LineKind, SpanStyle};
 use super::session::{RunSession, RunState, close_stdin, send_stdin, start_run, stop_run};
-use crate::host::MAIN_WINDOW;
 use crate::tabbable;
 use crate::terminal::AnsiSlot;
 use crate::theme::IslandsTheme;
@@ -41,6 +40,7 @@ use gpui_kit::{
 };
 use ide_core::{IdeEvent, RunId};
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::window::WindowRegistry;
 use ide_run::OutputChunk;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -165,7 +165,11 @@ impl RunPane {
             stdin_input,
             stdin_closed: false,
             _drain: None,
-            _exit_watch: cx.global::<ipc::EventBus>().subscribe(MAIN_WINDOW, "runExited", Arc::new(|_: &IdeEvent| {})),
+            _exit_watch: cx.global::<ipc::EventBus>().subscribe(
+                WindowRegistry::MAIN,
+                "runExited",
+                Arc::new(|_: &IdeEvent| {}),
+            ),
             _exit_watch_task: None,
             _config_load: None,
             focus_handle: cx.focus_handle(),
@@ -361,7 +365,7 @@ impl RunPane {
         let handler_code = exit_code.clone();
         let handler_notify = notify.clone();
         let exit_watch = cx.global::<ipc::EventBus>().subscribe(
-            MAIN_WINDOW,
+            WindowRegistry::MAIN,
             "runExited",
             Arc::new(move |event: &IdeEvent| {
                 let IdeEvent::RunExited { run, code } = event else { return };

@@ -10,10 +10,10 @@
 //! broadcast the terminal pane watches `TerminalExited` on.
 
 use super::console::OutputQueue;
-use crate::host::MAIN_WINDOW;
 use gpui_kit::App;
 use ide_core::RunId;
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::run::{run_close_stdin, run_start, run_stdin, run_stop};
 use ide_run::{OutputChunk, RunConfig, RunInfo};
 use std::sync::Arc;
@@ -154,7 +154,7 @@ pub fn start_run(cx: &App, config: RunConfig) -> tokio::task::JoinHandle<StartOu
     }));
     let channel = stream.ops_channel::<OutputChunk>();
     runtime.spawn(async move {
-        let Ok(info) = run_start(&host, MAIN_WINDOW, config, channel, Some(request)).await else {
+        let Ok(info) = run_start(&host, WindowRegistry::MAIN, config, channel, Some(request)).await else {
             return Err("run_start failed".to_string());
         };
         Ok(RunSession { info, queue, _output: Some(subscription) })
@@ -168,7 +168,7 @@ pub fn stop_run(host: &Arc<ide_host::Host>, runtime: &tokio::runtime::Handle, id
     runtime.spawn({
         let host = host.clone();
         async move {
-            let _ = run_stop(&host, MAIN_WINDOW, id);
+            let _ = run_stop(&host, WindowRegistry::MAIN, id);
         }
     });
 }

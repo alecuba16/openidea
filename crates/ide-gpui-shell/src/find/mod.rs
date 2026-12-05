@@ -4,7 +4,6 @@
 //! with Replace Selected / Replace All + confirm, per FindInFiles.tsx /
 //! replaceFlow.ts.
 
-use crate::host::MAIN_WINDOW;
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -20,6 +19,7 @@ use gpui_kit::{
 };
 use ide_core::{IdeError, RequestId};
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::search::SearchEvent;
 use ide_host::ops::search::commands::{replace_in_files, replace_preview};
 use ide_host::ops::search::search_start;
@@ -367,7 +367,7 @@ pub fn spawn_search(
     runtime.spawn(async move {
         // The subscription lives as long as the op: dropping it unsubscribes.
         let _subscription = subscription;
-        search_start(&host, MAIN_WINDOW, request, query, channel).await
+        search_start(&host, WindowRegistry::MAIN, request, query, channel).await
     })
 }
 
@@ -435,8 +435,18 @@ pub fn spawn_replace(
     runtime.spawn(async move {
         // The subscription lives as long as the op: dropping it unsubscribes.
         let _subscription = subscription;
-        replace_in_files(&host, MAIN_WINDOW, request, query, replacement, preserve_case, targets, all_in_scope, channel)
-            .await
+        replace_in_files(
+            &host,
+            WindowRegistry::MAIN,
+            request,
+            query,
+            replacement,
+            preserve_case,
+            targets,
+            all_in_scope,
+            channel,
+        )
+        .await
     })
 }
 
@@ -451,8 +461,9 @@ pub fn spawn_replace_preview(
 ) -> tokio::task::JoinHandle<ide_core::IdeResult<ide_search::ReplacePreview>> {
     let host = ipc::host(cx);
     let runtime = host.runtime.clone();
-    runtime
-        .spawn(async move { replace_preview(&host, MAIN_WINDOW, query, replacement, preserve_case, path, only).await })
+    runtime.spawn(async move {
+        replace_preview(&host, WindowRegistry::MAIN, query, replacement, preserve_case, path, only).await
+    })
 }
 
 /// Find in Files tool window: header input + toggles, streamed results,
@@ -1786,7 +1797,7 @@ mod tests {
             let channel = ide_host::ops::Channel::new(move |event: SearchEvent| {
                 events.lock().unwrap().push(event);
             });
-            ide_host::ops::search::search_start(&host, super::MAIN_WINDOW, request, query, channel).await
+            ide_host::ops::search::search_start(&host, super::WindowRegistry::MAIN, request, query, channel).await
         })
     }
 

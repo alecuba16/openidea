@@ -3,10 +3,10 @@
 //! wrappers that hop off the UI thread. The ops run in-process (ADR-001 D1).
 
 use super::grid::Grid;
-use crate::host::MAIN_WINDOW;
 use gpui_kit::App;
 use ide_core::TerminalId;
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::term::{term_kill, term_resize, term_spawn, term_write};
 use ide_terminal::TerminalOptions;
 use std::path::{Path, PathBuf};
@@ -96,7 +96,7 @@ pub fn spawn_terminal(
     };
     let channel = stream.ops_channel::<String>();
     runtime.spawn(async move {
-        let Ok(info) = term_spawn(&host, MAIN_WINDOW, options, channel).await else {
+        let Ok(info) = term_spawn(&host, WindowRegistry::MAIN, options, channel).await else {
             return Err("term_spawn failed".to_string());
         };
         Ok(TerminalSession {

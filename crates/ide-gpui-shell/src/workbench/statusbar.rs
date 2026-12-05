@@ -6,12 +6,12 @@
 //! right-click menu toggles each titled widget with a checkmark
 //! (statusBarWidgets.ts:63-76, StatusBar.tsx:170-174).
 
-use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::gpui::{App, Div, IntoElement, Stateful, Window};
 use gpui_kit::{InteractiveElement, ParentElement, Styled, div, px};
+use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::project::{settings_get_global, settings_set};
 use ide_workspace::settings::SettingsScope;
 use std::collections::BTreeMap;
@@ -152,7 +152,7 @@ pub async fn collect_branch(host: &std::sync::Arc<ide_host::Host>) -> Option<Bra
     // runtime, never a bare GPUI executor thread.
     let handle = host.runtime.clone();
     let inner = host.clone();
-    let project = inner.project(MAIN_WINDOW).ok()?;
+    let project = inner.project(WindowRegistry::MAIN).ok()?;
     let head = handle
         .spawn(
             async move { inner.blocking(move || project.repos().primary().map(|repo| repo.head()).transpose()).await },
@@ -234,7 +234,7 @@ impl PopupMenuRow {
                 if let Ok(raw) = serde_json::to_string(&next) {
                     let _ = settings_set(
                         &inner,
-                        MAIN_WINDOW,
+                        WindowRegistry::MAIN,
                         SettingsScope::Global,
                         WIDGET_VISIBILITY_KEY.to_string(),
                         raw,

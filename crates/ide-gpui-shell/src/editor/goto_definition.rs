@@ -4,7 +4,6 @@
 //! one target jumps, several open a chooser list, zero is an honest no-op
 //! (navigation.ts never toasts a normal "nothing found").
 
-use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
@@ -16,6 +15,7 @@ use gpui_kit::{
     ScrollHandle, Styled, Window, div, px,
 };
 use ide_core::{DocId, IdeResult, Location, Pos};
+use ide_gpui::platform::window::WindowRegistry;
 use ide_lsp::types::GotoKind;
 use std::path::{Path, PathBuf};
 
@@ -60,7 +60,7 @@ pub fn choose_targets(locations: Vec<Location>, current: &Path) -> Vec<GotoTarge
 /// `host.blocking`, which the GPUI executor threads cannot host).
 pub async fn goto_definition_at(host: &ide_host::Host, doc: DocId, line: u32, col: u32) -> IdeResult<Vec<Location>> {
     let pos = Pos::new(line, col);
-    ide_host::ops::lsp::lsp_goto(host, MAIN_WINDOW, doc, pos, GotoKind::Definition).await
+    ide_host::ops::lsp::lsp_goto(host, WindowRegistry::MAIN, doc, pos, GotoKind::Definition).await
 }
 
 /// What the chooser tells the workbench about; the shell closes the overlay

@@ -8,7 +8,6 @@
 pub mod commit;
 
 use crate::diff::DiffSource;
-use crate::host::MAIN_WINDOW;
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, Textarea, TextareaState};
@@ -24,6 +23,7 @@ use gpui_kit::{
 };
 use ide_core::IdeEvent;
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::window::WindowRegistry;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -315,7 +315,7 @@ pub async fn load_changes(host: &Arc<ide_host::Host>) -> ide_core::IdeResult<Vcs
             let probe = inner.clone();
             let has_repository = inner
                 .blocking(move || {
-                    let project = probe.project(MAIN_WINDOW)?;
+                    let project = probe.project(WindowRegistry::MAIN)?;
                     Ok(!project.repos().is_empty() || !project.backends().is_empty())
                 })
                 .await
@@ -323,7 +323,7 @@ pub async fn load_changes(host: &Arc<ide_host::Host>) -> ide_core::IdeResult<Vcs
             if !has_repository {
                 return Ok(VcsState::NotRepository);
             }
-            let statuses = ide_host::ops::vcs::vcs_status(&inner, MAIN_WINDOW).await?;
+            let statuses = ide_host::ops::vcs::vcs_status(&inner, WindowRegistry::MAIN).await?;
             let rows: Vec<FileRow> = statuses
                 .iter()
                 .map(|fs| FileRow {
@@ -476,7 +476,7 @@ impl VcsToolWindow {
         // the main thread, the polling-free replacement of the broadcast
         // recv() loop. A burst collapses into one refresh per wake.
         let events = cx.global::<ipc::EventBus>().subscribe(
-            MAIN_WINDOW,
+            WindowRegistry::MAIN,
             "vcsChanged",
             Arc::new(move |_event: &IdeEvent| {
                 *handler_pending.lock().unwrap() += 1;
@@ -777,7 +777,7 @@ impl VcsToolWindow {
             let head = runtime
                 .spawn(async move {
                     let query = ide_vcs::LogQuery { branch: Some("HEAD".into()), limit: 1, ..Default::default() };
-                    ide_host::ops::vcs::vcs_log(&inner, MAIN_WINDOW, None, query).await
+                    ide_host::ops::vcs::vcs_log(&inner, WindowRegistry::MAIN, None, query).await
                 })
                 .await
                 .ok()

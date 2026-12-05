@@ -12,7 +12,6 @@
 
 pub mod model;
 
-use crate::host::MAIN_WINDOW;
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -26,6 +25,7 @@ use gpui_kit::{
     ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ide_core::settings::Settings;
+use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::project::{settings_get, settings_set};
 use model::{PageId, active_page_rows, encode_value, page_list, theme_mode_of};
 
@@ -75,7 +75,7 @@ const PAGE_ROW_HEIGHT: f32 = 24.0;
 
 impl SettingsWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let settings = settings_get(&ide_gpui::platform::ipc::host(cx), MAIN_WINDOW);
+        let settings = settings_get(&ide_gpui::platform::ipc::host(cx), WindowRegistry::MAIN);
         let mut this = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             page: PageId::Appearance,
@@ -148,7 +148,7 @@ impl SettingsWindow {
         let theme_key = row.key == "appearance.theme";
         let row_key = row.key;
         let commit_idx = row_idx;
-        let result = runtime.spawn_blocking(move || settings_set(&host, MAIN_WINDOW, scope, key, raw));
+        let result = runtime.spawn_blocking(move || settings_set(&host, WindowRegistry::MAIN, scope, key, raw));
         cx.spawn_in(window, async move |this, cx| {
             let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
             let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {

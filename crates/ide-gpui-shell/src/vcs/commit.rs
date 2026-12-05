@@ -8,8 +8,8 @@
 //! (amendTarget, AmendTargetMenu.tsx) are non-goals this round.
 
 use super::{ChangeKind, FileRow};
-use crate::host::MAIN_WINDOW;
 use ide_core::ipc_path::IpcPath;
+use ide_gpui::platform::window::WindowRegistry;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -435,7 +435,7 @@ pub async fn run_commit(
     let captured = host.clone();
     let repo: Option<PathBuf> = host
         .blocking(move || {
-            let project = captured.project(MAIN_WINDOW)?;
+            let project = captured.project(WindowRegistry::MAIN)?;
             Ok(project.repos().primary().map(|r| r.root().to_path_buf()))
         })
         .await
@@ -452,7 +452,7 @@ pub async fn run_commit(
         ..Default::default()
     };
     let files = plan.included;
-    match ide_host::ops::vcs::vcs_commit(host, MAIN_WINDOW, repo, message, options).await {
+    match ide_host::ops::vcs::vcs_commit(host, WindowRegistry::MAIN, repo, message, options).await {
         Ok(head) => Ok(CommitResult::Committed { head, files }),
         Err(e) => Ok(CommitResult::Failed(e.to_string())),
     }

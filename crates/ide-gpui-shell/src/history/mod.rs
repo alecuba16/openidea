@@ -3,7 +3,6 @@
 //! in place (vcs_commit_files), the cheapest real action the data supports;
 //! the diff view is a later lane.
 
-use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
@@ -14,6 +13,7 @@ use gpui_kit::{
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::window::WindowRegistry;
 use ide_vcs::{Commit, LogQuery};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -229,7 +229,7 @@ pub async fn load_log(host: &Arc<ide_host::Host>, query: LogQuery) -> ide_core::
     // the host runtime, never a bare GPUI executor thread.
     let inner = host.clone();
     host.runtime
-        .spawn(async move { ide_host::ops::vcs::vcs_log(&inner, MAIN_WINDOW, None, query).await })
+        .spawn(async move { ide_host::ops::vcs::vcs_log(&inner, WindowRegistry::MAIN, None, query).await })
         .await
         .map_err(|e| ide_core::error::IdeError::internal(e.to_string()))?
 }
@@ -241,7 +241,7 @@ pub async fn load_commit_files(
 ) -> ide_core::IdeResult<Vec<ide_vcs::ChangedFile>> {
     let inner = host.clone();
     host.runtime
-        .spawn(async move { ide_host::ops::vcs::vcs_commit_files(&inner, MAIN_WINDOW, None, commit).await })
+        .spawn(async move { ide_host::ops::vcs::vcs_commit_files(&inner, WindowRegistry::MAIN, None, commit).await })
         .await
         .map_err(|e| ide_core::error::IdeError::internal(e.to_string()))?
 }
