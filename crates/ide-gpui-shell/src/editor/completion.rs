@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use crate::editor::snippet::expand_snippet;
 use gpui_kit::component::input::{CompletionProvider, EditorState, Rope, RopeExt};
 use gpui_kit::gpui::{App, Task, Window};
 use ide_core::{DocId, Pos, RequestId};
@@ -28,7 +29,7 @@ use ide_host::ops::lsp::lsp_completion;
 use ide_lsp::types::{CompletionItem as HostItem, CompletionKind, CompletionList, Markup};
 use lsp_types::{
     Command as LspCommand, CompletionContext, CompletionItem, CompletionItemKind, CompletionItemLabelDetails,
-    CompletionResponse, CompletionTextEdit, Documentation, InsertTextFormat, TextEdit as LspTextEdit,
+    CompletionResponse, CompletionTextEdit, Documentation, TextEdit as LspTextEdit,
 };
 
 /// Debounce for typed-trigger requests. completion.ts leans on CodeMirror's
@@ -119,6 +120,13 @@ fn to_lsp_response(list: CompletionList) -> CompletionResponse {
 }
 
 fn to_lsp_item(item: HostItem) -> CompletionItem {
+    // SNIPPET items go through the snippet parser before the insert reaches
+    // the kit: shell-local expansion (plan §0 ruling), tab stops drop to
+    // their defaults so `$0`-style markers never land in the buffer as
+    // text. TS evidence: completion.ts:351-358 routes `isSnippet` items
+    // through lspSnippetToCm/lspSnippetToPlainWithCaret instead of a raw
+    // insert.
+    let insert_text = if item.is_snippet { expand_snippet(&item.insert_text) } else { item.insert_text };
     let mut out = CompletionItem {
         label: item.label,
         label_details: None,
@@ -129,8 +137,8 @@ fn to_lsp_item(item: HostItem) -> CompletionItem {
         preselect: item.preselect.then_some(true),
         sort_text: item.sort_text,
         filter_text: item.filter_text,
-        insert_text: Some(item.insert_text),
-        insert_text_format: item.is_snippet.then_some(InsertTextFormat::SNIPPET),
+        insert_text: Some(insert_text),
+        insert_text_format: None,
         insert_text_mode: None,
         text_edit: None,
         additional_text_edits: None,
@@ -293,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn snippet_items_keep_the_snippet_format() {
+    fn snippet_items_are_expanded_to_plain_text() {
         let item = HostItem {
             label: "tmain".into(),
             label_detail: None,
@@ -316,6 +324,35 @@ mod tests {
             server: ide_core::ServerId(1),
         };
         let out = to_lsp_item(item);
-        assert_eq!(out.insert_text_format, Some(InsertTextFormat::SNIPPET));
+        // `$0` expanded away, format flag dropped: the kit inserts verbatim
+        assert_eq!(out.insert_text.as_deref(), Some("fn main() {\n\t\n}"));
+        assert_eq!(out.insert_text_format, None);
+    }
+
+    #[test]
+    fn snippet_placeholders_become_default_text() {
+        let item = HostItem {
+            label: "call".into(),
+            insert_text: "call(${1:arg}, ${2|a,b|})$0".into(),
+            is_snippet: true,
+            kind: None,
+            label_detail: None,
+            label_description: None,
+            detail: None,
+            documentation: None,
+            sort_text: None,
+            filter_text: None,
+            preselect: false,
+            deprecated: false,
+            replace_range: None,
+            replace_range_tab: None,
+            additional_edits: Vec::new(),
+            commit_characters: Vec::new(),
+            command: None,
+            data: None,
+            server: ide_core::ServerId(1),
+        };
+        let out = to_lsp_item(item);
+        assert_eq!(out.insert_text.as_deref(), Some("call(arg, a)"));
     }
 }

@@ -7,6 +7,7 @@ pub mod find_strip;
 pub mod goto_definition;
 pub mod goto_dialog;
 pub mod hover;
+pub mod snippet;
 
 use crate::editor::find_strip::FindStrip;
 use crate::gutter::{GutterLineDecorations, GutterMark};
