@@ -8,9 +8,12 @@ use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, WindowOptions, div, px,
 };
+use ide_core::IdeEvent;
 use ide_gpui::platform::i18n;
+use ide_gpui::platform::ipc;
 use ide_gpui::platform::key_adapter;
 use ide_gpui::platform::window::WindowRegistry;
+use ide_gpui_shell::debugger;
 use ide_gpui_shell::diff::{DiffInput, DiffSource, DiffView, DiffViewEvent};
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
@@ -91,6 +94,15 @@ struct Shell {
     /// Whether the Structure split slot shows, `visible["left-split"]`
     /// (store.ts:41-49: null at boot; Meta+7 activate shows/focuses it).
     structure_visible: bool,
+    /// The debugger lane's shell-side state: the breakpoint store the
+    /// debug.* drain arms and the editor gutter read (debugger/mod.rs).
+    /// Behind Arc<Mutex> so every EditorPane holds a clone (open_editor)
+    /// — the DiagnosticsQueue Arc pattern; both users are main-thread and
+    /// lock scopes stay sync-small (never across an await, C5-D1).
+    debugger: Arc<Mutex<debugger::DebuggerState>>,
+    /// The `"debug"` event subscription keeping the breakpoint drain
+    /// alive (drop = unsubscribe, ipc::Subscription's Drop contract).
+    _debug_events: Option<ipc::Subscription>,
 }
 
 /// Tab reorder drag payload: the strip index the tab started from
@@ -857,7 +869,7 @@ impl Shell {
             false
         };
         if !reuse {
-            let pane = editor_pane(path, window, cx);
+            let pane = editor_pane(path, self.debugger.clone(), window, cx);
             self.subscribe_pane(&pane, window, cx);
             if let ShellState::Ready { editor, .. } = &mut self.state {
                 *editor = Some(pane);
@@ -1158,6 +1170,17 @@ impl Shell {
                     Ok(())
                 } else {
                     Err(format!("expect_gutter_marks: expected {want}, pane paints {got}"))
+                }
+            }
+            Action::ExpectBreakpointMarks(want) => {
+                let Some(pane) = self.uitest_editor() else {
+                    return Err("expect_breakpoint_marks: no editor open".into());
+                };
+                let got = pane.read(cx).breakpoint_mark_count();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_breakpoint_marks: expected {want}, pane paints {got}"))
                 }
             }
             Action::ExpectSemanticTokens(min) => {
@@ -1788,6 +1811,75 @@ impl Shell {
             A::MergeStep(forward) => {
                 if let Some(pane) = self.ready_editor() {
                     pane.update(cx, |pane, cx| pane.merge_step(forward, window, cx));
+                }
+            }
+            // debug.toggleBreakpoint (actions.ts:1286): toggle at the caret
+            // line. The pane method owns the store write, the host sync and
+            // the marks refresh.
+            A::ToggleBreakpoint => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.toggle_breakpoint_at_caret(window, cx));
+                }
+            }
+            // debug.toggleBreakpointEnabled (actions.ts:1374): flip the
+            // breakpoint on the caret line, no-op when none is there.
+            A::ToggleBreakpointEnabled => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.toggle_breakpoint_enabled_at_caret(window, cx));
+                }
+            }
+            // debug.removeAllBreakpoints (actions.ts:1410): project-wide,
+            // store.ts:244. Pane-less: the shell's debugger lane state.
+            // Store write under the lock, host sync outside it (C5-D1:
+            // no MutexGuard across an await; files captured before).
+            A::RemoveAllBreakpoints => {
+                let files = self
+                    .debugger
+                    .lock()
+                    .map(|mut lane| {
+                        lane.breakpoints.remove_all();
+                        lane.breakpoints.to_backend_all()
+                    })
+                    .unwrap_or_default();
+                let host = ipc::host(cx);
+                cx.spawn(async move |_, _| {
+                    // debug_replace_breakpoints with the now-empty map
+                    // drops every file's list (ops/debug.rs:509-516).
+                    let _ = ide_host::ops::debug::debug_replace_breakpoints(
+                        &host,
+                        debugger::breakpoints::MAIN_WINDOW,
+                        files,
+                    )
+                    .await;
+                })
+                .detach();
+                cx.notify();
+            }
+            // debug.removeAllBreakpointsInFile (actions.ts:1420): the
+            // active editor's file, store.ts:248. Same lock discipline.
+            A::RemoveAllBreakpointsInFile => {
+                if let Some(pane) = self.ready_editor() {
+                    let path = pane.read(cx).path().to_path_buf();
+                    let list = self.debugger.lock().ok().map(|mut lane| {
+                        lane.breakpoints.remove_file(&path);
+                        lane.breakpoints.to_backend(&path)
+                    });
+                    if let Some(list) = list {
+                        let host = ipc::host(cx);
+                        cx.spawn(async move |_, _| {
+                            // debug_set_breakpoints with the now-empty list
+                            // clears the file (ops/debug.rs:498-506).
+                            let _ = ide_host::ops::debug::debug_set_breakpoints(
+                                &host,
+                                debugger::breakpoints::MAIN_WINDOW,
+                                path,
+                                list,
+                            )
+                            .await;
+                        })
+                        .detach();
+                    }
+                    pane.update(cx, |pane, cx| pane.refresh_breakpoint_marks(cx));
                 }
             }
             // Registered-inert (MISSING-3): the specs exist so the preset
@@ -2549,6 +2641,38 @@ fn main() {
                         .ok();
                     })
                     .detach();
+                    // breakpointsChanged (store.ts:176 refreshStates, the
+                    // debugger's own events/state.ts:1768 arm): the host's
+                    // debug forwarder re-emits IdeEvent::Debug verbatim, so
+                    // the tag is "debug" (ipc.rs event_tag). Handler queues;
+                    // the drain re-reads the file's verification states on
+                    // the main thread — the problems pane's queue+Notify
+                    // shape (problems/mod.rs:412-427); refresh_states is a
+                    // sync host op (ops/debug.rs:662) so it runs in the
+                    // update. The Shell is process-lifetime, so the
+                    // subscription guard lives in the Shell's own field
+                    // (problems keeps its field because its window is
+                    // per-entity); subscribed before the struct literal so
+                    // the constructor can store the guard.
+                    let bp_pending: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+                    let bp_notify = Arc::new(tokio::sync::Notify::new());
+                    let handler_pending = bp_pending.clone();
+                    let handler_notify = bp_notify.clone();
+                    let bp_events_guard = cx
+                        .global::<ipc::EventBus>()
+                        .subscribe(
+                            WindowRegistry::MAIN,
+                            "debug",
+                            Arc::new(move |event: &IdeEvent| {
+                                // ide-core event.rs:294+492: the path the
+                                // adapter re-bound, inside the Debug wrapper.
+                                let Some(path) =
+                                    debugger::breakpoints::debug_event_breakpoints_changed_path(event)
+                                else { return };
+                                handler_pending.lock().unwrap().push(path);
+                                handler_notify.notify_one();
+                            }),
+                        );
                     let shell = Shell {
                         theme: ide_gpui::platform::theme::theme(cx).clone(),
                         state: ShellState::Opening,
@@ -2566,12 +2690,47 @@ fn main() {
                         bottom_window: None,
                         left_window: LeftWindow::Project,
                         structure_visible: false,
+                        debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
+                        // The drain's queue source: dropping this field would
+                        // unsubscribe (Subscription's Drop), so the Shell owns
+                        // it for its lifetime.
+                        _debug_events: Some(bp_events_guard),
                     };
                     // The Shell's own theme copy follows the global too (its
                     // render and the tab strip read it directly).
                     cx.observe_global::<ide_gpui::platform::theme::Theme>(|shell: &mut Shell, cx| {
                         shell.theme = ide_gpui::platform::theme::theme(cx).clone();
                         cx.notify();
+                    })
+                    .detach();
+                    let bp_drain_pending = bp_pending.clone();
+                    let bp_drain_notify = bp_notify.clone();
+                    cx.spawn(async move |this, cx| {
+                        loop {
+                            bp_drain_notify.notified().await;
+                            let batch: Vec<_> =
+                                std::mem::take(&mut *bp_drain_pending.lock().unwrap());
+                            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                                let host = ide_gpui::platform::ipc::host(cx);
+                                for path in batch {
+                                    // refresh_states is a sync op
+                                    // (ops/debug.rs:662-664), no runtime hop;
+                                    // the lock scope stays inside the sync
+                                    // update (C5-D1: never across an await).
+                                    if let Err(e) = shell
+                                        .debugger
+                                        .lock()
+                                        .map_err(|_| "debugger state lock poisoned".to_string())
+                                        .and_then(|mut lane| {
+                                            lane.refresh_breakpoint_states(&host, path).map_err(|e| format!("{e:?}"))
+                                        })
+                                    {
+                                        tracing::warn!("breakpoint states refresh failed: {e}");
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        }
                     })
                     .detach();
                     // Live system-mode follow: registered once the shell entity

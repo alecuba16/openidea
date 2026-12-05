@@ -122,6 +122,55 @@ pub fn line_decoration(theme: &IslandsTheme, mark: &GutterMark) -> Option<LineDe
     Some(decoration)
 }
 
+/// One breakpoint dot as a kit line decoration: the marker in the gutter's
+/// icon column, no row band (breakpointGutter.ts paints only the marker
+/// class). Colour by look: Normal/Verified the danger red (the reference's
+/// breakpoint red), Disabled/Muted the muted grey, Conditional the dashed
+/// accent circle, Log the diamond, Unverified the dashed muted circle.
+pub fn breakpoint_line_decoration(
+    theme: &IslandsTheme,
+    mark: &crate::debugger::breakpoints::BreakpointMark,
+) -> LineDecoration {
+    use crate::debugger::breakpoints::BreakpointLook;
+    let (icon, color) = match mark.look {
+        BreakpointLook::Normal | BreakpointLook::Verified => ("icons/circle-dot.svg", theme.danger()),
+        BreakpointLook::Disabled | BreakpointLook::Muted => ("icons/circle-off.svg", theme.palette.fg_muted),
+        BreakpointLook::Conditional => ("icons/circle-dot-dashed.svg", theme.palette.accent),
+        BreakpointLook::Log => ("icons/diamond.svg", theme.palette.accent),
+        BreakpointLook::Unverified => ("icons/circle-dot-dashed.svg", theme.palette.fg_muted),
+    };
+    LineDecoration::new((mark.line - 1) as usize).with_gutter_icon(icon, color)
+}
+
+/// The breakpoint provider: same shape as GutterLineDecorations but over
+/// the breakpoint marks vector. has_gutter_icons true so the gutter
+/// reserves the icon column; the marker only paints on marked rows.
+pub struct BreakpointLineDecorations {
+    marks: Rc<RefCell<Vec<crate::debugger::breakpoints::BreakpointMark>>>,
+}
+
+impl BreakpointLineDecorations {
+    pub fn new(marks: Rc<RefCell<Vec<crate::debugger::breakpoints::BreakpointMark>>>) -> Self {
+        Self { marks }
+    }
+}
+
+impl LineDecorationProvider for BreakpointLineDecorations {
+    fn line_decorations(&self, rows: Range<usize>, cx: &gpui_kit::App) -> Vec<LineDecoration> {
+        let theme = ide_gpui::platform::theme::theme(cx);
+        let marks = self.marks.borrow();
+        marks
+            .iter()
+            .filter(|mark| rows.contains(&((mark.line - 1) as usize)))
+            .map(|mark| breakpoint_line_decoration(theme, mark))
+            .collect()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
+    }
+}
+
 /// The pane's gutter provider: the editor asks it every frame for the visible
 /// rows, it answers from the shared marks snapshot. Icon column on: the kit
 /// reserves the column for every row so the gutter keeps its width while

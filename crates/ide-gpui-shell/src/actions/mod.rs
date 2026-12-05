@@ -83,6 +83,13 @@ pub enum ShellAction {
     /// five palette-only; editorTextFocus gates them.
     MergeAccept(crate::editor::merge::Resolution),
     MergeStep(bool),
+    /// Line breakpoints (debug.*, features/debugger/actions.ts:1286-1420).
+    /// Toggle/remove operate on the shell's debugger lane state
+    /// (debugger::DebuggerState); the drain owns the host sync.
+    ToggleBreakpoint,
+    ToggleBreakpointEnabled,
+    RemoveAllBreakpoints,
+    RemoveAllBreakpointsInFile,
     /// Inert by construction: the drain never acts on these — the specs
     /// exist so the preset bindings resolve (ledger MISSING-3 closes as
     /// REGISTERED-INERT), and `notebookFocus` never publishes true, so the
@@ -143,6 +150,7 @@ pub fn install(cx: &mut App) {
     install_editor_keys(cx);
     install_vcs(cx);
     install_file(cx);
+    install_debug(cx);
     install_notebook(cx);
 }
 
@@ -368,6 +376,49 @@ fn install_vcs(cx: &App) {
 /// for the registrations plan's symmetry; no rows today.
 fn install_file(cx: &App) {
     let _ = cx;
+}
+
+/// debug.* line-breakpoint rows (features/debugger/actions.ts:1286-1420,
+/// intellij-macos.ts:382-386). Titles are the catalog keys, resolved at
+/// registration like every other row; the two caret rows are editor-gated
+/// (TS cursor() returns nothing without one), the two removeAll rows are
+/// pane-less like TS. toggleTemporary/viewBreakpoints/mute need C6-C7
+/// surfaces (their store fields/dialog), deferred to those lanes.
+fn install_debug(cx: &App) {
+    register(
+        cx,
+        spec(
+            "debug.toggleBreakpoint",
+            "Toggle Line Breakpoint",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::ToggleBreakpoint,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "debug.toggleBreakpointEnabled",
+            "Toggle Breakpoint Enabled",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::ToggleBreakpointEnabled,
+        ),
+    );
+    register(
+        cx,
+        spec("debug.removeAllBreakpoints", "Remove All Breakpoints", None, None, ShellAction::RemoveAllBreakpoints),
+    );
+    register(
+        cx,
+        spec(
+            "debug.removeAllBreakpointsInFile",
+            "Remove All Breakpoints In The Current File",
+            None,
+            None,
+            ShellAction::RemoveAllBreakpointsInFile,
+        ),
+    );
 }
 
 /// The notebook rows, inert by construction (sabertooth's wave-5 memo §3

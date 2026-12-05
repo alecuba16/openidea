@@ -20,17 +20,18 @@ pub mod semantic;
 pub mod signature;
 pub mod snippet;
 
+use crate::debugger;
 use crate::editor::find_strip::FindStrip;
-use crate::gutter::{GutterLineDecorations, GutterMark};
+use crate::gutter::{BreakpointLineDecorations, GutterLineDecorations, GutterMark};
 use crate::theme::IslandsTheme;
 use gpui_kit::Focusable;
 use gpui_kit::component::input::{
-    Editor, EditorState, GutterStyle, InputEdit, InputEditsEvent, InputEvent, LineDecorationCollection, Position, Rope,
-    RopeExt, TextDecorationCollection,
+    Editor, EditorState, GutterColumn, GutterStyle, InputEdit, InputEditsEvent, InputEvent, InputHitArea,
+    LineDecorationCollection, Position, Rope, RopeExt, TextDecorationCollection,
 };
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, Task, Window, div, px, relative};
+use gpui_kit::{App, Context, Entity, MouseButton, MouseDownEvent, Task, Window, div, px, relative};
 use ide_core::error::ErrorKind;
 use ide_core::event::LspRefreshKind;
 use ide_core::{ChangeSet, Diagnostic, DocId, IdeError, IdeEvent, IdeResult, LanguageId, TextChange};
@@ -372,8 +373,13 @@ async fn sync_and_save(
 
 /// Integration hook for main.rs: builds the pane entity, the async open is
 /// already running when it returns.
-pub fn editor_pane(path: PathBuf, window: &Window, cx: &mut App) -> Entity<EditorPane> {
-    cx.new(|cx| EditorPane::new(path, window, cx))
+pub fn editor_pane(
+    path: PathBuf,
+    breakpoints: Arc<Mutex<debugger::DebuggerState>>,
+    window: &Window,
+    cx: &mut App,
+) -> Entity<EditorPane> {
+    cx.new(|cx| EditorPane::new(path, breakpoints, window, cx))
 }
 
 /// What the editor pane tells the workbench about. The pane never renders
@@ -446,6 +452,11 @@ type DiagnosticsQueue = Arc<Mutex<Vec<(String, Vec<Diagnostic>)>>>;
 /// landed every batch.
 pub struct EditorPane {
     host: Arc<ide_host::Host>,
+    /// The debugger lane's store, shared with the Shell (open_editor clones
+    /// its Arc here). The debug.* drain arms and the gutter both write/read
+    /// through it (debugger/mod.rs); every lock scope stays sync-small,
+    /// never across an await (C5-D1).
+    breakpoints: Arc<Mutex<debugger::DebuggerState>>,
     /// Doc ops run through `host.blocking` (tokio `spawn_blocking`), which
     /// needs the host runtime's context; GPUI's executor threads have none.
     runtime: tokio::runtime::Handle,
@@ -493,8 +504,16 @@ pub struct EditorPane {
     diagnostics_by_source: BTreeMap<String, Vec<Diagnostic>>,
     /// The marks the gutter provider paints, rebuilt after every batch.
     gutter_marks: Rc<RefCell<Vec<GutterMark>>>,
+    /// The breakpoint marks the second gutter provider paints
+    /// (debugger/breakpoints.rs BreakpointMark, 1-based lines); kept
+    /// separate from `gutter_marks` so the two diagnostics swap sites
+    /// never have to preserve breakpoint entries.
+    breakpoint_marks: Rc<RefCell<Vec<crate::debugger::breakpoints::BreakpointMark>>>,
     /// The editor's line-decoration collection the provider is registered in.
     gutter_collection: Option<LineDecorationCollection>,
+    /// The breakpoint provider's own collection (create_line_decorations
+    /// slot, registered right after the diagnostics one in `loaded`).
+    breakpoint_collection: Option<LineDecorationCollection>,
     /// The editor's text-decoration collection the wavy diagnostic
     /// underlines are set on (diagnostics_render.rs).
     diagnostics_collection: Option<TextDecorationCollection>,
@@ -557,7 +576,12 @@ enum PaneState {
 }
 
 impl EditorPane {
-    pub fn new(path: PathBuf, window: &Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        path: PathBuf,
+        breakpoints: Arc<Mutex<debugger::DebuggerState>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // The pane sources the backend itself (ipc.ts `hosts()`), like the
         // problems tool window.
         let host = ipc::host(cx);
@@ -642,6 +666,7 @@ impl EditorPane {
         });
         Self {
             host,
+            breakpoints,
             runtime,
             path,
             state: PaneState::Loading,
@@ -669,7 +694,9 @@ impl EditorPane {
             _diagnostics_notify: notify,
             diagnostics_by_source: BTreeMap::new(),
             gutter_marks: Rc::new(RefCell::new(Vec::new())),
+            breakpoint_marks: Rc::new(RefCell::new(Vec::new())),
             gutter_collection: None,
+            breakpoint_collection: None,
             diagnostics_collection: None,
             highlighting_level: highlighting_level::HighlightingLevel::Inspections,
             fold_guard: folding::RefreshGuard::new(),
@@ -748,6 +775,17 @@ impl EditorPane {
                         cx,
                     )
                 });
+                // Breakpoint dots, breakpointGutter.ts: a SECOND provider on
+                // its own collection with its own shared vector, so the
+                // diagnostics swap sites never touch it. Paint data comes
+                // from the shell's debugger store via the marks the pane
+                // swaps in `refresh_breakpoint_marks`.
+                let breakpoint_collection = editor.update(cx, |state, cx| {
+                    state.create_line_decorations_collection(
+                        Rc::new(BreakpointLineDecorations::new(self.breakpoint_marks.clone())),
+                        cx,
+                    )
+                });
                 // Wavy diagnostic underlines, diagnostics.ts text side: a
                 // dedicated collection the pane resets after every batch;
                 // ranges then track edits without the pane re-pushing.
@@ -799,6 +837,7 @@ impl EditorPane {
                 self.rainbow = rainbow_scanner;
                 self.rainbow_collection = rainbow_collection;
                 self.gutter_collection = Some(gutter_collection);
+                self.breakpoint_collection = Some(breakpoint_collection);
                 self.diagnostics_collection = Some(diagnostics_collection);
                 // signature.rs: the per-document fetcher. doc_generation rides
                 // the fold stamp (RefreshGuard is the pane's editor-generation
@@ -1151,6 +1190,113 @@ impl EditorPane {
     /// the pane paints right now (expect_gutter_marks).
     pub fn gutter_mark_count(&self) -> usize {
         self.gutter_marks.borrow().len()
+    }
+
+    /// The breakpoint marks the gutter provider would paint right now
+    /// (the corpus needs its own counter; diagnostics stay 0 here).
+    pub fn breakpoint_mark_count(&self) -> usize {
+        self.breakpoint_marks.borrow().len()
+    }
+
+    /// Re-reads this file's breakpoint marks off the debugger store into
+    /// the breakpoint provider's shared vector. Called after every store
+    /// write (gutter click, debug.* drain, event refresh) — the gutter
+    /// paints on the next frame.
+    pub fn refresh_breakpoint_marks(&mut self, cx: &mut Context<Self>) {
+        let marks = self.breakpoints.lock().map(|store| store.gutter_marks(&self.path)).unwrap_or_default();
+        *self.breakpoint_marks.borrow_mut() = marks;
+        cx.notify();
+    }
+
+    /// debug.toggleBreakpoint at the caret (actions.ts:1286): toggle the
+    /// breakpoint on the caret line, then the store's sync path. The smart
+    /// Java method/field variants and the blank-line guard are C6+; the
+    /// plain toggle matches store.ts's toggleBreakpoint:222.
+    pub fn toggle_breakpoint_at_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let line = self.cursor_position(cx).line;
+        self.toggle_breakpoint_at(self.path.clone(), line, window, cx);
+    }
+
+    /// debug.toggleBreakpointEnabled at the caret (actions.ts:1374): flip
+    /// the breakpoint on the caret line; a no-op (still a sync) when none.
+    pub fn toggle_breakpoint_enabled_at_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let line = self.cursor_position(cx).line;
+        self.toggle_breakpoint_enabled_at(self.path.clone(), line, window, cx);
+    }
+
+    /// breakpointGutter.ts mousedown: the gutter-click toggle. The store
+    /// write and the to_backend read happen under one lock; the host op
+    /// awaits with no store ref, then the states apply under a fresh lock
+    /// (C5-D1: no MutexGuard across an await). TS debounces the sync 120ms
+    /// (store.ts SYNC_DELAY:73); the port syncs once per toggle — accepted
+    /// delta, one op either way.
+    fn toggle_breakpoint_at(&mut self, path: PathBuf, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        // Add and remove both sync the file (store.ts scheduleSync fires on
+        // any setFile change), so the toggle's outcome never gates the op.
+        let list = {
+            let Ok(mut store) = self.breakpoints.lock() else { return };
+            store.toggle_breakpoint(&path, line);
+            store.breakpoints.to_backend(&path)
+        };
+        let breakpoints = self.breakpoints.clone();
+        let host = self.host.clone();
+        let runtime = host.runtime.clone();
+        let sync_path = path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            // sync_file's split shape (C5-D1): send, await states, apply.
+            let states = runtime
+                .spawn(async move {
+                    ide_host::ops::debug::debug_set_breakpoints(
+                        &host,
+                        debugger::breakpoints::MAIN_WINDOW,
+                        sync_path,
+                        list,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            if let (Ok(states), Ok(mut store)) = (states, breakpoints.lock()) {
+                store.breakpoints.apply_states(&path, states);
+            }
+            let _ = this.update_in(cx, |pane, _window, cx| pane.refresh_breakpoint_marks(cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// toggleBreakpointEnabled's sync path (actions.ts:1374 → store.ts's
+    /// scheduleSync): same split discipline as the toggle.
+    fn toggle_breakpoint_enabled_at(&mut self, path: PathBuf, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let list = {
+            let Ok(mut store) = self.breakpoints.lock() else { return };
+            store.breakpoints.toggle_enabled_at(&path, line);
+            store.breakpoints.to_backend(&path)
+        };
+        let breakpoints = self.breakpoints.clone();
+        let host = self.host.clone();
+        let runtime = host.runtime.clone();
+        let sync_path = path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let states = runtime
+                .spawn(async move {
+                    ide_host::ops::debug::debug_set_breakpoints(
+                        &host,
+                        debugger::breakpoints::MAIN_WINDOW,
+                        sync_path,
+                        list,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            if let (Ok(states), Ok(mut store)) = (states, breakpoints.lock()) {
+                store.breakpoints.apply_states(&path, states);
+            }
+            let _ = this.update_in(cx, |pane, _window, cx| pane.refresh_breakpoint_marks(cx));
+        })
+        .detach();
+        cx.notify();
     }
 
     /// The uitest surface for the signature gate: whether the popup is
@@ -1841,6 +1987,29 @@ impl Render for EditorPane {
         // file name lives on the tab, cursor and dirty state on the status
         // bar, so the island is just the editor.
         let pane = div().id("editor-pane").size_full().flex().flex_col().bg(theme.island());
+        // breakpointGutter.ts mousedown: a click on the gutter's icon
+        // column toggles that line's breakpoint. The kit editor's own
+        // handler ignores gutter clicks, so the unclaimed click bubbles to
+        // this wrapper; hit_test (gpui-base state.rs:4607) reports which
+        // column and row the point is over, positions are window-space
+        // (the kit passes event.position raw, state.rs:2983). Only the icon
+        // column reacts (breakpointGutter marks the icon slot only).
+        let pane = pane.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |pane: &mut EditorPane, event: &MouseDownEvent, window, cx| {
+                let editor = if let PaneState::Ready { editor, .. } = &pane.state { editor.clone() } else { return };
+                let hit = editor.read(cx).hit_test(event.position);
+                let Some(hit) = hit else { return };
+                let InputHitArea::Gutter { column, .. } = hit.area else { return };
+                if column != Some(GutterColumn::Icons) {
+                    return;
+                }
+                let Some(row) = hit.row else {
+                    return;
+                };
+                pane.toggle_breakpoint_at(pane.path().to_path_buf(), row as u32, window, cx);
+            }),
+        );
         match &self.state {
             PaneState::Loading => pane.child(
                 div()

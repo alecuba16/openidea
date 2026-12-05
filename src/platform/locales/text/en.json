@@ -5562,5 +5562,9 @@
   "{pending} change left": "{pending} change left",
   "{pending} changes left": "{pending} changes left",
   "Parameter Info": "Parameter Info",
-  "<no parameters>": "<no parameters>"
+  "<no parameters>": "<no parameters>",
+  "Toggle Line Breakpoint": "Toggle Line Breakpoint",
+  "Toggle Breakpoint Enabled": "Toggle Breakpoint Enabled",
+  "Remove All Breakpoints": "Remove All Breakpoints",
+  "Remove All Breakpoints In The Current File": "Remove All Breakpoints In The Current File"
 }

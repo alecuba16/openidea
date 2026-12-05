@@ -6717,6 +6717,7 @@ dependencies = [
  "dunce",
  "gpui-kit",
  "ide-core",
+ "ide-dap",
  "ide-gpui",
  "ide-host",
  "ide-index",

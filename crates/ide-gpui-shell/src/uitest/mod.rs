@@ -116,6 +116,9 @@ pub enum Action {
     /// The gutter-marks count assert: how many diagnostic marks the pane
     /// paints right now (S4's highlighting-level gate surface).
     ExpectGutterMarks(usize),
+    /// The breakpoint-marks count assert: how many line breakpoints the
+    /// pane's gutter provider would paint (C5's store→marks surface).
+    ExpectBreakpointMarks(usize),
     /// The semantic-token count assert: how many tokens the last completed
     /// provider answer carried (S5's push surface).
     ExpectSemanticTokens(usize),
@@ -179,6 +182,7 @@ impl Action {
             Action::ExpectOverlay(_) => "expect_overlay",
             Action::ExpectOverlayNot(_) => "expect_overlay_not",
             Action::ExpectGutterMarks(_) => "expect_gutter_marks",
+            Action::ExpectBreakpointMarks(_) => "expect_breakpoint_marks",
             Action::ExpectSemanticTokens(_) => "expect_semantic_tokens",
             Action::ExpectMergePending(_) => "expect_merge_pending",
             Action::ExpectSignatureHelp(_) => "expect_signature_help",
@@ -271,6 +275,15 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 match n.parse::<usize>() {
                     Ok(n) => Action::ExpectGutterMarks(n),
                     Err(_) => return Err(format!("line {}: expect_gutter_marks needs a count, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_breakpoint_marks" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectBreakpointMarks(n),
+                    Err(_) => {
+                        return Err(format!("line {}: expect_breakpoint_marks needs a count, got '{}'", idx + 1, n));
+                    }
                 }
             }
             "expect_semantic_tokens" => {
@@ -892,6 +905,13 @@ mod tests {
         assert_eq!(parse("expect_gutter_marks 3\n").unwrap(), vec![Action::ExpectGutterMarks(3)]);
         assert!(parse("expect_gutter_marks x\n").is_err());
         assert!(parse("expect_gutter_marks\n").is_err());
+    }
+
+    #[test]
+    fn expect_breakpoint_marks_parses_a_count() {
+        assert_eq!(parse("expect_breakpoint_marks 1\n").unwrap(), vec![Action::ExpectBreakpointMarks(1)]);
+        assert!(parse("expect_breakpoint_marks x\n").is_err());
+        assert!(parse("expect_breakpoint_marks\n").is_err());
     }
 
     #[test]
