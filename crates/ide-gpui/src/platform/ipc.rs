@@ -19,6 +19,7 @@ use ide_core::{IdeEvent, IdeResult, RequestId, SharedSink};
 use ide_host::Host;
 use ide_host::SinkFactory;
 use ide_host::ops;
+use ide_host::plugins::PluginEvent;
 use ide_host::rpc::{ChannelMessage, ChannelSignal, ChannelSink, Dispatcher};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -38,6 +39,13 @@ pub struct IdeHost(pub Arc<Host>);
 
 impl Global for IdeHost {}
 
+/// The plugin host's owning reference (Tauri's `AppState.plugins`); the host
+/// itself only holds a [`Weak`](std::sync::Weak) — without this global the
+/// loader thread exits and installed plugins never load.
+pub struct PluginHostGlobal(pub Arc<ide_host::plugins::PluginHost>);
+
+impl Global for PluginHostGlobal {}
+
 /// Installs `host` as the global backend for this app, on the main thread
 /// only (the drain of [`init`] does this for hosts built on workers).
 pub fn set_host(cx: &mut App, host: Arc<Host>) {
@@ -46,6 +54,11 @@ pub fn set_host(cx: &mut App, host: Arc<Host>) {
 
 pub fn host(cx: &App) -> Arc<Host> {
     cx.global::<IdeHost>().0.clone()
+}
+
+/// The owning plugin host, when the shell booted it (B0).
+pub fn plugin_host(cx: &App) -> Option<Arc<ide_host::plugins::PluginHost>> {
+    cx.try_global::<PluginHostGlobal>().map(|g| g.0.clone())
 }
 
 /// Some when the backend host has landed on the main loop; the boot polls
@@ -310,10 +323,33 @@ enum Delivery {
     Event(Box<QueuedEvent>),
     Stream(ChannelMessage),
     Host(Arc<Host>),
+    Plugin(Arc<ide_host::plugins::PluginHost>),
 }
 
 /// The channel every backend thread reaches the main loop through.
 static DELIVERY: OnceLock<mpsc::UnboundedSender<Delivery>> = OnceLock::new();
+
+/// Window-scoped plugin events queued from backend threads until a plugin
+/// surface renders them (the Tauri adapter keeps a per-window subscriber map;
+/// the shell's consumers land in B5 — plumbing first).
+static PLUGIN_EVENTS: OnceLock<mpsc::UnboundedSender<PluginEvent>> = OnceLock::new();
+
+/// Queues a [`PluginEvent`] from any thread. Dropped until a surface owns
+/// the [`plugin_event_stream`] receiver (B5 installs it at boot); with no
+/// plugin surface there are only a handful of boot events, so nothing is
+/// lost that a consumer could have shown.
+pub fn queue_plugin_event(event: PluginEvent) {
+    if let Some(tx) = PLUGIN_EVENTS.get() {
+        let _ = tx.send(event);
+    }
+}
+
+/// The receiver half of [`queue_plugin_event`], installed once at boot; the
+/// draining surface owns it and polls it on its frame tick (B5).
+pub fn plugin_event_stream() -> Option<mpsc::UnboundedReceiver<PluginEvent>> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    PLUGIN_EVENTS.set(tx).is_ok().then_some(rx)
+}
 
 /// One queued delivery, from the backend thread that emitted it.
 struct QueuedEvent {
@@ -447,6 +483,9 @@ pub fn init(cx: &mut App) -> SinkFactory {
                 Delivery::Host(host) => cx.update(|cx| {
                     cx.set_global(IdeHost(host));
                 }),
+                Delivery::Plugin(plugins) => cx.update(|cx| {
+                    cx.set_global(PluginHostGlobal(plugins));
+                }),
             }
         }
     })
@@ -465,6 +504,14 @@ pub fn init(cx: &mut App) -> SinkFactory {
 pub fn set_host_on_main(host: Arc<Host>) {
     if let Some(tx) = DELIVERY.get() {
         let _ = tx.send(Delivery::Host(host));
+    }
+}
+
+/// Hands the built plugin host to the main loop; it installs as the owning
+/// [`PluginHostGlobal`] there (B0: the shell's `AppState.plugins`).
+pub fn set_plugin_host_on_main(plugins: Arc<ide_host::plugins::PluginHost>) {
+    if let Some(tx) = DELIVERY.get() {
+        let _ = tx.send(Delivery::Plugin(plugins));
     }
 }
 
@@ -792,5 +839,21 @@ mod tests {
             deliver_stream(&registry, &message);
         }
         assert_eq!(*seen.lock(), [7, 9]);
+    }
+
+    #[test]
+    fn plugin_events_require_installed_receiver() {
+        // Before B5 installs the receiver, queue_plugin_event drops silently
+        // (the sink must never panic on a UI-less shell).
+        queue_plugin_event(PluginEvent::CommandsChanged);
+
+        // Once a surface owns the stream, events queue in order and the
+        // sender half survives drops of the receiver's clones.
+        let mut rx = plugin_event_stream().expect("first install");
+        queue_plugin_event(PluginEvent::RunTargetsChanged);
+        queue_plugin_event(PluginEvent::DocumentIndexesChanged);
+        assert!(matches!(rx.blocking_recv(), Some(PluginEvent::RunTargetsChanged)));
+        assert!(matches!(rx.blocking_recv(), Some(PluginEvent::DocumentIndexesChanged)));
+        assert!(rx.try_recv().is_err());
     }
 }

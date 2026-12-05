@@ -38,6 +38,7 @@ use ide_gpui_shell::workbench::statusbar::{self, StatusData};
 use ide_gpui_shell::workbench::{stripes, titlebar};
 use ide_host::Host;
 use ide_host::ops::project::settings_get_global;
+use ide_host::plugins::{FileSecretStore, HostWorkspace, OFFICIAL_MARKET_INDEX, PluginEvent, PluginHostConfig};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -2581,6 +2582,42 @@ fn main() {
                     runtime: handle,
                     project_environment: false,
                 }));
+                // The plugin host shares the app-data root (Tauri's adapter:
+                // commands/plugin.rs create_host:72 — the shell's B0 wiring,
+                // plan 6b). The sink forwards the host-side side effects inline
+                // (LanguagesChanged re-syncs detection/LSP/DAP; the remote-dev
+                // half is Tauri-only); window-scoped events queue in the shell
+                // registry until a plugin surface renders them (B5).
+                let plugin_sink_host = host.clone();
+                let plugin_sink = move |_client: Option<&str>, event: PluginEvent| {
+                    if matches!(event, PluginEvent::LanguagesChanged) {
+                        plugin_sink_host.plugin_languages_changed();
+                    }
+                    ide_gpui::platform::ipc::queue_plugin_event(event);
+                };
+                match ide_host::plugins::construct(PluginHostConfig {
+                    plugins_dir: data_dir.join("plugins"),
+                    sink: Arc::new(plugin_sink),
+                    workspace: Some(Arc::new(HostWorkspace(Arc::downgrade(&host)))),
+                    secret_store: Some(Arc::new(FileSecretStore { dir: data_dir.join("secrets") })),
+                    use_credential_store: false,
+                    default_market_url: Some(OFFICIAL_MARKET_INDEX.into()),
+                    downloads: Some(host.global_settings.effective().tool_downloads.clone()),
+                    project_policy: Some(Arc::new({
+                        let host = Arc::downgrade(&host);
+                        move |root: &Path| {
+                            host.upgrade().is_some_and(|h| h.trust.trusted(root).unwrap_or(false))
+                        }
+                    })),
+                    host_wiring: Some(host.clone()),
+                    limits: Default::default(),
+                    timing: Default::default(),
+                }) {
+                    Ok(plugins) => {
+                        ide_gpui::platform::ipc::set_plugin_host_on_main(plugins);
+                    }
+                    Err(e) => eprintln!("plugin host construction failed: {e}"),
+                }
                 ide_gpui::platform::ipc::set_host_on_main(host.clone());
                 // The worker installs the host as the ipc global; the boot
                 // open-project spawn polls the global until it lands (the
