@@ -3,6 +3,8 @@
 //! B2 owns the store; see execution-plan-6b.md.
 
 pub mod changes;
+pub mod composer;
+pub mod home;
 pub mod list;
 pub mod mcp;
 pub mod memory;
