@@ -3,6 +3,7 @@
 //! like the React frontend's live CM6 change forwarding.
 
 pub mod completion;
+pub mod diagnostics_render;
 pub mod find_strip;
 pub mod goto_definition;
 pub mod goto_dialog;
@@ -15,7 +16,7 @@ use crate::theme::IslandsTheme;
 use gpui_kit::Focusable;
 use gpui_kit::component::input::{
     Editor, EditorState, GutterStyle, InputEdit, InputEditsEvent, InputEvent, LineDecorationCollection, Position, Rope,
-    RopeExt,
+    RopeExt, TextDecorationCollection,
 };
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::*;
@@ -418,6 +419,9 @@ pub struct EditorPane {
     gutter_marks: Rc<RefCell<Vec<GutterMark>>>,
     /// The editor's line-decoration collection the provider is registered in.
     gutter_collection: Option<LineDecorationCollection>,
+    /// The editor's text-decoration collection the wavy diagnostic
+    /// underlines are set on (diagnostics_render.rs).
+    diagnostics_collection: Option<TextDecorationCollection>,
     /// The last editorTextFocus value published, so render publishes
     /// transitions only (the terminalFocus cache shape, terminal/pane.rs).
     published_focus: bool,
@@ -507,6 +511,7 @@ impl EditorPane {
             diagnostics_by_source: BTreeMap::new(),
             gutter_marks: Rc::new(RefCell::new(Vec::new())),
             gutter_collection: None,
+            diagnostics_collection: None,
             published_focus: false,
         }
     }
@@ -554,6 +559,12 @@ impl EditorPane {
                         cx,
                     )
                 });
+                // Wavy diagnostic underlines, diagnostics.ts text side: a
+                // dedicated collection the pane resets after every batch;
+                // ranges then track edits without the pane re-pushing.
+                let diagnostics_collection = editor.update(cx, |state, cx| {
+                    state.create_decorations_collection(Vec::new(), cx)
+                });
                 cx.subscribe(&editor, |pane, _, event: &InputEditsEvent, cx| {
                     pane.handle_edits(event, cx);
                 })
@@ -581,6 +592,7 @@ impl EditorPane {
                 editor.read(cx).focus_handle(cx).clone().focus(window, cx);
                 self.state = PaneState::Ready { doc, editor };
                 self.gutter_collection = Some(gutter_collection);
+                self.diagnostics_collection = Some(diagnostics_collection);
                 if let Some(target) = self.pending_goto.take() {
                     self.apply_goto(target, window, cx);
                 }
@@ -617,6 +629,14 @@ impl EditorPane {
         }
         let all: Vec<Diagnostic> = self.diagnostics_by_source.values().flatten().cloned().collect();
         *self.gutter_marks.borrow_mut() = GutterMark::from_diagnostics(&all);
+        // Wavy underlines from the same union (diagnostics_render.rs), set
+        // whole on the pane's collection; decorations follow edits between
+        // batches on their own.
+        if let (PaneState::Ready { doc, .. }, Some(collection)) = (&self.state, &self.diagnostics_collection) {
+            let theme = ide_gpui::platform::theme::theme(cx).clone();
+            let entries = diagnostics_render::diagnostic_entries(&doc.text, &all);
+            collection.set(diagnostics_render::text_decorations(&theme, &entries), cx);
+        }
         cx.notify();
     }
 
