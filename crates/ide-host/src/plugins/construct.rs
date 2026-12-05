@@ -136,15 +136,18 @@ pub fn construct(config: PluginHostConfig) -> IdeResult<Arc<PluginHost>> {
         let Some(host) = loader.upgrade() else { return };
         host.startup_finished();
         host.warm_component_cache();
+        let wake = host.event_wake();
         drop(host);
         // Event delivery; supervision (crash reports, idle reclaim, `on-schedule`);
         // the daily marketplace check (revocations).
         let mut market_due = Instant::now() + Duration::from_secs(60);
-        for n in 1u32.. {
-            std::thread::sleep(event_flush);
+        let mut tick_due = Instant::now() + event_flush * supervision_every;
+        loop {
+            wake.wait(event_flush);
             let Some(host) = loader.upgrade() else { return };
             host.flush_events();
-            if n % supervision_every == 0 {
+            if Instant::now() >= tick_due {
+                tick_due = Instant::now() + event_flush * supervision_every;
                 host.tick();
             }
             if Instant::now() >= market_due {

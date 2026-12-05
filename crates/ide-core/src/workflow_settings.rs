@@ -56,6 +56,17 @@ impl Default for DiffViewerSettings {
 }
 
 /// Settings › Version Control › Subversion (`vcs.svn`).
+/// Branch and tag URL layout configured for one Subversion repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SvnBranchConfig {
+    /// Trunk URL (e.g. `https://svn.example.com/repos/project/trunk`).
+    pub trunk_url: String,
+    /// Folders holding branches/tags (e.g. `["https://svn.example.com/repos/project/branches"]`).
+    pub branch_locations: Vec<String>,
+}
+
+/// Settings › Version Control › Subversion (`vcs.svn`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SvnSettings {
@@ -67,6 +78,8 @@ pub struct SvnSettings {
     /// Pass `--config-dir config_dir` to every svn command.
     pub use_custom_config_dir: bool,
     pub config_dir: String,
+    /// Configured trunk/branch locations keyed by normalized repository root URL or WC root.
+    pub branch_configurations: std::collections::BTreeMap<String, SvnBranchConfig>,
 }
 
 impl Default for SvnSettings {
@@ -78,6 +91,7 @@ impl Default for SvnSettings {
             interactive: !cfg!(windows),
             use_custom_config_dir: false,
             config_dir: String::new(),
+            branch_configurations: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -587,6 +601,8 @@ pub struct DebuggerSettings {
     pub flutter_hot_reload_on_save: bool,
     /// Java: whether to reload changed classes into running debug sessions after compilation.
     pub hot_swap_after_compile: HotSwapPolicy,
+    /// Built-in Server: starting loopback port for `/api/file/<path>:<line>` requests.
+    pub built_in_server_port: u16,
     pub python: PythonDebuggerSettings,
     pub cpp: CppDebuggerSettings,
 }
@@ -610,6 +626,7 @@ impl Default for DebuggerSettings {
             debug_server_page: false,
             flutter_hot_reload_on_save: true,
             hot_swap_after_compile: HotSwapPolicy::Ask,
+            built_in_server_port: 63342,
             python: PythonDebuggerSettings::default(),
             cpp: CppDebuggerSettings::default(),
         }
@@ -752,6 +769,8 @@ impl Default for TerminalSettings {
 #[serde(default, rename_all = "camelCase")]
 pub struct ActionsOnSaveSettings {
     pub optimize_imports: bool,
+    /// Rearrange code: class members in arrangement order, for the languages that have it.
+    pub rearrange: bool,
     /// Run code cleanup (`source.fixAll`).
     pub cleanup: bool,
 }

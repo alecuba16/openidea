@@ -320,6 +320,43 @@ impl ClientHandler {
         true
     }
 
+    /// kotlin-lsp's `intellij/importLog`: one line of the build tool's output while it
+    /// imports. It sends no `$/progress` report during that phase, so each line counts as
+    /// activity on its import task (a busy Gradle is not stuck), and a `> Task :…` line
+    /// becomes the task's message. Gradle running out of heap is raised as a warning.
+    fn kotlin_import_log(&self, mgr: &LspManager, params: &Value) {
+        let text = params.get("message").and_then(Value::as_str).unwrap_or_default();
+        tracing::debug!(server = ?self.server.id, generation = self.generation, "[{}] import: {text}", self.server.name);
+        let step = crate::kotlin_lsp::import_step(text);
+        // The reader thread is outside the runtime: read the clock `watch_progress` compares with.
+        let _clock = mgr.runtime.enter();
+        // Only a new step or a task marked stuck needs an event; other lines just keep it alive.
+        let reports: Vec<String> = {
+            let mut progress = self.server.progress.lock();
+            progress
+                .iter_mut()
+                .filter(|(_, p)| p.title.contains("Import"))
+                .filter_map(|(token, p)| {
+                    p.last = tokio::time::Instant::now();
+                    (step.is_some() || p.stalled).then(|| token.clone())
+                })
+                .collect()
+        };
+        for token in reports {
+            self.progress(mgr, json!({ "token": token, "value": { "kind": "report", "message": step } }));
+        }
+        if let Some(body) = crate::kotlin_lsp::gradle_out_of_memory(text)
+            && mgr.first_message(&self.server.name, "Gradle ran out of memory")
+        {
+            tracing::warn!(server = ?self.server.id, generation = self.generation, "[{}] {text}", self.server.name);
+            mgr.sink().emit(IdeEvent::Notify {
+                level: NotifyLevel::Warning,
+                title: "Gradle ran out of memory".into(),
+                body: Some(body),
+            });
+        }
+    }
+
     /// Ends every running task of a tsserver that died at its heap limit: the process
     /// behind them is gone, so no `end` will ever arrive. Without this the tasks sit
     /// as zombies until [`PROGRESS_STALE`] and the server stays "loading", holding
@@ -476,6 +513,10 @@ impl ClientHandler {
 
     fn show_message(&self, mgr: &LspManager, params: &Value) {
         let text = params.get("message").and_then(Value::as_str).unwrap_or_default().to_owned();
+        // "Renew or activate a license" doesn't apply to a free preview build: its status offers the update.
+        if self.expired_license(mgr, &text) {
+            return;
+        }
         // rust-analyzer built from source reports its own slow main-loop turns as errors, meant for
         // its developers (`poke_rust_analyzer_developer`); nothing for the user to act on.
         if text.starts_with("overly long loop turn") {
@@ -495,6 +536,16 @@ impl ClientHandler {
             return;
         }
         mgr.sink().emit(IdeEvent::Notify { level, title: self.server.name.clone(), body: Some(text) });
+    }
+
+    /// Whether `text` says the running build's license ran out; if so, its status says so.
+    fn expired_license(&self, mgr: &LspManager, text: &str) -> bool {
+        if !crate::server::reports_expired_license(text) {
+            return false;
+        }
+        tracing::warn!(server = ?self.server.id, generation = self.generation, "[{}] {text}", self.server.name);
+        self.server.report_expired_while_running(self.generation, mgr.sink());
+        true
     }
 
     /// `window/showMessageRequest` expects `MessageActionItem | null`. Showing
@@ -563,10 +614,15 @@ impl ClientHandler {
                 // vtsls asks for the whole configuration as section `""`.
                 .map(|item| match item.get("section").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                     // The server's own section: its block under `settings` (basedpyright asks
-                    // `basedpyright` and `basedpyright.analysis`), else the options themselves.
-                    Some(section) if section == self.server.name => {
-                        options.get("settings").and_then(|s| s.get(section)).unwrap_or(&options).clone()
-                    }
+                    // `basedpyright` and `basedpyright.analysis`), or the block of the same
+                    // name at the top (the wrapped form the editor saves:
+                    // `{"intelephense": {...}}`), else the options themselves (#7609).
+                    Some(section) if section == self.server.name => options
+                        .get("settings")
+                        .and_then(|s| s.get(section))
+                        .or_else(|| options.get(section))
+                        .unwrap_or(&options)
+                        .clone(),
                     // Servers that take settings under `initializationOptions.settings`
                     // (jdtls) ask for the same sections later.
                     Some(section) => [&options, options.get("settings").unwrap_or(&Value::Null)]
@@ -722,9 +778,13 @@ impl Handler for ClientHandler {
             "textDocument/publishDiagnostics" => self.publish_diagnostics(&mgr, params),
             "dart/textDocument/publishFlutterOutline" => self.publish_flutter_outline(&mgr, params),
             "dart/textDocument/publishClosingLabels" => self.publish_closing_labels(&mgr, params),
+            crate::spring_beans::CHANGED if self.server.is_live(self.generation) => {
+                mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::SpringBeanMarkers })
+            }
             "window/showMessage" => self.show_message(&mgr, &params),
             "window/logMessage" => {
                 let text = params.get("message").and_then(Value::as_str).unwrap_or_default();
+                self.expired_license(&mgr, text);
                 if self.server.config.tsserver_project && tsserver_ran_out_of_memory(text) {
                     tracing::warn!(server = ?self.server.id, generation = self.generation, "[{}] {text}", self.server.name);
                     // The tasks of the dead tsserver never see their `end`: end them now
@@ -767,6 +827,9 @@ impl Handler for ClientHandler {
                 }
             }
             "tsserver/request" => mgr.forward_tsserver_requests(self.server.clone(), self.generation, params),
+            "intellij/importLog" if self.server.name == crate::kotlin_lsp::KOTLIN_LSP => {
+                self.kotlin_import_log(&mgr, &params)
+            }
             "intellij/workspaceImportState" if self.server.name == crate::kotlin_lsp::KOTLIN_LSP => {
                 crate::kotlin_lsp::record_import_state(&self.server, self.generation, &params)
             }

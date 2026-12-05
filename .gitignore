@@ -47,3 +47,7 @@ pycharm-screenshots/
 # Local app bundle from scripts/make-app.sh
 build/
 .uitest-dumps/
+
+# Session scratch: research digests and the locally signed server binary
+.orchestration-reports/
+.scratch-bin/

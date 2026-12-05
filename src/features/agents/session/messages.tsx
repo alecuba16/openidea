@@ -1,4 +1,4 @@
-import type { AgentEntry, AgentImage, AgentTask } from "@/bindings";
+import type { AgentEntry, AgentImage, AgentTurnSummary } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -19,7 +19,7 @@ import { messageTokens, parseMention } from "../composerModel";
 import { prependImagePrompt } from "../composerImages";
 import { formatDuration, formatSentAt, userMessageText } from "../conversation";
 import { isSignInErrorMessage, useAgentErrorText } from "../loginHint";
-import { isBusy, recoveryDividerLabel, type ReplyTimes, type ReplyTurn } from "../model";
+import { canForkAt, isBusy, recoveryDividerLabel, type ReplyTimes, type ReplyTurn } from "../model";
 import { useRevealedText } from "../reveal";
 import {
   composerDraft,
@@ -32,8 +32,10 @@ import {
   updateComposer,
   useAgents,
 } from "../store";
-import { PermissionLine, QuestionForm, type QuestionAnswer } from "./QuestionForm";
-import { providerName, samePropsExcept, type UserEntry } from "./shared";
+import { openTaskChanges } from "./ChangesTab";
+import { setChangesOptions } from "../changesOptions";
+import { PermissionLine, QuestionForm, QuestionRecord, type QuestionAnswer } from "./QuestionForm";
+import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./shared";
 import { SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
 
 /** When a message was sent, or when the turn behind a reply finished, and how long it took. */
@@ -67,7 +69,7 @@ function AgentMessage({
   working,
   onDiagramDrawn,
 }: {
-  task: AgentTask;
+  task: RowTask;
   text: string;
   turnCount: number;
   reply?: ReplyTurn;
@@ -107,7 +109,7 @@ function AgentMessage({
 }
 
 interface EntryProps {
-  task: AgentTask;
+  task: RowTask;
   entry: AgentEntry;
   /** Number of the turn this message started (from 0), when it started one. */
   turn: number | null;
@@ -219,22 +221,48 @@ function EntryView({
       if (!entry.questions?.length) return null;
       return <QuestionForm key={entry.id} task={task} entry={entry} questions={entry.questions} drafts={drafts} />;
     case "question":
+      if (entry.chosen) return <QuestionRecord task={task} entry={entry} />;
       return (
-        <div className={clsx(styles.permissionLine, entry.chosen ? styles.permissionDone : styles.permissionAsking)}>
-          <Icon name={!entry.chosen ? "warning" : entry.chosen === "Skipped" ? "minus" : "check"} size={14} />
+        <div className={clsx(styles.permissionLine, styles.permissionAsking)}>
+          <Icon name="warning" size={14} />
           <div className={styles.permissionBody}>
             <span className={styles.permissionTitle}>{entry.title}</span>
-            {entry.chosen && (
-              <span className={styles.permissionRecord}>
-                {entry.chosen === "Skipped" ? <T>Skipped</T> : entry.chosen}
-              </span>
-            )}
           </div>
         </div>
       );
+    case "notice":
+      return <NoticeEntry entry={entry} />;
     case "error":
       return <AgentErrorEntry task={task} message={entry.message} />;
   }
+}
+
+/** An agent's informational notice: a muted row, its severity only in the icon and border. */
+function NoticeEntry({ entry }: { entry: Extract<AgentEntry, { type: "notice" }> }) {
+  const tx = useTx();
+  const level = entry.severity === "warning" || entry.severity === "error" ? entry.severity : "info";
+  const label =
+    level === "error"
+      ? tx("Agent notice: error")
+      : level === "warning"
+        ? tx("Agent notice: warning")
+        : tx("Agent notice: information");
+  return (
+    <div
+      className={clsx(styles.permissionLine, styles[`notice${level[0]!.toUpperCase()}${level.slice(1)}`])}
+      role="status"
+    >
+      <Icon
+        name={level === "error" ? "error" : level === "warning" ? "warning" : "info"}
+        size={14}
+        aria-hidden="true"
+      />
+      <div className={styles.permissionBody} aria-label={label}>
+        <span className={styles.permissionTitle}>{entry.title}</span>
+        {entry.description && <span className={styles.noticeDescription}>{entry.description}</span>}
+      </div>
+    </div>
+  );
 }
 
 /** The reply and its times are rebuilt from the conversation with every chunk: what they say is what counts. */
@@ -254,15 +282,16 @@ export const Entry = memo(
 );
 
 /** Offers recovery for the current writer conflict without replacing the saved conversation. */
-function AgentErrorEntry({ task, message }: { task: AgentTask; message: string }) {
+function AgentErrorEntry({ task, message }: { task: RowTask; message: string }) {
   const [signingIn, setSigningIn] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const text = useAgentErrorText(message);
   const providerCanSignIn = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.canSignIn ?? false);
+  const providerBase = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.base ?? task.provider);
   const entries = useAgents((s) => s.entries.get(task.id));
   const canSignIn = isTauri() && providerCanSignIn && isSignInErrorMessage(message);
   const locked =
-    task.provider === "codex" &&
+    providerBase === "codex" &&
     task.status === "failed" &&
     task.error === message &&
     message.includes("already has an active writer");
@@ -342,7 +371,7 @@ function UserMessage({
   turn,
   turnCount,
 }: {
-  task: AgentTask;
+  task: RowTask;
   entry: UserEntry;
   turn: number | null;
   turnCount: number;
@@ -368,12 +397,10 @@ function UserMessage({
   const failed = (title: string) => (e: unknown) => notifications().notify({ level: "error", title, body: String(e) });
   const fail = failed("Couldn't send the message");
   const archived = task.status === "archived";
-  const idle = !archived && !isBusy(task.status) && turn !== null;
-  const { fork = false, rollback = false } = task.capabilities ?? {};
+  const { rollback = false } = task.capabilities ?? {};
   // Editing and running again from a message need an agent that can drop turns.
   const inPlace = !archived && rollback && turn !== null;
-  // A copy up to an earlier turn drops the later ones from the copied session.
-  const canFork = idle && fork && (rollback || turn === turnCount - 1);
+  const canFork = turn !== null && canForkAt(task, turn, turnCount);
   const text = userMessageText(entry.text);
   const images = entry.images ?? [];
   const startEditing = () => {
@@ -468,7 +495,46 @@ function UserMessage({
           )}
         </div>
       )}
+      {entry.doneMs != null && entry.turnSummary != null && (
+        <TurnDiff task={task} summary={entry.turnSummary} turn={turn} turnCount={turnCount} />
+      )}
     </div>
+  );
+}
+
+/**
+ * What the finished turn changed, as a quiet line under the message: clicking it opens the
+ * task's Changes tab on the last turn's scope. Only that turn exists there, so the button is
+ * disabled on earlier turns: their counts stay, the wrong-diff action does not.
+ */
+function TurnDiff({
+  task,
+  summary,
+  turn,
+  turnCount,
+}: {
+  task: RowTask;
+  summary: AgentTurnSummary;
+  turn: number | null;
+  turnCount: number;
+}) {
+  const tx = useTx();
+  const last = turn != null && turn === turnCount - 1;
+  return (
+    <button
+      type="button"
+      className={styles.turnDiff}
+      disabled={!last}
+      aria-label={last ? tx("Open the changes of the last turn") : undefined}
+      onClick={() => {
+        setChangesOptions({ scope: "turn" });
+        openTaskChanges(task.id);
+      }}
+    >
+      {summary.files === 1 ? tx`${summary.files} file changed` : tx`${summary.files} files changed`}
+      <span className={styles.added}>+{summary.added}</span>
+      <span className={styles.removed}>−{summary.removed}</span>
+    </button>
   );
 }
 

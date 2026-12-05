@@ -20,6 +20,8 @@ pub(crate) struct Timeline {
     cards: HashMap<String, usize>,
     /// Session messages, by message id.
     messages: HashMap<String, usize>,
+    /// The next agent text starts an entry of its own (see [`Timeline::seal`]).
+    sealed: bool,
 }
 
 /// What a `session/update` changed in the timeline.
@@ -133,15 +135,33 @@ impl Timeline {
                 self.plan = Some(index);
                 out.changed.push(index);
             }
+            "notice" => {
+                let entry = AgentEntry::Notice {
+                    title: str_field(update, "title"),
+                    description: str_field(update, "description"),
+                    severity: {
+                        let s = str_field(update, "severity");
+                        if s.is_empty() { "info".to_owned() } else { s }
+                    },
+                };
+                out.changed.push(self.push(entry));
+            }
             _ => {}
         }
         out
     }
 
+    /// A prompt is being sent: text the agent sent before it (a startup notice) is not the
+    /// start of the reply, so the reply's text gets an entry of its own.
+    pub fn seal(&mut self) {
+        self.sealed = true;
+    }
+
     fn append_text(&mut self, thought: bool, text: &str) -> usize {
+        let sealed = std::mem::take(&mut self.sealed);
         match self.entries.last_mut() {
-            Some(AgentEntry::Agent { text: t }) if !thought => t.push_str(text),
-            Some(AgentEntry::Thought { text: t, .. }) if thought => t.push_str(text),
+            Some(AgentEntry::Agent { text: t }) if !thought && !sealed => t.push_str(text),
+            Some(AgentEntry::Thought { text: t, .. }) if thought && !sealed => t.push_str(text),
             _ => {
                 let text = text.to_owned();
                 return self.push(if thought {
@@ -478,6 +498,30 @@ mod tests {
     }
 
     #[test]
+    fn notice_updates_get_their_own_entries_and_unknown_kinds_stay_empty() {
+        let mut t = Timeline::default();
+        assert_eq!(t.apply(&json!({"sessionUpdate": "future_kind", "x": 1})).changed, Vec::<usize>::new());
+        assert_eq!(t.apply(&json!({"sessionUpdate": "notice"})).changed, vec![0]);
+        assert!(matches!(
+            &t.entries[0],
+            AgentEntry::Notice { title, description, severity }
+                if title.is_empty() && description.is_empty() && severity == "info"
+        ));
+        // A non-string field is not one: the entry keeps the defaults.
+        assert_eq!(
+            t.apply(&json!({"sessionUpdate": "notice", "title": 5, "description": {"nested": true}})).changed,
+            vec![1]
+        );
+        assert!(matches!(
+            &t.entries[1],
+            AgentEntry::Notice { title, description, severity }
+                if title.is_empty() && description.is_empty() && severity == "info"
+        ));
+        let saved = serde_json::to_string(&t.entries).unwrap();
+        assert_eq!(Timeline::from_entries(serde_json::from_str(&saved).unwrap()).entries, t.entries);
+    }
+
+    #[test]
     fn an_execute_call_keeps_the_command_from_its_structured_input() {
         let mut t = Timeline::default();
         let command = |t: &Timeline, i: usize| match &t.entries[i] {
@@ -647,6 +691,7 @@ mod tests {
             steered: false,
             recovery: None,
             retry_attempt: None,
+            turn_summary: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0));
@@ -670,6 +715,7 @@ mod tests {
             steered,
             recovery: None,
             retry_attempt: None,
+            turn_summary: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0, false));

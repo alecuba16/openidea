@@ -148,12 +148,16 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.right": [],
   "editor.lineStart": [],
   "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
   "editor.upWithSelection": [],
   "editor.downWithSelection": [],
   "editor.leftWithSelection": [],
   "editor.rightWithSelection": [],
   "editor.lineStartWithSelection": [],
   "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
   "editor.scrollToCenter": ["Ctrl+M"],
   "tree.scrollToCenter": [],
   "editor.scrollUp": ["Ctrl+Up"],
@@ -340,6 +344,7 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
   "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": ["Ctrl+Alt+Shift+H"],
 
   // Build
   "build.buildProject": ["Ctrl+F9"],
@@ -487,6 +492,10 @@ export const intellijWindows: Record<string, string[]> = {
   "db.openValueWindow": [],
   "db.findInValue": ["Ctrl+F"],
   "db.execute": ["Ctrl+Enter"],
+  // Notebook (keyWhen: notebookFocus); Alt+Enter stays Show Intentions.
+  "notebook.runCell": ["Ctrl+Enter"],
+  "notebook.runCellSelectBelow": ["Shift+Enter"],
+  "notebook.runCellInsertBelow": [],
   "python.console.executeSelection": ["Alt+Shift+E"],
   "db.nextResultTab": ["Alt+Right"],
   "db.previousResultTab": ["Alt+Left"],
@@ -518,6 +527,7 @@ export const intellijWindows: Record<string, string[]> = {
   "agents.sendToAgent": [],
   // Agents task list (when it has focus)
   "agents.archiveTasks": ["Ctrl+Shift+E"],
+  "agents.taskSwitcher": ["Alt+Shift+T"],
   "agents.deleteTasks": ["Delete"],
   // Database tool window (when the tree has focus; `db.openConsole` anywhere).
   "db.openConsole": ["Ctrl+Shift+Q"],

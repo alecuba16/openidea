@@ -35,6 +35,9 @@ export const entryAction = (id: string) => id.slice(ACTION_PREFIX.length);
 const byPriority = (a: TitleItemContribution, b: TitleItemContribution) =>
   a.priority - b.priority || a.id.localeCompare(b.id);
 
+/** The agents menu widget, placed before the project selector when it sits on the left. */
+export const AGENTS_WIDGET = "agents.newTask";
+
 /** Widgets in their default place (built-ins included), by side. */
 function defaultWidgets(items: Iterable<TitleItemContribution>): { left: string[]; right: string[] } {
   const all = [...items];
@@ -46,7 +49,17 @@ function defaultWidgets(items: Iterable<TitleItemContribution>): { left: string[
     .filter((i) => i.align === "right")
     .sort(byPriority)
     .map((i) => i.id);
-  return { left: [PROJECT_WIDGET, ...(left.includes(VCS_WIDGET) ? [] : [VCS_WIDGET]), ...left], right };
+  // The agents menu's left default sits before the project selector (Agents › Placement).
+  const agents = left.includes(AGENTS_WIDGET) ? [AGENTS_WIDGET] : [];
+  return {
+    left: [
+      ...agents,
+      PROJECT_WIDGET,
+      ...(left.includes(VCS_WIDGET) ? [] : [VCS_WIDGET]),
+      ...left.filter((id) => id !== AGENTS_WIDGET),
+    ],
+    right,
+  };
 }
 
 export function defaultToolbar(items: Iterable<TitleItemContribution>): ToolbarLayout {
@@ -56,7 +69,7 @@ export function defaultToolbar(items: Iterable<TitleItemContribution>): ToolbarL
 
 /**
  * The entries to show per side: the saved order, plus widgets registered since
- * (not listed, not removed) at their default side's end.
+ * (not listed, not removed) next to their default neighbours.
  */
 export function resolveToolbar(
   saved: MainToolbarSettings | null | undefined,
@@ -71,10 +84,23 @@ export function resolveToolbar(
   const center = [...(saved.center ?? [])];
   const right = [...(saved.right ?? [])];
   const known = new Set([...left, ...center, ...right, ...(saved.hidden ?? [])]);
-  const d = defaultWidgets(list);
-  for (const id of d.left) if (!known.has(id)) left.push(id);
-  for (const id of d.right) if (!known.has(id)) right.push(id);
+  const d = defaultToolbar(list);
+  for (const id of d.left) if (!known.has(id)) insertAtDefault(left, id, d.left);
+  for (const id of d.right) if (!known.has(id) && !isActionEntry(id)) insertAtDefault(right, id, d.right);
   return { left, center, right };
+}
+
+/** Puts a new widget after its default predecessor on the side, else before its default successor, else at the end. */
+function insertAtDefault(side: string[], id: string, defaults: readonly string[]) {
+  const at = defaults.indexOf(id);
+  const before = defaults
+    .slice(0, at)
+    .reverse()
+    .find((e) => side.includes(e));
+  if (before !== undefined) return side.splice(side.indexOf(before) + 1, 0, id);
+  const after = defaults.slice(at + 1).find((e) => side.includes(e));
+  if (after !== undefined) return side.splice(side.indexOf(after), 0, id);
+  side.push(id);
 }
 
 /** The full editable layout (Customize Main Toolbar dialog). */

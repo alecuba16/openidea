@@ -10,6 +10,8 @@
 import { executeAction, type Action } from "@/platform/actions";
 import { t, tx } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri } from "@/platform/ipc";
+import type { OpenOutcome } from "@/bindings";
+import { ipcPath } from "@/platform/paths";
 import { isWebMode } from "@/platform/webBridge";
 import {
   basename,
@@ -22,7 +24,7 @@ import {
   useProject,
 } from "@/platform/project";
 import { confirmProjectTrust } from "@/platform/projectTrust";
-import { ask } from "@/workbench/messages";
+import { ask, confirm } from "@/workbench/messages";
 import { connectRemote, isRemoteWindow, parseRemoteLocation } from "@/platform/remote";
 import { holdSplash } from "@/platform/splash";
 import { editorService, maybeEditorService, notifications } from "@/workbench/contributions";
@@ -31,6 +33,7 @@ import { openTabColorPicker } from "@/workbench/TabColorPicker";
 import { cycleWindowTab, useWindowGroup } from "@/platform/windowGroups";
 import { editorSwitching } from "@/editor/api";
 import { showWorkspaceDialog } from "./WorkspaceDialog";
+import { sharedWindowActions } from "./sharedWindowActions";
 
 export const LAUNCH_EVENT = "openidea://launch";
 
@@ -40,7 +43,10 @@ function errorText(e: unknown) {
 
 function desktopOnly(): boolean {
   if (isTauri()) return false;
-  notifications().notify({ level: "warning", title: t("app.window.desktopOnly") });
+  notifications().notify({
+    level: "warning",
+    title: t("app.window.desktopOnly"),
+  });
   return true;
 }
 
@@ -146,22 +152,45 @@ export async function openPaths(
 }
 
 /**
- * `window_open_project`. When that may create a window, the trust question is asked here
- * first (IntelliJ IDEA asks before the project frame opens): the new window would otherwise
- * show its Welcome screen under the question. A WSL folder opens as a remote project, whose
- * window asks about the distribution's folder itself.
+ * `window_open_project`, with the task-bound launch field (`agents.openTaskInWorktreeWindow`).
+ * When that may create a window, the trust question is asked here first (IntelliJ IDEA asks
+ * before the project frame opens): the new window would otherwise show its Welcome screen
+ * under the question. A WSL folder opens as a remote project, whose window asks about the
+ * distribution's folder itself.
  */
-async function openProjectWindow(path: string, newWindow: boolean, files: readonly string[] = []) {
+async function openProjectCommand(
+  path: string,
+  newWindow: boolean,
+  files: readonly string[],
+  inTab: boolean,
+  task: string | null,
+): Promise<OpenOutcome> {
+  return call(commands.windowOpenProject(path, newWindow, [...files], inTab, task));
+}
+
+async function openProjectWindow(
+  path: string,
+  newWindow: boolean,
+  files: readonly string[] = [],
+  inTab = false,
+  task: string | null = null,
+) {
   if (newWindow && !(await commands.wslResolve(path).catch(() => null))) await confirmProjectTrust(path, "local");
-  return call(commands.windowOpenProject(path, newWindow, [...files]));
+  return openProjectCommand(path, newWindow, files, inTab, task);
 }
 
 /**
  * Opens `path`, focusing the window that already has it. `newWindow`: always a
  * new window; otherwise this window unless it already has a project or LightEdit
- * session. `files` then open in the project's editor.
+ * session. `files` then open in the project's editor. `task`: the agent task whose
+ * conversation the new window should show (agents.openTaskInWorktreeWindow).
  */
-export async function openProjectInWindow(path: string, newWindow: boolean, files: readonly string[] = []) {
+export async function openProjectInWindow(
+  path: string,
+  newWindow: boolean,
+  files: readonly string[] = [],
+  task: string | null = null,
+) {
   if (desktopOnly()) return;
   const s = useProject.getState();
   const inNew = newWindow || s.project !== null || s.lightEdit;
@@ -173,7 +202,7 @@ export async function openProjectInWindow(path: string, newWindow: boolean, file
     if (opened) return;
   }
   try {
-    const outcome = await openProjectWindow(path, inNew, files);
+    const outcome = await openProjectWindow(path, inNew, files, false, task);
     if (outcome.kind === "current" && (await openHere(path))) await openInEditor(files);
   } catch (e) {
     openFailed(path, e);
@@ -211,7 +240,7 @@ export async function openProjectWithPolicy(
   }
   try {
     // A window that already has the project is focused instead.
-    const outcome = await call(commands.windowOpenProject(path, false, [...files]));
+    const outcome = await openProjectCommand(path, false, files, false, null);
     if (outcome.kind === "current" && (await openHere(path))) await openInEditor(files);
   } catch {
     if (await openHere(path)) await openInEditor(files);
@@ -223,7 +252,10 @@ function recentProjectArg(arg: unknown): { path: string; window: ProjectWindowOv
   if (typeof arg === "string") return { path: arg, window: null };
   if (!arg || typeof arg !== "object" || !("path" in arg) || typeof arg.path !== "string") return null;
   const { window } = arg as { window?: unknown };
-  return { path: arg.path, window: window === "new" || window === "same" ? window : null };
+  return {
+    path: arg.path,
+    window: window === "new" || window === "same" ? window : null,
+  };
 }
 
 async function attachProject(path: string, files: readonly string[] = []): Promise<void> {
@@ -247,14 +279,55 @@ async function attachProject(path: string, files: readonly string[] = []): Promi
   }
 }
 
+/**
+ * Folders dropped from the OS on the Project view's blank area: asks once, then
+ * attaches each like File › Attach Project…. Ignored unless every path is a folder.
+ * The primary project and folders already attached are skipped with a notice.
+ */
+async function attachDroppedFolders(paths: readonly string[]): Promise<void> {
+  if (!paths.length) return;
+  const kinds = await Promise.all(paths.map((p) => call(commands.fsEntryKind(p)).catch(() => null)));
+  if (kinds.some((k) => k !== "dir")) return;
+  const project = useProject.getState().project;
+  if (!project) return;
+  const members = project.workspace?.projects ?? [];
+  const attach: string[] = [];
+  for (const path of paths.map(ipcPath)) {
+    if (path === project.root) skipped(path, "app.window.attachSkippedPrimary");
+    else if (members.includes(path)) skipped(path, "app.window.attachSkippedMember");
+    else if (!attach.includes(path)) attach.push(path);
+  }
+  if (!attach.length) return;
+  const ok = await confirm({
+    title: t("app.window.attachDropTitle"),
+    message:
+      attach.length === 1
+        ? t("app.window.attachDropBody", { name: basename(attach[0]!) })
+        : t("app.window.attachDropBodyMany", {
+            count: attach.length,
+            names: attach.map(basename).join("\n"),
+          }),
+    ok: t("app.window.askAttach"),
+  });
+  if (!ok) return;
+  for (const path of attach)
+    // oxlint-disable-next-line no-await-in-loop -- one at a time: each may ask about trust and rewrites the workspace file
+    await attachProject(path);
+}
+
+function skipped(path: string, key: string) {
+  notifications().notify({
+    level: "info",
+    title: t("app.window.attachSkippedTitle"),
+    body: t(key, { name: basename(path) }),
+    key: `app.attach:${path}`,
+  });
+}
+
 /** Opens `path` as a new project tab of this window: a window of its own, joined into this window's group. */
 async function openProjectTab(path: string, files: readonly string[]): Promise<void> {
   try {
-    // `new_window` always answers with the window holding the project, focused or just created;
-    // either way that window becomes this window's tab.
-    const outcome = await openProjectWindow(path, true, files);
-    if (outcome.kind === "current") return;
-    await call(commands.windowGroupJoin(outcome.label));
+    await openProjectWindow(path, true, files, true);
   } catch (e) {
     openFailed(path, e);
   }
@@ -274,14 +347,24 @@ export function defaultProjectDirectory(): string | undefined {
 
 async function pickFolder(title: string): Promise<string | null> {
   const { open } = await import("@/platform/dialog");
-  const picked = await open({ directory: true, multiple: false, title, defaultPath: defaultProjectDirectory() });
+  const picked = await open({
+    directory: true,
+    multiple: false,
+    title,
+    defaultPath: defaultProjectDirectory(),
+  });
   const path = Array.isArray(picked) ? picked[0] : picked;
   return path ?? null;
 }
 
 async function pickFiles(title: string): Promise<string[]> {
   const { open } = await import("@/platform/dialog");
-  const picked = await open({ directory: false, multiple: true, title, defaultPath: defaultProjectDirectory() });
+  const picked = await open({
+    directory: false,
+    multiple: true,
+    title,
+    defaultPath: defaultProjectDirectory(),
+  });
   return picked === null ? [] : Array.isArray(picked) ? picked : [picked];
 }
 
@@ -321,19 +404,47 @@ async function consumePendingLaunch(): Promise<void> {
     } else if (files.length) await openFilesHere(files, positions);
     else if (launch.remote) {
       const { target, path } = launch.remote;
-      await connectRemote(target, path).catch((e) =>
-        notifications().notify({
-          level: "error",
-          title: t("app.window.openFailed", { name: basename(path) }),
-          body: errorText(e),
-          key: `app.open:${path}`,
-        }),
-      );
+      await connectRemote(target, path).catch((e) => openFailed(path, e));
     }
     if (launch.diff && !launch.diffBeforeFiles) await openCliDiff(launch.diff);
+    const launchedTask = (launch as { task?: string | null }).task;
+    if (launchedTask) await showLaunchedTask(launchedTask);
   } finally {
     await call(commands.windowCompleteLaunch());
   }
+}
+
+/**
+ * A task-bound launch (`agents.openTaskInWorktreeWindow`): once the window's agents store has
+ * the task, its conversation opens as the focused session tab. Until the backend shares the
+ * owning project's tasks with a worktree window, the wait times out quietly.
+ */
+async function showLaunchedTask(task: string): Promise<void> {
+  const { openTask, useAgents } = await import("@/features/agents/store");
+  await new Promise<void>((resolve) => {
+    let opened = false;
+    const stop = useAgents.subscribe((state) => {
+      if (opened || !state.loaded || state.error) return;
+      if (!state.tasks.has(task)) return;
+      opened = true;
+      stop();
+      clearTimeout(timer);
+      openTask(task);
+      resolve();
+    });
+    const timer = setTimeout(() => {
+      stop();
+      resolve();
+    }, 30_000);
+    const state = useAgents.getState();
+    if (state.loaded && !state.error && state.tasks.has(task)) {
+      opened = true;
+      stop();
+      clearTimeout(timer);
+      openTask(task);
+      resolve();
+    }
+  });
 }
 
 /**
@@ -347,7 +458,10 @@ async function openCliDiff(diff: { left: string; right: string }): Promise<void>
     import("@/features/vcs/diffInput"),
     import("@/features/vcs/compareData"),
   ]);
-  await openVcsDiff({ ...compareFilesData(diff.left, diff.right), swappable: true });
+  await openVcsDiff({
+    ...compareFilesData(diff.left, diff.right),
+    swappable: true,
+  });
 }
 
 /** Closes the project tabs on `side` of the `arg` tab (default: the current one), keeping that tab. */
@@ -412,6 +526,17 @@ export function windowActions(): Action[] {
       when: "projectLocal",
       run: async ({ arg }) => {
         if (typeof arg === "string" && !desktopOnly()) await attachProject(arg);
+      },
+    },
+    {
+      // Folders dropped on the Project view's blank area (an array of paths).
+      id: "project.attachDroppedFolders",
+      title: t("app.action.attachProject"),
+      category: t("app.category.file"),
+      hidden: true,
+      when: "projectLocal",
+      run: async ({ arg }) => {
+        if (Array.isArray(arg) && !desktopOnly()) await attachDroppedFolders(arg.filter((p) => typeof p === "string"));
       },
     },
     {
@@ -657,34 +782,15 @@ export function windowActions(): Action[] {
       run: async () => {
         if (desktopOnly()) return;
         await call(commands.windowNew()).catch((e) =>
-          notifications().notify({ level: "error", title: t("app.action.newWindow"), body: errorText(e) }),
+          notifications().notify({
+            level: "error",
+            title: t("app.action.newWindow"),
+            body: errorText(e),
+          }),
         );
       },
     },
-    {
-      id: "window.next",
-      title: t("app.action.nextWindow"),
-      category: t("app.category.window"),
-      run: () => (isTauri() ? commands.windowCycle(true) : undefined),
-    },
-    {
-      id: "window.previous",
-      title: t("app.action.previousWindow"),
-      category: t("app.category.window"),
-      run: () => (isTauri() ? commands.windowCycle(false) : undefined),
-    },
-    {
-      id: "window.toggleFullScreen",
-      title: t("app.action.toggleFullScreen"),
-      category: t("app.category.view"),
-      icon: "maximize",
-      keywords: ["full screen", "fullscreen"],
-      run: async () => {
-        if (isTauri()) await commands.windowToggleFullscreen();
-        else if (document.fullscreenElement) await document.exitFullscreen();
-        else await document.documentElement.requestFullscreen?.();
-      },
-    },
+    ...sharedWindowActions(),
   ];
 }
 

@@ -22,13 +22,36 @@ describe("main toolbar layout", () => {
     expect(defaultToolbar([]).left).toEqual(["project", VCS_WIDGET]);
   });
 
-  it("keeps the saved order and appends widgets registered since", () => {
+  it("keeps the saved order and places widgets registered since next to their default neighbours", () => {
     const saved = { left: ["project"], right: [SEARCH_ENTRY, "run.widget"], hidden: [VCS_WIDGET] };
     expect(resolveToolbar(saved, items)).toEqual({
       left: ["project"],
       center: [],
-      right: [SEARCH_ENTRY, "run.widget", "build.project"],
+      right: [SEARCH_ENTRY, "build.project", "run.widget"],
     });
+    // A widget added after Run lands before Search Everywhere, not after it.
+    const withAgents = [...items, item("agents.newTask", "right", 20)];
+    const before = { left: ["project", VCS_WIDGET], right: ["build.project", "run.widget", SEARCH_ENTRY], hidden: [] };
+    expect(resolveToolbar(before, withAgents).right).toEqual([
+      "build.project",
+      "run.widget",
+      "agents.newTask",
+      SEARCH_ENTRY,
+    ]);
+  });
+
+  it("places a left-aligned agents menu before the project selector, saved layouts untouched", () => {
+    const leftAgents = [...items, item("agents.newTask", "left", 10)];
+    expect(defaultToolbar(leftAgents).left).toEqual(["agents.newTask", "project", VCS_WIDGET]);
+    // A layout saved before the setting existed gains the widget at its default slot.
+    const saved = { left: ["project", VCS_WIDGET], right: [SEARCH_ENTRY], hidden: [] };
+    expect(resolveToolbar(saved, leftAgents).left).toEqual(["agents.newTask", "project", VCS_WIDGET]);
+    // Saved with the agents widget hidden keeps it hidden.
+    const hidden = { left: ["project"], right: [SEARCH_ENTRY], hidden: ["agents.newTask", VCS_WIDGET] };
+    expect(resolveToolbar(hidden, leftAgents).left).toEqual(["project"]);
+    // A user who dragged the widget after the project selector keeps that order.
+    const dragged = { left: ["project", "agents.newTask", VCS_WIDGET], right: [SEARCH_ENTRY], hidden: [] };
+    expect(resolveToolbar(dragged, leftAgents).left).toEqual(["project", "agents.newTask", VCS_WIDGET]);
   });
 
   it("keeps widgets moved to the Center group there, and hides them from it", () => {
@@ -38,7 +61,7 @@ describe("main toolbar layout", () => {
     expect(resolveToolbar({ left: ["project"], right: [] }, items).center).toEqual([]);
     expect(shown.center).toEqual(["project", VCS_WIDGET]);
     expect(shown.left).toEqual([]);
-    expect(shown.right).toEqual([SEARCH_ENTRY, "build.project", "run.widget"]);
+    expect(shown.right).toEqual(["build.project", "run.widget", SEARCH_ENTRY]);
     const hidden = toggleWidget(editableToolbar(saved, items), "project", "left");
     expect(hidden.center).toEqual([VCS_WIDGET]);
     expect(hidden.hidden).toEqual(["project"]);
