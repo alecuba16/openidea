@@ -15,6 +15,7 @@ use gpui_kit::{
     ScrollHandle, Styled, Window, div, px,
 };
 use ide_core::{DocId, IdeResult, Location, Pos};
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_lsp::types::GotoKind;
 use std::path::{Path, PathBuf};
@@ -108,6 +109,16 @@ impl Render for DefinitionChooser {
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let count = self.targets.len();
+        let header = {
+            // One key per plural variant, C1's find conventions. navigation.ts
+            // chooserTitle prints the count unpluralised (`Choose Declaration
+            // (${count} found)`, navigation.ts:1011), which the shell mirrors
+            // with its single key instead of a 1/N split.
+            let key = "Choose Definition ({count} found)";
+            let params = vec![("count", count.to_string())];
+            let borrowed: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+            i18n::text_catalogs(cx).tx(key, &borrowed)
+        };
         let mut list = div().id("definition-chooser-list").flex().flex_col().p(px(spacing.two)).gap(px(spacing.one));
         for target in &self.targets {
             let chosen = target.clone();
@@ -192,7 +203,7 @@ impl Render for DefinitionChooser {
                                     .border_b_1()
                                     .border_color(theme.hairline())
                                     .child(
-                                        Label::new(format!("Choose Definition ({count} found)"))
+                                        Label::new(header)
                                             .font_family(typography.font_ui)
                                             .text_size(px(typography.fs_ui))
                                             .text_color(theme.ink()),

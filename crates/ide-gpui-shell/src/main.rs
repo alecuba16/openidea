@@ -1693,7 +1693,7 @@ impl Render for Shell {
                             let strip = self.tab_strip(tabs, cx);
                             self.island(None).child(strip).child(pane.clone())
                         }
-                        None => self.island(None).child(editor_placeholder(self.theme.clone())),
+                        None => self.island(None).child(editor_placeholder(cx)),
                     }
                 };
                 // Stripe click/key activation routes through the shell's slot

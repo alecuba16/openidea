@@ -31,6 +31,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 
 /// What `doc_open` returned, reduced to what the pane shows. Plain data, no
@@ -351,10 +352,11 @@ impl GotoTarget {
 
 /// The editor island before any file is open: an honest empty state, matching
 /// the React empty editor hint (emptyEditorHints), not a fake editor.
-pub fn editor_placeholder(theme: IslandsTheme) -> impl IntoElement {
+pub fn editor_placeholder(cx: &App) -> impl IntoElement {
+    let theme = ide_gpui::platform::theme::theme(cx);
     let ty = &IslandsTheme::TYPOGRAPHY;
     div().size_full().flex().items_center().justify_center().child(
-        Label::new("Select a file in the project tree")
+        Label::new(i18n::text_catalogs(cx).tx("Select a file in the project tree", &[]))
             .font_family(ty.font_ui)
             .text_size(px(ty.fs_ui))
             .text_color(theme.ink_muted()),
@@ -1176,7 +1178,7 @@ impl Render for EditorPane {
                     .items_center()
                     .justify_center()
                     .text_color(theme.ink_muted())
-                    .child(Label::new("Loading...")),
+                    .child(Label::new(i18n::text_catalogs(cx).tx("Loading…", &[]))),
             ),
             PaneState::Failed(message) => pane.child(
                 div()

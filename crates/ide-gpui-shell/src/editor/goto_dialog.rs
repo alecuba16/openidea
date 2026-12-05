@@ -13,9 +13,10 @@ use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
     Styled, Window, div, px,
 };
+use ide_gpui::platform::i18n;
 
 /// What the dialog tells the workbench about; the shell closes the overlay
 /// on either variant.
@@ -139,11 +140,22 @@ impl GotoLineDialog {
 
     /// The note under the input: the parse error when the input is invalid
     /// (danger color), the "of N lines" hint when known, nothing otherwise.
-    fn note(&self, invalid: bool) -> Option<(String, bool)> {
+    fn note(&self, invalid: bool, cx: &App) -> Option<(String, bool)> {
         if invalid {
             return Some(("Enter line or line:column (1-based)".to_string(), true));
         }
-        self.total_lines.map(|n| (format!("of {n} lines"), false))
+        self.total_lines.map(|n| {
+            // One key per plural variant, C1's find conventions; no TS sibling
+            // carries the "of" prefix, so the hint keeps the port wording.
+            // key/params stay literal here so the stale scan keeps both keys
+            // counted as used; the tx runs at render, matching the dialog's
+            // per-render note build.
+            let (key, params): (&str, Vec<(&str, String)>) =
+                if n == 1 { ("of 1 line", Vec::new()) } else { ("of {n} lines", vec![("n", n.to_string())]) };
+            let borrowed: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+            let text = i18n::text_catalogs(cx).tx(key, &borrowed);
+            (text, false)
+        })
     }
 
     fn panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -153,7 +165,7 @@ impl GotoLineDialog {
         let text = self.current_value(cx);
         let parsed = parse_line_col(&text);
         let invalid = !text.is_empty() && parsed.is_none();
-        let note = self.note(invalid);
+        let note = self.note(invalid, cx);
         let close_focus = self.close_focus_handle.clone();
         div()
             .id("goto-line-panel")
@@ -176,7 +188,7 @@ impl GotoLineDialog {
                     .border_b_1()
                     .border_color(theme.hairline())
                     .child(
-                        Label::new("Go to Line:Column")
+                        Label::new(i18n::text_catalogs(cx).tx("Go to Line:Column", &[]))
                             .mr_auto()
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
@@ -186,7 +198,7 @@ impl GotoLineDialog {
                         div()
                             .id("goto-line-close")
                             .role(Role::Button)
-                            .aria_label("Close goto line dialog")
+                            .aria_label(i18n::text_catalogs(cx).tx("Close goto line dialog", &[]))
                             .track_focus(&close_focus)
                             .tab_index(0)
                             .h(px(INPUT_HEIGHT))
@@ -206,7 +218,9 @@ impl GotoLineDialog {
                                 s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring())
                             })
                             .child(
-                                Label::new("Close").font_family(typography.font_ui).text_size(px(typography.fs_small)),
+                                Label::new(i18n::text_catalogs(cx).tx("Close", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small)),
                             ),
                     ),
             )
@@ -223,7 +237,7 @@ impl GotoLineDialog {
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
                             .text_color(theme.ink())
-                            .child(Label::new("Line and column")),
+                            .child(Label::new(i18n::text_catalogs(cx).tx("Line and column", &[]))),
                     )
                     .child(
                         div()
