@@ -10,8 +10,8 @@
 //! request_save first for exactly that reason).
 
 use ide_gpui::platform::window::WindowRegistry;
-use ide_host::ops::doc::doc_save_all;
 use ide_host::Host;
+use ide_host::ops::doc::doc_save_all;
 use std::sync::Arc;
 
 /// The visible pane's pending save: the buffer value is authoritative even
@@ -33,9 +33,7 @@ pub struct PaneBuffer {
 #[cfg(test)]
 pub async fn save_all_with_pane(host: &Host, window: &str, pane: Option<PaneBuffer>) -> ide_core::IdeResult<()> {
     let pane_err = match pane {
-        Some(p) => {
-            super::sync_and_save(host, p.doc, p.base_version, &p.base_text, &p.value).await.err()
-        }
+        Some(p) => super::sync_and_save(host, p.doc, p.base_version, &p.base_text, &p.value).await.err(),
         None => None,
     };
     match (pane_err, doc_save_all(host, window).await.err()) {
@@ -67,12 +65,14 @@ mod tests {
     use super::{PaneBuffer, save_all_with_pane};
     use crate::editor::DocHandle;
     use crate::test_host::TestHost;
-    use ide_gpui::platform::window::WindowRegistry;
     use ide_core::{ChangeSet, TextChange};
+    use ide_gpui::platform::window::WindowRegistry;
     use ide_host::ops::doc::{doc_close, doc_edit, doc_save_all};
 
     fn edit_to(base: &str, value: &str) -> ChangeSet {
-        ChangeSet { changes: vec![TextChange { from: 0, to: base.encode_utf16().count() as u32, insert: value.into() }] }
+        ChangeSet {
+            changes: vec![TextChange { from: 0, to: base.encode_utf16().count() as u32, insert: value.into() }],
+        }
     }
 
     #[test]
@@ -88,7 +88,13 @@ mod tests {
         let doc_b = host.runtime().block_on(DocHandle::open(host_ref, file_b.clone())).unwrap();
         let value_b = "fn b() { let y = 2; }".to_string();
         host.runtime()
-            .block_on(doc_edit(host_ref, WindowRegistry::MAIN, doc_b.id, doc_b.base_version, edit_to(&doc_b.text, &value_b)))
+            .block_on(doc_edit(
+                host_ref,
+                WindowRegistry::MAIN,
+                doc_b.id,
+                doc_b.base_version,
+                edit_to(&doc_b.text, &value_b),
+            ))
             .unwrap();
 
         // The visible pane: the host still has the old text (a DocSync
@@ -143,7 +149,13 @@ mod tests {
         let doc_b = host.runtime().block_on(DocHandle::open(host_ref, file_b.clone())).unwrap();
         let value_b = "fn b() { let y = 2; }".to_string();
         host.runtime()
-            .block_on(doc_edit(host_ref, WindowRegistry::MAIN, doc_b.id, doc_b.base_version, edit_to(&doc_b.text, &value_b)))
+            .block_on(doc_edit(
+                host_ref,
+                WindowRegistry::MAIN,
+                doc_b.id,
+                doc_b.base_version,
+                edit_to(&doc_b.text, &value_b),
+            ))
             .unwrap();
 
         // A closed document cannot be saved: the pane half fails for real,

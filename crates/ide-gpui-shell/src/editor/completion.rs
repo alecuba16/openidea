@@ -19,8 +19,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
 use crate::editor::snippet::expand_snippet;
+use anyhow::Result;
 use gpui_kit::component::input::{CompletionProvider, EditorState, Rope, RopeExt};
 use gpui_kit::gpui::{App, Task, Window};
 use ide_core::{DocId, Pos, RequestId};

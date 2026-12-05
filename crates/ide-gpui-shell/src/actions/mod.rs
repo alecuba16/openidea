@@ -233,7 +233,10 @@ fn install_editor_keys(cx: &App) {
     // intentions.ts ⌥↵: the kit owns the popup (ToggleCodeActions fires
     // handle_code_action_trigger); the drain only routes the keystroke to
     // the focused editor's kit action.
-    register(cx, spec("code.showIntentions", "Show Context Actions", Some(EDITOR_WHEN), None, ShellAction::ShowIntentions));
+    register(
+        cx,
+        spec("code.showIntentions", "Show Context Actions", Some(EDITOR_WHEN), None, ShellAction::ShowIntentions),
+    );
 }
 
 fn install_vcs(cx: &App) {

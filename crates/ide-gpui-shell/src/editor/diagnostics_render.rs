@@ -10,8 +10,8 @@
 //! marks from).
 
 use crate::theme::IslandsTheme;
-use gpui_kit::gpui::{HighlightStyle, UnderlineStyle, px};
 use gpui_kit::component::input::TextDecoration;
+use gpui_kit::gpui::{HighlightStyle, UnderlineStyle, px};
 use ide_core::{Diagnostic, Range, Severity};
 use std::ops::Range as StdRange;
 
@@ -166,10 +166,8 @@ mod tests {
         // Line 1 starts at byte 12, so col 4 is byte 16. The `中` spans
         // UTF-16 units 8-9: col 9 (its second unit) walks past the whole
         // char to byte 23 — a per-char walk would stop at its start (20).
-        let entries = diagnostic_entries(
-            TEXT,
-            &[diagnostic(Range::new(Pos::new(1, 4), Pos::new(1, 9)), Severity::Error)],
-        );
+        let entries =
+            diagnostic_entries(TEXT, &[diagnostic(Range::new(Pos::new(1, 4), Pos::new(1, 9)), Severity::Error)]);
         assert_eq!(entries, vec![DiagnosticEntry { range: 16..23, severity: Severity::Error }]);
     }
 
@@ -188,28 +186,22 @@ mod tests {
 
     #[test]
     fn out_of_range_positions_clamp_to_the_document_end() {
-        let entries = diagnostic_entries(
-            TEXT,
-            &[diagnostic(Range::new(Pos::new(9, 0), Pos::new(10, 4)), Severity::Error)],
-        );
+        let entries =
+            diagnostic_entries(TEXT, &[diagnostic(Range::new(Pos::new(9, 0), Pos::new(10, 4)), Severity::Error)]);
         assert_eq!(entries, vec![DiagnosticEntry { range: TEXT.len()..TEXT.len(), severity: Severity::Error }]);
     }
 
     #[test]
     fn columns_past_the_line_clamp_to_the_line_end() {
-        let entries = diagnostic_entries(
-            TEXT,
-            &[diagnostic(Range::new(Pos::new(0, 0), Pos::new(0, 99)), Severity::Warning)],
-        );
+        let entries =
+            diagnostic_entries(TEXT, &[diagnostic(Range::new(Pos::new(0, 0), Pos::new(0, 99)), Severity::Warning)]);
         assert_eq!(entries[0].range, 0.."fn main() {".len());
     }
 
     #[test]
     fn swapped_ends_are_ordered() {
-        let entries = diagnostic_entries(
-            TEXT,
-            &[diagnostic(Range::new(Pos::new(0, 3), Pos::new(0, 0)), Severity::Info)],
-        );
+        let entries =
+            diagnostic_entries(TEXT, &[diagnostic(Range::new(Pos::new(0, 3), Pos::new(0, 0)), Severity::Info)]);
         assert_eq!(entries[0].range, 0..3);
     }
 

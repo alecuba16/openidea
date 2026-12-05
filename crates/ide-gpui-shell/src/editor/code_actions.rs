@@ -43,9 +43,8 @@ use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::lsp::{lsp_apply_code_action, lsp_code_actions};
 use ide_lsp::types::{CodeAction as HostAction, Command as HostCommand};
 use lsp_types::{
-    CodeAction, CodeActionDisabled, CodeActionKind, Command as LspCommand,
-    Diagnostic as LspDiagnostic, DiagnosticSeverity, DiagnosticTag, NumberOrString, Position,
-    Range as LspRange,
+    CodeAction, CodeActionDisabled, CodeActionKind, Command as LspCommand, Diagnostic as LspDiagnostic,
+    DiagnosticSeverity, DiagnosticTag, NumberOrString, Position, Range as LspRange,
 };
 use serde_json::json;
 
@@ -61,11 +60,7 @@ fn provider_id(doc: DocId) -> SharedString {
 /// lsp-types newtype verbatim. An empty string means None (the host's
 /// optional-kind case).
 fn to_lsp_kind(kind: &str) -> Option<CodeActionKind> {
-    if kind.is_empty() {
-        None
-    } else {
-        Some(CodeActionKind::from(kind.to_string()))
-    }
+    if kind.is_empty() { None } else { Some(CodeActionKind::from(kind.to_string())) }
 }
 
 /// ide `Range` (0-based, UTF-16) → `lsp_types::Range`. Same coordinates
@@ -105,10 +100,7 @@ pub fn to_lsp_action(action: &HostAction) -> CodeAction {
             arguments: Some(c.arguments.clone()),
         }),
         is_preferred: action.is_preferred.then_some(true),
-        disabled: action
-            .disabled_reason
-            .as_ref()
-            .map(|reason| CodeActionDisabled { reason: reason.clone() }),
+        disabled: action.disabled_reason.as_ref().map(|reason| CodeActionDisabled { reason: reason.clone() }),
         data: Some(data),
     }
 }
@@ -289,9 +281,7 @@ impl CodeActionProvider for HostCodeActionProvider {
             // back through its window, where `replace` runs with the real
             // Window the Atomic edit intent needs.
             window_handle
-                .update(cx, |_, window, cx| {
-                    state.update(cx, |editor, cx| editor.replace(snapshot.text, window, cx))
-                })
+                .update(cx, |_, window, cx| state.update(cx, |editor, cx| editor.replace(snapshot.text, window, cx)))
                 .map_err(anyhow::Error::msg)?;
             Ok(())
         })
@@ -389,8 +379,11 @@ mod tests {
     #[test]
     fn command_translates_both_ways() {
         let mut action = host_action_fixture();
-        action.command =
-            Some(Command { title: "Run".to_string(), command: "cargo.run".to_string(), arguments: vec![json!("check")] });
+        action.command = Some(Command {
+            title: "Run".to_string(),
+            command: "cargo.run".to_string(),
+            arguments: vec![json!("check")],
+        });
         let lsp = to_lsp_action(&action);
         let command = lsp.command.clone().unwrap();
         assert_eq!(command.command, "cargo.run");

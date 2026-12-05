@@ -1620,10 +1620,7 @@ impl Shell {
                 // action walks the focus path, so the focused editor opens its
                 // own code-action menu (handle_code_action_trigger). No editor
                 // focus: the action dies unclaimed, same as a keystroke in TS.
-                window.dispatch_action(
-                    Box::new(gpui_kit::component::input::ToggleCodeActions),
-                    cx,
-                );
+                window.dispatch_action(Box::new(gpui_kit::component::input::ToggleCodeActions), cx);
             }
             A::SaveActiveDoc => {
                 // file.save is Save All (TS actions.ts:2026-2032): the

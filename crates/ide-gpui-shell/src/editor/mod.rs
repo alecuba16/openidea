@@ -550,8 +550,11 @@ impl EditorPane {
                     // intentions.ts: code actions at the caret. The kit owns
                     // the trigger (ToggleCodeActions), the menu and the accept
                     // path; the provider runs the host ops and translates.
-                    state.lsp_mut().code_action_providers =
-                        vec![code_actions::HostCodeActionProvider::new(self.host.clone(), self.runtime.clone(), doc.id)];
+                    state.lsp_mut().code_action_providers = vec![code_actions::HostCodeActionProvider::new(
+                        self.host.clone(),
+                        self.runtime.clone(),
+                        doc.id,
+                    )];
                     state
                 });
                 if read_only {
@@ -569,9 +572,8 @@ impl EditorPane {
                 // Wavy diagnostic underlines, diagnostics.ts text side: a
                 // dedicated collection the pane resets after every batch;
                 // ranges then track edits without the pane re-pushing.
-                let diagnostics_collection = editor.update(cx, |state, cx| {
-                    state.create_decorations_collection(Vec::new(), cx)
-                });
+                let diagnostics_collection =
+                    editor.update(cx, |state, cx| state.create_decorations_collection(Vec::new(), cx));
                 cx.subscribe(&editor, |pane, _, event: &InputEditsEvent, cx| {
                     pane.handle_edits(event, cx);
                 })
