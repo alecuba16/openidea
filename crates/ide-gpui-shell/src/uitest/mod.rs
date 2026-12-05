@@ -162,6 +162,19 @@ pub enum Action {
     /// fast layers carry no real mouse history, so `should_handle_scroll`
     /// starves); this route needs none. Same honesty class as RunAction.
     Scroll(u32),
+    /// Starts the project's default debug configuration (C6's launch
+    /// surface, the `run.debug` action's route through the Debug pane).
+    /// The session's life is asserted with `expect_debug_session`.
+    DebugStart,
+    /// Stops the live debug session (C6, the `debug.stop` action's route).
+    DebugStop,
+    /// The live-session presence assert (C6): 0 = no session, 1 = a live
+    /// session, 2 = a live PAUSED session (the Stopped event folded).
+    ExpectDebugSession(u8),
+    /// The debug console line-count assert (C6): how many lines the Debug
+    /// pane's console carries right now. Output events feed it, so a
+    /// started session shows adapter/system lines.
+    ExpectDebugConsoleLines(usize),
 }
 
 impl Action {
@@ -198,6 +211,10 @@ impl Action {
             Action::RunAction(_) => "action",
             Action::SettingsPage(_) => "settings_page",
             Action::Scroll(_) => "scroll",
+            Action::DebugStart => "debug_start",
+            Action::DebugStop => "debug_stop",
+            Action::ExpectDebugSession(_) => "expect_debug_session",
+            Action::ExpectDebugConsoleLines(_) => "expect_debug_console_lines",
         }
     }
 }
@@ -405,6 +422,38 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 Action::ExpectKeyUnhandled(key)
             }
             "action" => Action::RunAction(arg(verb, rest, idx)?),
+            "debug_start" => {
+                no_arg(verb, rest, idx)?;
+                Action::DebugStart
+            }
+            "debug_stop" => {
+                no_arg(verb, rest, idx)?;
+                Action::DebugStop
+            }
+            "expect_debug_session" => {
+                let code = arg(verb, rest, idx)?;
+                match code.as_str() {
+                    "0" => Action::ExpectDebugSession(0),
+                    "1" => Action::ExpectDebugSession(1),
+                    "2" => Action::ExpectDebugSession(2),
+                    _ => {
+                        return Err(format!(
+                            "line {}: expect_debug_session needs 0 (none), 1 (live) or 2 (paused), got '{}'",
+                            idx + 1,
+                            code
+                        ));
+                    }
+                }
+            }
+            "expect_debug_console_lines" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectDebugConsoleLines(n),
+                    Err(_) => {
+                        return Err(format!("line {}: expect_debug_console_lines needs a count, got '{}'", idx + 1, n));
+                    }
+                }
+            }
             _ => return Err(format!("line {}: unknown action '{}'", idx + 1, verb)),
         };
         out.push(action);
@@ -912,6 +961,30 @@ mod tests {
         assert_eq!(parse("expect_breakpoint_marks 1\n").unwrap(), vec![Action::ExpectBreakpointMarks(1)]);
         assert!(parse("expect_breakpoint_marks x\n").is_err());
         assert!(parse("expect_breakpoint_marks\n").is_err());
+    }
+
+    #[test]
+    fn debug_verbs_parse() {
+        assert_eq!(parse("debug_start\n").unwrap(), vec![Action::DebugStart]);
+        assert_eq!(parse("debug_stop\n").unwrap(), vec![Action::DebugStop]);
+        assert!(parse("debug_start now\n").is_err());
+        assert!(parse("debug_stop 1\n").is_err());
+    }
+
+    #[test]
+    fn expect_debug_session_parses_a_code() {
+        assert_eq!(parse("expect_debug_session 1\n").unwrap(), vec![Action::ExpectDebugSession(1)]);
+        assert_eq!(parse("expect_debug_session 2\n").unwrap(), vec![Action::ExpectDebugSession(2)]);
+        assert!(parse("expect_debug_session 3\n").is_err());
+        assert!(parse("expect_debug_session x\n").is_err());
+        assert!(parse("expect_debug_session\n").is_err());
+    }
+
+    #[test]
+    fn expect_debug_console_lines_parses_a_count() {
+        assert_eq!(parse("expect_debug_console_lines 4\n").unwrap(), vec![Action::ExpectDebugConsoleLines(4)]);
+        assert!(parse("expect_debug_console_lines x\n").is_err());
+        assert!(parse("expect_debug_console_lines\n").is_err());
     }
 
     #[test]

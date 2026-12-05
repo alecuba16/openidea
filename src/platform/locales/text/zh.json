@@ -12353,5 +12353,9 @@
   "Cannot open project: {message}": "无法打开项目：{message}",
   "{file_name} ({left} ↔ {right})": "{file_name}（{left} ↔ {right}）",
   "Accept Both": "全部接受",
-  "<no parameters>": "<无形参>"
+  "<no parameters>": "<无形参>",
+  "Ended": "已结束",
+  "No debug session.": "无调试会话。",
+  "Not paused": "未暂停",
+  "Starting debug session…": "正在启动调试会话…"
 }

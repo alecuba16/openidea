@@ -1,6 +1,6 @@
-//! The debugger lane: line breakpoints this chunk (C5); the session
-//! machine (launch, pause/continue, threads, stack, scopes) is C6's and
-//! lands in this module next.
+//! The debugger lane: line breakpoints (C5) and the session machine
+//! (launch, pause/continue, threads, stack, scopes — C6, session.rs +
+//! pane.rs).
 //!
 //! React reference: src/features/debugger (breakpoint store in
 //! breakpoints/store.ts, session state in state.ts).
@@ -8,12 +8,14 @@
 //! The lane's shell-side state is deliberately thin: the breakpoint store
 //! plus the one flag it needs from the session side (whether a session is
 //! running, the `sessionsRunning` read the gutter looks consult,
-//! breakpointGutter.ts:44's `running` param). The store is the pane-level
-//! shared state; a GPUI global is C6's call once the session machine
-//! needs window-scoped placement.
+//! breakpointGutter.ts:44's `running` param). The sessions themselves live
+//! in the Debug pane (pane.rs), whose event drain flips the flag here so
+//! the editor gutter looks follow without reading the pane.
 
 pub mod breakpoints;
 pub mod console;
+pub mod pane;
+pub mod session;
 pub mod variables;
 
 use std::path::{Path, PathBuf};

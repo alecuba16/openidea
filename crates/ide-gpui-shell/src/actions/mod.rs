@@ -96,6 +96,15 @@ pub enum ShellAction {
     /// keyWhen is the inertness mechanism itself.
     NotebookRunCell,
     NotebookRunCellSelectBelow,
+    /// The Debug route (C6): `run.debug` starts the selected config's
+    /// debug launch through the Debug pane (TS debugSelected,
+    /// run/index.ts:328-340), `debug.stop`/`debug.resume` act on the
+    /// live session (actions.ts:822/:1005), `toolwindow.debug` shows
+    /// the pane (the TS registerToolWindow id "debug", index.ts:107).
+    DebugStart,
+    DebugStop,
+    DebugResume,
+    ActivateDebug,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -419,6 +428,14 @@ fn install_debug(cx: &App) {
             ShellAction::RemoveAllBreakpointsInFile,
         ),
     );
+    // The session rows (C6). `run.debug` is TS's run/index.ts:685 Debug
+    // action (Ctrl+D, preset-resolved), `debug.stop` actions.ts:822,
+    // `debug.resume` actions.ts:1005 (F9), `toolwindow.debug` the
+    // registerToolWindow id (index.ts:107, cmd+5 in the presets).
+    register(cx, spec("run.debug", "Debug", Some("projectOpen"), None, ShellAction::DebugStart));
+    register(cx, spec("debug.stop", "Stop", Some("debugCanStop"), None, ShellAction::DebugStop));
+    register(cx, spec("debug.resume", "Resume", Some("debugSessionPaused"), None, ShellAction::DebugResume));
+    register(cx, spec("toolwindow.debug", "Debug", None, None, ShellAction::ActivateDebug));
 }
 
 /// The notebook rows, inert by construction (sabertooth's wave-5 memo §3

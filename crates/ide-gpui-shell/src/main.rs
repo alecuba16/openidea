@@ -8,7 +8,8 @@ use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, WindowOptions, div, px,
 };
-use ide_core::IdeEvent;
+use ide_core::event::DebugEvent;
+use ide_core::{DebugSessionId, IdeEvent};
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::key_adapter;
@@ -165,6 +166,9 @@ enum ShellState {
         structure: Entity<StructureToolWindow>,
         run: Entity<RunPane>,
         terminal: Entity<TerminalPane>,
+        /// The Debug tool window (C6): session machine + debug console;
+        /// the debugger/index.ts:107 registerToolWindow port.
+        debug: Entity<debugger::pane::DebugPane>,
         editor: Option<Entity<EditorPane>>,
         /// Open files for the tab strip, tabs.ts's flat list minus
         /// preview/pin/splits (v1). One active entry = the visible pane.
@@ -212,13 +216,15 @@ enum BottomWindow {
     Terminal,
     Problems,
     Git,
+    Debug,
 }
 
 impl BottomWindow {
     /// The reference tool-window ids, the strings setFocusedToolWindow
     /// publishes as activeToolWindow (store.ts:869): search/index.ts:274
     /// "find", run/index.ts:576 "run", terminal/index.ts:43 "terminal",
-    /// code-insight/index.ts:72 "problems", vcsToolWindow.ts:36 "git".
+    /// code-insight/index.ts:72 "problems", vcsToolWindow.ts:36 "git",
+    /// debugger/index.ts:107 "debug".
     fn context_id(self) -> String {
         match self {
             Self::Find => "find",
@@ -226,6 +232,7 @@ impl BottomWindow {
             Self::Terminal => "terminal",
             Self::Problems => "problems",
             Self::Git => "git",
+            Self::Debug => "debug",
         }
         .to_string()
     }
@@ -313,50 +320,65 @@ impl Shell {
     fn publish_context_keys(&self, window: &Window, cx: &Context<Self>) {
         let Some(live) = key_adapter::live(cx) else { return };
         live.project_open(matches!(self.state, ShellState::Ready { .. }));
-        let (tabs_open, text_editor_active, editor_focus, tool_window_focus, active_tool_window, vcs_available) =
-            match &self.state {
-                ShellState::Ready { tabs, editor, vcs, structure, .. } => (
-                    // The diff surface stands in for TS's preview tab
-                    // (openDiff routes through openInput, diffInput.ts:203-207):
-                    // it counts as an open tab and an active text surface when
-                    // no file editor sits behind it.
-                    !tabs.is_empty() || self.diff_view.is_some(),
-                    editor.is_some() || self.diff_view.is_some(),
-                    editor.as_ref().is_some_and(|pane| {
-                        pane.read(cx)
-                            .kit_editor()
-                            .is_some_and(|kit| kit.read(cx).focus_handle(cx).contains_focused(window, cx))
-                    }),
-                    {
-                        let bottom = self.bottom_window.is_some_and(|w| self.bottom_window_focused(w, window, cx));
-                        let left = self.left_window_focused(self.left_window, window, cx);
-                        // Structure is a real tool window in the reference
-                        // (id "structure", search/index.ts:248) whose split
-                        // slot holds focus like the dock's other windows.
-                        let structure_focused =
-                            self.structure_visible && structure.read(cx).focus_handle().contains_focused(window, cx);
-                        bottom || left || structure_focused
-                    },
-                    {
-                        // The focused tool window's id, TS's setFocusedToolWindow
-                        // publish (store.ts:869): "" while focus sits elsewhere.
-                        // Structure joins the ids when its split slot holds focus.
-                        let bottom = self
-                            .bottom_window
-                            .filter(|w| self.bottom_window_focused(*w, window, cx))
-                            .map(BottomWindow::context_id);
-                        let left = self
-                            .left_window_focused(self.left_window, window, cx)
-                            .then(|| self.left_window.context_id());
-                        let structure = (self.structure_visible
-                            && structure.read(cx).focus_handle().contains_focused(window, cx))
-                        .then(|| "structure".to_string());
-                        bottom.or(left).or(structure).unwrap_or_default()
-                    },
-                    vcs.read(cx).repository_present(),
-                ),
-                ShellState::Opening | ShellState::Failed(_) => (false, false, false, false, String::new(), false),
-            };
+        let (
+            tabs_open,
+            text_editor_active,
+            editor_focus,
+            tool_window_focus,
+            active_tool_window,
+            vcs_available,
+            debug_active,
+            debug_paused,
+            debug_can_stop,
+        ) = match &self.state {
+            ShellState::Ready { tabs, editor, vcs, structure, debug, .. } => (
+                // The diff surface stands in for TS's preview tab
+                // (openDiff routes through openInput, diffInput.ts:203-207):
+                // it counts as an open tab and an active text surface when
+                // no file editor sits behind it.
+                !tabs.is_empty() || self.diff_view.is_some(),
+                editor.is_some() || self.diff_view.is_some(),
+                editor.as_ref().is_some_and(|pane| {
+                    pane.read(cx)
+                        .kit_editor()
+                        .is_some_and(|kit| kit.read(cx).focus_handle(cx).contains_focused(window, cx))
+                }),
+                {
+                    let bottom = self.bottom_window.is_some_and(|w| self.bottom_window_focused(w, window, cx));
+                    let left = self.left_window_focused(self.left_window, window, cx);
+                    // Structure is a real tool window in the reference
+                    // (id "structure", search/index.ts:248) whose split
+                    // slot holds focus like the dock's other windows.
+                    let structure_focused =
+                        self.structure_visible && structure.read(cx).focus_handle().contains_focused(window, cx);
+                    bottom || left || structure_focused
+                },
+                {
+                    // The focused tool window's id, TS's setFocusedToolWindow
+                    // publish (store.ts:869): "" while focus sits elsewhere.
+                    // Structure joins the ids when its split slot holds focus.
+                    let bottom = self
+                        .bottom_window
+                        .filter(|w| self.bottom_window_focused(*w, window, cx))
+                        .map(BottomWindow::context_id);
+                    let left =
+                        self.left_window_focused(self.left_window, window, cx).then(|| self.left_window.context_id());
+                    let structure = (self.structure_visible
+                        && structure.read(cx).focus_handle().contains_focused(window, cx))
+                    .then(|| "structure".to_string());
+                    bottom.or(left).or(structure).unwrap_or_default()
+                },
+                vcs.read(cx).repository_present(),
+                // state.ts:562-566 publishContext: anyLive, the paused
+                // read on the active session, and stopTarget's presence.
+                debug.read(cx).is_running(),
+                debug.read(cx).paused_session().is_some(),
+                debug.read(cx).live_session().is_some(),
+            ),
+            ShellState::Opening | ShellState::Failed(_) => {
+                (false, false, false, false, String::new(), false, false, false, false)
+            }
+        };
         live.set("editorTabsOpen", ide_gpui::platform::context::ContextValue::Bool(tabs_open));
         live.set("editorSplit", ide_gpui::platform::context::ContextValue::Bool(false));
         live.set("textEditorActive", ide_gpui::platform::context::ContextValue::Bool(text_editor_active));
@@ -364,6 +386,9 @@ impl Shell {
         live.set("toolWindowFocus", ide_gpui::platform::context::ContextValue::Bool(tool_window_focus));
         live.set("activeToolWindow", ide_gpui::platform::context::ContextValue::Str(active_tool_window));
         live.set("vcsAvailable", ide_gpui::platform::context::ContextValue::Bool(vcs_available));
+        live.set("debugSessionActive", ide_gpui::platform::context::ContextValue::Bool(debug_active));
+        live.set("debugSessionPaused", ide_gpui::platform::context::ContextValue::Bool(debug_paused));
+        live.set("debugCanStop", ide_gpui::platform::context::ContextValue::Bool(debug_can_stop));
     }
 
     /// Shows a bottom window, showToolWindow (store.ts:578-604): the slot
@@ -398,13 +423,14 @@ impl Shell {
     /// Whether the dock's pane subtree holds focus: the pane root or any of
     /// its controls (isFocusWithinToolWindow, store.ts:607-612).
     fn bottom_window_focused(&self, window_id: BottomWindow, window: &Window, cx: &App) -> bool {
-        let ShellState::Ready { find, run, terminal, problems, history, .. } = &self.state else { return false };
+        let ShellState::Ready { find, run, terminal, problems, history, debug, .. } = &self.state else { return false };
         match window_id {
             BottomWindow::Find => find.read(cx).is_focused(window, cx),
             BottomWindow::Run => run.read(cx).is_focused(window, cx),
             BottomWindow::Terminal => terminal.read(cx).is_focused(window, cx),
             BottomWindow::Problems => problems.read(cx).is_focused(window, cx),
             BottomWindow::Git => history.read(cx).is_focused(window, cx),
+            BottomWindow::Debug => debug.read(cx).is_focused(window, cx),
         }
     }
 
@@ -417,13 +443,14 @@ impl Shell {
     /// already models; Problems/History expose no autofocus and no
     /// non-button focusable either, so they fall to the body/root too.
     fn focus_bottom_window(&mut self, window_id: BottomWindow, window: &mut Window, cx: &mut Context<Self>) {
-        let ShellState::Ready { find, run, terminal, problems, history, .. } = &self.state else { return };
+        let ShellState::Ready { find, run, terminal, problems, history, debug, .. } = &self.state else { return };
         let focus = match window_id {
             BottomWindow::Find => find.read(cx).autofocus_handle(cx),
             BottomWindow::Run => run.read(cx).focus_handle(),
             BottomWindow::Terminal => terminal.read(cx).focus_handle(),
             BottomWindow::Problems => problems.read(cx).focus_handle(),
             BottomWindow::Git => history.read(cx).focus_handle(),
+            BottomWindow::Debug => debug.read(cx).focus_handle(),
         };
         window.focus(&focus, cx);
     }
@@ -1210,6 +1237,74 @@ impl Shell {
                     Err(format!("expect_merge_pending: expected {} conflicts, toolbar counts {}", want, got))
                 }
             }
+            // C6's launch surface: the same drain the run.debug action
+            // takes (pane.start through held_config), not a new path — the
+            // verb exists so the script needs no live keystroke or focus.
+            Action::DebugStart => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state {
+                    debug.clone()
+                } else {
+                    return Err("debug_start: project not open".into());
+                };
+                let Some(config) = debug.read(cx).held_config() else {
+                    return Err("debug_start: no debug configuration".into());
+                };
+                let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) else {
+                    return Err("debug_start: project not open".into());
+                };
+                let root = project.root.clone();
+                let files = self.debugger.lock().map(|lane| lane.breakpoints.to_backend_all()).unwrap_or_default();
+                self.show_bottom_window(BottomWindow::Debug, window, cx);
+                debug.update(cx, |pane, cx| pane.start(config, root, files, window, cx));
+                Ok(())
+            }
+            Action::DebugStop => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state {
+                    debug.clone()
+                } else {
+                    return Err("debug_stop: project not open".into());
+                };
+                if debug.read(cx).live_session().is_none() {
+                    return Err("debug_stop: no live session".into());
+                }
+                debug.update(cx, |pane, cx| pane.stop(cx));
+                Ok(())
+            }
+            // 0 none, 1 live, 2 paused: the presence ladder the gate
+            // asserts without reading pane internals.
+            Action::ExpectDebugSession(code) => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state {
+                    debug.clone()
+                } else {
+                    return Err("expect_debug_session: project not open".into());
+                };
+                let pane = debug.read(cx);
+                let got = if pane.paused_session().is_some() {
+                    2
+                } else if pane.live_session().is_some() {
+                    1
+                } else {
+                    0
+                };
+                if got == *code {
+                    Ok(())
+                } else {
+                    Err(format!("expect_debug_session: expected {code}, pane reports {got} (0 none, 1 live, 2 paused)"))
+                }
+            }
+            Action::ExpectDebugConsoleLines(want) => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state {
+                    debug.clone()
+                } else {
+                    return Err("expect_debug_console_lines: project not open".into());
+                };
+                let got = debug.read(cx).console_lines().len();
+                if got >= *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_debug_console_lines: expected at least {want} lines, pane carries {got}"))
+                }
+            }
         }
     }
 
@@ -1892,6 +1987,41 @@ impl Shell {
             // bindings resolve; notebookFocus never publishes true, so the
             // drain never acts.
             A::NotebookRunCell | A::NotebookRunCellSelectBelow => {}
+            // run.debug (run/index.ts:685 debugSelected): start the pane's
+            // held config through the debug launch, showing the tool
+            // window like the reference does (startDebug's show: true).
+            A::DebugStart => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let Some(config) = debug.read(cx).held_config() else { return };
+                let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) else { return };
+                let root = project.root.clone();
+                let files = self.debugger.lock().map(|lane| lane.breakpoints.to_backend_all()).unwrap_or_default();
+                self.show_bottom_window(BottomWindow::Debug, window, cx);
+                debug.update(cx, |pane, cx| pane.start(config, root, files, window, cx));
+            }
+            // debug.stop (actions.ts:822): the live session, fire-and-forget;
+            // the Terminated event does the removal.
+            A::DebugStop => {
+                if let ShellState::Ready { debug, .. } = &self.state {
+                    debug.update(cx, |pane, cx| pane.stop(cx));
+                }
+            }
+            // debug.resume (actions.ts:1005): the paused session's stopped
+            // thread. resume() spawns the host op itself, so the drain calls
+            // it inline like the breakpoint sync arms do.
+            A::DebugResume => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let paused = debug.read(cx).paused_session().map(|s| (s.id, s.current_thread));
+                if let Some((id, thread)) = paused
+                    && let Some(thread) = thread
+                {
+                    let host = ipc::host(cx);
+                    debugger::session::resume(&host, &host.runtime.clone(), id, thread);
+                }
+            }
+            // toolwindow.debug: activateToolWindow's toggle shape, same as
+            // every other bottom window.
+            A::ActivateDebug => self.activate_bottom_window(BottomWindow::Debug, window, cx),
         }
     }
 
@@ -1939,6 +2069,7 @@ impl Render for Shell {
                 structure,
                 run,
                 terminal,
+                debug,
                 editor,
                 tabs,
                 status,
@@ -2016,6 +2147,7 @@ impl Render for Shell {
                         BottomWindow::Terminal => terminal.clone().into_any_element(),
                         BottomWindow::Problems => problems.clone().into_any_element(),
                         BottomWindow::Git => history.clone().into_any_element(),
+                        BottomWindow::Debug => debug.clone().into_any_element(),
                     };
                     self.island(None).flex_none().h(px(BOTTOM_HEIGHT)).child(pane)
                 });
@@ -2373,6 +2505,14 @@ fn main() {
                     ide_language::LanguageRegistry::load(Some(&config_dir.join("languages")))
                         .expect("language registry"),
                 );
+                // The managed-tools root the adapter resolver reads
+                // (ide-dap adapter.rs `search_dirs`): the shell's counterpart
+                // of server.rs init_process_env's set_tools_root call, so a
+                // tools_install-installed codelldb/delve resolves without
+                // the server binary. `tools_dir` is `<app-data>/tools`
+                // (ide-tools lib.rs:148), inlined here — the shell does not
+                // depend on ide-tools.
+                ide_dap::adapter::set_tools_root(data_dir.join("tools"));
                 let host = Arc::new(ide_host::Host::new(ide_host::HostConfig {
                     config_dir,
                     local_data_dir: data_dir.clone(),
@@ -2543,6 +2683,30 @@ fn main() {
                                         });
                                     })
                                     .detach();
+                                    // Debug tool window, bottom dock (registerToolWindow
+                                    // anchor "bottom", order 20, debugger/index.ts:106-
+                                    // 116): same config feed as the run pane — TS's
+                                    // Debug action starts the selected configuration
+                                    // (debugSelected, run/index.ts:328-340), so the pane
+                                    // gets the same defaultSelection pick to hold.
+                                    let debug: Entity<debugger::pane::DebugPane> =
+                                        cx.new(|cx| debugger::pane::DebugPane::new(window, cx));
+                                    let debug_host = ide_gpui::platform::ipc::host(cx);
+                                    let debug_pane = debug.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let debug_inner = debug_host.clone();
+                                        let configs = debug_host
+                                            .blocking(move || {
+                                                ide_host::ops::run::configs(&debug_inner, WindowRegistry::MAIN)
+                                            })
+                                            .await
+                                            .ok()
+                                            .and_then(|configs| default_selection(&configs));
+                                        let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
+                                            debug_pane.update(cx, |debug, cx| debug.set_default_config(configs, cx));
+                                        });
+                                    })
+                                    .detach();
                                     // A match row opens its file in the editor, the
                                     // same path a tree row takes.
                                     cx.subscribe_in(&find, window, move |shell, _, event, window, cx| {
@@ -2635,6 +2799,7 @@ fn main() {
                                         structure,
                                         run,
                                         terminal,
+                                        debug,
                                         editor: None,
                                         tabs: TabsList::new(),
                                         status: Box::new(StatusData::default()),
@@ -2668,6 +2833,16 @@ fn main() {
                     let bp_notify = Arc::new(tokio::sync::Notify::new());
                     let handler_pending = bp_pending.clone();
                     let handler_notify = bp_notify.clone();
+                    // The session drain's queue (C6): every Debug event the
+                    // pane folds, whole. The bp queue above keeps only the
+                    // BreakpointsChanged paths — its drain refreshes states
+                    // against the store — while this one carries (session,
+                    // event) pairs for the pane (state.ts:176's arm: Started,
+                    // Stopped, Continued, Output, Terminated…).
+                    let dbg_pending: Arc<Mutex<Vec<(DebugSessionId, DebugEvent)>>> = Arc::default();
+                    let dbg_notify = Arc::new(tokio::sync::Notify::new());
+                    let dbg_handler_pending = dbg_pending.clone();
+                    let dbg_handler_notify = dbg_notify.clone();
                     let bp_events_guard = cx
                         .global::<ipc::EventBus>()
                         .subscribe(
@@ -2676,11 +2851,19 @@ fn main() {
                             Arc::new(move |event: &IdeEvent| {
                                 // ide-core event.rs:294+492: the path the
                                 // adapter re-bound, inside the Debug wrapper.
-                                let Some(path) =
+                                if let Some(path) =
                                     debugger::breakpoints::debug_event_breakpoints_changed_path(event)
-                                else { return };
-                                handler_pending.lock().unwrap().push(path);
-                                handler_notify.notify_one();
+                                {
+                                    handler_pending.lock().unwrap().push(path);
+                                    handler_notify.notify_one();
+                                }
+                                // The whole event for the pane (session.rs
+                                // `debug_event`): the pair the Debug pane's
+                                // apply_event folds.
+                                if let Some((session, event)) = debugger::session::debug_event(event) {
+                                    dbg_handler_pending.lock().unwrap().push((session, event.clone()));
+                                    dbg_handler_notify.notify_one();
+                                }
                             }),
                         );
                     let shell = Shell {
@@ -2737,6 +2920,36 @@ fn main() {
                                     {
                                         tracing::warn!("breakpoint states refresh failed: {e}");
                                     }
+                                }
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
+                    // The session drain (C6): fold each queued (session,
+                    // event) into the Debug pane on the main thread, window
+                    // in scope (apply_event's Paused refetch spawns with it),
+                    // then keep the store's running flag in step so the
+                    // editor gutter looks follow (state.ts:562-566
+                    // publishContext's anyLive → sessionsRunning).
+                    let dbg_drain_pending = dbg_pending.clone();
+                    let dbg_drain_notify = dbg_notify.clone();
+                    cx.spawn(async move |this, cx| {
+                        loop {
+                            dbg_drain_notify.notified().await;
+                            let batch: Vec<_> =
+                                std::mem::take(&mut *dbg_drain_pending.lock().unwrap());
+                            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                                let ShellState::Ready { debug, .. } = &shell.state else { return };
+                                let debug = debug.clone();
+                                for (session, event) in batch {
+                                    debug.update(cx, |pane, cx| pane.apply_event(session, &event, window, cx));
+                                }
+                                // The pane's own notion of live sessions
+                                // drives the flag the gutter looks read.
+                                let running = debug.read(cx).is_running();
+                                if let Ok(mut lane) = shell.debugger.lock() {
+                                    lane.set_running(running);
                                 }
                                 cx.notify();
                             });

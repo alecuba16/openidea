@@ -20,8 +20,10 @@
 
 use ide_core::{DebugSessionId, IdeResult};
 use ide_dap::{LaunchConfig, Scope, StackFrame, ThreadInfo};
-use ide_host::ops::debug::{debug_pause, debug_resume, debug_scopes, debug_stack_trace, debug_start, debug_stop, debug_threads};
 use ide_host::Host;
+use ide_host::ops::debug::{
+    debug_pause, debug_resume, debug_scopes, debug_stack_trace, debug_start, debug_stop, debug_threads,
+};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -138,14 +140,12 @@ pub struct ThreadRow {
 
 /// Threads sorted with the current one first, TS's thread-row order.
 pub fn thread_rows(threads: &[ThreadInfo], current: Option<i64>) -> Vec<ThreadRow> {
-    let mut rows: Vec<ThreadRow> = threads
-        .iter()
-        .map(|t| ThreadRow { id: t.id, name: t.name.clone(), current: Some(t.id) == current })
-        .collect();
+    let mut rows: Vec<ThreadRow> =
+        threads.iter().map(|t| ThreadRow { id: t.id, name: t.name.clone(), current: Some(t.id) == current }).collect();
     rows.sort_by(|a, b| {
-        // The current thread leads, the rest keep the adapter's order
+        // The current thread leads; the rest keep the adapter's order
         // (sort_by is stable, so equal keys never reshuffle).
-        b.current.cmp(&a.current).then_with(|| a.id.cmp(&b.id))
+        b.current.cmp(&a.current)
     });
     rows
 }
@@ -160,11 +160,7 @@ pub struct ScopeRow {
 }
 
 pub fn scope_row(scope: &Scope) -> ScopeRow {
-    ScopeRow {
-        name: scope.name.clone(),
-        variables_reference: scope.variables_reference,
-        expensive: scope.expensive,
-    }
+    ScopeRow { name: scope.name.clone(), variables_reference: scope.variables_reference, expensive: scope.expensive }
 }
 
 /// The debug event's path in session shape: `(session, inner event)` for
@@ -322,11 +318,7 @@ pub const MAIN_WINDOW: &str = ide_gpui::platform::window::WindowRegistry::MAIN;
 /// flutter/unity/... chunks own them).
 pub fn launch_config_for(config: &ide_run::RunConfig, root: &std::path::Path) -> Option<LaunchConfig> {
     let adapter = config.debug_adapter.as_deref()?;
-    let cwd = config
-        .cwd
-        .as_ref()
-        .map(|c| c.0.clone())
-        .unwrap_or_else(|| root.to_path_buf());
+    let cwd = config.cwd.as_ref().map(|c| c.0.clone()).unwrap_or_else(|| root.to_path_buf());
     match adapter {
         "codelldb" | "lldb-dap" | "gdb" => Some(if config.kind == "cargo" {
             cargo_launch(config, cwd, adapter)
@@ -334,7 +326,7 @@ pub fn launch_config_for(config: &ide_run::RunConfig, root: &std::path::Path) ->
             native_launch(config, cwd, adapter)
         }),
         "delve" => Some(native_launch(config, cwd, adapter)),
-        "js-debug" | "bun-dap" => Some(js_debug_launch(config, cwd)),
+        "js-debug" | "bun-dap" => Some(js_debug_launch(config, cwd, adapter)),
         _ => None,
     }
 }
@@ -361,7 +353,9 @@ fn cargo_launch(rc: &ide_run::RunConfig, cwd: PathBuf, adapter: &str) -> LaunchC
     if adapter == "lldb-dap" {
         extra.insert(
             "env".into(),
-            serde_json::Value::Array(rc.env.iter().map(|(k, v)| format!("{k}={v}")).collect()),
+            serde_json::Value::Array(
+                rc.env.iter().map(|(k, v)| serde_json::Value::String(format!("{k}={v}"))).collect(),
+            ),
         );
     }
     LaunchConfig {
@@ -379,7 +373,9 @@ fn native_launch(rc: &ide_run::RunConfig, cwd: PathBuf, adapter: &str) -> Launch
     if adapter == "lldb-dap" {
         extra.insert(
             "env".into(),
-            serde_json::Value::Array(rc.env.iter().map(|(k, v)| format!("{k}={v}")).collect()),
+            serde_json::Value::Array(
+                rc.env.iter().map(|(k, v)| serde_json::Value::String(format!("{k}={v}"))).collect(),
+            ),
         );
     }
     LaunchConfig {
@@ -399,7 +395,7 @@ fn js_debug_launch(rc: &ide_run::RunConfig, cwd: PathBuf, adapter: &str) -> Laun
     extra.insert("console".into(), serde_json::json!("integratedTerminal"));
     extra.insert("autoAttachChildProcesses".into(), serde_json::json!(true));
     let name = command_name(&rc.command);
-    let mut out = base_launch(rc, adapter, cwd);
+    let mut out = base_launch(rc, adapter, cwd.clone());
     if name == "node" && rc.args.first().is_some_and(|a| !a.starts_with('-')) {
         out.program = Some(join(&cwd_string(&out), &rc.args[0]));
         out.args = rc.args[1..].to_vec();
@@ -436,8 +432,9 @@ fn command_name(cmd: &str) -> String {
 /// `resolveCommand` (launch.ts:22): a command with a directory part
 /// resolves against cwd; bare names stay for PATH lookup.
 fn resolve_command(cmd: &str, cwd: &std::path::Path) -> String {
+    let path = std::path::Path::new(cmd);
     if cmd.contains('/') || cmd.contains('\\') {
-        join(&cwd.to_string_lossy(), cmd)
+        if path.is_absolute() { cmd.to_string() } else { join(&cwd.to_string_lossy(), cmd) }
     } else {
         cmd.to_string()
     }
@@ -473,9 +470,7 @@ pub fn start_session(
     config: LaunchConfig,
 ) -> tokio::task::JoinHandle<LaunchOutcome> {
     let host = host.clone();
-    runtime.spawn(async move {
-        debug_start(&host, MAIN_WINDOW, config).await.map_err(|e| e.to_string())
-    })
+    runtime.spawn(async move { debug_start(&host, MAIN_WINDOW, config).await.map_err(|e| e.to_string()) })
 }
 
 /// Stops the session (`debug_stop` at ops/debug.rs:606). The `Terminated`
@@ -555,10 +550,23 @@ pub async fn start_from_run_config(
     let Some(launch) = launch_config_for(config, root) else {
         return Err("Debugger is not available".to_string());
     };
-    if !breakpoints.is_empty() {
-        let _ = ide_host::ops::debug::debug_replace_breakpoints(host, MAIN_WINDOW, breakpoints.clone()).await;
+    let host = host.clone();
+    let breakpoints = breakpoints.clone();
+    let runtime = host.runtime.clone();
+    match runtime
+        .spawn(async move {
+            // On the host runtime: `debug_start` installs a coalescing sink
+            // that needs `Handle::current()` (ops/debug/output.rs:38).
+            if !breakpoints.is_empty() {
+                let _ = ide_host::ops::debug::debug_replace_breakpoints(&host, MAIN_WINDOW, breakpoints.clone()).await;
+            }
+            debug_start(&host, MAIN_WINDOW, launch).await.map_err(|e| e.to_string())
+        })
+        .await
+    {
+        Ok(outcome) => outcome,
+        Err(join) => Err(join.to_string()),
     }
-    debug_start(host, MAIN_WINDOW, launch).await.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -597,7 +605,10 @@ mod tests {
 
     #[test]
     fn start_failure_only_from_starting() {
-        assert_eq!(SessionState::Starting.on_start_failure("no binary".into()), SessionState::Failed("no binary".into()));
+        assert_eq!(
+            SessionState::Starting.on_start_failure("no binary".into()),
+            SessionState::Failed("no binary".into())
+        );
         assert_eq!(
             SessionState::Running.on_start_failure("late".into()),
             SessionState::Running,
@@ -611,11 +622,19 @@ mod tests {
         assert_eq!(s.apply(&DebugEvent::Initialized), EventOutcome::Running);
         assert_eq!(s.state, SessionState::Running);
         assert_eq!(
-            s.apply(&DebugEvent::Stopped { thread_id: 2, reason: "breakpoint".into(), description: None, all_threads_stopped: false }),
+            s.apply(&DebugEvent::Stopped {
+                thread_id: 2,
+                reason: "breakpoint".into(),
+                description: None,
+                all_threads_stopped: false
+            }),
             EventOutcome::Paused
         );
         assert_eq!(s.current_thread, Some(2));
-        assert_eq!(s.apply(&DebugEvent::Continued { thread_id: 2, all_threads_continued: false }), EventOutcome::Running);
+        assert_eq!(
+            s.apply(&DebugEvent::Continued { thread_id: 2, all_threads_continued: false }),
+            EventOutcome::Running
+        );
         assert_eq!(s.current_thread, None);
     }
 
@@ -623,7 +642,12 @@ mod tests {
     fn apply_ignores_late_events_on_dead_sessions() {
         let mut s = session(SessionState::Terminated);
         assert_eq!(
-            s.apply(&DebugEvent::Stopped { thread_id: 1, reason: "breakpoint".into(), description: None, all_threads_stopped: false }),
+            s.apply(&DebugEvent::Stopped {
+                thread_id: 1,
+                reason: "breakpoint".into(),
+                description: None,
+                all_threads_stopped: false
+            }),
             EventOutcome::Unchanged
         );
         assert_eq!(s.state, SessionState::Terminated);
@@ -698,7 +722,7 @@ mod tests {
         let (session, inner) = debug_event(&wrapped).unwrap();
         assert_eq!(session, id);
         assert!(matches!(inner, DebugEvent::Initialized));
-        assert!(debug_event(&ide_core::IdeEvent::Terminated).is_none());
+        assert!(debug_event(&ide_core::IdeEvent::DbSourcesChanged).is_none());
     }
 
     fn run_config(kind: &str, adapter: Option<&str>, command: &str, args: &[&str]) -> ide_run::RunConfig {

@@ -5566,5 +5566,11 @@
   "Toggle Line Breakpoint": "Toggle Line Breakpoint",
   "Toggle Breakpoint Enabled": "Toggle Breakpoint Enabled",
   "Remove All Breakpoints": "Remove All Breakpoints",
-  "Remove All Breakpoints In The Current File": "Remove All Breakpoints In The Current File"
+  "Remove All Breakpoints In The Current File": "Remove All Breakpoints In The Current File",
+  "Failed": "Failed",
+  "Resume": "Resume",
+  "Ended": "Ended",
+  "No debug session.": "No debug session.",
+  "Not paused": "Not paused",
+  "Starting debug session…": "Starting debug session…"
 }
