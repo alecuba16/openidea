@@ -18,8 +18,8 @@ excepted until this fold). All wave-6b lanes landed:
   database sources + schema tree (SQLite fixture committed at
   fixtures/rust-app/.openidea/data-sources.toml + inventory.db), github
   timeline + review (canned posture), B7 registration (LeftWindow::Database
-  + db.showToolWindow row + database_open_window/expect_db_tree/
-  expand_db_tree verbs + corpus script 35), 14 en.json keys appended.
+  - db.showToolWindow row + database_open_window/expect_db_tree/
+    expand_db_tree verbs + corpus script 35), 14 en.json keys appended.
 - `28ad9b65` + `14b661d5` clippy rounds on the B3/B7/B10 lane files.
 - `ab2b8b8b` catalog rebuild: 43 en + 28 zh keys appended (B5/B8 lane
   keys), identity fixes (`Aa` raw glyph, rename detail raw), dead keys
@@ -33,7 +33,7 @@ excepted until this fold). All wave-6b lanes landed:
   (console.rs/results.rs, 2,035 lines, herb; fixture-sqlite gate test).
 - `d5631f903` B4: new-task home + composer with commandArg parity
   (Completion::CommandArg, command_choices/match/find, arg suggestions
-  + hint, 20 composer tests, evergreen).
+  - hint, 20 composer tests, evergreen).
 - `0eda66bef` B6: automations (1,241 lines, evergreen).
 - `6989baffb` clippy round on B4-B8 lane files (18 lints: is_multiple_of,
   collapsible if, trim-split, redundant closures, field-reassign, Tx
