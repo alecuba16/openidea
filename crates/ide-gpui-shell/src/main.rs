@@ -1081,6 +1081,11 @@ impl Shell {
                 // read here: kit popovers arrive async.
                 Err(format!("{}: polled by the runner, not run in-shell", action.name()))
             }
+            Action::ExpectSignatureHelp(_) => {
+                // Same polled class: the popup arrives after a host
+                // round-trip, the runner polls signature_popup_open.
+                Err(format!("{}: polled by the runner, not run in-shell", action.name()))
+            }
             Action::PressModifier(_) | Action::ReleaseModifier(_) => {
                 Err(format!("{}: dispatched by the runner (shell update for the detector feed)", action.name()))
             }
@@ -1681,6 +1686,11 @@ impl Shell {
                     pane.update(cx, |pane, cx| pane.show_hover_at_caret(window, cx));
                 }
             }
+            A::ShowSignatureAtCaret => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.show_signature_at_caret(window, cx));
+                }
+            }
             A::ShowCompletions => {
                 if let Some(pane) = self.ready_editor() {
                     let kit = pane.read(cx).kit_editor().cloned();
@@ -2001,6 +2011,10 @@ impl Render for Shell {
                     };
                     if let Some(pane) = pane {
                         pane.update(cx, |pane, cx| {
+                            // signature.ts:406-418: Prec.highest — the
+                            // parameter-info popup claims Escape before the
+                            // in-doc search can.
+                            pane.close_signature_if_active(window, cx);
                             pane.close_doc_search_if_active(window, cx);
                         });
                     }
@@ -2777,6 +2791,34 @@ fn main() {
                                 let verb = if want_open { "expect_overlay" } else { "expect_overlay_not" };
                                 eprintln!("uitest: {verb} {name}: {} within 2s",
                                     if want_open { "not rendered" } else { "still rendered" });
+                                std::process::exit(1);
+                            }
+                            continue;
+                        }
+                        if let Action::ExpectSignatureHelp(want) = &action {
+                            let want = *want;
+                            // Same polled class as expect_overlay: the popup
+                            // arrives after a host round-trip (cmd+p or the
+                            // typed-trigger debounce), the runner polls the
+                            // pane's signature_popup_open within the ~2s cap.
+                            let mut waited = 0u32;
+                            let found = loop {
+                                let open = shell
+                                    .update_in(cx, |shell, _window, cx| {
+                                        shell.uitest_editor().is_some_and(|pane| pane.read(cx).signature_popup_open())
+                                    })
+                                    .unwrap_or(false);
+                                if open as u8 == want {
+                                    break true;
+                                }
+                                waited += 1;
+                                if waited > 40 {
+                                    break false;
+                                }
+                                _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                            };
+                            if !found {
+                                eprintln!("uitest: expect_signature_help: wanted {want} (1 = open, 0 = closed) within 2s");
                                 std::process::exit(1);
                             }
                             continue;

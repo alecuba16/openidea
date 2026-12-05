@@ -71,6 +71,7 @@ pub enum ShellAction {
     ShowHoverAtCaret,
     ShowCompletions,
     ShowIntentions,
+    ShowSignatureAtCaret,
     SaveActiveDoc,
     ShowHighlightingLevelMenu,
     FoldAtCaret,
@@ -246,6 +247,14 @@ fn install_editor_keys(cx: &App) {
     register(
         cx,
         spec("code.showIntentions", "Show Context Actions", Some(EDITOR_WHEN), None, ShellAction::ShowIntentions),
+    );
+    // actions.ts:362: ⌘P parameter info; the pane owns the popup
+    // (signature.rs, the shell-first ruling), the drain forwards to
+    // show_signature_at_caret. The intellij-macos preset already binds
+    // Meta+P to this id (presets.json:245).
+    register(
+        cx,
+        spec("code.parameterInfo", "Parameter Info", Some(EDITOR_WHEN), None, ShellAction::ShowSignatureAtCaret),
     );
     register(
         cx,

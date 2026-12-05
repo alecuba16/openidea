@@ -16,6 +16,7 @@ pub mod merge_toolbar;
 pub mod motions;
 pub mod save_all;
 pub mod semantic;
+pub mod signature;
 pub mod snippet;
 
 use crate::editor::find_strip::FindStrip;
@@ -498,6 +499,18 @@ pub struct EditorPane {
     /// edit batch re-parses (Spec 3), an incomplete marker set drops to
     /// empty and the toolbar leaves with it.
     merge_blocks: Vec<merge::ConflictBlock>,
+    /// signature.rs: the open parameter-info state (popup answer + anchor).
+    /// None = closed. Fed by the Change-driven re-ask and cmd+p's explicit
+    /// fetch; cleared by a non-trigger move's empty answer, blur and Escape
+    /// (signature.ts's signatureField contract).
+    signature: Option<signature::SignatureHelpState>,
+    /// The per-document fetcher (host runtime hop), rebuilt in `loaded`.
+    signature_provider: Option<signature::HostSignatureProvider>,
+    /// Held so a pending signature fetch/debounce timer is not dropped or
+    /// left running: replacing it cancels the older timer (the _fold_debounce
+    /// shape).
+    _signature_debounce: Option<Task<()>>,
+    _signature_fetch: Option<Task<()>>,
     /// The last editorTextFocus value published, so render publishes
     /// transitions only (the terminalFocus cache shape, terminal/pane.rs).
     published_focus: bool,
@@ -627,6 +640,10 @@ impl EditorPane {
             _fold_debounce: None,
             semantic_gate: Arc::new(semantic::SemanticGate::new(highlighting_level::HighlightingLevel::Inspections)),
             semantic_token_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            signature: None,
+            signature_provider: None,
+            _signature_debounce: None,
+            _signature_fetch: None,
             published_focus: false,
         }
     }
@@ -709,6 +726,10 @@ impl EditorPane {
                         pane.save_error = None;
                         pane.cursor = pane.cursor_position(cx);
                         cx.notify();
+                        // signature.ts:276-296 signaturePlugin: a typed `(`/`,`
+                        // opens after AUTO_POPUP_DELAY_MS, every other edit
+                        // re-asks while open after REFRESH_DEBOUNCE_MS.
+                        pane.handle_signature_change(cx);
                     }
                 })
                 .detach();
@@ -724,11 +745,22 @@ impl EditorPane {
                 // focus ran against a Loading pane (no kit editor, a no-op);
                 // the pane takes focus the moment it is ready.
                 editor.read(cx).focus_handle(cx).clone().focus(window, cx);
+                let doc_id = doc.id;
                 let merge_blocks = merge::parse_conflicts(&doc.text);
                 self.state = PaneState::Ready { doc, editor };
                 self.merge_blocks = merge_blocks;
                 self.gutter_collection = Some(gutter_collection);
                 self.diagnostics_collection = Some(diagnostics_collection);
+                // signature.rs: the per-document fetcher. doc_generation rides
+                // the fold stamp (RefreshGuard is the pane's editor-generation
+                // idiom — every handle_edits bump already invalidates in-flight
+                // signature answers the same way it stales fold fetches).
+                self.signature_provider = Some(signature::HostSignatureProvider::new(
+                    self.host.clone(),
+                    self.runtime.clone(),
+                    doc_id,
+                    self.fold_guard.stamp(),
+                ));
                 if let Some(target) = self.pending_goto.take() {
                     self.apply_goto(target, window, cx);
                 }
@@ -759,6 +791,9 @@ impl EditorPane {
         self.merge_blocks = merge::parse_conflicts(&doc.text);
         // document.ts:501/516: every edit bumps the counter (stales any
         // in-flight answer) and re-schedules the debounced folding fetch.
+        // The same stamp IS the signature provider's doc_generation: no
+        // separate counter, `fold_guard.still_current` gates signature
+        // replies too (C1 reanchor collision flag 1).
         self.fold_guard.edited();
         self.schedule_fold_refresh(cx);
         cx.notify();
@@ -993,6 +1028,12 @@ impl EditorPane {
         self.gutter_marks.borrow().len()
     }
 
+    /// The uitest surface for the signature gate: whether the popup is
+    /// open right now (expect_signature_help).
+    pub fn signature_popup_open(&self) -> bool {
+        self.signature.is_some()
+    }
+
     /// The uitest surface for the semantic push: how many tokens the last
     /// completed provider answer carried (expect_semantic_tokens).
     pub fn semantic_token_count(&self) -> usize {
@@ -1058,6 +1099,111 @@ impl EditorPane {
         }
         editor.update(cx, |state, cx| state.show_hover(window, cx));
         cx.stop_propagation();
+    }
+
+    /// code.parameterInfo (actions.ts:362 triggerSignatureHelp explicit):
+    /// ask now, no auto delay; no answer = quiet close (the TS "No
+    /// parameters" hint balloon is a tracked gap).
+    pub fn show_signature_at_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        self.schedule_signature_fetch(0, cx);
+        cx.stop_propagation();
+    }
+
+    /// signature.ts:276-296: typed `(`/`,` triggers the fetch (first open
+    /// after AUTO_POPUP_DELAY_MS, retrigger while open after
+    /// REFRESH_DEBOUNCE_MS); every other edit re-asks while open. An edit
+    /// that leaves neither condition dismisses nothing here — the answer's
+    /// empty case closes (signature.ts:224-227).
+    fn handle_signature_change(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        let before_caret = editor.update(cx, |state, _| {
+            let caret = state.cursor();
+            state.text().char_at(caret.saturating_sub(1)).map(String::from).unwrap_or_default()
+        });
+        let open = self.signature.is_some();
+        if signature::is_signature_trigger(&before_caret) || open {
+            // Timers: AUTO_POPUP_DELAY_MS when closed, REFRESH_DEBOUNCE_MS
+            // when open (signature.ts:288-289 autoPopup vs refresh).
+            let delay = if open { signature::REFRESH_DEBOUNCE_MS } else { signature::AUTO_POPUP_DELAY_MS };
+            self.schedule_signature_fetch(delay, cx);
+        }
+    }
+
+    /// One pending timer at a time (the _fold_debounce shape): a newer edit
+    /// cancels the older timer by replacing the handle. When it fires, the
+    /// fetch runs through the provider (host runtime hop) and the reply
+    /// lands in `signature` behind the fold-stamp stale gate.
+    fn schedule_signature_fetch(&mut self, delay_ms: u64, cx: &mut Context<Self>) {
+        self._signature_debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(delay_ms)).await;
+            let _ = this.update(cx, |pane, cx| pane.fetch_signature(cx));
+        }));
+    }
+
+    /// signature.ts:197-237 fetchSignature: ask the host at the caret (the
+    /// signature_offset walk past the blanks after a head `(`), gated on
+    /// focus (the :419-421 blur contract — a reply for an unfocused editor
+    /// never lands). The answer's gates live here: non-empty signatures
+    /// with a still-current stamp open the state, anything else closes.
+    fn fetch_signature(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        let Some(provider) = &self.signature_provider else { return };
+        // The window-free focus truth: published_focus is the same value
+        // render publishes (contains_focused at the last paint), and a
+        // blurred pane must never land a late reply.
+        let focused = self.published_focus;
+        if !focused {
+            return;
+        }
+        let (caret, before_char, after_caret) = editor.update(cx, |state, _| {
+            let caret = state.cursor();
+            // ropey 2.0: slice() is a byte range, cursor() is a UTF-8 byte
+            // offset, len() is the byte length — clamp the window to the
+            // buffer tail before slicing (slice panics past the end).
+            let end = (caret + 1000).min(state.text().len());
+            let after = if caret < end { Some(state.text().slice(caret..end).to_string()) } else { None };
+            let before_char = state.text().char_at(caret.saturating_sub(1));
+            (caret, before_char, after.unwrap_or_default())
+        });
+        // Ask past the blanks after a head `(` (signature.ts:102-105), then
+        // convert: offset_utf16 -> byte offset -> kit Position (UTF-16 cols
+        // for the host's Pos, ide-core::text semantics).
+        let offset_utf16 = signature::signature_offset(before_char, &after_caret);
+        let ask = {
+            let text_utf16_start = editor.read(cx).text().offset_to_offset_utf16(caret);
+            let ask_utf16 = text_utf16_start + offset_utf16;
+            let ask_byte =
+                editor.read(cx).text().offset_utf16_to_offset(ask_utf16).min(caret.saturating_add(after_caret.len()));
+            let pos = editor.read(cx).text().offset_to_position(ask_byte);
+            ide_core::Pos::new(pos.line, pos.character)
+        };
+        let stamp = self.fold_guard.stamp();
+        let fetch = provider.fetch(cx, ask);
+        self._signature_fetch = Some(cx.spawn(async move |this, cx| {
+            let Ok(reply) = fetch.await else { return };
+            let _ = this.update(cx, move |pane, cx| {
+                if !pane.fold_guard.still_current(stamp) {
+                    return;
+                }
+                let opens = reply.filter(|help| !help.signatures.is_empty());
+                if let Some(help) = opens {
+                    let pos = pane
+                        .kit_editor()
+                        .map(|editor| editor.read(cx).cursor_position())
+                        .map(|p| ide_core::Pos::new(p.line, p.character))
+                        .unwrap_or(ask);
+                    pane.signature = Some(signature::SignatureHelpState { pos, help, doc_generation: stamp });
+                } else {
+                    // signature.ts:224-227: no signatures clears the field.
+                    pane.signature = None;
+                }
+                cx.notify();
+            });
+        }));
     }
 
     /// document.ts:696-740 refresh(): ask doc_folding for this doc and
@@ -1254,6 +1400,15 @@ impl EditorPane {
                 live.plain_input_focus(true);
             }
             strip.update(cx, |s, _| s.note_plain_focus_published(true));
+        }
+    }
+
+    /// signature.ts:406-418: Escape closes parameter info before anything
+    /// else can claim it (Prec.highest in the reference). No-op when closed.
+    pub fn close_signature_if_active(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.signature.take().is_some() {
+            cx.notify();
+            cx.stop_propagation();
         }
     }
 
@@ -1550,6 +1705,11 @@ impl Render for EditorPane {
             if let Some(live) = ide_gpui::platform::key_adapter::live(cx) {
                 live.editor_text_focus(focused);
             }
+            // signature.ts:419-421 focusChangeEffect: blur closes the popup
+            // with no answer round-trip.
+            if !focused {
+                self.signature = None;
+            }
             self.published_focus = focused;
         }
         // EditorArea.tsx has no per-file header strip above the editor: the
@@ -1593,25 +1753,65 @@ impl Render for EditorPane {
                     let summary = merge::MergeSummary::of(&self.merge_blocks);
                     merge_toolbar::render_toolbar(&summary, &theme, cx)
                 });
+                // signature.ts:122-189 signatureTooltip: the popup above the
+                // caret while the state is open and the editor holds focus.
+                // Anchored from the kit's prepaint caret geometry (the kit's
+                // own popovers anchor the same way, gpui-base
+                // input/base/state.rs:794-799): x at the caret clamped into
+                // the input bounds, y one line height above the caret line.
+                let signature_popup = self.signature.as_ref().filter(|_| focused).map(|state| {
+                    let geometry = editor.read(cx).prepaint_caret_geometry();
+                    let no_parameters = i18n::text_catalogs(cx).tx("<no parameters>", &[]);
+                    let popup = signature::signature_popup(state, &no_parameters, cx);
+                    match geometry {
+                        Some(geometry) => {
+                            let caret = geometry.cursor_bounds();
+                            let line_height = geometry.line_height();
+                            let input = geometry.input_bounds();
+                            let left = caret.origin.x.max(input.origin.x);
+                            // Above the caret; a caret on the first visible
+                            // line falls back to below (bottom at caret top).
+                            let above = caret.origin.y - line_height;
+                            if above >= input.origin.y {
+                                div().absolute().left(left).top(above).child(popup)
+                            } else {
+                                div().absolute().left(left).top(caret.origin.y + caret.size.height).child(popup)
+                            }
+                        }
+                        // No geometry yet (pre-paint window): still show it,
+                        // pinned to the editor's top-left rather than losing
+                        // the open state's paint for a frame.
+                        None => div().absolute().top(px(0.)).left(px(0.)).child(popup),
+                    }
+                });
                 pane.child(
-                    div().flex_1().min_h_0().flex().flex_col().children(merge_strip).children(strip).child(
-                        Editor::new(editor)
-                            // The kit's Input::render does size_full then
-                            // h_auto for multi-line editors (input.rs:936),
-                            // collapsing the frame to content height; the
-                            // pane owns the island's vertical extent.
-                            .h(relative(1.))
-                            .font_family(ty.font_mono)
-                            .text_size(px(ty.fs_code))
-                            .line_height(relative(ty.lh_code / ty.fs_code))
-                            // tokens.css --fg-line-number / current: the gutter's
-                            // numbers, themed like every other ink.
-                            .gutter_style(
-                                GutterStyle::default()
-                                    .with_line_number_color(theme.palette.fg_line_number)
-                                    .with_active_line_number_color(theme.palette.fg_line_number_current),
-                            ),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .relative()
+                        .children(merge_strip)
+                        .children(strip)
+                        .child(
+                            Editor::new(editor)
+                                // The kit's Input::render does size_full then
+                                // h_auto for multi-line editors (input.rs:936),
+                                // collapsing the frame to content height; the
+                                // pane owns the island's vertical extent.
+                                .h(relative(1.))
+                                .font_family(ty.font_mono)
+                                .text_size(px(ty.fs_code))
+                                .line_height(relative(ty.lh_code / ty.fs_code))
+                                // tokens.css --fg-line-number / current: the gutter's
+                                // numbers, themed like every other ink.
+                                .gutter_style(
+                                    GutterStyle::default()
+                                        .with_line_number_color(theme.palette.fg_line_number)
+                                        .with_active_line_number_color(theme.palette.fg_line_number_current),
+                                ),
+                        )
+                        .children(signature_popup),
                 )
             }
         }

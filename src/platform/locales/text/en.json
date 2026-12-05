@@ -5559,5 +5559,7 @@
   "Merge": "Merge",
   "All changes processed": "All changes processed",
   "{pending} change left": "{pending} change left",
-  "{pending} changes left": "{pending} changes left"
+  "{pending} changes left": "{pending} changes left",
+  "Parameter Info": "Parameter Info",
+  "<no parameters>": "<no parameters>"
 }

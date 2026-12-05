@@ -40,6 +40,9 @@
 //!                             names: gotoLine definitionChooser settings
 //!                             searchEverywhere diff (shell overlays),
 //!                             quickDocumentation completion (kit popovers)
+//! expect_signature_help <0|1> assert the parameter-info popup is open (1)
+//!                             or closed (0); polls up to ~2s (the answer
+//!                             arrives after a host round-trip)
 //! press_modifier <name>        synthesize a modifiers-changed transition for
 //!                             shift|ctrl|alt|cmd, the only route a bare
 //!                             modifier can take (no key-down exists for it);
@@ -114,6 +117,10 @@ pub enum Action {
     /// The merge-state assert: the toolbar's remaining conflict count
     /// (S9's merge summary surface).
     ExpectMergePending(usize),
+    /// The signature-popup assert: 1 = open, 0 = closed (C1's surface).
+    /// A u8 gate, not the usize min-count shape the gutter/semantic/merge
+    /// verbs use — only 0 and 1 are meaningful for a presence assert.
+    ExpectSignatureHelp(u8),
     PressModifier(String),
     ReleaseModifier(String),
     PresetSwitch(String),
@@ -155,6 +162,7 @@ impl Action {
             Action::ExpectGutterMarks(_) => "expect_gutter_marks",
             Action::ExpectSemanticTokens(_) => "expect_semantic_tokens",
             Action::ExpectMergePending(_) => "expect_merge_pending",
+            Action::ExpectSignatureHelp(_) => "expect_signature_help",
             Action::PressModifier(_) => "press_modifier",
             Action::ReleaseModifier(_) => "release_modifier",
             Action::PresetSwitch(_) => "preset_switch",
@@ -244,6 +252,17 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                     Ok(n) => Action::ExpectMergePending(n),
                     Err(_) => {
                         return Err(format!("line {}: expect_merge_pending needs a count, got '{}'", idx + 1, n));
+                    }
+                }
+            }
+            "expect_signature_help" => {
+                // Presence, not count: 0 = closed, 1 = open. Anything else
+                // is a parse error (the n <= 1 gate keeps the u8 honest).
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 1 => Action::ExpectSignatureHelp(n),
+                    _ => {
+                        return Err(format!("line {}: expect_signature_help needs 0 or 1, got '{}'", idx + 1, n));
                     }
                 }
             }
@@ -834,6 +853,15 @@ mod tests {
         assert_eq!(parse("expect_merge_pending 2\n").unwrap(), vec![Action::ExpectMergePending(2)]);
         assert!(parse("expect_merge_pending x\n").is_err());
         assert!(parse("expect_merge_pending\n").is_err());
+    }
+
+    #[test]
+    fn expect_signature_help_is_a_zero_or_one_gate() {
+        assert_eq!(parse("expect_signature_help 1\n").unwrap(), vec![Action::ExpectSignatureHelp(1)]);
+        assert_eq!(parse("expect_signature_help 0\n").unwrap(), vec![Action::ExpectSignatureHelp(0)]);
+        assert!(parse("expect_signature_help 2\n").is_err());
+        assert!(parse("expect_signature_help x\n").is_err());
+        assert!(parse("expect_signature_help\n").is_err());
     }
 
     #[test]
