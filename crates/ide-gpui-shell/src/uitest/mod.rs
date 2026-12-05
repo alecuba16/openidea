@@ -56,6 +56,11 @@
 //!                             dispatch_resume, an unbalanced suspend at
 //!                             script end fails the run
 //! dispatch_resume              -1 the suspension count
+//! action <id>                  execute a registered action by id through the
+//!                             palette route (registry.execute with the live
+//!                             context); for palette-only actions with no
+//!                             keystroke (vcs.accept*), the honest input
+//!                             path a script can take
 //! expect_dispatch_inert <key>  dispatch <key> and require it to be a
 //!                             no-op at the dispatch layer: PASS when the
 //!                             keystroke comes back unhandled, FAIL when a
@@ -121,6 +126,13 @@ pub enum Action {
     /// binding fires, no surface consumes it) without aborting the run —
     /// TS's unclaimed document keydown, which reaches the page and dies.
     ExpectKeyUnhandled(String),
+    /// The palette route: execute a registered action by id (the same
+    /// `registry.execute(id, ctx)` the keymap's resolved bindings and any
+    /// palette surface take). For palette-only actions with no binding
+    /// (vcs.accept*, vcs.nextConflict): there is no honest keystroke for
+    /// them, and toolbar buttons need real focus, which key synthesis
+    /// cannot give (the 23-merge probe: tab stays in the editor).
+    RunAction(String),
 }
 
 impl Action {
@@ -152,6 +164,7 @@ impl Action {
             Action::ExpectContext(_, _) => "expect_context",
             Action::DumpPng(_) => "dump_png",
             Action::ExpectKeyUnhandled(_) => "expect_key_unhandled",
+            Action::RunAction(_) => "action",
         }
     }
 }
@@ -319,6 +332,7 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 }
                 Action::ExpectKeyUnhandled(key)
             }
+            "action" => Action::RunAction(arg(verb, rest, idx)?),
             _ => return Err(format!("line {}: unknown action '{}'", idx + 1, verb)),
         };
         out.push(action);
@@ -647,6 +661,17 @@ mod tests {
     fn blank_and_comment_lines_are_skipped() {
         let actions = parse("\n# a\n   \n# b\nse_open\n").unwrap();
         assert_eq!(actions, vec![Action::SeOpen]);
+    }
+
+    #[test]
+    fn parses_action_verb_with_argument() {
+        let actions = parse("action vcs.acceptYours\n").unwrap();
+        assert_eq!(actions, vec![Action::RunAction("vcs.acceptYours".into())]);
+    }
+
+    #[test]
+    fn action_verb_without_argument_is_an_error() {
+        assert!(parse("action\n").is_err());
     }
 
     #[test]

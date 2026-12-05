@@ -1073,7 +1073,7 @@ impl Shell {
                     Err("editor_type: editor never finished loading".into())
                 }
             }
-            Action::Key(_) | Action::DumpPng(_) | Action::WaitMs(_) => {
+            Action::Key(_) | Action::DumpPng(_) | Action::WaitMs(_) | Action::RunAction(_) => {
                 Err(format!("{}: dispatched outside the shell update by the runner", action.name()))
             }
             Action::ExpectOverlay(_) | Action::ExpectOverlayNot(_) => {
@@ -1146,14 +1146,16 @@ impl Shell {
                 let Some(pane) = self.uitest_editor() else {
                     return Err("expect_merge_pending: no editor open".into());
                 };
-                let got = pane.read(cx).merge_summary();
-                match got {
-                    Some(summary) if summary.pending == *want => Ok(()),
-                    Some(summary) => Err(format!(
-                        "expect_merge_pending: expected {} conflicts, toolbar counts {}",
-                        want, summary.pending
-                    )),
-                    None => Err("expect_merge_pending: buffer carries no conflict blocks".into()),
+                // merge_summary is Some only while blocks remain; an empty
+                // block list is the port's all-processed state (TS's toolbar
+                // keeps its NOTHING_LEFT readout, MergeEditor.tsx:73 — the
+                // port's reduction drops the toolbar instead), so None
+                // counts as 0 pending, matching every TS-shaped assertion.
+                let got = pane.read(cx).merge_summary().map(|summary| summary.pending).unwrap_or(0);
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_merge_pending: expected {} conflicts, toolbar counts {}", want, got))
                 }
             }
         }
@@ -2808,6 +2810,31 @@ fn main() {
                                 // A handled key changed something; an unhandled
                                 // one aborts below, and its pending notify
                                 // (if any) is harmless to draw out too.
+                                let _ = window_handle.update(cx, |_, window, cx| {
+                                    let clear = window.draw(cx);
+                                    clear.clear(cx);
+                                });
+                                Ok(r)
+                            }
+                            // The palette route: execute a registered action
+                            // by id against the live context (the same
+                            // `registry.execute` the keymap's resolved
+                            // bindings take). The run fn only ENQUEUES a
+                            // ShellAction, so force the draw the Key arm does
+                            // to pump the drain at Shell::render before the
+                            // next assert reads state. Runs outside any
+                            // shell update like Key (same reentry class).
+                            Action::RunAction(id) => {
+                                let id = id.clone();
+                                let r = cx.update(|cx| {
+                                    let Some(ctx) =
+                                        ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot())
+                                    else {
+                                        return Err("action {id}: keymap global not installed".to_string());
+                                    };
+                                    ide_gpui::platform::actions::execute_action(cx, &id, &ctx)
+                                        .map_err(|e| format!("action {id}: {e:?}"))
+                                });
                                 let _ = window_handle.update(cx, |_, window, cx| {
                                     let clear = window.draw(cx);
                                     clear.clear(cx);
