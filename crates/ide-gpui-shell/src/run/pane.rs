@@ -40,6 +40,7 @@ use gpui_kit::{
 };
 use ide_core::{IdeEvent, RunId};
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_run::OutputChunk;
 use std::sync::{Arc, Mutex};
@@ -144,7 +145,8 @@ pub fn run_pane(window: &mut Window, cx: &mut App) -> Entity<RunPane> {
 
 impl RunPane {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let stdin_input = cx.new(|cx| InputState::new(window, cx).placeholder("Send to stdin…"));
+        let stdin_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Send to stdin…", &[])));
         cx.subscribe(&stdin_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -463,30 +465,47 @@ impl RunPane {
         cx.notify();
     }
 
-    /// The status line's text for a non-running state. The idle note is
-    /// fg-faint, the reference's empty-state ink (visual-gaps.md 9).
-    fn note(&self) -> Option<(String, gpui_kit::Hsla)> {
-        let theme = self.theme.clone();
-        match &self.state {
-            RunState::Starting => Some(("Starting run…".to_string(), theme.ink_muted())),
-            RunState::Failed(message) if message == NOT_STARTED => Some((
-                if self.configs.is_empty() {
-                    "No run configurations detected.".to_string()
+    /// The status line's key and params for a state (free fn so tests drive
+    /// it without a pane). The idle note is fg-faint, the reference's
+    /// empty-state ink (visual-gaps.md 9).
+    fn note_parts(state: &RunState, configs: usize) -> (&'static str, Vec<(&'static str, String)>) {
+        match state {
+            RunState::Starting => ("Starting run…", Vec::new()),
+            RunState::Failed(message) if message == NOT_STARTED => {
+                if configs == 0 {
+                    ("No run configurations detected.", Vec::new())
                 } else {
-                    "No run yet. Press Start to run the selected configuration.".to_string()
-                },
-                theme.ink_faint(),
-            )),
-            RunState::Failed(message) => Some((format!("Cannot start run: {message}"), theme.danger())),
-            RunState::Exited { code } => Some((
-                match code {
-                    Some(code) => format!("Process exited with code {code}"),
-                    None => "Process exited".to_string(),
-                },
-                theme.ink_muted(),
-            )),
-            RunState::Running => None,
+                    ("No run yet. Press Start to run the selected configuration.", Vec::new())
+                }
+            }
+            RunState::Failed(message) => {
+                ("Cannot start run: {message}", vec![("message", message.clone())])
+            }
+            RunState::Exited { code } => match code {
+                Some(code) => ("Process exited with code {code}", vec![("code", code.to_string())]),
+                None => ("Process exited", Vec::new()),
+            },
+            RunState::Running => ("", Vec::new()),
         }
+    }
+
+    /// The status line's text through the active catalogs; None while the
+    /// session runs (nothing to say).
+    fn note(&self, cx: &App) -> Option<(String, gpui_kit::Hsla)> {
+        let theme = self.theme.clone();
+        let (key, params) = Self::note_parts(&self.state, self.configs.len());
+        if key.is_empty() {
+            return None;
+        }
+        let color = match &self.state {
+            RunState::Starting => theme.ink_muted(),
+            RunState::Failed(message) if message == NOT_STARTED => theme.ink_faint(),
+            RunState::Failed(_) => theme.danger(),
+            RunState::Exited { .. } => theme.ink_muted(),
+            RunState::Running => theme.ink_muted(),
+        };
+        let borrowed: Vec<(&str, &str)> = params.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        Some((i18n::text_catalogs(cx).tx(key, &borrowed), color))
     }
 
     /// A span's foreground: the kind's ink, the ANSI slot through the
@@ -543,8 +562,11 @@ impl RunPane {
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS;
         let live = self.state.is_live();
-        let selected_name =
-            self.configs.get(self.selected).map(|c| c.name.clone()).unwrap_or_else(|| "No configuration".into());
+        let selected_name = self
+            .configs
+            .get(self.selected)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| i18n::text_catalogs(cx).tx("No configuration", &[]));
         div()
             .id("run-toolbar")
             .flex()
@@ -555,7 +577,7 @@ impl RunPane {
             .border_b_1()
             .border_color(theme.palette.border)
             .child(
-                Label::new(if live { self.config_name.clone() } else { "Run".to_string() })
+                Label::new(if live { self.config_name.clone() } else { i18n::text_catalogs(cx).tx("Run", &[]) })
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))
                     .text_color(theme.ink_secondary()),
@@ -566,7 +588,7 @@ impl RunPane {
                     .role(Role::Button)
                     .tab_index(0)
                     .track_focus(&self.picker_focus_handle.clone())
-                    .aria_label("Run Configurations")
+                    .aria_label(&i18n::text_catalogs(cx).tx("Run Configurations", &[]))
                     .flex()
                     .items_center()
                     .h(px(H_CONTROL))
@@ -623,7 +645,7 @@ impl RunPane {
                     .role(Role::Button)
                     .tab_index(0)
                     .track_focus(&self.start_focus_handle.clone())
-                    .aria_label("Start Run")
+                    .aria_label(&i18n::text_catalogs(cx).tx("Start Run", &[]))
                     .flex()
                     .items_center()
                     .h(px(H_CONTROL))
@@ -640,7 +662,7 @@ impl RunPane {
                             pane.start_selected(window, cx);
                         }
                     }))
-                    .child(Label::new("Start").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(Label::new(i18n::text_catalogs(cx).tx("Start", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
             )
             // Rerun (RunView.tsx:293, rerunSession store.ts:1771): the
             // same start path, live runs stop first. Enabled once a config
@@ -652,7 +674,7 @@ impl RunPane {
                         .role(Role::Button)
                         .tab_index(0)
                         .track_focus(&self.rerun_focus_handle.clone())
-                        .aria_label("Rerun")
+                        .aria_label(&i18n::text_catalogs(cx).tx("Rerun", &[]))
                         .flex()
                         .items_center()
                         .h(px(H_CONTROL))
@@ -667,7 +689,7 @@ impl RunPane {
                                 pane.rerun(window, cx);
                             }
                         }))
-                        .child(Label::new("Rerun").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                        .child(Label::new(i18n::text_catalogs(cx).tx("Rerun", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
                 )
             })
             .when(live, |row| {
@@ -677,7 +699,7 @@ impl RunPane {
                         .role(Role::Button)
                         .tab_index(0)
                         .track_focus(&self.stop_focus_handle.clone())
-                        .aria_label("Stop Run")
+                        .aria_label(&i18n::text_catalogs(cx).tx("Stop Run", &[]))
                         .flex()
                         .items_center()
                         .h(px(H_CONTROL))
@@ -692,7 +714,7 @@ impl RunPane {
                                 pane.stop(cx);
                             }
                         }))
-                        .child(Label::new("Stop").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                        .child(Label::new(i18n::text_catalogs(cx).tx("Stop", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
                 )
             })
             // Clear All (RunView.tsx:378, store.ts:1984 clearConsole): the
@@ -703,7 +725,7 @@ impl RunPane {
                     .role(Role::Button)
                     .tab_index(0)
                     .track_focus(&self.clear_focus_handle.clone())
-                    .aria_label("Clear Console")
+                    .aria_label(&i18n::text_catalogs(cx).tx("Clear Console", &[]))
                     .flex()
                     .items_center()
                     .h(px(H_CONTROL))
@@ -726,7 +748,7 @@ impl RunPane {
                             cx.notify();
                         }
                     }))
-                    .child(Label::new("Clear").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(Label::new(i18n::text_catalogs(cx).tx("Clear", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
             )
             // Scroll to End (RunView.tsx:196): checked-state follow toggle.
             .child(
@@ -735,7 +757,7 @@ impl RunPane {
                     .role(Role::Button)
                     .tab_index(0)
                     .track_focus(&self.follow_focus_handle.clone())
-                    .aria_label("Scroll to End")
+                    .aria_label(&i18n::text_catalogs(cx).tx("Scroll to End", &[]))
                     .flex()
                     .items_center()
                     .h(px(H_CONTROL))
@@ -761,7 +783,7 @@ impl RunPane {
                             cx.notify();
                         }
                     }))
-                    .child(Label::new("Follow").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(Label::new(i18n::text_catalogs(cx).tx("Follow", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
             )
             // Pause Output (ConsoleView.tsx:669): checked-state toggle; the
             // reference parks it in the console's overflow menu, the port
@@ -772,7 +794,7 @@ impl RunPane {
                     .role(Role::Button)
                     .tab_index(0)
                     .track_focus(&self.pause_focus_handle.clone())
-                    .aria_label("Pause Output")
+                    .aria_label(&i18n::text_catalogs(cx).tx("Pause Output", &[]))
                     .flex()
                     .items_center()
                     .h(px(H_CONTROL))
@@ -791,7 +813,11 @@ impl RunPane {
                         }
                     }))
                     .child(
-                        Label::new(if self.paused.is_some() { "Paused" } else { "Pause" })
+                        Label::new(if self.paused.is_some() {
+                            i18n::text_catalogs(cx).tx("Paused", &[])
+                        } else {
+                            i18n::text_catalogs(cx).tx("Pause", &[])
+                        })
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small)),
                     ),
@@ -806,6 +832,7 @@ impl RunPane {
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS;
         let row = px(row_height(&self.theme));
+        let no_configs = i18n::text_catalogs(cx).tx("No configurations", &[]);
         let mut list = div()
             .id("run-config-list")
             .max_h(px(300.0))
@@ -847,7 +874,7 @@ impl RunPane {
         if self.configs.is_empty() {
             list = list.child(
                 div().px(px(IslandsTheme::SPACING.two)).py(px(IslandsTheme::SPACING.one)).child(
-                    Label::new("No configurations")
+                    Label::new(no_configs)
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_small))
                         .text_color(theme.ink_muted()),
@@ -979,7 +1006,7 @@ impl RunPane {
                     .id("run-stdin-submit")
                     .role(Role::Button)
                     .tab_index(0)
-                    .aria_label("Send to stdin")
+                    .aria_label(&i18n::text_catalogs(cx).tx("Send to stdin", &[]))
                     .flex()
                     .items_center()
                     .h(px(H_CONTROL))
@@ -990,7 +1017,7 @@ impl RunPane {
                     .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
                         pane.submit_stdin(window, cx);
                     }))
-                    .child(Label::new("Send").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(Label::new(i18n::text_catalogs(cx).tx("Send", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
             )
             .child(
                 Input::new(&self.stdin_input)
@@ -1005,10 +1032,10 @@ impl RunPane {
     /// The console body: status note for idle/failed/exited, otherwise the
     /// trailing lines as styled span runs. While paused, the frozen
     /// snapshot renders instead of the live tail (ConsoleView.tsx:313).
-    fn body(&mut self, _cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn body(&mut self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
-        if let Some((text, color)) = self.note() {
+        if let Some((text, color)) = self.note(cx) {
             return div()
                 .flex_1()
                 .p(px(IslandsTheme::SPACING.two))
@@ -1152,7 +1179,45 @@ impl Render for RunPane {
 mod tests {
     use super::NOT_STARTED;
     use crate::run::console::{ConsoleModel, LineKind, SpanStyle};
+    use crate::run::session::RunState;
+    use ide_gpui::platform::i18n;
     use ide_run::OutputChunk;
+
+    /// The note lines render through the English catalog like i18n.rs's
+    /// own tests (never a global).
+    fn render_note(state: &RunState, configs: usize) -> Option<String> {
+        let catalog = i18n::TextCatalog::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+            "en",
+        )
+        .expect("English catalog loads");
+        let (key, params) = super::RunPane::note_parts(state, configs);
+        if key.is_empty() {
+            return None;
+        }
+        let borrowed: Vec<(&str, &str)> = params.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        Some(catalog.tx(key, &borrowed))
+    }
+
+    #[test]
+    fn note_lines_render_through_the_catalog() {
+        assert_eq!(render_note(&RunState::Starting, 0), Some("Starting run…".into()));
+        assert_eq!(
+            render_note(&RunState::Failed(NOT_STARTED.into()), 0),
+            Some("No run configurations detected.".into())
+        );
+        assert_eq!(
+            render_note(&RunState::Failed(NOT_STARTED.into()), 1),
+            Some("No run yet. Press Start to run the selected configuration.".into())
+        );
+        assert_eq!(
+            render_note(&RunState::Failed("no such command".into()), 0),
+            Some("Cannot start run: no such command".into())
+        );
+        assert_eq!(render_note(&RunState::Exited { code: Some(1) }, 0), Some("Process exited with code 1".into()));
+        assert_eq!(render_note(&RunState::Exited { code: None }, 0), Some("Process exited".into()));
+        assert_eq!(render_note(&RunState::Running, 0), None);
+    }
 
     #[test]
     fn not_started_marker_never_leaks_to_the_user() {
