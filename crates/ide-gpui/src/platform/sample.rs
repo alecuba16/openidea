@@ -85,4 +85,29 @@ mod tests {
         registry.execute(Wave::ID, &keys).unwrap();
         assert_eq!(hits.load(Ordering::Relaxed), 1);
     }
+
+    #[gpui_kit::test]
+    fn init_installs_the_registry_and_registers_the_sample(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let hits_for_run = hits.clone();
+            crate::platform::i18n::init(
+                cx,
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+                None,
+                "en",
+            )
+            .expect("catalogs");
+            init(
+                cx,
+                Box::new(move |_ctx| {
+                    hits_for_run.fetch_add(1, Ordering::Relaxed);
+                }),
+            );
+            let mut keys = ContextKeys::new();
+            set_ready(&mut keys);
+            actions::execute_action(cx, Wave::ID, &keys).unwrap();
+            assert_eq!(hits.load(Ordering::Relaxed), 1);
+        });
+    }
 }

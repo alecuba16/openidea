@@ -772,4 +772,51 @@ mod tests {
         .unwrap();
         assert_eq!(reg.with_action("plugin.b", |a| a.keywords()), Some(vec!["plugin".to_string()]));
     }
+
+    // The App-wrappers (register/retitle/relocalize/execute_action/registry)
+    // need the two globals installed; the catalog global rides the same
+    // text dir the i18n tests use.
+    fn text_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text")
+    }
+
+    fn install_globals(cx: &mut gpui_kit::App) {
+        super::init(cx);
+        super::super::i18n::init(cx, text_dir(), None, "en").expect("catalogs");
+    }
+
+    #[gpui_kit::test]
+    fn app_wrappers_register_retitle_and_relocalize(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            install_globals(cx);
+            super::register(cx, ActionSpec { title: "Large Files".into(), ..spec("vcs.largeFiles") }).unwrap();
+            assert_eq!(
+                super::registry(cx).with_action("vcs.largeFiles", |a| a.title()),
+                Some("Large Files".to_string())
+            );
+
+            // retitle routes through the catalog: the override also localizes.
+            super::retitle(cx, "vcs.largeFiles", Some("Large Files"));
+            let _ = super::super::i18n::text_catalogs(cx).set_locale(Some("zh"), "en");
+            super::relocalize(cx);
+            assert_eq!(super::registry(cx).with_action("vcs.largeFiles", |a| a.title()), Some("大文件".to_string()));
+
+            // execute_action runs through the installed registry.
+            let (run, hits) = spy_spec("run.me", None);
+            super::register(cx, run).unwrap();
+            super::execute_action(cx, "run.me", &crate::platform::context::ContextKeys::new()).unwrap();
+            assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn catalog_tx_resolves_through_the_installed_catalog(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            install_globals(cx);
+            let tx = super::catalog_tx(cx);
+            assert_eq!(tx("Nothing matches this zqx"), "Nothing matches this zqx");
+            let _ = super::super::i18n::text_catalogs(cx).set_locale(Some("zh"), "en");
+            assert_eq!(tx("Large Files"), "大文件");
+        });
+    }
 }

@@ -4082,3 +4082,179 @@ fn main() {
             }
         });
 }
+
+#[cfg(test)]
+mod tests {
+    //! `apply_locale` and the settings subscription's `LocaleChanged` arm.
+    //! The Shell literal mirrors boot's `Shell {` site; `ShellState::Opening`
+    //! renders without the Ready tree, so no window tree is needed. The
+    //! success path needs the real locales dir plus a registry to
+    //! relocalize; the error path a catalog dir without locale files.
+    use super::*;
+    use gpui_kit::{Bounds, WindowBounds, WindowOptions, px, size};
+    use std::sync::Arc;
+
+    fn text_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text")
+    }
+
+    fn shell(cx: &mut Context<Shell>) -> Shell {
+        Shell {
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
+            state: ShellState::Opening,
+            goto_dialog: None,
+            definition_chooser: None,
+            highlighting_level_menu: None,
+            settings_window: None,
+            search_everywhere: None,
+            diff_view: None,
+            double_shift: DoubleShift::default(),
+            theme_mode: "light".to_string(),
+            stripe_focus: cx.focus_handle(),
+            hovered_tab: None,
+            drop_target_tab: None,
+            bottom_window: None,
+            left_window: LeftWindow::Project,
+            right_window: None,
+            structure_visible: false,
+            debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
+            // No drain in tests: the field only keeps boot's subscription
+            // alive (drop = unsubscribe), and no test emits debug events.
+            _debug_events: None,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn apply_locale_swaps_the_catalog_and_relocalizes_the_registry(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ide_gpui::platform::theme::init(
+                cx,
+                ide_gpui::platform::theme::Theme::new(ide_gpui::platform::theme::ThemeMode::Light),
+            );
+            i18n::init(cx, text_dir(), None, "en").unwrap();
+            ide_gpui::platform::actions::init(cx);
+            ide_gpui::platform::actions::registry(cx)
+                .register_with(
+                    None,
+                    ide_gpui::platform::actions::ActionSpec {
+                        id: "test.localeProbe".to_string(),
+                        title: "Large Files".to_string(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+
+            let s = cx.new(shell);
+            s.update(cx, |s, cx| s.apply_locale("zh".to_string(), cx));
+            assert_eq!(i18n::text_catalogs(cx).locale(), "zh");
+            assert_eq!(i18n::text_catalogs(cx).tx("Large Files", &[]), "大文件");
+            let title = ide_gpui::platform::actions::registry(cx).with_action("test.localeProbe", |a| a.title());
+            assert_eq!(title.as_deref(), Some("大文件"));
+
+            // Error path: a catalog dir without locale files makes set_locale
+            // fail; apply_locale logs and returns, the active catalog stays.
+            // init installs its empty "zh" catalog (Err is expected), so the
+            // failed "en" switch must leave locale() at "zh".
+            let _ = i18n::init(cx, std::env::temp_dir().join("gpui-shell-locale-missing"), None, "zh");
+            s.update(cx, |s, cx| s.apply_locale("en".to_string(), cx));
+            assert_eq!(i18n::text_catalogs(cx).locale(), "zh", "a failed switch must keep the catalog");
+        });
+    }
+
+    /// The same runtime-thread host harness as settings/mod.rs' tests: the
+    /// settings commit hops to the host, so the App needs one installed.
+    fn spawn_host() -> Arc<ide_host::Host> {
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<ide_core::IdeResult<Arc<ide_host::Host>>>();
+        let base = std::env::temp_dir().join(format!("shell-locale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::thread::Builder::new()
+            .name("shell-locale-host".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .max_blocking_threads(8)
+                    .enable_all()
+                    .build()
+                    .expect("tokio runtime");
+                runtime.block_on(async move {
+                    let (config_dir, data_dir) = (base.join("config"), base.join("data"));
+                    for dir in [&config_dir, &data_dir] {
+                        std::fs::create_dir_all(dir).unwrap();
+                    }
+                    let languages =
+                        Arc::new(ide_language::LanguageRegistry::load(Some(&config_dir.join("languages"))).unwrap());
+                    let host = Arc::new(ide_host::Host::new(ide_host::HostConfig {
+                        config_dir,
+                        local_data_dir: data_dir.clone(),
+                        data_dir,
+                        languages,
+                        syntax: Arc::default(),
+                        sink_for: Box::new(|_| Arc::new(ide_core::NullSink)),
+                        owner: |w| w,
+                        runtime: tokio::runtime::Handle::current(),
+                        project_environment: false,
+                    }));
+                    let _ = done_tx.send(Ok(host.clone()));
+                    std::future::pending::<()>().await;
+                })
+            })
+            .unwrap();
+        done_rx.recv().unwrap().unwrap()
+    }
+
+    // The `LocaleChanged` arm: open_settings installs the subscription, the
+    // locale row's commit emits the event, and the shell's catalog must
+    // switch to the committed tag through apply_locale.
+    #[gpui_kit::test]
+    fn locale_changed_event_switches_the_shell_catalog(cx: &mut gpui_kit::TestAppContext) {
+        let mut shell_entity: Option<gpui_kit::Entity<Shell>> = None;
+        let mut window: Option<gpui_kit::AnyWindowHandle> = None;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.background_executor().allow_parking();
+            let host = spawn_host();
+            ide_gpui::platform::theme::init(
+                cx,
+                ide_gpui::platform::theme::Theme::new(ide_gpui::platform::theme::ThemeMode::Light),
+            );
+            i18n::init(cx, text_dir(), None, "en").unwrap();
+            ide_gpui::platform::actions::init(cx);
+            ide_gpui::platform::ipc::set_host(cx, host.clone());
+            let bounds = Bounds { origin: Default::default(), size: size(px(900.), px(700.)) };
+            let (w, s) = gpui_kit::open_window(
+                WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+                cx,
+                |_, cx| cx.new(shell),
+            )
+            .unwrap();
+            window = Some(w);
+            shell_entity = Some(s);
+        });
+        let window = window.unwrap();
+        let s = shell_entity.unwrap();
+
+        cx.update_window(window, |_, window, cx| {
+            s.update(cx, |s, cx| s.open_settings(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        // Emit LocaleChanged like the settings row's commit does; the arm
+        // must call apply_locale and switch the shell's catalog. commit_row
+        // itself is private to settings/mod.rs, whose own test covers it.
+        cx.update_window(window, |_, _, cx| {
+            s.update(cx, |s, cx| {
+                let settings = s.settings_window.clone().expect("open_settings stored the window");
+                settings.update(cx, |_, cx| cx.emit(SettingsWindowEvent::LocaleChanged("zh".to_string())));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            assert_eq!(i18n::text_catalogs(cx).locale(), "zh");
+            assert_eq!(i18n::text_catalogs(cx).tx("Large Files", &[]), "大文件");
+        });
+    }
+}

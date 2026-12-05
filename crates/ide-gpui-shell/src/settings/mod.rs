@@ -565,4 +565,149 @@ mod tests {
         assert!(format!("{event:?}").contains("zh"));
         assert_eq!(clone, event);
     }
+
+    // The commit path itself: a SettingsWindow over a real host, the locale
+    // row's input set and Enter committed, must swap the setting and emit
+    // LocaleChanged with the tag the shell's `apply_locale` consumes. The
+    // harness mirrors tests/overlay_focus.rs: a leaked runtime-thread host
+    // (DECISION-1's shape) installed through ipc::set_host like boot does.
+    fn spawn_host() -> std::sync::Arc<ide_host::Host> {
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<ide_core::IdeResult<std::sync::Arc<ide_host::Host>>>();
+        let base = std::env::temp_dir().join(format!("settings-locale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::thread::Builder::new()
+            .name("settings-locale-host".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .max_blocking_threads(8)
+                    .enable_all()
+                    .build()
+                    .expect("tokio runtime");
+                runtime.block_on(async move {
+                    let (config_dir, data_dir) = (base.join("config"), base.join("data"));
+                    for dir in [&config_dir, &data_dir] {
+                        std::fs::create_dir_all(dir).unwrap();
+                    }
+                    let languages = std::sync::Arc::new(
+                        ide_language::LanguageRegistry::load(Some(&config_dir.join("languages"))).unwrap(),
+                    );
+                    let host = std::sync::Arc::new(ide_host::Host::new(ide_host::HostConfig {
+                        config_dir,
+                        local_data_dir: data_dir.clone(),
+                        data_dir,
+                        languages,
+                        syntax: std::sync::Arc::default(),
+                        sink_for: Box::new(|_| std::sync::Arc::new(ide_core::NullSink)),
+                        owner: |w| w,
+                        runtime: tokio::runtime::Handle::current(),
+                        project_environment: false,
+                    }));
+                    let _ = done_tx.send(Ok(host.clone()));
+                    std::future::pending::<()>().await;
+                })
+            })
+            .unwrap();
+        done_rx.recv().unwrap().unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn committing_the_locale_row_swaps_the_setting_and_emits(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{Bounds, WindowBounds, WindowOptions, px, size};
+        let events: std::sync::Arc<std::sync::Mutex<Vec<SettingsWindowEvent>>> = Default::default();
+        let mut opened: Option<(gpui_kit::AnyWindowHandle, gpui_kit::Entity<SettingsWindow>)> = None;
+        let mut locale_idx = usize::MAX;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.background_executor().allow_parking();
+            let host = spawn_host();
+            ide_gpui::platform::theme::init(
+                cx,
+                ide_gpui::platform::theme::Theme::new(ide_gpui::platform::theme::ThemeMode::Light),
+            );
+            let _ = ide_gpui::platform::i18n::init(
+                cx,
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+                None,
+                "en",
+            );
+            ide_gpui::platform::ipc::set_host(cx, host.clone());
+            let bounds = Bounds { origin: Default::default(), size: size(px(900.), px(700.)) };
+            let for_subscription = events.clone();
+            let (window, settings) = gpui_kit::open_window(
+                WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+                cx,
+                |window, cx| {
+                    let settings = cx.new(|cx| SettingsWindow::new(window, cx));
+                    cx.subscribe(&settings, move |_, event: &SettingsWindowEvent, _| {
+                        for_subscription.lock().unwrap().push(event.clone());
+                    })
+                    .detach();
+                    settings
+                },
+            )
+            .unwrap();
+
+            // The locale row on its page: drive the same commit the Enter
+            // key takes (commit_row reads the row input's value). The theme
+            // row first (Appearance page): its commit takes the theme branch
+            // (locale_key false), the locale commit the other one.
+            let theme_rows = active_page_rows(PageId::Appearance);
+            let theme_idx = theme_rows.iter().position(|r| r.key == "appearance.theme").unwrap();
+            let rows = active_page_rows(PageId::Behavior);
+            let idx = rows.iter().position(|r| r.key == "appearance.locale").unwrap();
+            locale_idx = idx;
+            cx.update_window(window, |_, window, cx| {
+                settings.update(cx, |settings, cx| {
+                    let theme_input = settings.rows[theme_idx].input.clone();
+                    theme_input.update(cx, |state, cx| state.set_value("dark".to_string(), window, cx));
+                    settings.commit_row(theme_idx, window, cx);
+                });
+            })
+            .unwrap();
+            opened = Some((window, settings));
+        });
+        // The theme commit must land before the locale one: two overlapping
+        // commits resolve in completion order, and the later snapshot would
+        // carry the earlier commit's value away.
+        for _ in 0..100 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let (window, settings) = opened.clone().expect("window");
+        cx.update_window(window, |_, window, cx| {
+            settings.update(cx, |settings, cx| {
+                settings.select_page(PageId::Behavior, window, cx);
+                let input = settings.rows[locale_idx].input.clone();
+                input.update(cx, |state, cx| state.set_value("zh".to_string(), window, cx));
+                settings.commit_row(locale_idx, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        // The commit hops to the host's runtime thread (spawn_blocking), so
+        // drain until the settings update lands back on the main thread.
+        for _ in 0..100 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let (window, settings) = opened.expect("window");
+        let mut locale = String::new();
+        cx.update_window(window, |_, _window, cx| {
+            settings.update(cx, |s, _| {
+                locale = s.settings.appearance.locale.clone();
+                if let Some((key, message)) = &s.error {
+                    panic!("commit failed for {key}: {message}");
+                }
+            });
+        })
+        .unwrap();
+        let fired = events.lock().unwrap().clone();
+        assert_eq!(locale, "zh");
+        assert!(
+            fired.iter().any(|e| matches!(e, SettingsWindowEvent::LocaleChanged(tag) if tag == "zh")),
+            "expected LocaleChanged(\"zh\") among {fired:?}"
+        );
+    }
 }

@@ -546,3 +546,30 @@ fn install_notebook(cx: &App) {
         ),
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+
+    // `register` routes a spec through the installed registry and catalog;
+    // `install` drives it for every shell action. The catalog global rides
+    // the workspace text dir, the same path boot installs.
+    #[gpui_kit::test]
+    fn install_registers_every_action_through_the_catalog(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            ide_gpui::platform::actions::init(cx);
+            let _ = ide_gpui::platform::i18n::init(
+                cx,
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+                None,
+                "en",
+            );
+            install(cx);
+            let reg = ide_gpui::platform::actions::registry(cx);
+            assert!(reg.with_action("file.settings", |a| a.title()).is_some());
+            assert!(reg.with_action("toolwindow.project", |a| a.title()).is_some());
+            // Enough spot checks to pin the register path itself ran.
+        });
+    }
+}
