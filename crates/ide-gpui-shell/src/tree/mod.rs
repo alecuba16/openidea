@@ -3,7 +3,6 @@
 //! key handling, model.ts dirs-first natural order): lazy expansion through
 //! the project's exclude globs, single selection, keyboard navigation.
 
-use crate::host::ProjectSnapshot;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
@@ -314,6 +313,14 @@ pub enum ProjectTreeEvent {
 }
 
 impl gpui_kit::gpui::EventEmitter<ProjectTreeEvent> for ProjectTree {}
+
+/// The project opened in the window, as the tree and title bar first need it.
+#[derive(Clone, Debug)]
+pub struct ProjectSnapshot {
+    pub name: String,
+    pub root: PathBuf,
+    pub trusted: bool,
+}
 
 impl ProjectTree {
     pub fn new(snapshot: ProjectSnapshot, cx: &mut Context<Self>) -> Self {

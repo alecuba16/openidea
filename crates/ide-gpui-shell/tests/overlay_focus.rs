@@ -8,8 +8,7 @@ use gpui_kit::{
     Render, Styled, TestAppContext, Window, WindowOptions, div, px, size,
 };
 
-use ide_gpui_shell::host::ProjectSnapshot;
-use ide_gpui_shell::tree::ProjectTree;
+use ide_gpui_shell::tree::{ProjectSnapshot, ProjectTree};
 use ide_host::{Host, HostConfig};
 use ide_language::LanguageRegistry;
 

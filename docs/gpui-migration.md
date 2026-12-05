@@ -61,9 +61,9 @@ stays a read-only pattern reference; its editor crate is not reusable.
 
 ```
 crates/ide-gpui/           the platform layer (landed, wave 1)
-  src/bin/openidea_gpui.rs entry: tokio runtime + gpui::Application bootstrap
   src/platform/            ipc bindings, actions, keymap, context, i18n, theme
 crates/ide-gpui-shell/     the feature shell (exists, being retrofitted)
+  src/main.rs              entry: tokio runtime + gpui::Application bootstrap
   src/editor/ diff/ terminal/ vcs/ settings/ search_everywhere/ structure/
   tree/ tabs history/ run/ problems/ gutter workbench/ uitest/
 ```

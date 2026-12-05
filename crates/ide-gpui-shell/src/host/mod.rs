@@ -6,6 +6,7 @@
 //! async methods below run their body on the host's runtime (via
 //! `Host::blocking`) and may be awaited from any async context, including GPUI's.
 
+use crate::tree::ProjectSnapshot;
 use ide_core::{EventSink, IdeError, IdeEvent, IdeResult, SharedSink};
 use ide_host::{Host, HostConfig};
 use ide_language::LanguageRegistry;
@@ -34,13 +35,9 @@ impl EventSink for BroadcastSink {
     }
 }
 
-/// The project opened in the window, as the tree and title bar first need it.
-#[derive(Clone, Debug)]
-pub struct ProjectSnapshot {
-    pub name: String,
-    pub root: PathBuf,
-    pub trusted: bool,
-}
+// The project opened in the window, as the tree and title bar first need
+// it. Moved to tree/mod.rs (step 6); open_project returns it from there
+// until this module's deletion (step 7).
 
 /// An `ide_host::Host` on a runtime this handle owns.
 ///

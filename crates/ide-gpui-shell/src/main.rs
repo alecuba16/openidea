@@ -1832,7 +1832,7 @@ fn parse_window_size(spec: &str) -> Option<(f32, f32)> {
 async fn open_boot_project(
     host: &std::sync::Arc<ide_host::Host>,
     project: std::path::PathBuf,
-) -> ide_core::IdeResult<ide_gpui_shell::host::ProjectSnapshot> {
+) -> ide_core::IdeResult<ide_gpui_shell::tree::ProjectSnapshot> {
     let opener = host.clone();
     let opened =
         host.blocking(move || opener.open_project(ide_gpui::platform::window::WindowRegistry::MAIN, &project)).await?;
@@ -1846,7 +1846,7 @@ async fn open_boot_project(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| root.to_string_lossy().into_owned());
-    Ok(ide_gpui_shell::host::ProjectSnapshot { name, root, trusted: opened.is_trusted() })
+    Ok(ide_gpui_shell::tree::ProjectSnapshot { name, root, trusted: opened.is_trusted() })
 }
 
 fn main() {
@@ -1932,7 +1932,7 @@ fn main() {
             // The runtime is leaked, not stored: dropping a multi-thread
             // runtime blocks on its blocking pool, which the GPUI main thread
             // must never do, and the backend's workers live as long as the
-            // process (openidea_gpui.rs:73-80). TS has no shutdown path for
+            // process. TS has no shutdown path for
             // the backend either: window close only unsubscribes handlers
             // (ipc.ts; DECISION-1 ruling).
             let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
@@ -1941,7 +1941,7 @@ fn main() {
 
             // Spike host base: fixed dir under the user home, the app has no
             // config yet. The shell's own values, not the platform sample's
-            // temp dir (openidea_gpui.rs:126-131 is what NOT to take).
+            // temp dir (the platform sample's temp dir was what NOT to take).
             let base = std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .map(|h| h.join(".openidea-gpui"))
@@ -1949,8 +1949,7 @@ fn main() {
             // Host construction parses every languages/*.toml and reads
             // settings; the UI thread must not do that, so the host builds on
             // a plain worker thread that enters the leaked runtime and
-            // installs itself as the global backend when ready
-            // (openidea_gpui.rs:123-139).
+            // installs itself as the global backend when ready.
             // SinkFactory is a Send+Sync Box, moved into the worker thread.
             let sink_for_thread = sink_for;
             std::thread::spawn(move || {
@@ -1989,14 +1988,14 @@ fn main() {
             gpui_kit::open_window(options, cx, |window, cx| {
                 let shell: Entity<Shell> = cx.new(|cx| {
                     // The window opens before the worker thread's host lands
-                    // (the platform boot's point): the open spawns, polls the
+                    // lands (by design): the open spawns, polls the
                     // slot until the host is installed, then runs. The window
                     // shows a real loading state meanwhile, never a blocked
                     // render thread (D1).
                     let project = project.clone();
                     cx.spawn(async move |this, cx| {
                         // The window opens before the worker thread's host lands
-                        // (the platform boot's point): this spawn polls the ipc
+                        // lands (by design): this spawn polls the ipc
                         // global until the worker installs it, then opens the
                         // project. The window shows a real loading state
                         // meanwhile, never a blocked render thread (D1).
