@@ -1612,8 +1612,16 @@ impl Shell {
                 }
             }
             A::SaveActiveDoc => {
+                // file.save is Save All (TS actions.ts:2026-2032): the
+                // visible pane goes through request_save (its buffer is
+                // authoritative even with a DocSync batch still queued), the
+                // host sweeps every other dirty document — inactive tabs
+                // live in the host.
                 if let Some(pane) = self.ready_editor() {
                     pane.update(cx, |pane, cx| pane.request_save(window, cx));
+                }
+                if let Some(host) = ide_gpui::platform::ipc::try_host(cx) {
+                    ide_gpui_shell::editor::save_all::sweep_dirty_docs(&host);
                 }
             }
             // Registered-inert (MISSING-3): the specs exist so the preset

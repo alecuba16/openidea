@@ -8,6 +8,7 @@ pub mod find_strip;
 pub mod goto_definition;
 pub mod goto_dialog;
 pub mod hover;
+pub mod save_all;
 pub mod snippet;
 
 use crate::editor::find_strip::FindStrip;
