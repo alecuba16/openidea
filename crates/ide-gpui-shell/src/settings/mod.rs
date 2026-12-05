@@ -121,13 +121,25 @@ impl SettingsWindow {
     }
 
     /// Switches the page: rebuilds the rows from the current settings.
-    fn select_page(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
+    /// `pub` for the uitest runner's `settings_page` verb, which drives this
+    /// exactly as a page-list click does (the item's on_click handler);
+    /// keyboard traversal cannot reach the list (the kit input binds
+    /// tab/shift-tab in its own context, kit issue #4069).
+    pub fn select_page(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != page {
             self.page = page;
             self.error = None;
             self.build_rows(window, cx);
             cx.notify();
         }
+    }
+
+    /// The settings page scroll for the uitest `scroll` verb: make settings
+    /// row `row` the first visible row. The scrolled div's children are
+    /// [page title, row 0, row 1, ...], so settings row N is child N+1
+    /// (ScrollHandle::scroll_to_top_of_item, the kit's public path).
+    pub fn scroll_row_top(&self, row: u32) {
+        self.page_scroll.scroll_to_top_of_item(row as usize + 1);
     }
 
     /// Commits one row's value through `settings_set` on the host runtime,

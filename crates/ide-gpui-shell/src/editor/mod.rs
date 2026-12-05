@@ -14,6 +14,7 @@ pub mod hover;
 pub mod merge;
 pub mod merge_toolbar;
 pub mod motions;
+pub mod rainbow;
 pub mod save_all;
 pub mod semantic;
 pub mod signature;
@@ -90,6 +91,30 @@ pub fn kit_language(id: &LanguageId) -> &'static str {
 
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
+}
+
+/// The byte offset of a UTF-16 code-unit offset in `text` (ChangeSet
+/// semantics, ide-core text.rs): walks accumulating len_utf16 until the
+/// unit count reaches `units`, the length at the end. A mid-surrogate
+/// `units` is impossible from a ChangeSet built on char boundaries.
+fn utf16_offset_to_byte(text: &str, mut units: usize) -> usize {
+    for (byte, ch) in text.char_indices() {
+        if units == 0 {
+            return byte;
+        }
+        let u = ch.len_utf16();
+        if u > units {
+            return byte;
+        }
+        units -= u;
+    }
+    text.len()
+}
+
+/// The start of the line containing byte `offset` (rainbow invalidate wants
+/// the first changed position's line start, rainbowBrackets.ts:574-576).
+fn line_start(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())].rfind('\n').map(|i| i + 1).unwrap_or(0)
 }
 
 /// The byte offset of a kit `Position` (0-based line, UTF-16 col) in `text`:
@@ -511,6 +536,15 @@ pub struct EditorPane {
     /// shape).
     _signature_debounce: Option<Task<()>>,
     _signature_fetch: Option<Task<()>>,
+    /// rainbow.rs: the bracket scanner and the collection its marks paint
+    /// into, Some only while `editor.rainbowBrackets` is on (the settings
+    /// event flips the pair). The scanner is per-editor like TS's
+    /// BracketScanner (rainbowBrackets.ts:209).
+    rainbow: Option<rainbow::BracketScanner>,
+    rainbow_collection: Option<TextDecorationCollection>,
+    /// Marks the last paint_rainbow pushed (a future expect_rainbow_marks's
+    /// surface).
+    rainbow_mark_count: usize,
     /// The last editorTextFocus value published, so render publishes
     /// transitions only (the terminalFocus cache shape, terminal/pane.rs).
     published_focus: bool,
@@ -618,6 +652,9 @@ impl EditorPane {
             pending_goto: None,
             find_strip: None,
             merge_blocks: Vec::new(),
+            rainbow: None,
+            rainbow_collection: None,
+            rainbow_mark_count: 0,
             cursor: Position::new(0, 0),
             _load: Some(load),
             _save: None,
@@ -716,6 +753,16 @@ impl EditorPane {
                 // ranges then track edits without the pane re-pushing.
                 let diagnostics_collection =
                     editor.update(cx, |state, cx| state.create_decorations_collection(Vec::new(), cx));
+                // rainbow.rs: the bracket scanner off the effective settings
+                // and the language's comment tokens (host.languages registry,
+                // ide-language LanguageConfig line_comment / block_comment),
+                // plus the collection its marks paint into. Created after the
+                // diagnostics collection so both coexist; the paints set
+                // disjoint style properties.
+                let rainbow_scanner = self.rainbow_scanner_for(&doc);
+                let rainbow_collection = rainbow_scanner
+                    .as_ref()
+                    .map(|_| editor.update(cx, |state, cx| state.create_decorations_collection(Vec::new(), cx)));
                 cx.subscribe(&editor, |pane, _, event: &InputEditsEvent, cx| {
                     pane.handle_edits(event, cx);
                 })
@@ -749,6 +796,8 @@ impl EditorPane {
                 let merge_blocks = merge::parse_conflicts(&doc.text);
                 self.state = PaneState::Ready { doc, editor };
                 self.merge_blocks = merge_blocks;
+                self.rainbow = rainbow_scanner;
+                self.rainbow_collection = rainbow_collection;
                 self.gutter_collection = Some(gutter_collection);
                 self.diagnostics_collection = Some(diagnostics_collection);
                 // signature.rs: the per-document fetcher. doc_generation rides
@@ -767,6 +816,7 @@ impl EditorPane {
                 // document.ts:390 scheduleRefresh(0): the first folding
                 // ranges arrive right after open, no debounce.
                 self.refresh_folds(cx);
+                self.paint_rainbow(cx);
             }
             Err(e) => self.state = PaneState::Failed(e.to_string()),
         }
@@ -784,11 +834,23 @@ impl EditorPane {
         }
         let batch = edits_to_change_set(&doc.text, event.edits());
         doc.text = batch.resulting_text.clone();
+        // rainbowBrackets.ts:573-576 update(): drop the checkpoints from the
+        // first change's line start on (invalidate keeps those at/before it);
+        // the batch's changes are ordered, the first entry's `from` (UTF-16
+        // units on the pre-batch text) converts to its byte offset. Read
+        // before the send consumes the batch.
+        let rainbow_invalidate_at = batch.changes.changes.first().map(|first| {
+            let byte = utf16_offset_to_byte(&batch.base_text, first.from as usize);
+            line_start(&batch.base_text, byte)
+        });
         sync.send(batch);
         // The merge state follows the buffer: markers can be typed in or
         // broken by any edit, so every batch re-parses (conflicts.ts has no
         // incremental model either; parseConflicts runs on change).
         self.merge_blocks = merge::parse_conflicts(&doc.text);
+        if let (Some(scanner), Some(at)) = (&mut self.rainbow, rainbow_invalidate_at) {
+            scanner.invalidate(at);
+        }
         // document.ts:501/516: every edit bumps the counter (stales any
         // in-flight answer) and re-schedules the debounced folding fetch.
         // The same stamp IS the signature provider's doc_generation: no
@@ -796,6 +858,7 @@ impl EditorPane {
         // replies too (C1 reanchor collision flag 1).
         self.fold_guard.edited();
         self.schedule_fold_refresh(cx);
+        self.paint_rainbow(cx);
         cx.notify();
     }
 
@@ -953,6 +1016,68 @@ impl EditorPane {
     /// (the uitest surface, expect_merge_pending).
     pub fn merge_summary(&self) -> Option<merge::MergeSummary> {
         (!self.merge_blocks.is_empty()).then(|| merge::MergeSummary::of(&self.merge_blocks))
+    }
+
+    /// Builds the pane's bracket scanner when the effective settings gate
+    /// it on: `editor.rainbowBrackets` carries the off switch, kinds and
+    /// colors come from the same group (rainbow.rs::from_settings), the
+    /// language's comment tokens feed the lexical scanner used without a
+    /// syntax tree (rainbowBrackets.ts:219-232, :273).
+    fn rainbow_scanner_for(&self, doc: &DocHandle) -> Option<rainbow::BracketScanner> {
+        let settings = ide_host::ops::project::settings_get(&self.host, WindowRegistry::MAIN);
+        if !settings.editor.rainbow_brackets {
+            return None;
+        }
+        let config = self.host.languages.get(&doc.language);
+        let comments = rainbow::CommentTokens {
+            line: config.as_ref().and_then(|c| c.line_comment.clone()),
+            block: config.as_ref().and_then(|c| c.block_comment.clone()),
+        };
+        Some(rainbow::BracketScanner::from_settings(&settings.editor, comments))
+    }
+
+    /// Re-scans the buffer and swaps the rainbow collection's marks. The
+    /// kit paints the whole collection through the visible rows only, so a
+    /// full-document scan is the viewport's superset and `marks` bounds the
+    /// visit itself. Skips the literal-range contract: the shell has no
+    /// tree-walk for skip ranges or angle events yet (the report's parity
+    /// note), so the scanner runs lexically — angle brackets stay
+    /// uncoloured until that walk lands, exactly the kind-off behaviour.
+    fn paint_rainbow(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, .. } = &self.state else { return };
+        let Some((scanner, collection)) = self.rainbow.as_mut().zip(self.rainbow_collection.as_ref()) else {
+            return;
+        };
+        if !scanner.enabled() {
+            self.rainbow_mark_count = 0;
+            collection.set(Vec::new(), cx);
+            return;
+        }
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
+        let text = doc.text.clone();
+        let colors = scanner.colors();
+        let len = text.len();
+        let marks = scanner.marks(&text, 0, len, |_, _| rainbow::LiteralRanges::default());
+        self.rainbow_mark_count = marks.len();
+        collection.set(
+            marks
+                .into_iter()
+                .map(|m| {
+                    let style = gpui_kit::gpui::HighlightStyle {
+                        color: Some(rainbow::bracket_color(m.depth, colors, &theme)),
+                        ..Default::default()
+                    };
+                    gpui_kit::component::input::TextDecoration::new(m.from..m.from + 1, style)
+                })
+                .collect(),
+            cx,
+        );
+    }
+
+    /// Marks the last rainbow paint pushed (a future expect_rainbow_marks's
+    /// surface).
+    pub fn rainbow_mark_count(&self) -> usize {
+        self.rainbow_mark_count
     }
 
     /// Jump to a position in the open document. `line` and `col` are 0-based

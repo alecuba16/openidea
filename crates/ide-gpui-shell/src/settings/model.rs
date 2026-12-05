@@ -97,6 +97,12 @@ impl SettingsRow {
             "editor.boldFontWeight" => settings.editor.bold_font_weight.to_string(),
             "editor.ligatures" => bool_text(settings.editor.ligatures),
             "editor.formatOnSave" => bool_text(settings.editor.format_on_save),
+            "editor.rainbowBrackets" => bool_text(settings.editor.rainbow_brackets),
+            "editor.rainbowBracketKinds.round" => bool_text(settings.editor.rainbow_bracket_kinds.round),
+            "editor.rainbowBracketKinds.square" => bool_text(settings.editor.rainbow_bracket_kinds.square),
+            "editor.rainbowBracketKinds.curly" => bool_text(settings.editor.rainbow_bracket_kinds.curly),
+            "editor.rainbowBracketKinds.angle" => bool_text(settings.editor.rainbow_bracket_kinds.angle),
+            "editor.rainbowBracketColors" => settings.editor.rainbow_bracket_colors.to_string(),
             "editor.fontSize" => trim_float(settings.editor.font_size),
             "editor.lineHeight" => trim_float(settings.editor.line_height),
             "editor.tabSize" => settings.editor.tab_size.to_string(),
@@ -346,6 +352,48 @@ pub fn editor_rows() -> Vec<SettingsRow> {
             label: "Reformat code on save",
             hint: "runs the language server's formatter before an explicit save",
             kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.rainbowBrackets",
+            label: "Rainbow brackets",
+            hint: "Color (), [] and {} by nesting depth; unmatched brackets use the error color.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.rainbowBracketKinds.round",
+            label: "Round brackets ( )",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.rainbowBracketKinds.square",
+            label: "Square brackets [ ]",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.rainbowBracketKinds.curly",
+            label: "Curly braces { }",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.rainbowBracketKinds.angle",
+            label: "Angle brackets and tags < >",
+            hint: "Type arguments and parameters, and HTML, XML and JSX tags, where the syntax tree marks them; comparisons stay uncolored. They count toward the depth of what they enclose: an element's tags take one level, its content the next.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.rainbowBracketColors",
+            label: "Number of colors",
+            hint: "",
+            kind: RowKind::Number(2.0, 5.0),
             scope: SettingsScope::Project,
         },
     ]
@@ -688,6 +736,10 @@ mod tests {
         settings.vcs.git.enabled = false;
         settings.general.idle_seconds = 20;
         settings.files.auto_save = false;
+        settings.editor.rainbow_brackets = true;
+        settings.editor.rainbow_bracket_kinds.round = false;
+        settings.editor.rainbow_bracket_kinds.angle = true;
+        settings.editor.rainbow_bracket_colors = 5;
         let check = |rows: Vec<SettingsRow>, expect: &[(&str, &str)]| {
             for (key, wanted) in expect {
                 let row = rows.iter().find(|r| r.key == *key).unwrap_or_else(|| panic!("missing {key}"));
@@ -720,6 +772,17 @@ mod tests {
                 ("mcpServer.address", "127.0.0.1"),
                 ("mcpServer.port", "26371"),
                 ("mcpServer.fixedToken", "false"),
+            ],
+        );
+        check(
+            editor_rows(),
+            &[
+                ("editor.rainbowBrackets", "true"),
+                ("editor.rainbowBracketKinds.round", "false"),
+                ("editor.rainbowBracketKinds.square", "true"),
+                ("editor.rainbowBracketKinds.curly", "true"),
+                ("editor.rainbowBracketKinds.angle", "true"),
+                ("editor.rainbowBracketColors", "5"),
             ],
         );
     }
@@ -826,6 +889,12 @@ mod tests {
         assert_eq!(value_of("editor.boldFontWeight"), "700");
         assert_eq!(value_of("editor.ligatures"), "false");
         assert_eq!(value_of("editor.formatOnSave"), "false");
+        assert_eq!(value_of("editor.rainbowBrackets"), "false");
+        assert_eq!(value_of("editor.rainbowBracketKinds.round"), "true");
+        assert_eq!(value_of("editor.rainbowBracketKinds.square"), "true");
+        assert_eq!(value_of("editor.rainbowBracketKinds.curly"), "true");
+        assert_eq!(value_of("editor.rainbowBracketKinds.angle"), "false");
+        assert_eq!(value_of("editor.rainbowBracketColors"), "3", "struct default 3");
 
         let unknown = SettingsRow {
             key: "editor.doesNotExist",
@@ -835,6 +904,24 @@ mod tests {
             scope: SettingsScope::Global,
         };
         assert_eq!(unknown.display_value(&settings), "Default", "no invented data");
+    }
+
+    #[test]
+    fn rainbow_rows_round_trip_the_same_key_the_setter_writes() {
+        // The rows' raw() is the JSON settings_set takes; the dotted key is
+        // what Settings::set splits into nested TOML tables, so the leaf
+        // kinds keep one row each and still land in rainbow_bracket_kinds.
+        let rows = active_page_rows(PageId::Editor);
+        let master = rows.iter().find(|r| r.key == "editor.rainbowBrackets").unwrap();
+        assert_eq!(master.kind, RowKind::Boolean);
+        assert_eq!(master.raw("true").as_deref(), Some("true"));
+        assert_eq!(master.raw("yes"), None);
+        let angle = rows.iter().find(|r| r.key == "editor.rainbowBracketKinds.angle").unwrap();
+        assert_eq!(angle.raw("true").as_deref(), Some("true"));
+        let colors = rows.iter().find(|r| r.key == "editor.rainbowBracketColors").unwrap();
+        assert_eq!(colors.raw("4").as_deref(), Some("4"));
+        assert_eq!(colors.raw("1"), None, "below the 2-5 clamp range");
+        assert_eq!(colors.raw("6"), None, "above the 2-5 clamp range");
     }
 
     #[test]

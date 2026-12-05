@@ -23,6 +23,11 @@
 //! click_vcs <name>            activate the visible VCS change row named <name>
 //!                             (last path segment), same routing as a click
 //! se_open                     open Search Everywhere
+//! settings_page <title>       switch the open settings overlay to the page
+//!                             named <title> (the page-list click path)
+//! scroll <row>                scroll the settings page so row <row> (0-based)
+//!                             is the first visible row (the kit's public
+//!                             scroll-into-view path)
 //! theme <light|dark|dark-hc|system>
 //!                             swap the workbench theme mid-run, the same
 //!                             path the settings switch uses
@@ -140,6 +145,20 @@ pub enum Action {
     /// them, and toolbar buttons need real focus, which key synthesis
     /// cannot give (the 23-merge probe: tab stays in the editor).
     RunAction(String),
+    /// The settings page switch: drive the live overlay's `select_page`,
+    /// the exact path a page-list click takes. Not a keystroke: the kit
+    /// input binds tab/shift-tab to IndentInline/OutdentInline in its own
+    /// context (input/base/state.rs:225, kit issue #4069), so keyboard
+    /// traversal from a focused row input is impossible and the runner
+    /// has no mouse verb. Same honesty class as RunAction.
+    SettingsPage(String),
+    /// The settings page scroll: drive the live overlay's `page_scroll`
+    /// through the kit's public `scroll_to_top_of_item`, the same
+    /// mechanism the app's own scroll-into-view uses. A wheel event needs
+    /// the platform pointer state a headless uitest run never has (the
+    /// fast layers carry no real mouse history, so `should_handle_scroll`
+    /// starves); this route needs none. Same honesty class as RunAction.
+    Scroll(u32),
 }
 
 impl Action {
@@ -173,6 +192,8 @@ impl Action {
             Action::DumpPng(_) => "dump_png",
             Action::ExpectKeyUnhandled(_) => "expect_key_unhandled",
             Action::RunAction(_) => "action",
+            Action::SettingsPage(_) => "settings_page",
+            Action::Scroll(_) => "scroll",
         }
     }
 }
@@ -209,6 +230,25 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
             "se_open" => {
                 no_arg(verb, rest, idx)?;
                 Action::SeOpen
+            }
+            "settings_page" => {
+                let title = arg(verb, rest, idx)?;
+                if !known_settings_page(&title) {
+                    return Err(format!(
+                        "line {}: settings_page needs a page title ({}), got '{}'",
+                        idx + 1,
+                        settings_page_titles().join("|"),
+                        title
+                    ));
+                }
+                Action::SettingsPage(title)
+            }
+            "scroll" => {
+                let row = arg(verb, rest, idx)?;
+                match row.parse::<u32>() {
+                    Ok(row) => Action::Scroll(row),
+                    _ => return Err(format!("line {}: scroll needs a 0-based row number, got '{}'", idx + 1, row)),
+                }
             }
             "theme" => {
                 let mode = arg(verb, rest, idx)?;
@@ -466,6 +506,19 @@ pub fn known_overlay(name: &str) -> bool {
 /// route.
 pub fn known_modifier(name: &str) -> bool {
     matches!(name, "shift" | "ctrl" | "alt" | "cmd")
+}
+
+/// The settings pages `settings_page` accepts, verbatim from the overlay's
+/// page list (settings/model.rs `page_list` titles). Parse-time validation
+/// keeps the runner arm's failure modes to overlay-not-open, the same
+/// discipline `known_overlay` gives `expect_overlay`.
+pub fn settings_page_titles() -> Vec<&'static str> {
+    crate::settings::model::page_list().into_iter().map(|(_, title)| title).collect()
+}
+
+/// Whether `settings_page` accepts `title` (a `page_list` title).
+pub fn known_settings_page(title: &str) -> bool {
+    settings_page_titles().contains(&title)
 }
 
 /// Per-script held-modifier state for the modifier verbs. The runner owns
@@ -951,6 +1004,39 @@ mod tests {
         // route, so the existing 12 scripts parse unchanged either way.
         assert!(!known_key("shift"));
         assert!(!known_key("cmd"));
+    }
+
+    #[test]
+    fn settings_page_parses_every_page_title() {
+        // Validated against the same `page_list` the overlay renders its
+        // page items from, so a parse-passing title always finds its id at
+        // run time (multi-word titles included: arg takes the whole rest).
+        for title in settings_page_titles() {
+            assert_eq!(
+                parse(&format!("settings_page {title}\n")).unwrap(),
+                vec![Action::SettingsPage((*title).into())]
+            );
+        }
+    }
+
+    #[test]
+    fn settings_page_rejects_unknown_title() {
+        assert_eq!(
+            parse("settings_page Plugins\n").unwrap_err(),
+            "line 1: settings_page needs a page title (Appearance|Behavior|Editor|Version Control|Terminal|MCP Server), got 'Plugins'"
+        );
+    }
+
+    #[test]
+    fn scroll_parses_rows() {
+        assert_eq!(parse("scroll 12\n").unwrap(), vec![Action::Scroll(12)]);
+        assert_eq!(parse("scroll 0\n").unwrap(), vec![Action::Scroll(0)]);
+    }
+
+    #[test]
+    fn scroll_rejects_non_numbers() {
+        assert_eq!(parse("scroll down\n").unwrap_err(), "line 1: scroll needs a 0-based row number, got 'down'");
+        assert_eq!(parse("scroll -1\n").unwrap_err(), "line 1: scroll needs a 0-based row number, got '-1'");
     }
 
     #[test]

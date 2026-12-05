@@ -1073,7 +1073,7 @@ impl Shell {
                     Err("editor_type: editor never finished loading".into())
                 }
             }
-            Action::Key(_) | Action::DumpPng(_) | Action::WaitMs(_) | Action::RunAction(_) => {
+            Action::Key(_) | Action::DumpPng(_) | Action::WaitMs(_) | Action::RunAction(_) | Action::Scroll(_) => {
                 Err(format!("{}: dispatched outside the shell update by the runner", action.name()))
             }
             Action::ExpectOverlay(_) | Action::ExpectOverlayNot(_) => {
@@ -1107,6 +1107,30 @@ impl Shell {
             }
             Action::Theme(mode) => {
                 self.apply_theme(mode.clone(), cx);
+                Ok(())
+            }
+            Action::SettingsPage(title) => {
+                let Some(settings) = self.settings_window.clone() else {
+                    return Err("settings_page: settings overlay not open".into());
+                };
+                // The title came validated out of page_list at parse time,
+                // so the lookup cannot miss; find the id the same way the
+                // overlay's page items hold it.
+                let page = ide_gpui_shell::settings::model::page_list()
+                    .into_iter()
+                    .find(|(_, t)| *t == *title)
+                    .map(|(id, _)| id)
+                    .ok_or_else(|| format!("settings_page: unknown page '{title}'"))?;
+                // A real page-item click leaves the clicked item focused;
+                // select_page drops the old row inputs (the focused one
+                // dies), which would strand the overlay with no focus and
+                // no key bubble path (esc went unhandled in the first run).
+                // focus_overlay restores the same state the open gave:
+                // focus in the rebuilt first row input.
+                settings.update(cx, |settings, cx| {
+                    settings.select_page(page, window, cx);
+                    settings.focus_overlay(window, cx);
+                });
                 Ok(())
             }
             Action::ExpectStatusBar(substr) => {
@@ -1203,6 +1227,14 @@ impl Shell {
     /// The open editor pane, if any.
     fn uitest_editor(&self) -> Option<Entity<EditorPane>> {
         if let ShellState::Ready { editor, .. } = &self.state { editor.clone() } else { None }
+    }
+
+    /// The settings page scroll for the `scroll` verb: `scroll_to_top_of_item`
+    /// on the live overlay's page_scroll, the kit's public scroll-into-view.
+    /// Children of the scrolled div are [title, row 0, row 1, ...], so a
+    /// settings row N is scroll child N+1. None when the overlay is closed.
+    fn uitest_settings_scroll_row(&self, row: u32, cx: &Context<Self>) -> Option<()> {
+        self.settings_window.as_ref().map(|settings| settings.read(cx).scroll_row_top(row))
     }
 
     /// Whether the named overlay surface is rendered right now. Shell-owned
@@ -2882,6 +2914,30 @@ fn main() {
                                     clear.clear(cx);
                                 });
                                 Ok(r)
+                            }
+                            // The settings page scroll: the kit's public
+                            // scroll_to_top_of_item on the live overlay's
+                            // page_scroll. It applies at prepaint, so pump
+                            // the draw (the Key arm's forced-draw reason)
+                            // before the next verb reads state or dumps.
+                            Action::Scroll(row) => {
+                                let row = *row;
+                                let applied = shell
+                                    .update_in(cx, |shell, _window, cx| {
+                                        shell.uitest_settings_scroll_row(row, cx)
+                                    })
+                                    .ok()
+                                    .flatten();
+                                match applied {
+                                    Some(()) => {
+                                        let _ = window_handle.update(cx, |_, window, cx| {
+                                            let clear = window.draw(cx);
+                                            clear.clear(cx);
+                                        });
+                                        Ok(Ok(()))
+                                    }
+                                    None => Ok(Err("scroll: settings overlay not open".to_string())),
+                                }
                             }
                             Action::DumpPng(name) => {
                                 let name = name.clone();
