@@ -357,7 +357,13 @@ pub fn known_key(name: &str) -> bool {
 pub fn known_overlay(name: &str) -> bool {
     matches!(
         name,
-        "gotoLine" | "definitionChooser" | "settings" | "searchEverywhere" | "diff" | "quickDocumentation" | "completion"
+        "gotoLine"
+            | "definitionChooser"
+            | "settings"
+            | "searchEverywhere"
+            | "diff"
+            | "quickDocumentation"
+            | "completion"
     )
 }
 
@@ -417,11 +423,7 @@ impl HeldModifiers {
     /// runner calls this after the last action; a non-empty set fails the
     /// run instead of leaking into the next script.
     pub fn finish(&self) -> Result<(), String> {
-        if self.held.is_empty() {
-            Ok(())
-        } else {
-            Err(format!("script ended holding {}", self.held.join(", ")))
-        }
+        if self.held.is_empty() { Ok(()) } else { Err(format!("script ended holding {}", self.held.join(", "))) }
     }
 
     fn word(&self, name: &str) -> Result<&'static str, String> {
@@ -513,7 +515,10 @@ fn parse_context_value(token: &str) -> ContextExpectation {
 /// Missing keys only match `Absent`. The comparison is exact per kind —
 /// `true` does not match the string "true", same as ContextValue's own
 /// PartialEq (context.rs:19).
-pub fn context_matches(expectation: &ContextExpectation, published: Option<&ide_gpui::platform::context::ContextValue>) -> bool {
+pub fn context_matches(
+    expectation: &ContextExpectation,
+    published: Option<&ide_gpui::platform::context::ContextValue>,
+) -> bool {
     match (expectation, published) {
         (ContextExpectation::Absent, None) => true,
         (ContextExpectation::Absent, Some(_)) => false,
@@ -723,9 +728,20 @@ mod tests {
 
     #[test]
     fn expect_overlay_parses_known_names() {
-        for name in ["gotoLine", "definitionChooser", "settings", "searchEverywhere", "diff", "quickDocumentation", "completion"] {
+        for name in [
+            "gotoLine",
+            "definitionChooser",
+            "settings",
+            "searchEverywhere",
+            "diff",
+            "quickDocumentation",
+            "completion",
+        ] {
             assert_eq!(parse(&format!("expect_overlay {name}\n")).unwrap(), vec![Action::ExpectOverlay(name.into())]);
-            assert_eq!(parse(&format!("expect_overlay_not {name}\n")).unwrap(), vec![Action::ExpectOverlayNot(name.into())]);
+            assert_eq!(
+                parse(&format!("expect_overlay_not {name}\n")).unwrap(),
+                vec![Action::ExpectOverlayNot(name.into())]
+            );
         }
     }
 
@@ -745,14 +761,23 @@ mod tests {
     fn modifier_verbs_parse_the_four_words() {
         for name in ["shift", "ctrl", "alt", "cmd"] {
             assert_eq!(parse(&format!("press_modifier {name}\n")).unwrap(), vec![Action::PressModifier(name.into())]);
-            assert_eq!(parse(&format!("release_modifier {name}\n")).unwrap(), vec![Action::ReleaseModifier(name.into())]);
+            assert_eq!(
+                parse(&format!("release_modifier {name}\n")).unwrap(),
+                vec![Action::ReleaseModifier(name.into())]
+            );
         }
     }
 
     #[test]
     fn modifier_verbs_reject_unknown_words() {
-        assert_eq!(parse("press_modifier meta\n").unwrap_err(), "line 1: press_modifier needs shift|ctrl|alt|cmd, got 'meta'");
-        assert_eq!(parse("release_modifier super\n").unwrap_err(), "line 1: release_modifier needs shift|ctrl|alt|cmd, got 'super'");
+        assert_eq!(
+            parse("press_modifier meta\n").unwrap_err(),
+            "line 1: press_modifier needs shift|ctrl|alt|cmd, got 'meta'"
+        );
+        assert_eq!(
+            parse("release_modifier super\n").unwrap_err(),
+            "line 1: release_modifier needs shift|ctrl|alt|cmd, got 'super'"
+        );
     }
 
     #[test]
@@ -866,7 +891,10 @@ mod tests {
         // the inertness probe accepts.
         assert_eq!(parse("expect_dispatch_inert cmd+1\n").unwrap(), vec![Action::ExpectDispatchInert("cmd+1".into())]);
         assert_eq!(parse("expect_dispatch_inert f1\n").unwrap(), vec![Action::ExpectDispatchInert("f1".into())]);
-        assert_eq!(parse("expect_dispatch_inert ctrl+space\n").unwrap(), vec![Action::ExpectDispatchInert("ctrl+space".into())]);
+        assert_eq!(
+            parse("expect_dispatch_inert ctrl+space\n").unwrap(),
+            vec![Action::ExpectDispatchInert("ctrl+space".into())]
+        );
     }
 
     #[test]
@@ -920,7 +948,10 @@ mod tests {
         // Kind mismatch: bool true never matches the string "true".
         assert!(!context_matches(&ContextExpectation::Bool(true), Some(&ContextValue::Str("true".into()))));
         assert!(context_matches(&ContextExpectation::Num(2.0), Some(&ContextValue::Num(2.0))));
-        assert!(context_matches(&ContextExpectation::Str("editing".into()), Some(&ContextValue::Str("editing".into()))));
+        assert!(context_matches(
+            &ContextExpectation::Str("editing".into()),
+            Some(&ContextValue::Str("editing".into()))
+        ));
         assert!(context_matches(&ContextExpectation::Null, Some(&ContextValue::Null)));
         assert!(context_matches(&ContextExpectation::Absent, None));
         assert!(!context_matches(&ContextExpectation::Absent, Some(&ContextValue::Bool(false))));

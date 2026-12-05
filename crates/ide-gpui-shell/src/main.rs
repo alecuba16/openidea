@@ -29,18 +29,10 @@ use ide_gpui_shell::uitest::{self, Action};
 use ide_gpui_shell::vcs::{VcsToolWindow, VcsToolWindowEvent};
 use ide_gpui_shell::workbench::statusbar::{self, StatusData};
 use ide_gpui_shell::workbench::{stripes, titlebar};
+use ide_host::Host;
 use ide_host::ops::project::settings_get_global;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-
-/// The backend for this frame, as the transitional [`HostHandle`] the
-/// feature constructors still take (Phase-2 swaps them to `ipc::host`
-/// directly). Post-`Ready` only: before the worker thread lands the global
-/// does not exist and this would panic, and every caller runs after the
-/// project open completed.
-fn host_handle(cx: &App) -> Arc<HostHandle> {
-    Arc::new(HostHandle::adopt(ide_gpui::platform::ipc::host(cx)))
-}
 
 /// Window state: opening (project loading), ready (workbench), or failed
 /// to open (inline error, no panic). Mirrors the React workbench boot path.
@@ -399,8 +391,7 @@ impl Shell {
             // cmd+b on one definition: same file already moved by the pane,
             // another file goes through the shell's own open path.
             EditorPaneEvent::DefinitionGotoRequested { path, line, col } => {
-                let host = host_handle(cx);
-                shell.open_editor_at(&host, path.clone(), *line, *col, window, cx);
+                shell.open_editor_at(path.clone(), *line, *col, window, cx);
             }
             // Several definitions: the chooser overlay, navigation.ts's popup.
             EditorPaneEvent::DefinitionChooserRequested { targets } => {
@@ -445,8 +436,7 @@ impl Shell {
         let chooser = cx.new(|cx| DefinitionChooser::new(targets, window, cx));
         cx.subscribe_in(&chooser, window, |shell, _, event: &DefinitionChooserEvent, window, cx| match event {
             DefinitionChooserEvent::Chosen { path, line, col } => {
-                let host = host_handle(cx);
-                shell.open_editor_at(&host, path.clone(), *line, *col, window, cx);
+                shell.open_editor_at(path.clone(), *line, *col, window, cx);
                 shell.definition_chooser = None;
                 shell.focus_editor_after_overlay(window, cx);
                 cx.notify();
@@ -510,7 +500,7 @@ impl Shell {
     /// Opens the settings overlay. The window entity owns Escape/Close; the
     /// shell only listens for the theme swap and the close.
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = cx.new(|cx| SettingsWindow::new(host_handle(cx), window, cx));
+        let settings = cx.new(|cx| SettingsWindow::new(window, cx));
         cx.subscribe_in(&settings, window, |shell, _, event: &SettingsWindowEvent, window, cx| match event {
             SettingsWindowEvent::ThemeModeChanged(mode) => shell.apply_theme(mode.clone(), cx),
             SettingsWindowEvent::Closed => {
@@ -535,14 +525,13 @@ impl Shell {
     /// intellij-macos Meta+Shift+O), cmd+E on the empty-query recents state
     /// (navigate.recentFiles, Meta+E). All keeps the double-shift behavior.
     fn open_search_everywhere_on(&mut self, category: SeCategory, window: &mut Window, cx: &mut Context<Self>) {
-        let overlay = cx.new(|cx| SearchEverywhereOverlay::new(host_handle(cx), window, cx));
+        let overlay = cx.new(|cx| SearchEverywhereOverlay::new(window, cx));
         cx.subscribe_in(&overlay, window, |shell, _, event: &SearchEverywhereEvent, window, cx| match event {
             SearchEverywhereEvent::Accepted { path, line, col } => {
-                let host = host_handle(cx);
                 // Recents feed on opens, tracking.ts activeEditorChanged: mark
                 // at the shell's open point so every SE accept lands in the list.
-                shell.mark_recent(&host, path.clone());
-                shell.open_editor_at(&host, path.clone(), *line, *col, window, cx);
+                shell.mark_recent(&ide_gpui::platform::ipc::host(cx), path.clone());
+                shell.open_editor_at(path.clone(), *line, *col, window, cx);
                 shell.search_everywhere = None;
                 // The reference closes first, then the opened editor owns
                 // focus (closeThen, SearchEverywhere.tsx:379-382); the tree
@@ -610,9 +599,8 @@ impl Shell {
             let focus = view.read(cx).focus_handle();
             window.focus(&focus, cx);
         } else {
-            let host = host_handle(cx);
             let view = cx.new(|cx| {
-                let mut view = DiffView::new(host, cx);
+                let mut view = DiffView::new(cx);
                 view.load_input(input, cx);
                 view
             });
@@ -622,8 +610,7 @@ impl Shell {
             // DiffEditor.tsx:1403-1410).
             cx.subscribe_in(&view, window, |shell, view, event: &DiffViewEvent, window, cx| {
                 if let DiffViewEvent::JumpToSource { path, line, column } = event {
-                    let host = host_handle(cx);
-                    shell.open_editor_at(&host, path.clone(), *line, *column, window, cx);
+                    shell.open_editor_at(path.clone(), *line, *column, window, cx);
                 }
                 let _ = view;
             })
@@ -643,7 +630,7 @@ impl Shell {
     #[allow(clippy::too_many_arguments)]
     fn open_commit_file_diff(
         &mut self,
-        host: Arc<HostHandle>,
+        host: Arc<Host>,
         commit_id: String,
         short_id: String,
         parent: Option<String>,
@@ -656,15 +643,21 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let left = match &parent {
                 Some(parent) => {
-                    ide_host::ops::vcs::vcs_file_at(host.host(), MAIN_WINDOW, before_path.clone(), Some(parent.clone()))
-                        .await
+                    ide_host::ops::vcs::vcs_file_at(
+                        host.as_ref(),
+                        MAIN_WINDOW,
+                        before_path.clone(),
+                        Some(parent.clone()),
+                    )
+                    .await
                 }
                 None => Ok(Some(String::new())),
             };
             // The after side reads the commit's own tree; a deleted file has
             // none and the label says so (diffInput.ts:345-352).
             let right =
-                ide_host::ops::vcs::vcs_file_at(host.host(), MAIN_WINDOW, path.clone(), Some(commit_id.clone())).await;
+                ide_host::ops::vcs::vcs_file_at(host.as_ref(), MAIN_WINDOW, path.clone(), Some(commit_id.clone()))
+                    .await;
             let input = match (left, right) {
                 (Ok(Some(before)), Ok(after)) => {
                     let after = after.unwrap_or_default();
@@ -706,7 +699,7 @@ impl Shell {
     /// already-open path only activates; its pane is reused when it is the
     /// visible one, otherwise a fresh pane is swapped in. A new path pushes
     /// and shows.
-    fn open_editor(&mut self, host: &HostHandle, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_editor(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // Opening a file leaves the diff surface (the reference's diff is a
         // preview editor tab; any real file replaces the preview).
         self.diff_view = None;
@@ -719,7 +712,7 @@ impl Shell {
             false
         };
         if !reuse {
-            let pane = editor_pane(host, path, window, cx);
+            let pane = editor_pane(path, window, cx);
             self.subscribe_pane(&pane, window, cx);
             if let ShellState::Ready { editor, .. } = &mut self.state {
                 *editor = Some(pane);
@@ -774,8 +767,7 @@ impl Shell {
                     false
                 };
                 if visible_changed {
-                    let host = host_handle(cx);
-                    self.open_editor(&host, next, window, cx);
+                    self.open_editor(next, window, cx);
                 } else {
                     cx.notify();
                 }
@@ -792,8 +784,7 @@ impl Shell {
             _ => None,
         };
         let Some(next) = next else { return };
-        let host = host_handle(cx);
-        self.open_editor(&host, next, window, cx);
+        self.open_editor(next, window, cx);
     }
 
     /// cmd+w, the shell's close (EditorPane deliberately does not own it):
@@ -823,20 +814,19 @@ impl Shell {
             },
             _ => return,
         };
-        let host = host_handle(cx);
-        self.open_editor(&host, next, window, cx);
+        self.open_editor(next, window, cx);
     }
 
     /// Marks `path` recent, tracking.ts activeEditorChanged's call: opens
     /// feed nav::recent_files, so the SE empty query lists them next time.
     /// Host op, kept out of unit tests; fire and forget, marking is not load
     /// bearing for the open itself.
-    fn mark_recent(&self, host: &HostHandle, path: PathBuf) {
-        let marking = host.host().clone();
+    fn mark_recent(&self, host: &Arc<Host>, path: PathBuf) {
+        let marking = host.clone();
         // Host::blocking hops through tokio::task::spawn_blocking, which wants
         // an ambient runtime; the host runtime's own spawn_blocking instead,
         // no ambient context on the render thread assumed.
-        host.runtime().spawn_blocking(move || {
+        host.runtime.spawn_blocking(move || {
             let _ = ide_host::ops::nav::mark_recent(&marking, MAIN_WINDOW, path);
         });
     }
@@ -844,16 +834,8 @@ impl Shell {
     /// Opens `path` and lands on the 0-based `line`/`col`, the deep-link a
     /// find match follows. A doc still loading queues the goto, so the call
     /// needs no readiness check here.
-    fn open_editor_at(
-        &mut self,
-        host: &HostHandle,
-        path: PathBuf,
-        line: u32,
-        col: u32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_editor(host, path, window, cx);
+    fn open_editor_at(&mut self, path: PathBuf, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_editor(path, window, cx);
         if let ShellState::Ready { editor: Some(pane), .. } = &self.state {
             let pane = pane.clone();
             pane.update(cx, |pane, cx| pane.goto_position(line, col, window, cx));
@@ -879,11 +861,10 @@ impl Shell {
         cx: &mut Context<Self>,
         project_root: &std::path::Path,
     ) -> Result<(), String> {
-        let host = host_handle(cx);
         match action {
             Action::OpenFile(path) => {
                 let path = uitest::resolve_path(project_root, path);
-                self.open_editor(&host, path, window, cx);
+                self.open_editor(path, window, cx);
                 Ok(())
             }
             Action::ClickTree(name) => {
@@ -1049,9 +1030,9 @@ impl Shell {
             "quickDocumentation" => self
                 .uitest_editor()
                 .is_some_and(|pane| pane.read(cx).kit_editor().is_some_and(|e| e.read(cx).hover_popover().is_some())),
-            "completion" => self
-                .uitest_editor()
-                .is_some_and(|pane| pane.read(cx).kit_editor().is_some_and(|e| e.read(cx).completion_menu_state().open)),
+            "completion" => self.uitest_editor().is_some_and(|pane| {
+                pane.read(cx).kit_editor().is_some_and(|e| e.read(cx).completion_menu_state().open)
+            }),
             _ => false, // parse validated; unreachable arm for safety
         }
     }
@@ -1065,7 +1046,8 @@ impl Shell {
     /// text is absent until the settings map turns it on).
     fn uitest_status_text(&self, cx: &App) -> String {
         if let ShellState::Ready { status, .. } = &self.state {
-            let overrides = settings_get_global(host_handle(cx).host()).appearance.status_bar_widgets;
+            let overrides =
+                settings_get_global(ide_gpui::platform::ipc::host(cx).as_ref()).appearance.status_bar_widgets;
             statusbar::painted_text(status, &overrides)
         } else {
             String::new()
@@ -1305,8 +1287,7 @@ impl Shell {
                     TabDragGhost::view as fn(&TabDrag, Point<Pixels>, &mut Window, &mut App) -> Entity<TabDragGhost>,
                 )
                 .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
-                    let host = host_handle(cx);
-                    shell.open_editor(&host, path.clone(), window, cx);
+                    shell.open_editor(path.clone(), window, cx);
                 }))
                 .child(
                     Label::new(label)
@@ -1623,6 +1604,24 @@ impl Render for Shell {
                         cx.stop_propagation();
                         return;
                     }
+                    // Nothing matched. The document-level slot still owns
+                    // the leftover escape: an active in-doc search closes
+                    // through the pane (the strip is a pane subtree, its own
+                    // esc only fires with strip focus, and editor_type moves
+                    // focus to the editor), and the key is claimed either
+                    // way so a stray escape never reads unhandled — the
+                    // reference's document never leaks it (run-1 triage:
+                    // uitest 02/03/07/12).
+                    let pane = match &shell.state {
+                        ShellState::Ready { editor: Some(pane), .. } => Some(pane.clone()),
+                        _ => None,
+                    };
+                    if let Some(pane) = pane {
+                        pane.update(cx, |pane, cx| {
+                            pane.close_doc_search_if_active(window, cx);
+                        });
+                    }
+                    cx.stop_propagation();
                 }
                 if k.modifiers.platform && k.key == "," {
                     shell.open_settings(window, cx);
@@ -1984,17 +1983,16 @@ fn main() {
                                     let name = snapshot.name.clone();
                                     let root = snapshot.root.clone();
                                     let tree: Entity<ProjectTree> =
-                                        cx.new(|cx| ProjectTree::new(host.clone(), snapshot, cx));
+                                        cx.new(|cx| ProjectTree::new(snapshot, cx));
                                     let find: Entity<FindToolWindow> =
-                                        cx.new(|cx| FindToolWindow::new(host.clone(), window, cx));
+                                        cx.new(|cx| FindToolWindow::new(window, cx));
                                     // VCS changes dock with the tree (left, order 1);
                                     // a changed file row opens like a tree row.
                                     let vcs: Entity<VcsToolWindow> =
-                                        cx.new(|cx| VcsToolWindow::new(host.clone(), window, cx));
-                                    let vcs_host = host.clone();
+                                        cx.new(|cx| VcsToolWindow::new(window, cx));
                                     cx.subscribe_in(&vcs, window, move |shell, vcs, event, window, cx| match event {
                                         VcsToolWindowEvent::OpenFile(path) => {
-                                            shell.open_editor(&vcs_host, path.clone(), window, cx);
+                                            shell.open_editor(path.clone(), window, cx);
                                         }
                                         VcsToolWindowEvent::OpenDiff { path, staged } => {
                                             // openVcsDiff's chain: the whole
@@ -2018,11 +2016,10 @@ fn main() {
                                     // Problems dock on the right; a row opens its
                                     // file at the problem's line (find-match path).
                                     let problems: Entity<ProblemsToolWindow> =
-                                        cx.new(|cx| ProblemsToolWindow::new(host.clone(), root.clone(), window, cx));
-                                    let problems_host = host.clone();
+                                        cx.new(|cx| ProblemsToolWindow::new(root.clone(), window, cx));
                                     cx.subscribe_in(&problems, window, move |shell, _, event, window, cx| {
                                         let ProblemsToolWindowEvent::OpenFile { path, line, col } = event;
-                                        shell.open_editor_at(&problems_host, path.clone(), *line, *col, window, cx);
+                                        shell.open_editor_at(path.clone(), *line, *col, window, cx);
                                     })
                                     .detach();
                                     // History window, GitLog's log list: loads the
@@ -2031,8 +2028,8 @@ fn main() {
                                     // click diffs that file at the commit (the
                                     // reference's commitFileDiffData flow).
                                     let history: Entity<HistoryToolWindow> =
-                                        cx.new(|cx| HistoryToolWindow::new(host.clone(), window, cx));
-                                    let history_host = host.clone();
+                                        cx.new(|cx| HistoryToolWindow::new(window, cx));
+                                    let history_host = ide_gpui::platform::ipc::host(cx);
                                     cx.subscribe_in(&history, window, move |shell, _, event, window, cx| {
                                         let HistoryToolWindowEvent::OpenCommitFileDiff {
                                             commit_id,
@@ -2048,7 +2045,6 @@ fn main() {
                                         // project root here, not in the tool window
                                         // (diffInput.ts:337-358).
                                         let root = history_host
-                                            .host()
                                             .project(MAIN_WINDOW)
                                             .map(|project| project.root.clone())
                                             .unwrap_or_default();
@@ -2074,11 +2070,10 @@ fn main() {
                                     // feeds it the active doc on editor changes,
                                     // rows route back through open_editor_at.
                                     let structure: Entity<StructureToolWindow> =
-                                        cx.new(|cx| StructureToolWindow::new(host.clone(), window, cx));
-                                    let structure_host = host.clone();
+                                        cx.new(|cx| StructureToolWindow::new(window, cx));
                                     cx.subscribe_in(&structure, window, move |shell, _, event, window, cx| {
                                         let StructureToolWindowEvent::GotoSymbol { path, line, col } = event;
-                                        shell.open_editor_at(&structure_host, path.clone(), *line, *col, window, cx);
+                                        shell.open_editor_at(path.clone(), *line, *col, window, cx);
                                     })
                                     .detach();
                                     // Terminal shares the bottom dock with Find
@@ -2093,14 +2088,13 @@ fn main() {
                                     // (store.ts:377); Start runs it, Stop stops it.
                                     // No config picker yet, honestly.
                                     let run: Entity<RunPane> = cx.new(|cx| RunPane::new(window, cx));
-                                    let run_host = host.clone();
+                                    let run_host = ide_gpui::platform::ipc::host(cx);
                                     let run_pane = run.clone();
                                     cx.spawn(async move |this, cx| {
                                         let run_inner = run_host.clone();
                                         let configs = run_host
-                                            .host()
                                             .blocking(move || {
-                                                ide_host::ops::run::configs(run_inner.host(), MAIN_WINDOW)
+                                                ide_host::ops::run::configs(&run_inner, MAIN_WINDOW)
                                             })
                                             .await
                                             .ok()
@@ -2112,13 +2106,12 @@ fn main() {
                                     .detach();
                                     // A match row opens its file in the editor, the
                                     // same path a tree row takes.
-                                    let find_host = host.clone();
                                     cx.subscribe_in(&find, window, move |shell, _, event, window, cx| {
                                         match event {
                                             FindToolWindowEvent::OpenFile { path, line, col } => {
                                                 // A match opens its file at the match, the
                                                 // deep-link the reference's openLocation does.
-                                                shell.open_editor_at(&find_host, path.clone(), *line, *col, window, cx);
+                                                shell.open_editor_at(path.clone(), *line, *col, window, cx);
                                             }
                                             // Replace Preview: before/after texts in the diff
                                             // surface, scrolled to the match line (the reference's
@@ -2140,10 +2133,9 @@ fn main() {
                                     // Opening a file row swaps the editor pane.
                                     // `EditorPane` needs a window at construction,
                                     // so the handler runs in window context.
-                                    let tree_host = host.clone();
                                     cx.subscribe_in(&tree, window, move |shell, _, event, window, cx| {
                                         let ProjectTreeEvent::OpenFile(path) = event;
-                                        shell.open_editor(&tree_host, path.clone(), window, cx);
+                                        shell.open_editor(path.clone(), window, cx);
                                     })
                                     .detach();
                                     // Status bar loads its real data off the render thread.

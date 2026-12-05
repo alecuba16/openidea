@@ -3,7 +3,7 @@
 //! key handling, model.ts dirs-first natural order): lazy expansion through
 //! the project's exclude globs, single selection, keyboard navigation.
 
-use crate::host::{HostHandle, ProjectSnapshot};
+use crate::host::ProjectSnapshot;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
@@ -17,7 +17,6 @@ use ide_gpui::platform::ipc;
 use ide_vfs::{EntryKind, FileEntry};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 /// The tree's listing: the fs_read_dir op, the same command the TS
 /// project-tree uses (project-tree/fs.ts:31, store.ts:776). VERIFY-1 ruling:
@@ -316,7 +315,7 @@ pub enum ProjectTreeEvent {
 impl gpui_kit::gpui::EventEmitter<ProjectTreeEvent> for ProjectTree {}
 
 impl ProjectTree {
-    pub fn new(_host: Arc<HostHandle>, snapshot: ProjectSnapshot, cx: &mut Context<Self>) -> Self {
+    pub fn new(snapshot: ProjectSnapshot, cx: &mut Context<Self>) -> Self {
         let model = TreeModel::new(snapshot.root.clone());
         let mut tree = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),

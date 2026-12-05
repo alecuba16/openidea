@@ -317,8 +317,8 @@ async fn sync_and_save(
 
 /// Integration hook for main.rs: builds the pane entity, the async open is
 /// already running when it returns.
-pub fn editor_pane(_host: &HostHandle, path: PathBuf, window: &Window, cx: &mut App) -> Entity<EditorPane> {
-    cx.new(|cx| EditorPane::new(_host, path, window, cx))
+pub fn editor_pane(path: PathBuf, window: &Window, cx: &mut App) -> Entity<EditorPane> {
+    cx.new(|cx| EditorPane::new(path, window, cx))
 }
 
 /// What the editor pane tells the workbench about. The pane never renders
@@ -437,10 +437,9 @@ enum PaneState {
 }
 
 impl EditorPane {
-    pub fn new(_host: &HostHandle, path: PathBuf, window: &Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: PathBuf, window: &Window, cx: &mut Context<Self>) -> Self {
         // The pane sources the backend itself (ipc.ts `hosts()`), like the
-        // problems tool window; the handle parameter stays for main.rs's call
-        // sites until their own item swaps them.
+        // problems tool window.
         let host = ipc::host(cx);
         let runtime = host.runtime.clone();
         let host = host.clone();
@@ -780,6 +779,7 @@ impl EditorPane {
         let save_key = keystroke.modifiers.platform || keystroke.modifiers.control;
         if save_key && keystroke.key == "s" {
             self.request_save(window, cx);
+            cx.stop_propagation();
         } else if keystroke.modifiers.platform && !keystroke.modifiers.shift && keystroke.key == "l" {
             // cmd+l, intellij-macos.ts:22 navigate.gotoLine. stop_propagation
             // marks the key handled: the uitest runner treats an unhandled
@@ -793,9 +793,11 @@ impl EditorPane {
             // is open_doc_search seeding the strip (the retained query rides
             // along when the engine kept one).
             self.repeat_doc_search(!keystroke.modifiers.shift, window, cx);
+            cx.stop_propagation();
         } else if keystroke.modifiers.platform && keystroke.key == "b" {
             // cmd+b, navigation.ts goto: the caret's identifier's definition.
             self.request_goto_definition(window, cx);
+            cx.stop_propagation();
         } else if let Some(replace_mode) = doc_search_shortcut(keystroke.modifiers.platform, &keystroke.key) {
             self.open_doc_search(replace_mode, window, cx);
         } else if (keystroke.key == "f1" && keystroke.modifiers == gpui_kit::Modifiers::default())
@@ -813,6 +815,10 @@ impl EditorPane {
             if let PaneState::Ready { editor, .. } = &self.state {
                 editor.update(cx, |state, cx| state.show_completions(window, cx));
             }
+            // Claimed like the f1/ctrl+j sibling above: the arm fired, so the
+            // stroke is handled (run-1: the completion opened but the key
+            // still bubbled out unhandled and aborted the uitest).
+            cx.stop_propagation();
         }
     }
 
@@ -916,6 +922,21 @@ impl EditorPane {
                 input.focus(window, cx);
                 input.select_all(window, cx);
             });
+        }
+    }
+
+    /// The root's document-level escape claim (main.rs esc gate tail): an
+    /// active in-doc search closes through the pane, because the strip's own
+    /// esc only fires while the strip subtree holds focus (FindBar.tsx:543-546
+    /// close, the reference runs it from the document). No-op, no notify
+    /// churn, when no session is active.
+    pub fn close_doc_search_if_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = match &self.state {
+            PaneState::Ready { editor, .. } => editor.read(cx).search_session().is_active(),
+            _ => false,
+        };
+        if active {
+            self.close_doc_search(window, cx);
         }
     }
 

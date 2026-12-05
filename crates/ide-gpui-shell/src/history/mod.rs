@@ -3,7 +3,7 @@
 //! in place (vcs_commit_files), the cheapest real action the data supports;
 //! the diff view is a later lane.
 
-use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
@@ -266,7 +266,7 @@ pub struct HistoryToolWindow {
 }
 
 impl HistoryToolWindow {
-    pub fn new(_host: Arc<HostHandle>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut window = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: HistoryState::Loading,

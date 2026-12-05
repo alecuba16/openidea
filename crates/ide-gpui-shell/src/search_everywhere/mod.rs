@@ -7,7 +7,6 @@
 //! PageUp/PageDown and cmd+Up/Down group jumps, the reference's chrome.
 
 use crate::find::{ROW_HEIGHT, SearchOutcome, SearchResults, build_query};
-use crate::host::HostHandle;
 use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -726,7 +725,7 @@ pub fn fold_events(results: &mut SearchResults, events: Vec<SearchEvent>) {
 }
 
 impl SearchEverywhereOverlay {
-    pub fn new(_host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder("Type to search across the project"));
         cx.subscribe(&query_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {

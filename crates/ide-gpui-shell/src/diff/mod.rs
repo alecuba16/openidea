@@ -10,7 +10,7 @@ mod split;
 
 pub use split::{SplitCell, SplitRow};
 
-use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
@@ -261,7 +261,7 @@ fn whitespace_setting(policy: WhitespacePolicy) -> &'static str {
 impl EventEmitter<DiffViewEvent> for DiffView {}
 
 impl DiffView {
-    pub fn new(_host: Arc<HostHandle>, cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         // The stored layout and ignore policy win on creation
         // (loadDiffOptions, diffOptions.ts:74-79); settings_get is a cheap
         // read the shell runs on menu builds too.

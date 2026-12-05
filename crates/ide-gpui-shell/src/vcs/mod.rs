@@ -8,7 +8,7 @@
 pub mod commit;
 
 use crate::diff::DiffSource;
-use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::host::MAIN_WINDOW;
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, Textarea, TextareaState};
@@ -412,7 +412,7 @@ fn commit_success_note(files: usize) -> String {
 }
 
 impl VcsToolWindow {
-    pub fn new(_host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Plain Enter inserts lines; the Commit button and the row activation
         // keys stay the explicit submit gestures this round.
         let message = cx.new(|cx| {

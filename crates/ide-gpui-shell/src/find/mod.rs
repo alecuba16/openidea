@@ -4,7 +4,7 @@
 //! with Replace Selected / Replace All + confirm, per FindInFiles.tsx /
 //! replaceFlow.ts.
 
-use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::host::MAIN_WINDOW;
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -527,7 +527,7 @@ impl FindToolWindow {
             || self.cancel_focus_handle.contains_focused(window, cx)
     }
 
-    pub fn new(_host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in Files…"));
         cx.subscribe(&query_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {

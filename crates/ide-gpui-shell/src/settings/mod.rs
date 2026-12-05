@@ -12,7 +12,7 @@
 
 pub mod model;
 
-use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::host::MAIN_WINDOW;
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -28,7 +28,6 @@ use gpui_kit::{
 use ide_core::settings::Settings;
 use ide_host::ops::project::{settings_get, settings_set};
 use model::{PageId, active_page_rows, encode_value, page_list, theme_mode_of};
-use std::sync::Arc;
 
 /// What the settings window tells the shell about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,7 +74,7 @@ const ROW_INPUT_HEIGHT: f32 = 28.0;
 const PAGE_ROW_HEIGHT: f32 = 24.0;
 
 impl SettingsWindow {
-    pub fn new(_host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = settings_get(&ide_gpui::platform::ipc::host(cx), MAIN_WINDOW);
         let mut this = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),

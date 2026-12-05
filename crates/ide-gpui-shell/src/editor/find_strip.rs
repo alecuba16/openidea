@@ -115,13 +115,18 @@ pub(crate) fn on_strip_key(
         cx.stop_propagation();
     } else if k.key == "enter" {
         if k.modifiers.platform {
-            // FindBar.tsx:556: a secondary enter in the replace field
-            // replaces all; the find field has no such variant.
+            // FindBar.tsx:550-558: preventDefault claims the whole Enter
+            // family while the bar is up; hasPrimaryModifier (keymap.ts:65)
+            // only turns it into replace-ALL in the replace field, from the
+            // find field the claimed cmd+enter runs the plain next-match
+            // like any other enter.
             if pane.replace_field_focused(window, cx) {
                 let replacement = pane.replacement(cx);
                 pane.replace_matches(&replacement, true, window, cx);
-                cx.stop_propagation();
+            } else {
+                pane.step_match(!k.modifiers.shift, cx);
             }
+            cx.stop_propagation();
         } else if pane.replace_field_focused(window, cx) {
             // FindBar.tsx:554-556: enter in the replace field replaces the
             // current match and moves on.

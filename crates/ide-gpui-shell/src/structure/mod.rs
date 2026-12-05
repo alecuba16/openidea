@@ -3,7 +3,7 @@
 //! available, tree-sitter otherwise, commands.rs:132). Click/Enter a row
 //! jumps to the symbol's selection range; the shell owns the open path.
 
-use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::host::MAIN_WINDOW;
 use crate::search_everywhere::kind_label;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
@@ -174,7 +174,7 @@ pub struct StructureToolWindow {
 }
 
 impl StructureToolWindow {
-    pub fn new(_host: Arc<HostHandle>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let notify = Arc::new(tokio::sync::Notify::new());
         let mut window = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),

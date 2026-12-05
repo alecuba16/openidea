@@ -3,7 +3,7 @@
 //! the host's IdeEvent broadcast (the same stream the React app's
 //! diagnostics.ts consumes), full per-(file, producer) replacements.
 
-use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
@@ -377,7 +377,7 @@ pub struct ProblemsToolWindow {
 }
 
 impl ProblemsToolWindow {
-    pub fn new(_host: Arc<HostHandle>, root: PathBuf, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: PathBuf, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         // The Diagnostics event's `event.type` tag (event_tag, ipc.ts
         // dispatch): the handler queues, a drain task applies on the main
         // thread, the polling-free replacement of the broadcast recv() loop.
