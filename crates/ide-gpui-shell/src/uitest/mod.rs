@@ -197,7 +197,7 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 let name = arg(verb, rest, idx)?;
                 if !known_overlay(&name) {
                     return Err(format!(
-                        "line {}: expect_overlay needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion, got '{}'",
+                        "line {}: expect_overlay needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion|codeActions, got '{}'",
                         idx + 1,
                         name
                     ));
@@ -208,7 +208,7 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 let name = arg(verb, rest, idx)?;
                 if !known_overlay(&name) {
                     return Err(format!(
-                        "line {}: expect_overlay_not needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion, got '{}'",
+                        "line {}: expect_overlay_not needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion|codeActions, got '{}'",
                         idx + 1,
                         name
                     ));
@@ -376,6 +376,7 @@ pub fn known_overlay(name: &str) -> bool {
             | "diff"
             | "quickDocumentation"
             | "completion"
+            | "codeActions"
     )
 }
 
@@ -761,11 +762,11 @@ mod tests {
     fn expect_overlay_rejects_unknown_names() {
         assert_eq!(
             parse("expect_overlay hoverCard\n").unwrap_err(),
-            "line 1: expect_overlay needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion, got 'hoverCard'"
+            "line 1: expect_overlay needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion|codeActions, got 'hoverCard'"
         );
         assert_eq!(
             parse("expect_overlay_not menu\n").unwrap_err(),
-            "line 1: expect_overlay_not needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion, got 'menu'"
+            "line 1: expect_overlay_not needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion|codeActions, got 'menu'"
         );
     }
 

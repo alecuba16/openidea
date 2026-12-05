@@ -1145,6 +1145,9 @@ impl Shell {
             "completion" => self.uitest_editor().is_some_and(|pane| {
                 pane.read(cx).kit_editor().is_some_and(|e| e.read(cx).completion_menu_state().open)
             }),
+            "codeActions" => self.uitest_editor().is_some_and(|pane| {
+                pane.read(cx).kit_editor().is_some_and(|e| e.read(cx).code_action_menu_state().open)
+            }),
             _ => false, // parse validated; unreachable arm for safety
         }
     }
