@@ -1853,6 +1853,12 @@ impl Shell {
                     .await;
                 })
                 .detach();
+                // The open pane's marks read the store: a project-wide clear
+                // empties this file too, so refresh it (store.ts's refresh
+                // subscribers fire on every store write).
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.refresh_breakpoint_marks(cx));
+                }
                 cx.notify();
             }
             // debug.removeAllBreakpointsInFile (actions.ts:1420): the
@@ -2278,8 +2284,12 @@ fn main() {
     gpui_kit::application()
         // kit icons (lucide catalog: tree chevrons, file kinds, gutter marks)
         // render from the embedded asset source; without it every Icon
-        // silently paints nothing (gpui-kit-assets README usage).
-        .with_assets(gpui_kit::assets::Assets::new(""))
+        // silently paints nothing (gpui-kit-assets README usage). AllAssets,
+        // not the 106-icon default bundle: the default subset ships the
+        // diagnostics icons but not the breakpoint glyphs (circle-dot,
+        // circle-off, circle-dot-dashed, diamond), which would silently
+        // paint nothing in the gutter.
+        .with_assets(gpui_kit::assets::AllAssets::new(""))
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             // Boot order (§2.4): kit -> window registry -> theme -> ipc (the
