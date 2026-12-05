@@ -901,6 +901,7 @@ mod tests {
             retry_attempt: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
+            turn_summary: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0));
@@ -926,6 +927,7 @@ mod tests {
             retry_attempt: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
+            turn_summary: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0, false));

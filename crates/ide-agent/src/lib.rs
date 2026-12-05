@@ -5976,6 +5976,7 @@ impl Task {
         let (cwd, turn, dir) = self.last_turn();
         let Some(turn) = turn else { return };
         let start = turn.clone();
+        let summary_dir = dir.clone();
         let (before, handed) = {
             let s = self.state.lock();
             (s.before.clone(), s.saved.clone())
@@ -6004,6 +6005,26 @@ impl Task {
             Ok((in_worktree, all, kept))
         });
         let Ok((in_worktree, all, kept)) = read.await else { return };
+        let summary = if all.is_empty() {
+            None
+        } else {
+            vcs(&self.shared, {
+                let cwd = self.state.lock().task.cwd.0.clone();
+                let start = turn.clone();
+                let changed = all.clone();
+                let dir = summary_dir.clone();
+                move || worktree::turn_changes(&cwd, &start, &dir, &changed)
+            })
+            .await
+            .ok()
+            .and_then(|changes| {
+                (!changes.is_empty()).then(|| AgentTurnSummary {
+                    files: changes.len() as u32,
+                    added: changes.iter().map(|c| c.added).sum(),
+                    removed: changes.iter().map(|c| c.removed).sum(),
+                })
+            })
+        };
         {
             let mut s = self.state.lock();
             if self.shared.shut_down_since(epoch) {
@@ -6026,6 +6047,25 @@ impl Task {
             }
             if let Some(last) = s.history.turns.last_mut() {
                 *last = Some(Arc::new(worktree::TurnStart { changed: Some(all), ..(*turn).clone() }));
+            }
+            // The turn's message owns its summary: it started the turn, so it ends it.
+            let changed = s
+                .history
+                .conversation
+                .main
+                .entries
+                .iter()
+                .rposition(|e| matches!(e, AgentEntry::User { steered: false, turn_summary: None, .. }))
+                .map(|i| {
+                    if let AgentEntry::User { turn_summary, .. } = &mut s.history.conversation.main.entries[i] {
+                        *turn_summary = summary;
+                    }
+                    (None, i)
+                });
+            if let Some((session, index)) = changed {
+                drop(s);
+                self.mark_dirty([(session, index)]);
+                return;
             }
         }
         self.persist_soon_for_epoch(epoch);
@@ -6420,6 +6460,7 @@ impl Task {
                         retry_attempt: None,
                         turn_tokens: None,
                         turn_diffs: Vec::new(),
+                        turn_summary: None,
                     });
                 }
                 if in_flight {
@@ -7571,6 +7612,7 @@ impl Task {
             retry_attempt: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
+            turn_summary: None,
         });
         Ok(())
     }
@@ -7609,6 +7651,7 @@ impl Task {
                 retry_attempt,
                 turn_tokens: None,
                 turn_diffs: Vec::new(),
+                turn_summary: None,
             });
             s.change_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
             i
@@ -8971,6 +9014,7 @@ impl Task {
                     retry_attempt: None,
                     turn_tokens: None,
                     turn_diffs: Vec::new(),
+                    turn_summary: None,
                 })
             }
         };
