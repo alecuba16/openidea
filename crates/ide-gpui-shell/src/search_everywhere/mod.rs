@@ -19,7 +19,9 @@ use gpui_kit::{
 };
 use ide_core::{IdeError, RequestId, SymbolKind};
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::window::WindowRegistry;
+use gpui_kit::gpui::accesskit::Role;
 use ide_host::ops::fs::fs_read_text;
 use ide_host::ops::nav::{find_files, find_symbols, recent_files};
 use ide_host::ops::search::SearchEvent;
@@ -267,7 +269,7 @@ pub struct SearchEverywhereOverlay {
     /// Flat row list rendered below the input: file, line, matched text.
     rows: Vec<FlatRow>,
     /// Honest states of the groups that stayed out of the list.
-    notes: Vec<String>,
+    notes: Vec<(&'static str, Vec<(&'static str, String)>)>,
     selected: usize,
     /// The in-flight recents lookup behind an emptied query.
     recents_running: bool,
@@ -474,7 +476,7 @@ pub fn build_flat_rows(
     files: &Result<Vec<FileRow>, String>,
     symbols: &Result<Vec<SymbolRow>, String>,
     content: &[SearchRow],
-    notes: &mut Vec<String>,
+    notes: &mut Vec<(&'static str, Vec<(&'static str, String)>)>,
 ) -> Vec<FlatRow> {
     let mut out = Vec::new();
     match files {
@@ -482,16 +484,16 @@ pub fn build_flat_rows(
             out.push(FlatRow::Header("Files"));
             out.extend(rows.iter().cloned().map(FlatRow::File));
         }
-        Ok(_) => notes.push("Files: no files".to_owned()),
-        Err(e) => notes.push(format!("Files: {e}")),
+        Ok(_) => notes.push(("Files: no files", Vec::new())),
+        Err(e) => notes.push(("Files: {message}", vec![("message", e.clone())])),
     }
     match symbols {
         Ok(rows) if !rows.is_empty() => {
             out.push(FlatRow::Header("Symbols"));
             out.extend(rows.iter().cloned().map(FlatRow::Symbol));
         }
-        Ok(_) => notes.push("Symbols: no symbols".to_owned()),
-        Err(e) => notes.push(format!("Symbols: {e}")),
+        Ok(_) => notes.push(("Symbols: no symbols", Vec::new())),
+        Err(e) => notes.push(("Symbols: {message}", vec![("message", e.clone())])),
     }
     if !content.is_empty() {
         // The reference's section header for text matches (SECTION_TITLES.text,
@@ -557,6 +559,14 @@ pub fn filter_active(filters: &SeFilters, category: SeCategory) -> bool {
         SeCategory::Content => !filters.text_mask.trim().is_empty(),
         SeCategory::All => false,
     }
+}
+
+/// The "{key} to open in Find tool window" binding label, keymap.ts
+/// formatBinding's macOS arm for the text-tab hint: "Meta+Enter" -> "⌘↵"
+/// (SYMBOLS Meta ⌘, Enter ↵). Non-mac hosts are out of scope for the port,
+/// so the Windows/Linux spelling arrives with the platform wave.
+pub fn format_binding(binding: &str) -> String {
+    binding.replace("Meta", "\u{2318}").replace("Enter", "\u{21b5}")
 }
 
 /// Whether a file row passes the Files filter: extension lower-cased, no dot
@@ -652,7 +662,7 @@ pub fn fold_recent_files(root: &std::path::Path, paths: Vec<ide_core::IpcPath>) 
 pub fn build_recents_rows(
     files: &Result<Vec<FileRow>, String>,
     has_more: bool,
-    notes: &mut Vec<String>,
+    notes: &mut Vec<(&'static str, Vec<( &'static str, String)>)>,
 ) -> Vec<FlatRow> {
     let mut out = Vec::new();
     match files {
@@ -660,12 +670,13 @@ pub fn build_recents_rows(
             out.push(FlatRow::Header("Recent Files"));
             out.extend(rows.iter().cloned().map(FlatRow::File));
             if has_more {
-                // No more-row in the port yet; the note keeps the state honest.
-                notes.push(format!("showing {RECENT_LIMIT}, more in the index"));
+                // No more-row in the port yet; the note keeps the state honest
+                // (model.ts's `… {tx("more")}` line simplified to a note).
+                notes.push(("Showing {n} recent files, more available", vec![("n", RECENT_LIMIT.to_string())]));
             }
         }
-        Ok(_) => notes.push("No recent files".to_owned()),
-        Err(e) => notes.push(format!("Recent Files: {e}")),
+        Ok(_) => notes.push(("No recent files", Vec::new())),
+        Err(e) => notes.push(("Recent Files: {message}", vec![("message", e.clone())])),
     }
     out
 }
@@ -727,7 +738,7 @@ pub fn fold_events(results: &mut SearchResults, events: Vec<SearchEvent>) {
 
 impl SearchEverywhereOverlay {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query_input = cx.new(|cx| InputState::new(window, cx).placeholder("Type to search across the project"));
+        let query_input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&query_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.on_query_change(cx);
@@ -1171,27 +1182,34 @@ impl SearchEverywhereOverlay {
         self.query_input.update(cx, |state, cx| state.focus(window, cx));
     }
 
-    fn note(&self) -> Option<String> {
+    fn note(&self, cx: &Context<Self>) -> Option<String> {
+        let tx = i18n::text_catalogs(cx);
         if self.running.is_some() || self.nav_running > 0 {
-            return Some("Searching…".to_owned());
+            return Some(tx.tx("Searching…", &[]));
         }
         if self.recents_running {
-            return Some("Loading…".to_owned());
+            return Some(tx.tx("Loading…", &[]));
+        }
+        let joined = self
+            .notes
+            .iter()
+            .map(|(key, params)| {
+                let borrowed: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+                tx.tx(key, &borrowed)
+            })
+            .collect::<Vec<_>>();
+        if !joined.is_empty() {
+            return Some(joined.join("  \u{b7}  "));
         }
         if self.recents_mode {
-            // Empty query: the recents notes carry the whole story, no fake
-            // query-mode group states.
-            return Some(self.notes.join("  \u{b7}  "));
-        }
-        if !self.notes.is_empty() {
-            return Some(self.notes.join("  \u{b7}  "));
+            return None;
         }
         match &self.results.outcome {
             Some(SearchOutcome::Failed(message)) => Some(message.clone()),
-            Some(_) if self.rows.is_empty() => Some("No matches".to_owned()),
+            Some(_) if self.rows.is_empty() => Some(tx.tx("No matches", &[])),
             // Never searched: the query field is empty, SearchEverywhere.tsx's
-            // prompt.
-            None => Some("Type to search across the project".to_owned()),
+            // empty-state "Type to search" (636-637).
+            None => Some(tx.tx("Type to search", &[])),
             _ => None,
         }
     }
@@ -1203,8 +1221,11 @@ impl SearchEverywhereOverlay {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
         let mut row = div()
             .id("se-tabs")
+            .role(Role::TabList)
+            .aria_label(tx.tx("Search scope", &[]))
             .flex_none()
             .h(px(HEADER_HEIGHT))
             .flex()
@@ -1248,12 +1269,60 @@ impl SearchEverywhereOverlay {
         row
     }
 
-    /// The 30px hint footer, SearchEverywhere.tsx's hint links distilled to
-    /// the keys the port actually handles; ink_secondary on a top hairline.
-    fn footer(&self) -> impl IntoElement {
+    /// The query row: the input with its accessible name plus the per-tab
+    /// hint, SearchEverywhere.tsx's field (767 aria-label "Search query") and
+    /// hintFor (917-924): All -> "Type / to see commands", Text -> "{key} to
+    /// open in Find tool window" with the Meta+Enter binding formatted like
+    /// formatBinding (keymap.ts SYMBOLS, macOS ⌘ + Enter ↵), Files/Symbols ->
+    /// no hint. The legend line the port carried has no TS counterpart.
+    fn input_row(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let input = Input::new(&self.query_input)
+            .h(px(INPUT_HEIGHT))
+            .flex_1()
+            .min_w_0()
+            .bordered(true)
+            .font_family(typography.font_ui)
+            .text_size(px(typography.fs_ui))
+            .aria_label(tx.tx("Search query", &[]));
+        let hint = match self.category {
+            SeCategory::All => Some(tx.tx("Type / to see commands", &[])),
+            SeCategory::Content => {
+                let key = format_binding("Meta+Enter");
+                Some(tx.tx("{key} to open in Find tool window", &[("key", key.as_str())]))
+            }
+            SeCategory::Files | SeCategory::Symbols => None,
+        };
+        div()
+            .id("se-input-row")
+            .p(px(spacing.two))
+            .border_b_1()
+            .border_color(theme.hairline())
+            .flex()
+            .items_center()
+            .gap(px(spacing.two))
+            .child(input)
+            .when_some(hint, |row, hint| {
+                row.child(
+                    Label::new(hint)
+                        .id("se-input-hint")
+                        .flex_none()
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_secondary()),
+                )
+            })
+    }
+
+    /// The 30px hint footer, the port's own chrome the TS dialog lacks (its
+    /// hints moved to input_row per hintFor); ink_secondary on a top
+    /// hairline, no catalog text.
+    fn footer(&self) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
         div()
             .id("se-footer")
             .flex_none()
@@ -1263,13 +1332,6 @@ impl SearchEverywhereOverlay {
             .px(px(spacing.two))
             .border_t_1()
             .border_color(theme.hairline())
-            .child(
-                Label::new("Up/Down navigate \u{b7} PageUp/PageDown page \u{b7} cmd+Up/Down group \u{b7} Enter open \u{b7} Esc close")
-                    .id("se-footer-hints")
-                    .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_ui))
-                    .text_color(theme.ink_secondary()),
-            )
     }
 
     fn header(&self, name: &str) -> impl IntoElement {
@@ -1374,7 +1436,7 @@ impl SearchEverywhereOverlay {
         let error = matches!(&self.results.outcome, Some(SearchOutcome::Failed(_)));
         let preview_pane = self.preview().map(|pane| pane.into_any_element());
         let mut body = if self.rows.is_empty() {
-            let note = self.note().unwrap_or_default();
+            let note = self.note(cx).unwrap_or_default();
             let color = if error { theme.danger() } else { theme.ink_muted() };
             div()
                 .id("se-placeholder")
@@ -1400,6 +1462,8 @@ impl SearchEverywhereOverlay {
                         .id("se-results")
                         .flex_1()
                         .min_h_0()
+                        .role(Role::ListBox)
+                        .aria_label(i18n::text_catalogs(cx).tx("Results", &[]))
                         .overflow_y_scroll()
                         .track_scroll(&self.results_scroll)
                         .flex()
@@ -1446,7 +1510,7 @@ impl SearchEverywhereOverlay {
                         .border_b_1()
                         .border_color(theme.hairline())
                         .child(
-                            Label::new("Searching…")
+                            Label::new(i18n::text_catalogs(cx).tx("Searching…", &[]))
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_small))
                                 .text_color(theme.ink_muted()),
@@ -1474,15 +1538,7 @@ impl SearchEverywhereOverlay {
             .overflow_hidden()
             .shadow_lg()
             .child(self.category_tabs(cx))
-            .child(
-                div().id("se-input-row").p(px(spacing.two)).border_b_1().border_color(theme.hairline()).child(
-                    Input::new(&self.query_input)
-                        .h(px(INPUT_HEIGHT))
-                        .bordered(true)
-                        .font_family(typography.font_ui)
-                        .text_size(px(typography.fs_ui)),
-                ),
-            )
+            .child(self.input_row(cx))
             .child(body)
             // The preview column, SearchEverywhere.tsx:813-833: results and
             // the preview split the panel with a hairline between
@@ -1795,6 +1851,7 @@ impl Render for SearchEverywhereOverlay {
             // Escape/arrows/enter are claimed here so the workbench never sees
             // them while the dialog is up, SearchEverywhere.tsx's key claiming.
             .id("se-overlay")
+            .aria_label(i18n::text_catalogs(cx).tx("Search Everywhere", &[]))
             .track_focus(&self.focus_handle)
             .on_mouse_down(
                 MouseButton::Left,
@@ -2008,7 +2065,7 @@ mod tests {
         let mut notes = Vec::new();
         let rows = build_flat_rows(&Ok(Vec::new()), &Ok(Vec::new()), &content, &mut notes);
         assert_eq!(rows, vec![FlatRow::Header("Text"), FlatRow::Content(content_row("src/a.rs", 20))]);
-        assert_eq!(notes, vec!["Files: no files".to_owned(), "Symbols: no symbols".to_owned()]);
+        assert_eq!(notes, vec![("Files: no files", vec![]), ("Symbols: no symbols", vec![])]);
     }
 
     #[test]
@@ -2016,7 +2073,10 @@ mod tests {
         let mut notes = Vec::new();
         let rows = build_flat_rows(&Err("index not ready".to_owned()), &Ok(Vec::new()), &[], &mut notes);
         assert!(rows.is_empty());
-        assert_eq!(notes, vec!["Files: index not ready".to_owned(), "Symbols: no symbols".to_owned()]);
+        assert_eq!(
+            notes,
+            vec![("Files: {message}", vec![("message", "index not ready".to_owned())]), ("Symbols: no symbols", vec![])]
+        );
     }
 
     #[test]
@@ -2131,7 +2191,7 @@ mod tests {
         let mut notes = Vec::new();
         let rows = build_recents_rows(&Ok(Vec::new()), false, &mut notes);
         assert!(rows.is_empty());
-        assert_eq!(notes, vec!["No recent files".to_owned()]);
+        assert_eq!(notes, vec![("No recent files", vec![])]);
     }
 
     #[test]
@@ -2160,12 +2220,12 @@ mod tests {
         let mut notes = Vec::new();
         let rows = build_recents_rows(&Ok(many), true, &mut notes);
         assert_eq!(rows.len(), 16, "header plus the capped list");
-        assert_eq!(notes, vec!["showing 15, more in the index".to_owned()]);
+        assert_eq!(notes, vec![("Showing {n} recent files, more available", vec![("n", "15".to_owned())])]);
 
         let mut notes = Vec::new();
         let rows = build_recents_rows(&Err("index not ready".to_owned()), false, &mut notes);
         assert!(rows.is_empty());
-        assert_eq!(notes, vec!["Recent Files: index not ready".to_owned()]);
+        assert_eq!(notes, vec![("Recent Files: {message}", vec![("message", "index not ready".to_owned())])]);
     }
 
     #[test]
