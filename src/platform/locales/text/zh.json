@@ -12336,5 +12336,11 @@
   "Show Warnings ({count})": "显示警告（{count}）",
   "Show Infos and Hints ({count})": "显示信息和提示（{count}）",
   "No problems match the filters": "没有符合筛选条件的问题",
-  "Waiting for diagnostics…": "正在等待诊断…"
+  "Waiting for diagnostics…": "正在等待诊断…",
+  "Files: no files": "文件：没有文件",
+  "Files: {message}": "文件：{message}",
+  "Symbols: no symbols": "符号：没有符号",
+  "Symbols: {message}": "符号：{message}",
+  "Recent Files: {message}": "最近的文件：{message}",
+  "Showing {n} recent files, more available": "正在显示 {n} 个最近的文件，还有更多"
 }

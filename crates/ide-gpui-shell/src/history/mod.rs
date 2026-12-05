@@ -12,6 +12,7 @@ use gpui_kit::{
     App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_vcs::{Commit, LogQuery};
@@ -176,18 +177,19 @@ pub fn format_date(time_ms: f64) -> String {
     format!("{year:04}-{m:02}-{d:02}")
 }
 
-/// The kind word the row shows, ChangedFile's ChangeKind as text.
-/// Pure, unit-testable.
-pub fn kind_word(kind: ide_vcs::ChangeKind) -> &'static str {
+/// The kind word the row shows, ChangedFile's ChangeKind as text. TS
+/// phrasing wins: model.ts KIND_LABEL's capitalized words, CommitDetails.tsx
+/// aliases untracked to "Added". Plain data, unit-testable; the render site
+/// applies the active catalogs through tx().
+pub fn kind_key(kind: ide_vcs::ChangeKind) -> &'static str {
     use ide_vcs::ChangeKind;
     match kind {
-        ChangeKind::Added => "added",
-        ChangeKind::Modified => "modified",
-        ChangeKind::Deleted => "deleted",
-        ChangeKind::Renamed => "renamed",
-        ChangeKind::Untracked => "untracked",
-        ChangeKind::Ignored => "ignored",
-        ChangeKind::Conflicted => "conflicted",
+        ChangeKind::Added | ChangeKind::Untracked => "Added",
+        ChangeKind::Modified => "Modified",
+        ChangeKind::Deleted => "Deleted",
+        ChangeKind::Renamed => "Renamed",
+        ChangeKind::Ignored => "Ignored",
+        ChangeKind::Conflicted => "Merge conflict",
     }
 }
 
@@ -425,7 +427,7 @@ impl HistoryToolWindow {
         let typography = IslandsTheme::TYPOGRAPHY;
         match &self.state {
             HistoryState::Loading => div().id("history-loading").flex_1().p(px(spacing.two)).child(
-                Label::new("Loading history…")
+                Label::new(i18n::text_catalogs(cx).tx("Loading history…", &[]))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_ui))
                     .text_color(theme.ink_muted()),
@@ -439,7 +441,7 @@ impl HistoryToolWindow {
             HistoryState::Loaded(rows) if rows.is_empty() => {
                 // No commits: a fresh repo or no git at all, not an error.
                 div().id("history-empty").flex_1().p(px(spacing.two)).child(
-                    Label::new("No commits")
+                    Label::new(i18n::text_catalogs(cx).tx("No commits", &[]))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
                         .text_color(theme.ink_muted()),
@@ -528,7 +530,7 @@ impl HistoryToolWindow {
                                                     }
                                                 }))
                                                 .child(
-                                                    Label::new(kind_word(f.kind))
+                                                    Label::new(i18n::text_catalogs(cx).tx(kind_key(f.kind), &[]))
                                                         .id(("history-file-kind", idx))
                                                         .font_family(typography.font_ui)
                                                         .text_size(px(typography.fs_small))
@@ -555,7 +557,7 @@ impl HistoryToolWindow {
                                         .flex()
                                         .items_center()
                                         .child(
-                                            Label::new("Loading files…")
+                                            Label::new(i18n::text_catalogs(cx).tx("Loading files…", &[]))
                                                 .id(("history-files-loading-label", idx))
                                                 .font_family(typography.font_ui)
                                                 .text_size(px(typography.fs_small))
@@ -585,7 +587,13 @@ impl HistoryToolWindow {
                                 history.load_more(cx);
                             }))
                             .child(
-                                Label::new(if self.loading_more { "Loading…" } else { "Load more" })
+                                Label::new(
+                                    if self.loading_more {
+                                        i18n::text_catalogs(cx).tx("Loading…", &[])
+                                    } else {
+                                        i18n::text_catalogs(cx).tx("Load more", &[])
+                                    },
+                                )
                                     .id("history-load-more-label")
                                     .font_family(typography.font_ui)
                                     .text_size(px(typography.fs_small))
@@ -679,7 +687,7 @@ impl Render for HistoryToolWindow {
                                 history.refresh(cx);
                             }))
                             .child(
-                                Label::new("Refresh")
+                                Label::new(i18n::text_catalogs(cx).tx("Refresh", &[]))
                                     .id("history-refresh-label")
                                     .font_family(typography.font_ui)
                                     .text_size(px(typography.fs_small))
@@ -828,10 +836,10 @@ mod tests {
     }
 
     #[test]
-    fn kind_words_are_the_changekind_names() {
+    fn kind_keys_match_the_ts_kind_labels() {
         use ide_vcs::ChangeKind;
-        assert_eq!(kind_word(ChangeKind::Added), "added");
-        assert_eq!(kind_word(ChangeKind::Renamed), "renamed");
-        assert_eq!(kind_word(ChangeKind::Conflicted), "conflicted");
+        assert_eq!(kind_key(ChangeKind::Added), "Added");
+        assert_eq!(kind_key(ChangeKind::Untracked), "Added", "CommitDetails.tsx aliases untracked to added");
+        assert_eq!(kind_key(ChangeKind::Conflicted), "Merge conflict");
     }
 }
