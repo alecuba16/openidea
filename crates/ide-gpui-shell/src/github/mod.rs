@@ -1,0 +1,5 @@
+//! The GitHub lane (wave 6b B9/B10): PR tool window + list + checkout
+//! first, then timeline editor + review mode. Data flows through gh_api
+//! like the TS reference; see execution-plan-6b.md.
+
+pub mod github_placeholder {}
