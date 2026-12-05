@@ -857,6 +857,15 @@ impl EditorPane {
                 input.focus(window, cx);
                 input.select_all(window, cx);
             });
+            // The focus move is the D3 event itself: publish immediately, not
+            // at the next render, so a keystroke in the same tick as the open
+            // (the runner's expect_context right after cmd+F) sees the gate
+            // the way TS's focus event does (keymap.ts:696-702). Render's
+            // transition guard stays as the focus-out half.
+            if let Some(live) = ide_gpui::platform::key_adapter::live(cx) {
+                live.plain_input_focus(true);
+            }
+            strip.update(cx, |s, _| s.note_plain_focus_published(true));
         }
     }
 
@@ -888,6 +897,16 @@ impl EditorPane {
         if let PaneState::Ready { editor, .. } = &self.state {
             let focus = editor.read(cx).focus_handle(cx).clone();
             window.focus(&focus, cx);
+        }
+        // The strip's render guard is gone the moment the session closes
+        // (the pane filters it out of the tree), so the focus-out half of
+        // the D3 publish happens here, at the focus move — the same
+        // event-shape TS uses (keymap.ts:696-702).
+        if let Some(strip) = self.find_strip.as_ref() {
+            if let Some(live) = ide_gpui::platform::key_adapter::live(cx) {
+                live.plain_input_focus(false);
+            }
+            strip.update(cx, |s, _| s.note_plain_focus_published(false));
         }
         cx.notify();
         cx.stop_propagation();

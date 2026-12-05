@@ -108,6 +108,10 @@ pub enum Action {
     ExpectDispatchInert(String),
     ExpectContext(String, ContextExpectation),
     DumpPng(String),
+    /// The negative passthrough probe: the key must land UNHANDLED (no
+    /// binding fires, no surface consumes it) without aborting the run —
+    /// TS's unclaimed document keydown, which reaches the page and dies.
+    ExpectKeyUnhandled(String),
 }
 
 impl Action {
@@ -135,6 +139,7 @@ impl Action {
             Action::ExpectDispatchInert(_) => "expect_dispatch_inert",
             Action::ExpectContext(_, _) => "expect_context",
             Action::DumpPng(_) => "dump_png",
+            Action::ExpectKeyUnhandled(_) => "expect_key_unhandled",
         }
     }
 }
@@ -266,6 +271,13 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 Action::ExpectContext(key, value)
             }
             "dump_png" => Action::DumpPng(arg(verb, rest, idx)?),
+            "expect_key_unhandled" => {
+                let key = arg(verb, rest, idx)?;
+                if !known_key(&key) {
+                    return Err(format!("line {}: unknown key '{}'", idx + 1, key));
+                }
+                Action::ExpectKeyUnhandled(key)
+            }
             _ => return Err(format!("line {}: unknown action '{}'", idx + 1, verb)),
         };
         out.push(action);

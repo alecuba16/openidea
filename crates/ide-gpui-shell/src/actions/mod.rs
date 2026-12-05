@@ -237,6 +237,11 @@ fn install_vcs(cx: &App) {
         cx,
         spec("vcs.showDiff", "Show Diff", Some("vcsAvailable"), Some("!editorTextFocus"), ShellAction::RequestShowDiff),
     );
+    // vcs.commit (actions.tsx:462-469, when VCS) opens the Commit tool
+    // window (commitFromContext -> openCommit, commitUi.ts:50-57); the
+    // port's Commit window activator is the same arm toolwindow.commit
+    // uses (Meta+0, main.rs ActivateCommit).
+    register(cx, spec("vcs.commit", "Commit…", Some("vcsAvailable"), None, ShellAction::ActivateCommit));
     // run.rerun's old run.is_focused gate is replaced by when; the Meta+R
     // collision with find.replaceInFile resolves by these clauses.
     register(

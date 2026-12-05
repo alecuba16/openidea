@@ -1049,6 +1049,9 @@ impl Shell {
             Action::ExpectContext(_, _) => {
                 Err(format!("{}: reads platform state, dispatched by the runner", action.name()))
             }
+            Action::ExpectKeyUnhandled(_) => {
+                Err(format!("{}: dispatches a keystroke, run by the runner", action.name()))
+            }
             Action::SeOpen => {
                 self.open_search_everywhere(window, cx);
                 Ok(())
@@ -1169,6 +1172,14 @@ impl Shell {
     /// wrap fresh Shell updates and the reentry panic is gone. The dispatch
     /// is still GPUI's own (`window.dispatch_keystroke`), never a shortcut.
     fn uitest_key(window_handle: AnyWindowHandle, name: &str, cx: &mut App) -> Result<(), String> {
+        Shell::uitest_key_raw(window_handle, name, cx)
+            .and_then(|handled| if handled { Ok(()) } else { Err(format!("key {name}: unhandled")) })
+    }
+
+    /// The dispatch behind `key` and `expect_key_unhandled`: returns whether
+    /// the keystroke was handled, so the unhandled-probe verb can assert the
+    /// negative without the runner's abort semantics.
+    fn uitest_key_raw(window_handle: AnyWindowHandle, name: &str, cx: &mut App) -> Result<bool, String> {
         // Scripts write `cmd+f`; gpui parses `cmd-f`. Same normalization the
         // parser's known_key applies, so the validated name always parses.
         let name = name.replace('+', "-");
@@ -1182,7 +1193,6 @@ impl Shell {
         window_handle
             .update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx))
             .map_err(|e| format!("key {name}: window gone: {e}"))
-            .and_then(|handled| if handled { Ok(()) } else { Err(format!("key {name}: unhandled")) })
     }
 
     /// R9: dump the window as a PNG reflecting the CURRENT state, not the
@@ -2368,6 +2378,31 @@ fn main() {
                     shell
                 });
                 *slot_clone.lock().unwrap() = Some(shell.clone());
+                // The dispatcher's post-execution wake (key_adapter::set_wake):
+                // a dispatched action may only enqueue an intent (the drain
+                // runs at render), and nothing else guarantees that render —
+                // a keystroke whose action has no focus/state side effect would
+                // wait on an unrelated repaint. The wake schedules the drain
+                // render itself, the re-render executeAction's store update
+                // triggers in the reference (actions.ts).
+                {
+                    let shell_for_wake = shell.downgrade();
+                    ide_gpui::platform::key_adapter::set_wake(
+                        cx,
+                        Some(Box::new(move |cx: &mut gpui_kit::App| {
+                            // Notify only: the wake runs INSIDE the window's
+                            // dispatch update (the capture listener stack),
+                            // so a nested window update would re-enter — the
+                            // scheduled render drains the intents instead,
+                            // the re-render executeAction's store update
+                            // triggers in the reference. uitest's runner
+                            // pumps that render explicitly after each key.
+                            if let Some(shell) = shell_for_wake.upgrade() {
+                                shell.update(cx, |_, cx| cx.notify());
+                            }
+                        })),
+                    );
+                }
                 shell
             })
             .expect("failed to open window");
@@ -2593,11 +2628,47 @@ fn main() {
                                 // value directly here; Ok re-wraps it in the
                                 // Result<Result<..>, Error> shape update_in's
                                 // arm yields so the shared match below works.
-                                Ok(cx.update(|cx| Shell::uitest_key(window_handle, &name, cx)))
+                                let r = cx.update(|cx| Shell::uitest_key(window_handle, &name, cx));
+                                // A dispatched action only ENQUEUES an intent
+                                // (the drain runs at Shell::render), and the
+                                // runner reads state right after the key
+                                // (expect_context, expect_status_bar). The live
+                                // app repaints on its own frame clock; here
+                                // nothing else pumps, so force the drain's
+                                // render now — the same forced draw
+                                // dump_png does for its stale-frame fix (R9).
+                                // A handled key changed something; an unhandled
+                                // one aborts below, and its pending notify
+                                // (if any) is harmless to draw out too.
+                                let _ = window_handle.update(cx, |_, window, cx| {
+                                    let clear = window.draw(cx);
+                                    clear.clear(cx);
+                                });
+                                Ok(r)
                             }
                             Action::DumpPng(name) => {
                                 let name = name.clone();
                                 Ok(cx.update(|cx| Shell::uitest_dump_png(window_handle, &project_root, &name, cx)))
+                            }
+                            // The negative passthrough probe: dispatch like
+                            // `key`, but an UNHANDLED result is the pass —
+                            // no binding, no consumer. A handled one is a
+                            // contract break (something claimed a key TS
+                            // leaves to the document).
+                            Action::ExpectKeyUnhandled(name) => {
+                                let name = name.clone();
+                                Ok(cx.update(|cx| {
+                                    let handled = Shell::uitest_key_raw(window_handle, &name, cx)?;
+                                    let _ = window_handle.update(cx, |_, window, cx| {
+                                        let clear = window.draw(cx);
+                                        clear.clear(cx);
+                                    });
+                                    if handled {
+                                        Err(format!("expect_key_unhandled {name}: handled, but nothing may claim it"))
+                                    } else {
+                                        Ok(())
+                                    }
+                                }))
                             }
                             Action::PressModifier(name) | Action::ReleaseModifier(name) => {
                                 let pressing = matches!(action, Action::PressModifier(_));

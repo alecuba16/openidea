@@ -84,6 +84,13 @@ impl FindStrip {
         &self.search_input
     }
 
+    /// The D3 bookkeeping for the event-driven focus publishes (the open
+    /// and close funnels in editor/mod.rs): keeps the render guard and the
+    /// event publishes from double-writing or resurrecting a stale value.
+    pub(crate) fn note_plain_focus_published(&mut self, published: bool) {
+        self.published_plain_focus = published;
+    }
+
     pub(crate) fn replace_input(&self) -> &Entity<InputState> {
         &self.replace_input
     }

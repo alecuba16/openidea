@@ -76,13 +76,40 @@ pub fn key_input(keystroke: &Keystroke) -> KeyInput {
 
 /// Per-process dispatcher state: one backend window per port process
 /// (window.rs), so one [`KeyDispatcher`] serves every GPUI window.
+/// The shell's post-dispatch wake (executeAction's React re-render,
+/// actions.ts run through zustand's set): see [`KeymapGlobal::wake`].
+pub type WakeFn = Box<dyn Fn(&mut App) + Send + Sync>;
+
 pub struct KeymapGlobal {
     dispatcher: Mutex<KeyDispatcher>,
     live: Arc<LiveContext>,
     enabled: AtomicBool,
+    /// A keystroke that only enqueues a shell intent must still schedule the
+    /// drain render in the same tick, or the intent waits on an unrelated
+    /// repaint. Set by the shell at boot; None in tests (nothing to wake).
+    wake: Mutex<Option<WakeFn>>,
 }
 
 impl gpui_kit::Global for KeymapGlobal {}
+
+/// Install the post-dispatch wake: called with `&mut App` right after an
+/// action executes from a keystroke. The shell passes a closure that
+/// notifies its entity.
+pub fn set_wake(cx: &mut App, wake: Option<WakeFn>) {
+    if let Some(g) = cx.try_global::<KeymapGlobal>() {
+        *g.wake.lock() = wake;
+    }
+}
+
+/// Run the shell's post-dispatch wake once, after an executed action.
+fn wake_dispatched(cx: &mut App) {
+    if let Some(wake) = cx.try_global::<KeymapGlobal>().and_then(|g| g.wake.lock().take()) {
+        wake(cx);
+        if let Some(g) = cx.try_global::<KeymapGlobal>() {
+            *g.wake.lock() = Some(wake);
+        }
+    }
+}
 
 /// Installs the dispatcher (its binding table) and the live context the
 /// shell publishes `when`-clause facts into. Inert until [`enable`].
@@ -91,6 +118,7 @@ pub fn init(cx: &mut App, table: BindingTable) {
         dispatcher: Mutex::new(KeyDispatcher::new(table)),
         live: Arc::new(LiveContext::default()),
         enabled: AtomicBool::new(false),
+        wake: Mutex::new(None),
     });
 }
 
@@ -169,6 +197,12 @@ pub fn key_down(event: &KeyDownEvent, cx: &mut App) {
     let input = key_input(&event.keystroke);
     let outcome = g.dispatcher.lock().dispatch_key_with(&input, registry, &ctx, &when_ctx, event.is_held);
     if !matches!(outcome, Outcome::PassThrough) {
+        // An executed action may only enqueue a shell intent (the drain at
+        // render): wake the shell so the intent renders in this tick, the
+        // way executeAction's store update re-renders React at once.
+        if matches!(outcome, Outcome::Executed(_)) {
+            wake_dispatched(cx);
+        }
         cx.stop_propagation();
     }
 }
@@ -189,7 +223,10 @@ pub fn key_up(event: &KeyUpEvent, cx: &mut App) {
     let input = key_input(&event.keystroke);
     // The gesture ran its action or found none; either way the keyup of a
     // bare modifier is never a binding, so propagation is left alone.
-    let _ran = g.dispatcher.lock().key_up(&input, registry, &ctx);
+    let ran = g.dispatcher.lock().key_up(&input, registry, &ctx);
+    if ran.is_some() {
+        wake_dispatched(cx);
+    }
 }
 
 /// D7, the IME filter: a keystroke that leaves the input method composing
