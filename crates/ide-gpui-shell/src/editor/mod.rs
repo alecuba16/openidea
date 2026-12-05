@@ -19,6 +19,7 @@ pub mod save_all;
 pub mod semantic;
 pub mod signature;
 pub mod snippet;
+pub mod sticky;
 
 use crate::debugger;
 use crate::editor::find_strip::FindStrip;
@@ -531,6 +532,14 @@ pub struct EditorPane {
     /// The pending debounce timer task (schedule_fold_refresh); replacing
     /// it cancels the older re-fetch.
     _fold_debounce: Option<Task<()>>,
+    /// Sticky scroll's cached kind-carrying candidates: the same feed
+    /// `refresh_folds` pushes to the kit, kept kind-side for
+    /// sticky::enclosing_scope_headers (no second host round-trip).
+    sticky_candidates: Vec<folding::FoldCandidate>,
+    /// Sticky scroll enabled: `editor.stickyScroll` read once at load; the
+    /// settings row commits flip it live (settings window reopen refresh
+    /// is the current shell pattern).
+    sticky_enabled: bool,
     /// semantic.rs: the shared HighlightingLevel gate the semantic provider
     /// reads (None suppresses the push), and the counter of the last
     /// completed push (expect_semantic_tokens).
@@ -702,6 +711,8 @@ impl EditorPane {
             fold_guard: folding::RefreshGuard::new(),
             _folding: None,
             _fold_debounce: None,
+            sticky_candidates: Vec::new(),
+            sticky_enabled: true,
             semantic_gate: Arc::new(semantic::SemanticGate::new(highlighting_level::HighlightingLevel::Inspections)),
             semantic_token_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             signature: None,
@@ -785,6 +796,19 @@ impl EditorPane {
                         Rc::new(BreakpointLineDecorations::new(self.breakpoint_marks.clone())),
                         cx,
                     )
+                });
+                // Sticky scroll's pinned rows (C2): the kit asks the overlay
+                // renderer at prepaint with the frame's layout; the pane's
+                // sticky_lines reads decide what pins. Registered once here;
+                // the closure carries a weak pane handle so no refcycle.
+                let sticky_pane = cx.entity();
+                let sticky_theme = ide_gpui::platform::theme::theme(cx).clone();
+                editor.update(cx, |state, _cx| {
+                    state.set_overlay_renderer(sticky::overlay_renderer(
+                        sticky_pane.downgrade(),
+                        self.sticky_enabled,
+                        &sticky_theme,
+                    ));
                 });
                 // Wavy diagnostic underlines, diagnostics.ts text side: a
                 // dedicated collection the pane resets after every batch;
@@ -1499,11 +1523,38 @@ impl EditorPane {
                 }
                 let lines = pane.total_lines(cx).unwrap_or(0);
                 let candidates = folding::fold_candidates(&ranges, lines);
+                pane.sticky_candidates = candidates.clone();
                 editor.update(cx, |state, cx| {
                     state.apply_highlighter_fold_candidates(folding::kit_ranges(&candidates), cx)
                 });
             });
         }));
+    }
+
+    /// stickyScroll's pinned rows: the enclosing headers of the first
+    /// visible line, one label row each. Pure state read; the header
+    /// math (which lines, how many) is sticky.rs. Painted through the
+    /// kit overlay hook (render_overlay) once it lands.
+    pub fn sticky_lines(&self, cx: &App) -> Vec<usize> {
+        let PaneState::Ready { editor, .. } = &self.state else { return Vec::new() };
+        let Some(first) = editor.read(cx).visible_row_range().map(|r| r.start) else { return Vec::new() };
+        if first == 0 {
+            return Vec::new(); // scrollTop at top: nothing sticks
+        }
+        let max = sticky::DEFAULT_MAX_LINES;
+        let enclosings: Vec<Vec<usize>> = (1..=max).map(|n| self.headers_for(first + n - 1, max)).collect();
+        sticky::sticky_rows(&enclosings, max)
+    }
+
+    fn headers_for(&self, line: usize, max: usize) -> Vec<usize> {
+        if !self.sticky_candidates.is_empty() {
+            sticky::enclosing_scope_headers(&self.sticky_candidates, line, max)
+        } else {
+            let PaneState::Ready { doc, .. } = &self.state else { return Vec::new() };
+            let indents: Vec<u16> =
+                doc.text.lines().map(|l| sticky::indent_of(l).min(u16::MAX as usize) as u16).collect();
+            sticky::enclosing_indent_headers(&indents, line, max)
+        }
     }
 
     /// document.ts:698-701 scheduleRefresh(): debounce the re-fetch after

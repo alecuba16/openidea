@@ -108,6 +108,7 @@ impl SettingsRow {
             "editor.tabSize" => settings.editor.tab_size.to_string(),
             "editor.insertSpaces" => bool_text(settings.editor.insert_spaces),
             "editor.softWrap" => bool_text(settings.editor.soft_wrap),
+            "editor.stickyScroll" => bool_text(settings.editor.sticky_scroll),
             "general.openProjectIn" => settings.general.open_project_in.clone(),
             "general.defaultProjectDirectory" => settings.general.default_project_directory.clone(),
             "general.confirmExit" => bool_text(settings.general.confirm_exit),
@@ -353,6 +354,13 @@ pub fn editor_rows() -> Vec<SettingsRow> {
             hint: "runs the language server's formatter before an explicit save",
             kind: RowKind::Boolean,
             scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.stickyScroll",
+            label: "Show sticky lines while scrolling",
+            hint: "pin the enclosing scope headers above the viewport",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
         },
         SettingsRow {
             key: "editor.rainbowBrackets",
@@ -715,7 +723,11 @@ mod tests {
     #[test]
     fn scope_choice_per_page_matches_the_pages_they_come_from() {
         assert!(appearance_rows().iter().all(|row| row.scope == SettingsScope::Global));
-        assert!(editor_rows().iter().all(|row| row.scope == SettingsScope::Project));
+        // `editor.stickyScroll` is Global (the TS appearance switch's row);
+        // every other editor row is Project.
+        assert!(
+            editor_rows().iter().all(|row| row.key == "editor.stickyScroll" || row.scope == SettingsScope::Project)
+        );
         assert!(behavior_rows().iter().all(|row| row.scope == SettingsScope::Global));
         assert!(mcp_server_rows().iter().all(|row| row.scope == SettingsScope::Global));
         assert!(terminal_rows().iter().all(|row| row.scope == SettingsScope::Project));

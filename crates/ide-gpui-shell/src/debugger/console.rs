@@ -15,6 +15,7 @@
 //! - `run::console::Span` / `SpanStyle` (styled runs, palette slots),
 //! - `run::console::AnsiStream::parse(&mut self, &str) -> Vec<Span>`,
 //! - `run::console::MAX_LINES` / `MAX_LINE_LENGTH` (50_000 / 8_000).
+//!
 //! The debug categories (stdout/stderr/system from DAP output events,
 //! input/result from the REPL) are debugger-specific, so this module keeps
 //! its own `DebugCategory` and its own line buffer built from the shared
@@ -34,7 +35,7 @@
 //! result line, the error line, and the input history the up/down keys
 //! walk (DebugConsole.tsx:392-396).
 
-use crate::run::console::{AnsiStream, Span, SpanStyle, MAX_LINE_LENGTH, MAX_LINES};
+use crate::run::console::{AnsiStream, MAX_LINE_LENGTH, MAX_LINES, Span, SpanStyle};
 
 /// Where a console line came from: the debuggee's stdout/stderr, the IDE's
 /// own system messages, the echoed REPL input (`>` prefix) or an evaluate
@@ -230,20 +231,16 @@ impl DebugConsoleModel {
             return;
         }
         for (i, piece) in text.split('\r').enumerate() {
-            if i > 0 {
-                if let Some(open) = self.lines.last_mut() {
-                    if open.cr {
-                        open.spans.clear();
-                        open.text.clear();
-                        open.cr = false;
-                    }
-                }
+            if i > 0
+                && let Some(open) = self.lines.last_mut().filter(|open| open.cr)
+            {
+                open.spans.clear();
+                open.text.clear();
+                open.cr = false;
             }
             if piece.is_empty() {
-                if let Some(open) = self.lines.last_mut() {
-                    if open.is_open(category) {
-                        open.cr = true;
-                    }
+                if let Some(open) = self.lines.last_mut().filter(|open| open.is_open(category)) {
+                    open.cr = true;
                 }
                 continue;
             }
@@ -292,11 +289,9 @@ impl DebugConsoleModel {
     }
 
     fn close_open(&mut self, category: DebugCategory) {
-        if let Some(open) = self.lines.last_mut() {
-            if open.category == category {
-                open.open = false;
-                open.cr = false;
-            }
+        if let Some(open) = self.lines.last_mut().filter(|open| open.category == category) {
+            open.open = false;
+            open.cr = false;
         }
     }
 
@@ -367,11 +362,14 @@ mod tests {
         c.push_line(DebugCategory::Input, "> 1 + 1\n");
         c.push_line(DebugCategory::Result, "2\n");
         c.push_line(DebugCategory::Stderr, "not paused\n");
-        let texts: Vec<(&str, DebugCategory)> =
-            c.lines().iter().map(|l| (l.text.as_str(), l.category)).collect();
+        let texts: Vec<(&str, DebugCategory)> = c.lines().iter().map(|l| (l.text.as_str(), l.category)).collect();
         assert_eq!(
             texts,
-            vec![("> 1 + 1", DebugCategory::Input), ("2", DebugCategory::Result), ("not paused", DebugCategory::Stderr)]
+            vec![
+                ("> 1 + 1", DebugCategory::Input),
+                ("2", DebugCategory::Result),
+                ("not paused", DebugCategory::Stderr)
+            ]
         );
         let ids: Vec<u64> = c.lines().iter().map(|l| l.id).collect();
         assert_eq!(ids, vec![1, 2, 3]);
@@ -404,8 +402,7 @@ mod tests {
         c.append_output(DebugCategory::Stderr, "err-partial ");
         c.append_output(DebugCategory::Stdout, "out-end\n");
         c.append_output(DebugCategory::Stderr, "err-end\n");
-        let texts: Vec<(&str, DebugCategory)> =
-            c.lines().iter().map(|l| (l.text.as_str(), l.category)).collect();
+        let texts: Vec<(&str, DebugCategory)> = c.lines().iter().map(|l| (l.text.as_str(), l.category)).collect();
         assert_eq!(
             texts,
             vec![

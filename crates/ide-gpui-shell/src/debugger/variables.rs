@@ -23,8 +23,8 @@
 
 use ide_core::{DebugSessionId, IdeResult};
 use ide_dap::{Scope, StackFrame, StepKind, Variable};
-use ide_host::ops::debug::{debug_scopes, debug_step, debug_variables, debug_evaluate_in, debug_stack_trace};
 use ide_host::Host;
+use ide_host::ops::debug::{debug_evaluate_in, debug_scopes, debug_stack_trace, debug_step, debug_variables};
 use std::sync::Arc;
 use tokio::runtime::Handle;
 
@@ -47,8 +47,19 @@ pub enum ValueKind {
 /// The keyword set values.ts `KEYWORDS`:8 keeps (null-ish literals across
 /// the languages DAP serves).
 const KEYWORDS: &[&str] = &[
-    "null", "nil", "None", "undefined", "true", "false", "True", "False", "NaN", "Infinity", "-Infinity",
-    "nullptr", "<nil>",
+    "null",
+    "nil",
+    "None",
+    "undefined",
+    "true",
+    "false",
+    "True",
+    "False",
+    "NaN",
+    "Infinity",
+    "-Infinity",
+    "nullptr",
+    "<nil>",
 ];
 
 /// Values.ts `classifyValue`:16 — numbers, quoted strings, keywords and
@@ -123,7 +134,10 @@ fn is_number(v: &str) -> bool {
                 seen_digit = true;
                 end = i + 1;
             }
-            b'.' if !seen_dot => seen_dot = true,
+            b'.' if !seen_dot => {
+                seen_dot = true;
+                end = i + 1;
+            }
             b'_' => {}
             b'e' if seen_digit => {
                 // exponent with optional sign, then digits
@@ -139,7 +153,11 @@ fn is_number(v: &str) -> bool {
         return false;
     }
     let suffix = &s[end..];
-    suffix.is_empty() || suffix.chars().all(|c| c.is_ascii_alphabetic())
+    // TS NUMBER's trailing `(?:[a-z]\w*)?` type suffix: a letter, then
+    // word chars (letters, digits, underscore).
+    suffix.is_empty()
+        || suffix.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            && suffix.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Values.ts:28's second object branch: `name {…}` / `Type::new(…)` shapes.
@@ -156,9 +174,7 @@ pub fn one_line(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut pending_ws = false;
     for c in value.chars() {
-        if c == '\n' || c == '\r' {
-            pending_ws = true;
-        } else if c.is_whitespace() && c != ' ' {
+        if c == '\n' || c == '\r' || (c.is_whitespace() && c != ' ') {
             pending_ws = true;
         } else {
             if pending_ws && !out.is_empty() {
@@ -226,7 +242,7 @@ fn nat_cmp(a: &str, b: &str) -> std::cmp::Ordering {
                         bi.next();
                     }
                 } else {
-                    let (la, lb) = (ca.to_lowercase(), cb.to_lowercase());
+                    let (la, lb) = (ca.to_ascii_lowercase(), cb.to_ascii_lowercase());
                     match la.cmp(&lb) {
                         std::cmp::Ordering::Equal => {
                             ai.next();
@@ -301,7 +317,7 @@ pub struct VariableRow {
 
 impl VariableRow {
     /// VariablesView.tsx `fromVariable`:69 with `inlineValue` applied and
-/// `shownValue`'s label folded into the text (`{Type} value` reads as one
+    /// `shownValue`'s label folded into the text (`{Type} value` reads as one
     /// column in the port's tree).
     pub fn from_variable(key: &str, v: &Variable, container: i64) -> Self {
         let shown = shown_value(&v.value, v.type_name.as_deref());
@@ -356,16 +372,13 @@ pub struct FrameRow {
 impl FrameRow {
     pub fn from_frame(f: &StackFrame, library: bool) -> Self {
         let display_line = (f.line as u64).saturating_add(1);
-        let label = match (&f.path, f.line) {
-            (Some(_), l) if l >= 0 => format!("{}:{display_line}", f.name),
-            _ => f.name.clone(),
-        };
+        let label = if f.path.is_some() { format!("{}:{display_line}", f.name) } else { f.name.clone() };
         Self {
             display_line,
             label,
             name: f.name.clone(),
             line: f.line,
-            path: f.path.as_ref().map(|p| p.to_string()),
+            path: f.path.as_ref().map(|p| p.to_string_lossy().into_owned()),
             id: f.id,
             library,
         }
@@ -384,16 +397,20 @@ pub enum FrameItem {
 /// path inside a dependency root (node_modules, site-packages, the cargo
 /// registry, maven, gradle, system dirs).
 pub fn is_library_frame(frame: &StackFrame, root: Option<&str>) -> bool {
-    if let Some(hint) = frame.presentation_hint.as_deref() {
-        if hint == "subtle" || hint == "deemphasize" {
-            return true;
-        }
+    if matches!(frame.presentation_hint.as_deref(), Some("subtle" | "deemphasize")) {
+        return true;
     }
     let Some(path) = frame.path.as_ref() else { return true };
-    let path = path.to_string();
+    let path = path.to_string_lossy();
     for marker in [
-        "/node_modules/", "/site-packages/", "/dist-packages/", "/.cargo/registry/", "/.rustup/", "/.m2/repository/",
-        "/.gradle/caches/", "/go/pkg/mod/",
+        "/node_modules/",
+        "/site-packages/",
+        "/dist-packages/",
+        "/.cargo/registry/",
+        "/.rustup/",
+        "/.m2/repository/",
+        "/.gradle/caches/",
+        "/go/pkg/mod/",
     ] {
         if path.contains(marker) {
             return true;
@@ -402,30 +419,33 @@ pub fn is_library_frame(frame: &StackFrame, root: Option<&str>) -> bool {
     if path.starts_with("/usr/") || path.starts_with("/opt/") || path.starts_with("/Library/") {
         return true;
     }
-    if path.contains("/rustc/") && path.contains("/rustc/") {
-        // rustc/ hex dir: a rust std frame
-        if let Some(i) = path.find("/rustc/") {
-            let tail = &path[i + 7..];
-            let hex_ok = tail.chars().take_while(|c| c.is_ascii_hexdigit()).count() >= 8;
-            if hex_ok {
-                return true;
-            }
+    // rustc/ hex dir: a rust std frame
+    if let Some(i) = path.find("/rustc/") {
+        let tail = &path[i + 7..];
+        if tail.chars().take_while(|c| c.is_ascii_hexdigit()).count() >= 8 {
+            return true;
         }
     }
     if path.starts_with("<node_internals>") {
         return true;
     }
-    if let Some(r) = root {
-        if !path.starts_with(r) && !path.starts_with(&format!("{r}/")) {
-            return true;
-        }
+    if let Some(r) = root
+        && !path.starts_with(r)
+        && !path.starts_with(&format!("{r}/"))
+    {
+        return true;
     }
     false
 }
 
 /// Frames.ts `groupFrames`:40 — runs of library frames collapse into one
 /// `Hidden` row; the first frame and the selected one always show.
-pub fn group_frames(frames: &[StackFrame], root: Option<&str>, selected: Option<i64>, show_all: bool) -> Vec<FrameItem> {
+pub fn group_frames(
+    frames: &[StackFrame],
+    root: Option<&str>,
+    selected: Option<i64>,
+    show_all: bool,
+) -> Vec<FrameItem> {
     let mut out: Vec<FrameItem> = Vec::new();
     let mut run: Vec<StackFrame> = Vec::new();
     let flush = |out: &mut Vec<FrameItem>, run: &mut Vec<StackFrame>| {
@@ -491,11 +511,13 @@ impl VariablesFetcher {
         let session = self.session;
         self.runtime
             .spawn(async move {
-                debug_variables(&host, session, reference)
-                    .await
-                    .map(|vars| sort_variables(vars).into_iter().enumerate()
+                debug_variables(&host, session, reference).await.map(|vars| {
+                    sort_variables(vars)
+                        .into_iter()
+                        .enumerate()
                         .map(|(i, v)| VariableRow::from_variable(&format!("{reference}:{i}"), &v, reference))
-                        .collect())
+                        .collect()
+                })
             })
             .await
             .map_err(never)?
@@ -519,10 +541,7 @@ impl VariablesFetcher {
     pub async fn step(&self, thread_id: i64, kind: StepKind) -> IdeResult<()> {
         let host = self.host.clone();
         let session = self.session;
-        self.runtime
-            .spawn(async move { debug_step(&host, session, thread_id, kind).await })
-            .await
-            .map_err(never)?
+        self.runtime.spawn(async move { debug_step(&host, session, thread_id, kind).await }).await.map_err(never)?
     }
 
     /// Ops :521 `debug_stack_trace` — the frames the Frames list paints,
@@ -586,7 +605,6 @@ mod tests {
         assert_eq!(classify_value("None", None), ValueKind::Keyword);
         assert_eq!(classify_value("true", None), ValueKind::Keyword);
         assert_eq!(classify_value("{a=1}", None), ValueKind::Object);
-        assert_eq!("[1, 2]", None.map(|_: () | ()).unwrap_or(()) , ());
         assert_eq!(classify_value("[1, 2]", None), ValueKind::Object);
         assert_eq!(classify_value("Point { x=1 }", None), ValueKind::Object);
         assert_eq!(classify_value("some_word", None), ValueKind::Plain);

@@ -13,6 +13,8 @@
 //! needs window-scoped placement.
 
 pub mod breakpoints;
+pub mod console;
+pub mod variables;
 
 use std::path::{Path, PathBuf};
 
