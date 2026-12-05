@@ -16,8 +16,8 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::{AnyElement, FocusHandle, ScrollHandle, SharedString, Task};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, EventEmitter, InteractiveElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Window, div, px, relative,
+    App, Context, EventEmitter, InteractiveElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement,
+    Styled, Window, div, px, relative,
 };
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
@@ -82,11 +82,7 @@ impl DiffInput {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.to_string_lossy().into_owned());
-                if *staged {
-                    ("{name} (staged)".into(), vec![("name", name)])
-                } else {
-                    (name, Vec::new())
-                }
+                if *staged { ("{name} (staged)".into(), vec![("name", name)]) } else { (name, Vec::new()) }
             }
             Self::CompareTexts { title, .. } => match title {
                 Some(caller) => (caller.clone(), Vec::new()),
@@ -147,9 +143,7 @@ impl DiffState {
             Self::Diff(diff) if diff.truncated => {
                 Some(("Diff truncated after {rows} rows", vec![("rows", MAX_ROWS.to_string())]))
             }
-            Self::Failed(message) => {
-                Some(("Diff could not be read: {message}", vec![("message", message.clone())]))
-            }
+            Self::Failed(message) => Some(("Diff could not be read: {message}", vec![("message", message.clone())])),
             Self::Diff(_) => None,
         }
     }
@@ -1424,10 +1418,7 @@ index 111..222 100644
         let staged = DiffSource { path: PathBuf::from("/repo/src/mod.rs"), staged: true };
         let title_parts = |s: &DiffSource| DiffInput::Source(s.clone()).title_parts();
         assert_eq!(title_parts(&source), ("mod.rs".to_string(), vec![]));
-        assert_eq!(
-            title_parts(&staged),
-            ("{name} (staged)".to_string(), vec![("name", "mod.rs".into())])
-        );
+        assert_eq!(title_parts(&staged), ("{name} (staged)".to_string(), vec![("name", "mod.rs".into())]));
         // The compare pair's label (load_input's title branch).
         assert_eq!(
             DiffInput::compare_texts(String::new(), String::new(), None).file_name(),

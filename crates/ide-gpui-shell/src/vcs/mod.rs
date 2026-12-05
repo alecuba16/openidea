@@ -175,9 +175,9 @@ impl FileRow {
     /// port-only shape, the reference's is `← old`). Key and params only,
     /// so tests render them through any catalog (`TextCatalog::load`).
     pub fn rename_parts(&self) -> Option<(&'static str, Vec<(&'static str, String)>)> {
-        self.renamed_from.as_ref().map(|old| {
-            ("{old} -> {new}", vec![("old", old.clone()), ("new", self.rel_path.clone())])
-        })
+        self.renamed_from
+            .as_ref()
+            .map(|old| ("{old} -> {new}", vec![("old", old.clone()), ("new", self.rel_path.clone())]))
     }
 
     /// The rename detail through the active catalogs.
@@ -265,9 +265,7 @@ impl VcsState {
             Self::Loading => Some(("Loading changes…", Vec::new())),
             Self::Loaded(groups) if groups.is_empty() => Some(("No changes", Vec::new())),
             Self::NotRepository => Some(("Not a repository", Vec::new())),
-            Self::Failed(message) => {
-                Some(("Changes could not be read: {message}", vec![("message", message.clone())]))
-            }
+            Self::Failed(message) => Some(("Changes could not be read: {message}", vec![("message", message.clone())])),
             Self::Loaded(_) => None,
         }
     }
@@ -436,11 +434,7 @@ pub struct VcsToolWindow {
 /// The reference's post-commit note (changeOps.tsx:462-469): one key per
 /// plural variant, key and params so tests render through any catalog.
 pub fn commit_success_parts(files: usize) -> (&'static str, Vec<(&'static str, String)>) {
-    if files == 1 {
-        ("1 file committed", Vec::new())
-    } else {
-        ("{n} files committed", vec![("n", files.to_string())])
-    }
+    if files == 1 { ("1 file committed", Vec::new()) } else { ("{n} files committed", vec![("n", files.to_string())]) }
 }
 
 /// The catalog lookup the vcs surfaces share: (key, params) through the
@@ -457,7 +451,7 @@ impl VcsToolWindow {
         // keys stay the explicit submit gestures this round.
         let message = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx);
-            state.set_placeholder(&i18n::text_catalogs(cx).tx("Commit Message", &[]), window, cx);
+            state.set_placeholder(i18n::text_catalogs(cx).tx("Commit Message", &[]), window, cx);
             state
         });
         cx.subscribe(&message, |_this, _, event: &InputEvent, cx| {
@@ -470,12 +464,11 @@ impl VcsToolWindow {
         // author "Name <email>" and an ISO-8601 date; both read at commit time,
         // blank keeps Git's configured user. The name placeholder is the
         // format example, TS keeps it untranslated.
-        let author_input = cx.new(|cx| {
-            gpui_kit::component::input::InputState::new(window, cx).placeholder("Name <mail@example.com>")
-        });
+        let author_input =
+            cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Name <mail@example.com>"));
         let author_date_input = cx.new(|cx| {
             gpui_kit::component::input::InputState::new(window, cx)
-                .placeholder(&i18n::text_catalogs(cx).tx("Author date", &[]))
+                .placeholder(i18n::text_catalogs(cx).tx("Author date", &[]))
         });
         let pending: Arc<std::sync::Mutex<u32>> = Arc::new(std::sync::Mutex::new(0));
         let notify = Arc::new(tokio::sync::Notify::new());
@@ -1004,8 +997,7 @@ impl VcsToolWindow {
         let kind = row.effective_kind();
         let click_row = row.clone();
         let key_row = row.clone();
-        let detail =
-            row.rename_detail(cx).unwrap_or_else(|| row.directory().to_string());
+        let detail = row.rename_detail(cx).unwrap_or_else(|| row.directory().to_string());
         let focus = self.row_focus_handles.get(index).cloned();
         // Deleted files keep the React UI's muted file-name treatment; every
         // other kind keeps the normal ink, the badge carries the colour.
@@ -1272,8 +1264,7 @@ impl VcsToolWindow {
                     problems
                         .iter()
                         .map(|p| {
-                            let params: Vec<(&str, &str)> =
-                                p.text.1.iter().map(|(n, v)| (*n, v.as_str())).collect();
+                            let params: Vec<(&str, &str)> = p.text.1.iter().map(|(n, v)| (*n, v.as_str())).collect();
                             format!(
                                 "{} · {}",
                                 i18n::text_catalogs(cx).tx(commit::title_key(p.title), &[]),
@@ -1508,10 +1499,7 @@ mod tests {
     #[test]
     fn state_notes_are_honest_per_state() {
         assert_eq!(VcsState::Loading.empty_note_parts(), Some(("Loading changes…", Vec::new())));
-        assert_eq!(
-            VcsState::Loaded(ChangeGroups::default()).empty_note_parts(),
-            Some(("No changes", Vec::new()))
-        );
+        assert_eq!(VcsState::Loaded(ChangeGroups::default()).empty_note_parts(), Some(("No changes", Vec::new())));
         assert_eq!(VcsState::NotRepository.empty_note_parts(), Some(("Not a repository", Vec::new())));
         assert_eq!(
             VcsState::Failed("boom".into()).empty_note_parts(),

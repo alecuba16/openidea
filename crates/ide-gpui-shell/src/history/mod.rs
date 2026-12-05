@@ -587,17 +587,15 @@ impl HistoryToolWindow {
                                 history.load_more(cx);
                             }))
                             .child(
-                                Label::new(
-                                    if self.loading_more {
-                                        i18n::text_catalogs(cx).tx("Loading…", &[])
-                                    } else {
-                                        i18n::text_catalogs(cx).tx("Load more", &[])
-                                    },
-                                )
-                                    .id("history-load-more-label")
-                                    .font_family(typography.font_ui)
-                                    .text_size(px(typography.fs_small))
-                                    .text_color(theme.ink_muted()),
+                                Label::new(if self.loading_more {
+                                    i18n::text_catalogs(cx).tx("Loading…", &[])
+                                } else {
+                                    i18n::text_catalogs(cx).tx("Load more", &[])
+                                })
+                                .id("history-load-more-label")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_muted()),
                             ),
                     );
                 }

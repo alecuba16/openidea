@@ -115,7 +115,7 @@ impl Render for DefinitionChooser {
             // (${count} found)`, navigation.ts:1011), which the shell mirrors
             // with its single key instead of a 1/N split.
             let key = "Choose Definition ({count} found)";
-            let params = vec![("count", count.to_string())];
+            let params = [("count", count.to_string())];
             let borrowed: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
             i18n::text_catalogs(cx).tx(key, &borrowed)
         };

@@ -18,8 +18,8 @@ use gpui_kit::{
     Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeError, RequestId};
-use ide_gpui::platform::ipc;
 use ide_gpui::platform::i18n;
+use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::search::SearchEvent;
 use ide_host::ops::search::commands::{replace_in_files, replace_preview};
@@ -308,10 +308,9 @@ pub fn summary_parts(s: &ReplaceSummary) -> (&'static str, Vec<(&'static str, St
     };
     let (key, params) = if s.unsaved > 0 {
         match (s.cancelled, s.failed > 0, shape) {
-            (false, false, SummaryShape::OneInOne) => (
-                "Replaced 1 occurrence in 1 file ({unsaved} not saved: changed on disk)",
-                vec![unsaved.clone()],
-            ),
+            (false, false, SummaryShape::OneInOne) => {
+                ("Replaced 1 occurrence in 1 file ({unsaved} not saved: changed on disk)", vec![unsaved.clone()])
+            }
             (false, false, SummaryShape::NInOne) => (
                 "Replaced {n} occurrences in 1 file ({unsaved} not saved: changed on disk)",
                 vec![n.clone(), unsaved.clone()],
@@ -359,17 +358,22 @@ pub fn summary_parts(s: &ReplaceSummary) -> (&'static str, Vec<(&'static str, St
         }
     } else if s.failed > 0 {
         match (s.cancelled, shape) {
-            (false, SummaryShape::OneInOne) => ("Replaced 1 occurrence in 1 file ({failed} failed)", vec![failed.clone()]),
-            (false, SummaryShape::NInOne) => ("Replaced {n} occurrences in 1 file ({failed} failed)", vec![n.clone(), failed.clone()]),
+            (false, SummaryShape::OneInOne) => {
+                ("Replaced 1 occurrence in 1 file ({failed} failed)", vec![failed.clone()])
+            }
+            (false, SummaryShape::NInOne) => {
+                ("Replaced {n} occurrences in 1 file ({failed} failed)", vec![n.clone(), failed.clone()])
+            }
             (false, SummaryShape::NInFiles) => (
                 "Replaced {n} occurrences in {files} files ({failed} failed)",
                 vec![n.clone(), files.clone(), failed.clone()],
             ),
-            (true, SummaryShape::OneInOne) => ("Stopped after replacing 1 occurrence in 1 file ({failed} failed)", vec![failed.clone()]),
-            (true, SummaryShape::NInOne) => (
-                "Stopped after replacing {n} occurrences in 1 file ({failed} failed)",
-                vec![n.clone(), failed.clone()],
-            ),
+            (true, SummaryShape::OneInOne) => {
+                ("Stopped after replacing 1 occurrence in 1 file ({failed} failed)", vec![failed.clone()])
+            }
+            (true, SummaryShape::NInOne) => {
+                ("Stopped after replacing {n} occurrences in 1 file ({failed} failed)", vec![n.clone(), failed.clone()])
+            }
             (true, SummaryShape::NInFiles) => (
                 "Stopped after replacing {n} occurrences in {files} files ({failed} failed)",
                 vec![n.clone(), files.clone(), failed.clone()],
@@ -379,13 +383,14 @@ pub fn summary_parts(s: &ReplaceSummary) -> (&'static str, Vec<(&'static str, St
         match (s.cancelled, shape) {
             (false, SummaryShape::OneInOne) => ("Replaced 1 occurrence in 1 file", Vec::new()),
             (false, SummaryShape::NInOne) => ("Replaced {n} occurrences in 1 file", vec![n.clone()]),
-            (false, SummaryShape::NInFiles) => ("Replaced {n} occurrences in {files} files", vec![n.clone(), files.clone()]),
+            (false, SummaryShape::NInFiles) => {
+                ("Replaced {n} occurrences in {files} files", vec![n.clone(), files.clone()])
+            }
             (true, SummaryShape::OneInOne) => ("Stopped after replacing 1 occurrence in 1 file", Vec::new()),
             (true, SummaryShape::NInOne) => ("Stopped after replacing {n} occurrences in 1 file", vec![n.clone()]),
-            (true, SummaryShape::NInFiles) => (
-                "Stopped after replacing {n} occurrences in {files} files",
-                vec![n.clone(), files.clone()],
-            ),
+            (true, SummaryShape::NInFiles) => {
+                ("Stopped after replacing {n} occurrences in {files} files", vec![n.clone(), files.clone()])
+            }
         }
     };
     (key, params)
@@ -522,7 +527,6 @@ impl ReplaceEvents {
             ReplaceEvent::Done { summary } => self.summary = Some(summary.clone()),
         }
     }
-
 }
 
 /// Replace event queue, the Channel bridge of spawn_search.
@@ -658,14 +662,16 @@ impl FindToolWindow {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query_input = cx.new(|cx| InputState::new(window, cx).placeholder(&i18n::text_catalogs(cx).tx("Search", &[])));
+        let query_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Search", &[])));
         cx.subscribe(&query_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         })
         .detach();
-        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder(&i18n::text_catalogs(cx).tx("Replace", &[])));
+        let replace_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Replace", &[])));
         cx.subscribe(&replace_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -818,10 +824,8 @@ impl FindToolWindow {
         self.replace_outcome = None;
         let request = ipc::next_request_id();
         self.replace_running = Some(request);
-        self.replace_progress = Some(i18n::text_catalogs(cx).tx(
-            "Replacing… {done}/{total} files",
-            &[("done", "0"), ("total", "0")],
-        ));
+        self.replace_progress =
+            Some(i18n::text_catalogs(cx).tx("Replacing… {done}/{total} files", &[("done", "0"), ("total", "0")]));
         cx.notify();
 
         let query = self.current_query(cx);
@@ -972,8 +976,11 @@ impl FindToolWindow {
                 Err(e) => {
                     // The reference notifies "Preview failed"; the summary
                     // line is this port's notification surface.
-                    find.replace_outcome =
-                        Some(ReplaceOutcome::Failed(tx(cx, "Preview failed: {message}", &[("message", e.to_string())])));
+                    find.replace_outcome = Some(ReplaceOutcome::Failed(tx(
+                        cx,
+                        "Preview failed: {message}",
+                        &[("message", e.to_string())],
+                    )));
                     cx.notify();
                 }
             });
@@ -1025,7 +1032,7 @@ impl FindToolWindow {
             let mut button = div()
                 .id(toggle.label())
                 .role(Role::Switch)
-                .aria_label(&i18n::text_catalogs(cx).tx(toggle.aria_key(), &[]))
+                .aria_label(i18n::text_catalogs(cx).tx(toggle.aria_key(), &[]))
                 .track_focus(&focus)
                 .tab_index(0)
                 .w(px(SUMMARY_HEIGHT))
@@ -1065,7 +1072,7 @@ impl FindToolWindow {
                 div()
                     .id("cancel-search")
                     .role(Role::Button)
-                    .aria_label(&i18n::text_catalogs(cx).tx("Cancel search", &[]))
+                    .aria_label(i18n::text_catalogs(cx).tx("Cancel search", &[]))
                     .track_focus(&cancel_focus)
                     .tab_index(0)
                     .h(px(SUMMARY_HEIGHT))
@@ -1082,7 +1089,11 @@ impl FindToolWindow {
                         }
                     }))
                     .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
-                    .child(Label::new(i18n::text_catalogs(cx).tx("Cancel", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("Cancel", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
             );
         }
         row
@@ -1150,7 +1161,7 @@ impl FindToolWindow {
                 div()
                     .id("find-replace-mode-toggle")
                     .role(Role::Switch)
-                    .aria_label(&i18n::text_catalogs(cx).tx("Toggle Replace mode", &[]))
+                    .aria_label(i18n::text_catalogs(cx).tx("Toggle Replace mode", &[]))
                     .track_focus(&self.replace_focus_handles[0])
                     .tab_index(0)
                     .h(px(SUMMARY_HEIGHT))
@@ -1167,7 +1178,11 @@ impl FindToolWindow {
                         }
                     }))
                     .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
-                    .child(Label::new(i18n::text_catalogs(cx).tx("Replace", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("Replace", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
             )
     }
 
@@ -1183,7 +1198,7 @@ impl FindToolWindow {
         let mut button = div()
             .id("find-preserve-case")
             .role(Role::Switch)
-            .aria_label(&i18n::text_catalogs(cx).tx("Preserve case (Alt+E)", &[]))
+            .aria_label(i18n::text_catalogs(cx).tx("Preserve case (Alt+E)", &[]))
             .track_focus(&self.preserve_case_focus_handle)
             .tab_index(0)
             .w(px(SUMMARY_HEIGHT))
@@ -1198,7 +1213,11 @@ impl FindToolWindow {
                     find.toggle_preserve_case(cx);
                 }
             }))
-            .child(Label::new(i18n::text_catalogs(cx).tx("Aa", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small)));
+            .child(
+                Label::new(i18n::text_catalogs(cx).tx("Aa", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small)),
+            );
         button = if on {
             button
                 .bg(theme.accent())
@@ -1266,7 +1285,9 @@ impl FindToolWindow {
                 // A warning when files failed or stayed unsaved, like the
                 // reference notification level.
                 ReplaceOutcome::Done { text, .. } => (Some(text.clone()), theme.ink_muted()),
-                ReplaceOutcome::Failed(message) => (Some(tx(cx, "Replace failed: {message}", &[("message", message.clone())])), theme.danger()),
+                ReplaceOutcome::Failed(message) => {
+                    (Some(tx(cx, "Replace failed: {message}", &[("message", message.clone())])), theme.danger())
+                }
             }
         } else {
             let text_color = match &self.results.outcome {
@@ -1696,7 +1717,7 @@ impl FindToolWindow {
         div()
             .id("find-replace-confirm")
             .role(Role::Dialog)
-            .aria_label(&i18n::text_catalogs(cx).tx("Replace All", &[]))
+            .aria_label(i18n::text_catalogs(cx).tx("Replace All", &[]))
             .absolute()
             .size_full()
             .top_0()
@@ -1890,8 +1911,7 @@ mod tests {
         )
         .expect("English catalog loads");
         let render = |key, params: Vec<(&str, String)>| {
-            let borrowed: Vec<(&str, &str)> =
-                params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+            let borrowed: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
             catalog.tx(key, &borrowed)
         };
         assert_eq!(render(confirm_parts(1, 1).0, confirm_parts(1, 1).1), "Replace 1 occurrence in 1 file?");

@@ -355,16 +355,20 @@ pub fn run_commit_checks(
     if repo.operation.as_deref() == Some("rebase") {
         problems.push(CommitProblem {
             title: CheckTitle::Rebase,
-            text: ("A rebase is in progress in {repo}. A commit created during this rebase may be lost.",
-                vec![("repo", root.to_string())]),
+            text: (
+                "A rebase is in progress in {repo}. A commit created during this rebase may be lost.",
+                vec![("repo", root.to_string())],
+            ),
             severity: CheckSeverity::Error,
         });
     }
     if repo.head_branch.is_none() && repo.operation.is_none() {
         problems.push(CommitProblem {
             title: CheckTitle::DetachedHead,
-            text: ("{repo} is in detached HEAD. Create a branch to keep new commits.",
-                vec![("repo", root.to_string())]),
+            text: (
+                "{repo} is in detached HEAD. Create a branch to keep new commits.",
+                vec![("repo", root.to_string())],
+            ),
             severity: CheckSeverity::Error,
         });
     }
@@ -391,11 +395,15 @@ pub fn run_commit_checks(
         let mb = large.iter().map(|f| f.size).sum::<u64>() / (1024 * 1024);
         let name = large[0].rel_path.rsplit('/').next().unwrap_or(&large[0].rel_path);
         let (key, params) = if large.len() == 1 {
-            ("You are about to commit a large file into the repository: {name} ({size} MB). It is not recommended to store large files in a Git repository. Consider using Git LFS.",
-                vec![("name", name.to_string()), ("size", mb.to_string())])
+            (
+                "You are about to commit a large file into the repository: {name} ({size} MB). It is not recommended to store large files in a Git repository. Consider using Git LFS.",
+                vec![("name", name.to_string()), ("size", mb.to_string())],
+            )
         } else {
-            ("You are about to commit {count} large files into the repository with the total size of {size} MB. It is not recommended to store large files in a Git repository. Consider using Git LFS.",
-                vec![("count", large.len().to_string()), ("size", mb.to_string())])
+            (
+                "You are about to commit {count} large files into the repository with the total size of {size} MB. It is not recommended to store large files in a Git repository. Consider using Git LFS.",
+                vec![("count", large.len().to_string()), ("size", mb.to_string())],
+            )
         };
         problems.push(CommitProblem {
             title: CheckTitle::LargeFiles,
@@ -637,7 +645,10 @@ mod tests {
         assert_eq!(titles, [CheckTitle::FileNames, CheckTitle::LargeFiles, CheckTitle::LineSeparators]);
         assert!(checks_block(&problems), "all built-ins are errors");
         let large = problems.iter().find(|p| p.title == CheckTitle::LargeFiles).unwrap();
-        assert_eq!(large.text.0, "You are about to commit a large file into the repository: {name} ({size} MB). It is not recommended to store large files in a Git repository. Consider using Git LFS.");
+        assert_eq!(
+            large.text.0,
+            "You are about to commit a large file into the repository: {name} ({size} MB). It is not recommended to store large files in a Git repository. Consider using Git LFS."
+        );
         assert_eq!(
             render(large),
             "You are about to commit a large file into the repository: big.bin (51 MB). It is not recommended to store large files in a Git repository. Consider using Git LFS."
@@ -652,10 +663,7 @@ mod tests {
         let problems = run_commit_checks(&[], "/repo", &repo, DEFAULTS);
         let titles: Vec<CheckTitle> = problems.iter().map(|p| p.title).collect();
         assert_eq!(titles, [CheckTitle::DetachedHead]);
-        assert_eq!(
-            render(&problems[0]),
-            "/repo is in detached HEAD. Create a branch to keep new commits."
-        );
+        assert_eq!(render(&problems[0]), "/repo is in detached HEAD. Create a branch to keep new commits.");
     }
 
     /// The problem body through the English catalog, the render the panel
@@ -666,8 +674,7 @@ mod tests {
             "en",
         )
         .expect("English catalog loads");
-        let params: Vec<(&str, &str)> =
-            problem.text.1.iter().map(|(name, value)| (*name, value.as_str())).collect();
+        let params: Vec<(&str, &str)> = problem.text.1.iter().map(|(name, value)| (*name, value.as_str())).collect();
         catalog.tx(problem.text.0, &params)
     }
 

@@ -39,8 +39,8 @@ use gpui_kit::{
     Render, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeEvent, RunId};
-use ide_gpui::platform::ipc;
 use ide_gpui::platform::i18n;
+use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_run::OutputChunk;
 use std::sync::{Arc, Mutex};
@@ -478,9 +478,7 @@ impl RunPane {
                     ("No run yet. Press Start to run the selected configuration.", Vec::new())
                 }
             }
-            RunState::Failed(message) => {
-                ("Cannot start run: {message}", vec![("message", message.clone())])
-            }
+            RunState::Failed(message) => ("Cannot start run: {message}", vec![("message", message.clone())]),
             RunState::Exited { code } => match code {
                 Some(code) => ("Process exited with code {code}", vec![("code", code.to_string())]),
                 None => ("Process exited", Vec::new()),
@@ -588,7 +586,7 @@ impl RunPane {
                     .role(Role::Button)
                     .tab_index(0)
                     .track_focus(&self.picker_focus_handle.clone())
-                    .aria_label(&i18n::text_catalogs(cx).tx("Run Configurations", &[]))
+                    .aria_label(i18n::text_catalogs(cx).tx("Run Configurations", &[]))
                     .flex()
                     .items_center()
                     .h(px(H_CONTROL))
@@ -645,7 +643,7 @@ impl RunPane {
                     .role(Role::Button)
                     .tab_index(0)
                     .track_focus(&self.start_focus_handle.clone())
-                    .aria_label(&i18n::text_catalogs(cx).tx("Start Run", &[]))
+                    .aria_label(i18n::text_catalogs(cx).tx("Start Run", &[]))
                     .flex()
                     .items_center()
                     .h(px(H_CONTROL))
@@ -662,7 +660,11 @@ impl RunPane {
                             pane.start_selected(window, cx);
                         }
                     }))
-                    .child(Label::new(i18n::text_catalogs(cx).tx("Start", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("Start", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
             )
             // Rerun (RunView.tsx:293, rerunSession store.ts:1771): the
             // same start path, live runs stop first. Enabled once a config
@@ -674,7 +676,7 @@ impl RunPane {
                         .role(Role::Button)
                         .tab_index(0)
                         .track_focus(&self.rerun_focus_handle.clone())
-                        .aria_label(&i18n::text_catalogs(cx).tx("Rerun", &[]))
+                        .aria_label(i18n::text_catalogs(cx).tx("Rerun", &[]))
                         .flex()
                         .items_center()
                         .h(px(H_CONTROL))
@@ -689,7 +691,11 @@ impl RunPane {
                                 pane.rerun(window, cx);
                             }
                         }))
-                        .child(Label::new(i18n::text_catalogs(cx).tx("Rerun", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                        .child(
+                            Label::new(i18n::text_catalogs(cx).tx("Rerun", &[]))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small)),
+                        ),
                 )
             })
             .when(live, |row| {
@@ -699,7 +705,7 @@ impl RunPane {
                         .role(Role::Button)
                         .tab_index(0)
                         .track_focus(&self.stop_focus_handle.clone())
-                        .aria_label(&i18n::text_catalogs(cx).tx("Stop Run", &[]))
+                        .aria_label(i18n::text_catalogs(cx).tx("Stop Run", &[]))
                         .flex()
                         .items_center()
                         .h(px(H_CONTROL))
@@ -714,7 +720,11 @@ impl RunPane {
                                 pane.stop(cx);
                             }
                         }))
-                        .child(Label::new(i18n::text_catalogs(cx).tx("Stop", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                        .child(
+                            Label::new(i18n::text_catalogs(cx).tx("Stop", &[]))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small)),
+                        ),
                 )
             })
             // Clear All (RunView.tsx:378, store.ts:1984 clearConsole): the
@@ -725,7 +735,7 @@ impl RunPane {
                     .role(Role::Button)
                     .tab_index(0)
                     .track_focus(&self.clear_focus_handle.clone())
-                    .aria_label(&i18n::text_catalogs(cx).tx("Clear Console", &[]))
+                    .aria_label(i18n::text_catalogs(cx).tx("Clear Console", &[]))
                     .flex()
                     .items_center()
                     .h(px(H_CONTROL))
@@ -748,7 +758,11 @@ impl RunPane {
                             cx.notify();
                         }
                     }))
-                    .child(Label::new(i18n::text_catalogs(cx).tx("Clear", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("Clear", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
             )
             // Scroll to End (RunView.tsx:196): checked-state follow toggle.
             .child(
@@ -757,7 +771,7 @@ impl RunPane {
                     .role(Role::Button)
                     .tab_index(0)
                     .track_focus(&self.follow_focus_handle.clone())
-                    .aria_label(&i18n::text_catalogs(cx).tx("Scroll to End", &[]))
+                    .aria_label(i18n::text_catalogs(cx).tx("Scroll to End", &[]))
                     .flex()
                     .items_center()
                     .h(px(H_CONTROL))
@@ -783,7 +797,11 @@ impl RunPane {
                             cx.notify();
                         }
                     }))
-                    .child(Label::new(i18n::text_catalogs(cx).tx("Follow", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("Follow", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
             )
             // Pause Output (ConsoleView.tsx:669): checked-state toggle; the
             // reference parks it in the console's overflow menu, the port
@@ -794,7 +812,7 @@ impl RunPane {
                     .role(Role::Button)
                     .tab_index(0)
                     .track_focus(&self.pause_focus_handle.clone())
-                    .aria_label(&i18n::text_catalogs(cx).tx("Pause Output", &[]))
+                    .aria_label(i18n::text_catalogs(cx).tx("Pause Output", &[]))
                     .flex()
                     .items_center()
                     .h(px(H_CONTROL))
@@ -818,8 +836,8 @@ impl RunPane {
                         } else {
                             i18n::text_catalogs(cx).tx("Pause", &[])
                         })
-                            .font_family(typography.font_ui)
-                            .text_size(px(typography.fs_small)),
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small)),
                     ),
             )
     }
@@ -1006,7 +1024,7 @@ impl RunPane {
                     .id("run-stdin-submit")
                     .role(Role::Button)
                     .tab_index(0)
-                    .aria_label(&i18n::text_catalogs(cx).tx("Send to stdin", &[]))
+                    .aria_label(i18n::text_catalogs(cx).tx("Send to stdin", &[]))
                     .flex()
                     .items_center()
                     .h(px(H_CONTROL))
@@ -1017,7 +1035,11 @@ impl RunPane {
                     .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
                         pane.submit_stdin(window, cx);
                     }))
-                    .child(Label::new(i18n::text_catalogs(cx).tx("Send", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("Send", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
             )
             .child(
                 Input::new(&self.stdin_input)

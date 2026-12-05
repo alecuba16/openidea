@@ -376,7 +376,9 @@ impl Render for SettingsWindow {
                                 s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring())
                             })
                             .child(
-                                Label::new(tx.tx("Close", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small)),
+                                Label::new(tx.tx("Close", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small)),
                             ),
                     ),
             )

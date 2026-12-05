@@ -11,6 +11,7 @@ use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::gpui::{App, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -18,10 +19,9 @@ use gpui_kit::{
     KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeError, RequestId, SymbolKind};
-use ide_gpui::platform::ipc;
 use ide_gpui::platform::i18n;
+use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
-use gpui_kit::gpui::accesskit::Role;
 use ide_host::ops::fs::fs_read_text;
 use ide_host::ops::nav::{find_files, find_symbols, recent_files};
 use ide_host::ops::search::SearchEvent;
@@ -662,7 +662,7 @@ pub fn fold_recent_files(root: &std::path::Path, paths: Vec<ide_core::IpcPath>) 
 pub fn build_recents_rows(
     files: &Result<Vec<FileRow>, String>,
     has_more: bool,
-    notes: &mut Vec<(&'static str, Vec<( &'static str, String)>)>,
+    notes: &mut Vec<(&'static str, Vec<(&'static str, String)>)>,
 ) -> Vec<FlatRow> {
     let mut out = Vec::new();
     match files {
@@ -2075,7 +2075,10 @@ mod tests {
         assert!(rows.is_empty());
         assert_eq!(
             notes,
-            vec![("Files: {message}", vec![("message", "index not ready".to_owned())]), ("Symbols: no symbols", vec![])]
+            vec![
+                ("Files: {message}", vec![("message", "index not ready".to_owned())]),
+                ("Symbols: no symbols", vec![])
+            ]
         );
     }
 

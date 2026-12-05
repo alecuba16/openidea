@@ -780,11 +780,7 @@ impl Shell {
                         short_id.clone()
                     };
                     let title_key = "{file_name} ({left} ↔ {right})";
-                    let title_params = vec![
-                        ("file_name", file_name),
-                        ("left", left_label),
-                        ("right", right_label),
-                    ];
+                    let title_params = vec![("file_name", file_name), ("left", left_label), ("right", right_label)];
                     Some((before, after, title_key, title_params))
                 }
                 _ => None,
@@ -792,8 +788,7 @@ impl Shell {
             this.update_in(cx, move |shell, window, cx| {
                 match input {
                     Some((before, after, title_key, title_params)) => {
-                        let borrowed: Vec<(&str, &str)> =
-                            title_params.iter().map(|(n, v)| (*n, v.as_str())).collect();
+                        let borrowed: Vec<(&str, &str)> = title_params.iter().map(|(n, v)| (*n, v.as_str())).collect();
                         let title = i18n::text_catalogs(cx).tx(title_key, &borrowed);
                         shell.open_diff_input(DiffInput::compare_texts_titled(before, after, None, title), window, cx);
                     }
@@ -1653,10 +1648,9 @@ impl Render for Shell {
         let spacing = IslandsTheme::SPACING;
 
         let shell: AnyElement = match &self.state {
-            ShellState::Opening => {
-                self.centered_note(i18n::text_catalogs(cx).tx("Opening project…", &[]), theme.ink_muted())
-                    .into_any_element()
-            }
+            ShellState::Opening => self
+                .centered_note(i18n::text_catalogs(cx).tx("Opening project…", &[]), theme.ink_muted())
+                .into_any_element(),
             ShellState::Failed(message) => self
                 .centered_note(
                     i18n::text_catalogs(cx).tx("Cannot open project: {message}", &[("message", message.as_str())]),

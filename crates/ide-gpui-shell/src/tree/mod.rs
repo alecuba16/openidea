@@ -804,10 +804,12 @@ impl Render for ProjectTree {
                     .flex_1()
                     .p(px(spacing.two))
                     .child(
-                        Label::new(i18n::text_catalogs(cx).tx("Nothing to show in {view}", &[("view", self.project_name())]))
-                            .font_family(typography.font_ui)
-                            .text_size(px(typography.fs_ui))
-                            .text_color(theme.ink_muted()),
+                        Label::new(
+                            i18n::text_catalogs(cx).tx("Nothing to show in {view}", &[("view", self.project_name())]),
+                        )
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink_muted()),
                     )
                     .into_any_element()
             } else {

@@ -762,7 +762,9 @@ impl TerminalPane {
                         }
                     }))
                     .child(
-                        Label::new(tx.tx("New Session", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small)),
+                        Label::new(tx.tx("New Session", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
                     ),
             );
         if running {
@@ -787,7 +789,11 @@ impl TerminalPane {
                             pane.kill_session(cx);
                         }
                     }))
-                    .child(Label::new(tx.tx("Kill", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(
+                        Label::new(tx.tx("Kill", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
             );
         }
         row
@@ -1077,9 +1083,7 @@ fn ime_cancel(preedit: &mut Option<String>) {
 /// The exited-state text as key + params (the plural convention's split):
 /// exit code when the shell reported one.
 fn pane_exit_text(exit_code: Option<Option<i32>>) -> Option<(&'static str, String)> {
-    exit_code
-        .flatten()
-        .map(|code| ("Terminal exited with code {code}", code.to_string()))
+    exit_code.flatten().map(|code| ("Terminal exited with code {code}", code.to_string()))
 }
 
 /// Whether the cursor layer renders at all. While running the block cursor
@@ -1439,10 +1443,7 @@ mod tests {
         let state = TerminalSessionState::Spawning;
         assert!(matches!(state, TerminalSessionState::Spawning));
         assert_eq!(pane_exit_text(None), None);
-        assert_eq!(
-            pane_exit_text(Some(Some(0))),
-            Some(("Terminal exited with code {code}", "0".to_string()))
-        );
+        assert_eq!(pane_exit_text(Some(Some(0))), Some(("Terminal exited with code {code}", "0".to_string())));
     }
 
     #[test]

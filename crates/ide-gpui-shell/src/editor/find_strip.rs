@@ -77,8 +77,10 @@ impl FindStrip {
         // construction, when the strip is built with its pane).
         // clean_on_escape stays off: the bar's esc closes it
         // (FindBar.tsx:543-546), it does not wipe the query.
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(&i18n::text_catalogs(cx).tx("Find", &[])));
-        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder(&i18n::text_catalogs(cx).tx("Replace", &[])));
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Find", &[])));
+        let replace_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Replace", &[])));
         let case_toggle_focus = cx.focus_handle();
         cx.new(|_| Self { search_input, replace_input, case_toggle_focus, published_plain_focus: false })
     }
