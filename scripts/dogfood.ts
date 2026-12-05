@@ -388,7 +388,8 @@ function installBundle(
     rmSync(installPath, { recursive: true, force: true });
     mkdirSync(dirname(installPath), { recursive: true });
     runChecked("cp", ["-R", bundlePath, installPath]);
-    runChecked("xattr", ["-cr", installPath]);
+    // Absolute path: a pyenv-style `xattr` shim earlier in PATH rejects -r and breaks the install.
+    runChecked("/usr/bin/xattr", ["-cr", installPath]);
     const now = new Date();
     utimesSync(installPath, now, now);
     if (existsSync(LSREGISTER_PATH)) {
