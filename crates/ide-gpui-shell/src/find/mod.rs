@@ -19,9 +19,10 @@ use gpui_kit::{
     Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeError, RequestId};
-use ide_host::ops::Channel;
+use ide_gpui::platform::ipc;
+use ide_host::ops::search::SearchEvent;
 use ide_host::ops::search::commands::{replace_in_files, replace_preview};
-use ide_host::ops::search::{SearchEvent, search_start};
+use ide_host::ops::search::search_start;
 use ide_search::{FileMatches, ReplaceEvent, ReplaceSummary, ReplaceTarget, SearchQuery, SearchScope, SearchSummary};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -344,23 +345,28 @@ impl EventEmitter<FindToolWindowEvent> for FindToolWindow {}
 /// shared with the Channel bridge, drained by a spawn on the UI side.
 type EventQueue = Arc<Mutex<Vec<SearchEvent>>>;
 
-/// Spawns `search_start` on the host runtime and forwards its Channel events
-/// into `queue` (Arc<Mutex<Vec>>): the op's `Channel` is just a callback
-/// (`ops::Channel::new`), and the UI side drains the queue in its executor
-/// context, so events never hop through GPUI's spawn from a blocking thread.
+/// Spawns `search_start` on the host runtime; its stream values land in
+/// `queue` through the registered main-thread handler (`Stream`), the TS
+/// `new Channel<SearchEvent>(cb)` of textSearch.ts. `request` comes from
+/// [`ipc::next_request_id`]: cancelling it stops both producer and delivery.
 pub fn spawn_search(
-    host: &HostHandle,
+    cx: &App,
     request: RequestId,
     query: SearchQuery,
     queue: EventQueue,
 ) -> tokio::task::JoinHandle<ide_core::IdeResult<()>> {
-    let runtime = host.runtime().clone();
-    let host = host.host().clone();
+    let host = ipc::host(cx);
+    let runtime = host.runtime.clone();
+    let stream = ipc::Stream::new(cx, request);
+    let events = queue.clone();
+    let subscription = stream.subscribe(Arc::new(move |value: &serde_json::Value| {
+        let Ok(event) = serde_json::from_value::<SearchEvent>(value.clone()) else { return };
+        events.lock().unwrap().push(event);
+    }));
+    let channel = stream.ops_channel::<SearchEvent>();
     runtime.spawn(async move {
-        let events = queue.clone();
-        let channel = Channel::new(move |event: SearchEvent| {
-            events.lock().unwrap().push(event);
-        });
+        // The subscription lives as long as the op: dropping it unsubscribes.
+        let _subscription = subscription;
         search_start(&host, MAIN_WINDOW, request, query, channel).await
     })
 }
@@ -404,10 +410,11 @@ impl ReplaceEvents {
 type ReplaceEventQueue = Arc<Mutex<Vec<ReplaceEvent>>>;
 
 /// Spawns `replace_in_files` on the host runtime, replaceFlow.ts startReplace:
-/// events stream into `queue`, the summary arrives as the Done event.
+/// events stream into `queue` through its own [`ipc::Stream`], the summary
+/// arrives as the Done event.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_replace(
-    host: &HostHandle,
+    cx: &App,
     request: RequestId,
     query: SearchQuery,
     replacement: String,
@@ -416,13 +423,18 @@ pub fn spawn_replace(
     all_in_scope: bool,
     queue: ReplaceEventQueue,
 ) -> tokio::task::JoinHandle<ide_core::IdeResult<()>> {
-    let runtime = host.runtime().clone();
-    let host = host.host().clone();
+    let host = ipc::host(cx);
+    let runtime = host.runtime.clone();
+    let stream = ipc::Stream::new(cx, request);
+    let events = queue.clone();
+    let subscription = stream.subscribe(Arc::new(move |value: &serde_json::Value| {
+        let Ok(event) = serde_json::from_value::<ReplaceEvent>(value.clone()) else { return };
+        events.lock().unwrap().push(event);
+    }));
+    let channel = stream.ops_channel::<ReplaceEvent>();
     runtime.spawn(async move {
-        let events = queue.clone();
-        let channel = Channel::new(move |event: ReplaceEvent| {
-            events.lock().unwrap().push(event);
-        });
+        // The subscription lives as long as the op: dropping it unsubscribes.
+        let _subscription = subscription;
         replace_in_files(&host, MAIN_WINDOW, request, query, replacement, preserve_case, targets, all_in_scope, channel)
             .await
     })
@@ -430,15 +442,15 @@ pub fn spawn_replace(
 
 /// Before/after text of one file, replaceFlow.ts loadReplacePreview.
 pub fn spawn_replace_preview(
-    host: &HostHandle,
+    cx: &App,
     query: SearchQuery,
     replacement: String,
     preserve_case: bool,
     path: PathBuf,
     only: Option<Vec<ide_core::Pos>>,
 ) -> tokio::task::JoinHandle<ide_core::IdeResult<ide_search::ReplacePreview>> {
-    let runtime = host.runtime().clone();
-    let host = host.host().clone();
+    let host = ipc::host(cx);
+    let runtime = host.runtime.clone();
     runtime
         .spawn(async move { replace_preview(&host, MAIN_WINDOW, query, replacement, preserve_case, path, only).await })
 }
@@ -447,7 +459,6 @@ pub fn spawn_replace_preview(
 /// summary/cancel/error/loading states, match rows that open the file, and
 /// replace mode (Replace Selected / Replace All + confirm) per FindToolWindow.tsx.
 pub struct FindToolWindow {
-    host: Arc<HostHandle>,
     theme: IslandsTheme,
     query_input: Entity<InputState>,
     case_sensitive: bool,
@@ -516,7 +527,7 @@ impl FindToolWindow {
             || self.cancel_focus_handle.contains_focused(window, cx)
     }
 
-    pub fn new(host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(_host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in Files…"));
         cx.subscribe(&query_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -532,7 +543,6 @@ impl FindToolWindow {
         })
         .detach();
         let this = Self {
-            host,
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             query_input,
             case_sensitive: false,
@@ -583,20 +593,20 @@ impl FindToolWindow {
         if pattern.trim().is_empty() {
             // An empty pattern matches nothing the UI can show honestly; do
             // not start an op that reports every line's zero ranges.
-            self.cancel_running();
+            self.cancel_running(cx);
             self.results = SearchResults::default();
             cx.notify();
             return;
         }
-        self.cancel_running();
+        self.cancel_running(cx);
         self.results = SearchResults::default();
-        let request = RequestId::next();
+        let request = ipc::next_request_id();
         self.running = Some(request);
         cx.notify();
 
         let query = build_query(&pattern, self.case_sensitive, self.whole_word, self.is_regex);
         let queue: EventQueue = Arc::default();
-        let search = spawn_search(&self.host, request, query, queue.clone());
+        let search = spawn_search(cx, request, query, queue.clone());
         let drain = cx.spawn_in(window, async move |this, cx| {
             let result = search.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
             // Fold the drained events in on the UI side.
@@ -628,15 +638,15 @@ impl FindToolWindow {
     /// event then reports cancelled, the streamed rows stay.
     fn cancel_search(&mut self, cx: &mut Context<Self>) {
         if let Some(request) = self.running.take() {
-            self.host.host().cancel_request(request);
+            ipc::host(cx).cancel_request(request);
             self.results.outcome = Some(SearchOutcome::Cancelled);
             cx.notify();
         }
     }
 
-    fn cancel_running(&mut self) {
+    fn cancel_running(&mut self, cx: &App) {
         if let Some(request) = self.running.take() {
-            self.host.host().cancel_request(request);
+            ipc::host(cx).cancel_request(request);
         }
     }
 
@@ -674,9 +684,9 @@ impl FindToolWindow {
         if usages.is_empty() || self.replace_running.is_some() {
             return;
         }
-        self.cancel_running();
+        self.cancel_running(cx);
         self.replace_outcome = None;
-        let request = RequestId::next();
+        let request = ipc::next_request_id();
         self.replace_running = Some(request);
         self.replace_progress = Some("Replacing… 0/0 files".into());
         cx.notify();
@@ -692,16 +702,8 @@ impl FindToolWindow {
         // Owned copy for the 'static drain closure; the borrow can't escape.
         let usages: Vec<Usage> = usages.to_vec();
         let queue: ReplaceEventQueue = Arc::default();
-        let run = spawn_replace(
-            &self.host,
-            request,
-            query,
-            replacement.clone(),
-            preserve_case,
-            targets,
-            all_in_scope,
-            queue.clone(),
-        );
+        let run =
+            spawn_replace(cx, request, query, replacement.clone(), preserve_case, targets, all_in_scope, queue.clone());
         let drain = cx.spawn_in(window, async move |this, cx| {
             let result = run.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
             let events: Vec<ReplaceEvent> = std::mem::take(&mut *queue.lock().unwrap());
@@ -829,7 +831,7 @@ impl FindToolWindow {
         let query = self.current_query(cx);
         let replacement = self.replacement(cx);
         let preserve_case = self.preserve_case;
-        let preview = spawn_replace_preview(&self.host, query, replacement, preserve_case, path.clone(), only);
+        let preview = spawn_replace_preview(cx, query, replacement, preserve_case, path.clone(), only);
         cx.spawn_in(window, async move |this, cx| {
             let result = preview.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
             let _ = this.update_in(cx, move |find, _window, cx| match result {
@@ -857,7 +859,7 @@ impl FindToolWindow {
                 cx.notify();
             } else if let Some(request) = self.replace_running.take() {
                 // Replace is cancellable between files, replaceFlow.ts cancel.
-                self.host.host().cancel_request(request);
+                ipc::host(cx).cancel_request(request);
                 cx.notify();
             } else if self.running.is_some() {
                 self.cancel_search(cx);
@@ -1472,7 +1474,7 @@ impl FindToolWindow {
                 false,
                 move |find, _window, cx| {
                     if let Some(request) = find.replace_running.take() {
-                        find.host.host().cancel_request(request);
+                        ipc::host(cx).cancel_request(request);
                         cx.notify();
                     }
                 },
@@ -1661,11 +1663,11 @@ impl FindToolWindow {
 mod tests {
     use super::{
         FileGroup, HostHandle, MatchRow, SearchOutcome, SearchResults, SearchToggle, Usage, build_query, confirm_text,
-        count_usages, may_match_line_break, pending_usages, replace_targets, skip_targets, spawn_search, summary_text,
+        count_usages, may_match_line_break, pending_usages, replace_targets, skip_targets, summary_text,
     };
     use ide_core::RequestId;
     use ide_host::ops::search::SearchEvent;
-    use ide_search::{FileMatches, LineMatch, ReplaceSummary, SearchScope, SearchSummary};
+    use ide_search::{FileMatches, LineMatch, ReplaceSummary, SearchQuery, SearchScope, SearchSummary};
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -1755,23 +1757,37 @@ mod tests {
         assert!(!may_match_line_break("\\d+", true));
     }
 
-    fn temp_project() -> (tempfile::TempDir, std::path::PathBuf) {
+    fn temp_project() -> std::path::PathBuf {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("project");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src").join("a.rs"), "fn alpha() {}\nfn beta() {}\nfn alpha() {}\n").unwrap();
         std::fs::write(root.join("b.txt"), "alpha beta\n").unwrap();
-        (base, root)
+        // The project tree must outlive the TempDir: the base dir the host
+        // adopts leaks it (the TestHost::adopting_base contract).
+        let root = root.clone();
+        std::mem::forget(base);
+        root
     }
 
-    fn open_host(root: &std::path::Path) -> HostHandle {
-        let base = tempfile::tempdir().unwrap();
-        let host = HostHandle::new(base.path()).unwrap();
-        // Keep the tempdir alive with the host's base directory: a TempDir
-        // dropping here would delete the host's config/data dirs.
-        std::mem::forget(base);
-        host.runtime().block_on(host.open_project(root.to_path_buf())).unwrap();
-        host
+    /// Spawns `search_start` on the host's runtime, events collected through
+    /// the same `ops::Channel` the op's direct call sites pass (spawn_search
+    /// without a GPUI app): the stream plumbing is the running app's concern.
+    fn spawn_search(
+        host: &HostHandle,
+        request: RequestId,
+        query: SearchQuery,
+        queue: Arc<Mutex<Vec<SearchEvent>>>,
+    ) -> tokio::task::JoinHandle<ide_core::IdeResult<()>> {
+        let runtime = host.runtime().clone();
+        let host = host.host().clone();
+        runtime.spawn(async move {
+            let events = queue.clone();
+            let channel = ide_host::ops::Channel::new(move |event: SearchEvent| {
+                events.lock().unwrap().push(event);
+            });
+            ide_host::ops::search::search_start(&host, super::MAIN_WINDOW, request, query, channel).await
+        })
     }
 
     #[test]
@@ -1845,8 +1861,8 @@ mod tests {
 
     #[test]
     fn streaming_search_against_a_real_project_reports_matches_and_the_summary() {
-        let (base, root) = temp_project();
-        let host = open_host(&root);
+        let root = temp_project();
+        let host = crate::test_host::TestHost::adopting_base(&root);
         let query = build_query("alpha", false, false, false);
         let queue: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
         let request = RequestId::next();
@@ -1875,15 +1891,12 @@ mod tests {
         assert!(paths.contains(&"src/a.rs"), "got {paths:?}");
         assert!(paths.contains(&"b.txt"), "got {paths:?}");
         assert!(results.total_matches() >= 3);
-
-        host.shutdown();
-        drop(base);
     }
 
     #[test]
     fn cancel_stops_a_running_search_and_the_stream_reports_cancelled() {
-        let (base, root) = temp_project();
-        let host = open_host(&root);
+        let root = temp_project();
+        let host = crate::test_host::TestHost::adopting_base(&root);
         let query = build_query("alpha", false, false, false);
         let queue: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
         let request = RequestId::next();
@@ -1906,15 +1919,12 @@ mod tests {
             })
             .expect("Done still arrives after a cancel");
         assert!(done.cancelled, "summary reports the cancellation honestly, got {done:?}");
-
-        host.shutdown();
-        drop(base);
     }
 
     #[test]
     fn an_empty_pattern_search_reports_no_matches_honestly() {
-        let (base, root) = temp_project();
-        let host = open_host(&root);
+        let root = temp_project();
+        let host = crate::test_host::TestHost::adopting_base(&root);
         let query = build_query("", false, false, false);
         let queue: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
         let request = RequestId::next();
@@ -1933,8 +1943,5 @@ mod tests {
             })
             .expect("Done");
         assert_eq!(done.matches, 0, "an empty pattern matches nothing");
-
-        host.shutdown();
-        drop(base);
     }
 }

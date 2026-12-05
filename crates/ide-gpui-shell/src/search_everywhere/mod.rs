@@ -6,20 +6,21 @@
 //! arrow keys walk and Enter opens. Header category tabs, a hint footer,
 //! PageUp/PageDown and cmd+Up/Down group jumps, the reference's chrome.
 
-use crate::find::{ROW_HEIGHT, SearchOutcome, SearchResults, build_query, spawn_search};
+use crate::find::{ROW_HEIGHT, SearchOutcome, SearchResults, build_query};
 use crate::host::HostHandle;
 use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::gpui::{MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString};
+use gpui_kit::gpui::{App, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, InteractiveElement,
     KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeError, RequestId, SymbolKind};
+use ide_gpui::platform::ipc;
 use ide_host::ops::fs::fs_read_text;
 use ide_host::ops::nav::{find_files, find_symbols, recent_files};
 use ide_host::ops::search::SearchEvent;
@@ -198,9 +199,9 @@ pub fn search_query_with_masks(pattern: &str, mask: &str) -> ide_search::SearchQ
 
 /// Spawns `nav::recent_files` for the emptied query, the reference's `recent`
 /// section: the index already bounds the list, no limit asked.
-pub fn spawn_recent_files(host: &HostHandle) -> tokio::task::JoinHandle<ide_core::IdeResult<Vec<ide_core::IpcPath>>> {
-    let runtime = host.runtime().clone();
-    let host = host.host().clone();
+pub fn spawn_recent_files(cx: &App) -> tokio::task::JoinHandle<ide_core::IdeResult<Vec<ide_core::IpcPath>>> {
+    let host = ipc::host(cx);
+    let runtime = host.runtime.clone();
     runtime.spawn(async move { recent_files(&host, MAIN_WINDOW) })
 }
 
@@ -208,9 +209,9 @@ pub fn spawn_recent_files(host: &HostHandle) -> tokio::task::JoinHandle<ide_core
 /// CodePreview feed (parts.tsx:113 reads the file the selected row points at).
 /// Same spawn pattern as the nav lookups: result dropped at fold time when
 /// the selection moved on.
-pub fn spawn_read_text(host: &HostHandle, path: PathBuf) -> tokio::task::JoinHandle<ide_core::IdeResult<String>> {
-    let runtime = host.runtime().clone();
-    let host = host.host().clone();
+pub fn spawn_read_text(cx: &App, path: PathBuf) -> tokio::task::JoinHandle<ide_core::IdeResult<String>> {
+    let host = ipc::host(cx);
+    let runtime = host.runtime.clone();
     runtime.spawn(async move { fs_read_text(&host, MAIN_WINDOW, path).await })
 }
 
@@ -218,27 +219,23 @@ pub fn spawn_read_text(host: &HostHandle, path: PathBuf) -> tokio::task::JoinHan
 /// the nav ops take no RequestId, so the caller drops stale results by
 /// comparing the query string at fold time.
 pub fn spawn_find_files(
-    host: &HostHandle,
+    cx: &App,
     query: String,
 ) -> tokio::task::JoinHandle<ide_core::IdeResult<Vec<ide_index::FileMatch>>> {
-    let runtime = host.runtime().clone();
-    let host = host.host().clone();
+    let host = ipc::host(cx);
+    let runtime = host.runtime.clone();
     runtime.spawn(async move { find_files(&host, MAIN_WINDOW, query, FILE_LIMIT).await })
 }
 
 /// Spawns `nav::find_symbols` the same way. SymbolFilter::All: the overlay
 /// has no kind tabs in v1, SearchEverywhere.tsx's plain symbol section.
-pub fn spawn_find_symbols(
-    host: &HostHandle,
-    query: String,
-) -> tokio::task::JoinHandle<ide_core::IdeResult<Vec<SymbolMatch>>> {
-    let runtime = host.runtime().clone();
-    let host = host.host().clone();
+pub fn spawn_find_symbols(cx: &App, query: String) -> tokio::task::JoinHandle<ide_core::IdeResult<Vec<SymbolMatch>>> {
+    let host = ipc::host(cx);
+    let runtime = host.runtime.clone();
     runtime.spawn(async move { find_symbols(&host, MAIN_WINDOW, query, SymbolFilter::All, SYMBOL_LIMIT).await })
 }
 
 pub struct SearchEverywhereOverlay {
-    host: Arc<HostHandle>,
     theme: IslandsTheme,
     query_input: Entity<InputState>,
     /// Live panel bounds: the resize drag sets them, the render clamps to
@@ -722,7 +719,7 @@ pub fn fold_events(results: &mut SearchResults, events: Vec<SearchEvent>) {
 }
 
 impl SearchEverywhereOverlay {
-    pub fn new(host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(_host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder("Type to search across the project"));
         cx.subscribe(&query_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -731,7 +728,6 @@ impl SearchEverywhereOverlay {
         })
         .detach();
         let this = Self {
-            host,
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             query_input,
             panel_width: PANEL_WIDTH,
@@ -790,7 +786,7 @@ impl SearchEverywhereOverlay {
     /// nav::recent_files feeds a Recent Files list, symbols and content stay
     /// out (controller.ts:302 only fills the recent section for it).
     fn show_recents(&mut self, cx: &mut Context<Self>) {
-        self.cancel_running();
+        self.cancel_running(cx);
         self.results = SearchResults::default();
         self.symbol_rows = Ok(Vec::new());
         self.file_rows = Ok(Vec::new());
@@ -801,8 +797,8 @@ impl SearchEverywhereOverlay {
         self.rebuild_rows(cx);
         cx.notify();
 
-        let root = self.host.host().project(MAIN_WINDOW).map(|p| p.root.clone()).unwrap_or_default();
-        let spawn = spawn_recent_files(&self.host);
+        let root = ipc::host(cx).project(MAIN_WINDOW).map(|p| p.root.clone()).unwrap_or_default();
+        let spawn = spawn_recent_files(cx);
         let drain = cx.spawn(async move |this, cx| {
             let result = spawn.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
             let _ = this.update(cx, move |this: &mut Self, cx| {
@@ -826,7 +822,7 @@ impl SearchEverywhereOverlay {
     }
 
     fn run_search(&mut self, pattern: &str, cx: &mut Context<Self>) {
-        self.cancel_running();
+        self.cancel_running(cx);
         self.results = SearchResults::default();
         self.recents_running = false;
         self.recents_mode = false;
@@ -834,13 +830,13 @@ impl SearchEverywhereOverlay {
         self.symbol_rows = Ok(Vec::new());
         self.live_query = pattern.to_owned();
         self.nav_running = 2;
-        let request = RequestId::next();
+        let request = ipc::next_request_id();
         self.running = Some(request);
         cx.notify();
 
         let query = search_query_with_masks(pattern, &self.filters.text_mask);
         let queue: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
-        let search = spawn_search(&self.host, request, query, queue.clone());
+        let search = crate::find::spawn_search(cx, request, query, queue.clone());
         let drain = cx.spawn(async move |this, cx| {
             let result = search.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
             // The stream is already fully queued here; take it into the update.
@@ -854,7 +850,7 @@ impl SearchEverywhereOverlay {
         // Files and Symbols, SearchEverywhere.tsx's nav sections: same query,
         // own spawn, results dropped at fold time when a newer query ran.
         let pattern = self.live_query.clone();
-        let spawn = spawn_find_files(&self.host, pattern.clone());
+        let spawn = spawn_find_files(cx, pattern.clone());
         let drain = cx.spawn(async move |this, cx| {
             let result = spawn.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
             let _ = this.update(cx, move |this: &mut Self, cx| {
@@ -864,7 +860,7 @@ impl SearchEverywhereOverlay {
         self._drains.push(drain);
 
         let pattern = self.live_query.clone();
-        let spawn = spawn_find_symbols(&self.host, pattern.clone());
+        let spawn = spawn_find_symbols(cx, pattern.clone());
         let drain = cx.spawn(async move |this, cx| {
             let result = spawn.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
             let _ = this.update(cx, move |this: &mut Self, cx| {
@@ -958,9 +954,9 @@ impl SearchEverywhereOverlay {
         self.load_preview(cx);
     }
 
-    fn cancel_running(&mut self) {
+    fn cancel_running(&mut self, cx: &App) {
         if let Some(request) = self.running.take() {
-            self.host.host().cancel_request(request);
+            ipc::host(cx).cancel_request(request);
         }
     }
 
@@ -1004,7 +1000,7 @@ impl SearchEverywhereOverlay {
         self.preview_path = path.clone();
         self.preview = Ok(None);
         self.preview_running = true;
-        let spawn = spawn_read_text(&self.host, path.clone());
+        let spawn = spawn_read_text(cx, path.clone());
         let drain = cx.spawn(async move |this, cx| {
             let result = spawn.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
             let _ = this.update(cx, move |this: &mut Self, cx| {

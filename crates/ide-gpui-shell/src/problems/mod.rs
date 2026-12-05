@@ -14,9 +14,10 @@ use gpui_kit::{
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{Diagnostic, IdeEvent, Severity};
+use ide_gpui::platform::ipc;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Row height: --h-row (tokens.css:354) / 22px compact (:1593). The value
 /// comes from the theme's density tokens at render time; this const is only
@@ -266,9 +267,9 @@ fn severity_rank(severity: Severity) -> u8 {
 
 /// Spawns `fs::fs_read_text` for the preview pane, the SE pane's feed
 /// (SearchEverywhere spawn_read_text; previewText, ipc.ts:112).
-pub fn spawn_read_text(host: &HostHandle, path: PathBuf) -> tokio::task::JoinHandle<ide_core::IdeResult<String>> {
-    let runtime = host.runtime().clone();
-    let host = host.host().clone();
+pub fn spawn_read_text(cx: &App, path: PathBuf) -> tokio::task::JoinHandle<ide_core::IdeResult<String>> {
+    let host = ipc::host(cx);
+    let runtime = host.runtime.clone();
     runtime.spawn(async move { ide_host::ops::fs::fs_read_text(&host, MAIN_WINDOW, path).await })
 }
 
@@ -328,10 +329,13 @@ pub enum ProblemsToolWindowEvent {
 
 impl EventEmitter<ProblemsToolWindowEvent> for ProblemsToolWindow {}
 
+/// The diagnostics queue the bus handler fills and the drain task empties
+/// (clippy type_complexity at both sites).
+type PendingDiagnostics = Arc<Mutex<Vec<(PathBuf, String, Vec<Diagnostic>)>>>;
+
 /// Problems tool window: file-grouped rows, severity labels, click/Enter opens
 /// file at line. Fed by the IdeEvent broadcast, no polling.
 pub struct ProblemsToolWindow {
-    host: Arc<HostHandle>,
     theme: IslandsTheme,
     state: ProblemsState,
     /// Project root, to shorten group headers to relative paths.
@@ -340,8 +344,14 @@ pub struct ProblemsToolWindow {
     show: ShowFilter,
     /// Collapsed file groups (expandedKeys' complement, ProblemsView.tsx:322).
     collapsed: HashSet<PathBuf>,
-    /// Consumes the host's IdeEvent broadcast; Diagnostics events fold in.
-    _events: Option<Task<()>>,
+    /// Consumes the host's Diagnostics events; `onIdeEvent` of ipc.ts.
+    _events: Option<ipc::Subscription>,
+    /// Applies the events the bus handler queued, on the main thread.
+    _drain: Option<Task<()>>,
+    /// Events waiting for the drain task, filled on the main thread.
+    _pending: PendingDiagnostics,
+    /// Wakes the drain when the handler queued events.
+    _notify: Arc<tokio::sync::Notify>,
     /// The selected problem the preview shows (SourcePreview's `selected`,
     /// ProblemsView.tsx:518-521); None = no preview.
     selected: Option<ProblemRow>,
@@ -367,22 +377,40 @@ pub struct ProblemsToolWindow {
 }
 
 impl ProblemsToolWindow {
-    pub fn new(host: Arc<HostHandle>, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut events = host.subscribe();
-        let event_task = cx.spawn_in(window, async move |this, cx| {
+    pub fn new(_host: Arc<HostHandle>, root: PathBuf, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The Diagnostics event's `event.type` tag (event_tag, ipc.ts
+        // dispatch): the handler queues, a drain task applies on the main
+        // thread, the polling-free replacement of the broadcast recv() loop.
+        let pending: PendingDiagnostics = Arc::default();
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let handler_pending = pending.clone();
+        let handler_notify = notify.clone();
+        let struct_pending = pending.clone();
+        let struct_notify = notify.clone();
+        let events = cx.global::<ipc::EventBus>().subscribe(
+            MAIN_WINDOW,
+            "diagnostics",
+            Arc::new(move |event: &IdeEvent| {
+                let IdeEvent::Diagnostics { path, source, items } = event else { return };
+                // IpcPath::into_path_buf consumes; behind &IdeEvent only a
+                // clone can feed it (ide-core ipc_path.rs:38).
+                handler_pending.lock().unwrap().push((
+                    path.clone().into_path_buf(),
+                    source.to_string(),
+                    items.to_vec(),
+                ));
+                handler_notify.notify_one();
+            }),
+        );
+        let drain = cx.spawn(async move |this, cx| {
             loop {
-                match events.recv().await {
-                    Ok(IdeEvent::Diagnostics { path, source, items }) => {
-                        let path = path.into_path_buf();
-                        let _ = this.update_in(cx, |problems, _window, cx| {
-                            problems.apply(path, &source, &items, cx);
-                        });
+                notify.notified().await;
+                let batch: Vec<_> = std::mem::take(&mut *pending.lock().unwrap());
+                let _ = this.update(cx, |problems: &mut Self, cx| {
+                    for (path, source, items) in batch {
+                        problems.apply(path, &source, &items, cx);
                     }
-                    // The host went away: stop listening instead of spinning.
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Ok(_) => continue,
-                }
+                });
             }
         });
         // Repaint when the global Theme swaps (the React CSS-variable swap).
@@ -392,13 +420,15 @@ impl ProblemsToolWindow {
         })
         .detach();
         Self {
-            host,
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: ProblemsState::default(),
             root,
             show: ShowFilter::default(),
             collapsed: HashSet::new(),
-            _events: Some(event_task),
+            _events: Some(events),
+            _drain: Some(drain),
+            _pending: struct_pending,
+            _notify: struct_notify,
             selected: None,
             preview: Ok(None),
             preview_path: None,
@@ -455,7 +485,7 @@ impl ProblemsToolWindow {
         self.preview = Ok(None);
         self.preview_running = true;
         let line = row.line;
-        let spawn = spawn_read_text(&self.host, row.path.clone());
+        let spawn = spawn_read_text(cx, row.path.clone());
         let drain = cx.spawn(async move |this, cx| {
             let result = spawn.await.unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
             let _ = this.update(cx, move |problems: &mut Self, cx| {

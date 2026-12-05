@@ -15,6 +15,7 @@ use gpui_kit::{
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeEvent, OutlineItem};
+use ide_gpui::platform::ipc;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -150,7 +151,6 @@ pub fn symbol_at_ranges(nodes_len: usize, ranges: &[IdeRange], line: u32, col: u
 impl EventEmitter<StructureToolWindowEvent> for StructureToolWindow {}
 
 pub struct StructureToolWindow {
-    host: Arc<HostHandle>,
     theme: IslandsTheme,
     state: StructureState,
     /// Row indices whose children render (all-open flattening means this
@@ -164,13 +164,19 @@ pub struct StructureToolWindow {
     /// Tracks the symbol list scroll for the themed scrollbar overlay.
     scroll_handle: ScrollHandle,
     _load: Option<Task<()>>,
-    _events: Option<Task<()>>,
+    _drain: Option<Task<()>>,
+    /// `docPatched`/`docDirty` refresh subscriptions; the tags are the
+    /// events' `event.type` (event_tag, ipc.ts dispatch).
+    _patched: Option<ipc::Subscription>,
+    _dirty: Option<ipc::Subscription>,
+    /// Wakes the drain when a refresh event lands.
+    _notify: Arc<tokio::sync::Notify>,
 }
 
 impl StructureToolWindow {
-    pub fn new(host: Arc<HostHandle>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(_host: Arc<HostHandle>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let notify = Arc::new(tokio::sync::Notify::new());
         let mut window = Self {
-            host,
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: StructureState::NoFile,
             selected: None,
@@ -179,7 +185,10 @@ impl StructureToolWindow {
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
             _load: None,
-            _events: None,
+            _drain: None,
+            _patched: None,
+            _dirty: None,
+            _notify: notify.clone(),
         };
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|window, cx| {
@@ -187,7 +196,7 @@ impl StructureToolWindow {
             cx.notify();
         })
         .detach();
-        window.listen_host(cx);
+        window.listen_host(cx, notify);
         window
     }
 
@@ -235,7 +244,7 @@ impl StructureToolWindow {
         self.generation += 1;
         cx.notify();
 
-        let host = self.host.clone();
+        let host = ipc::host(cx);
         let generation = self.generation;
         let load = cx.spawn(async move |this, cx| {
             let result = load_outline(&host, path.clone(), doc).await;
@@ -266,28 +275,37 @@ impl StructureToolWindow {
     }
 
     /// Refresh on backend patches (formatting, refactors change the outline);
-    /// the same stream problems.rs consumes.
-    fn listen_host(&mut self, cx: &mut Context<Self>) {
-        let mut events = self.host.subscribe();
-        let task = cx.spawn(async move |this, cx| {
-            while let Ok(event) = events.recv().await {
-                // Backend patches (formatting, refactors) change the outline;
-                // the same stream problems.rs consumes. The window does not
-                // know DocIds (the shell owns docs), so a patch refreshes
-                // whatever path is shown; a doc switch's generation drops
-                // any race.
-                let refresh = matches!(event, IdeEvent::DocPatched { .. } | IdeEvent::DocDirty { .. });
-                if !refresh {
-                    continue;
-                }
+    /// the same stream problems.rs consumes. The window does not know DocIds
+    /// (the shell owns docs), so a patch refreshes whatever path is shown; a
+    /// doc switch's generation drops any race.
+    fn listen_host(&mut self, cx: &mut Context<Self>, notify: Arc<tokio::sync::Notify>) {
+        let notify_patched = notify.clone();
+        let notify_dirty = notify.clone();
+        let bus = cx.global::<ipc::EventBus>();
+        self._patched = Some(bus.subscribe(
+            MAIN_WINDOW,
+            "docPatched",
+            Arc::new(move |_event: &IdeEvent| {
+                notify_patched.notify_one();
+            }),
+        ));
+        self._dirty = Some(bus.subscribe(
+            MAIN_WINDOW,
+            "docDirty",
+            Arc::new(move |_event: &IdeEvent| {
+                notify_dirty.notify_one();
+            }),
+        ));
+        self._drain = Some(cx.spawn(async move |this, cx| {
+            loop {
+                notify.notified().await;
                 let _ = this.update(cx, |structure: &mut Self, cx| {
                     if let Some(path) = structure.state.path().map(Path::to_path_buf) {
                         structure.load(path, None, cx);
                     }
                 });
             }
-        });
-        self._events = Some(task);
+        }));
     }
 
     /// Enter on the selected row jumps to its symbol (StructureView's
@@ -482,21 +500,22 @@ impl StructureToolWindow {
 /// Spawns doc_outline for a path, opening the doc when the shell did not
 /// hand one over (doc_open is idempotent for open files, commands.rs:11).
 pub async fn load_outline(
-    host: &HostHandle,
+    host: &Arc<ide_host::Host>,
     path: PathBuf,
     doc: Option<ide_core::DocId>,
 ) -> ide_core::IdeResult<Vec<OutlineItem>> {
-    let inner = host.host().clone();
     // doc_open/doc_outline reach LSP wait_ready, which uses tokio timers: run
-    // inside the host runtime, never a bare GPUI executor thread.
-    let handle = host.runtime().clone();
+    // inside the host runtime, never a bare GPUI executor thread. The Arc
+    // moves into the task ('static); the caller keeps its own handle.
+    let host = host.clone();
+    let handle = host.runtime.clone();
     handle
         .spawn(async move {
             let doc = match doc {
                 Some(doc) => doc,
-                None => ide_host::ops::doc::doc_open(&inner, MAIN_WINDOW, path.clone()).await?.id,
+                None => ide_host::ops::doc::doc_open(&host, MAIN_WINDOW, path.clone()).await?.id,
             };
-            ide_host::ops::doc::doc_outline(&inner, MAIN_WINDOW, doc).await
+            ide_host::ops::doc::doc_outline(&host, MAIN_WINDOW, doc).await
         })
         .await
         .map_err(|e| ide_core::error::IdeError::internal(e.to_string()))?
