@@ -196,6 +196,12 @@ pub enum Action {
     ExpectGhGate(String),
     /// The PR list assert (B9): the row count the pane's filter shows.
     ExpectGhRows(usize),
+    /// The Database tool window verbs (B7): db.showToolWindow opens the
+    /// left slot's window; the schema tree's visible rows are the asserts
+    /// (exact-label match, the pane's `visible_rows()` order).
+    DatabaseOpenWindow,
+    ExpectDbTree(usize),
+    ExpandDbTree(String),
 }
 
 impl Action {
@@ -243,6 +249,9 @@ impl Action {
             Action::GithubOpenWindow => "github_open_window",
             Action::ExpectGhGate(_) => "expect_gh_gate",
             Action::ExpectGhRows(_) => "expect_gh_rows",
+            Action::DatabaseOpenWindow => "database_open_window",
+            Action::ExpectDbTree(_) => "expect_db_tree",
+            Action::ExpandDbTree(_) => "expand_db_tree",
         }
     }
 }
@@ -511,6 +520,20 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                     }
                 }
             }
+            "database_open_window" => {
+                no_arg(verb, rest, idx)?;
+                Action::DatabaseOpenWindow
+            }
+            "expect_db_tree" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectDbTree(n),
+                    Err(_) => {
+                        return Err(format!("line {}: expect_db_tree needs a count, got '{}'", idx + 1, n));
+                    }
+                }
+            }
+            "expand_db_tree" => Action::ExpandDbTree(arg(verb, rest, idx)?),
             "expect_agent_tasks" => {
                 let n = arg(verb, rest, idx)?;
                 match n.parse::<usize>() {
@@ -1065,6 +1088,20 @@ mod tests {
         assert_eq!(parse("expect_gh_rows 4\n").unwrap(), vec![Action::ExpectGhRows(4)]);
         assert!(parse("expect_gh_rows x\n").is_err());
         assert!(parse("expect_gh_rows\n").is_err());
+    }
+
+    #[test]
+    fn database_verbs_parse() {
+        assert_eq!(parse("database_open_window\n").unwrap(), vec![Action::DatabaseOpenWindow]);
+        assert!(parse("database_open_window 2\n").is_err());
+        assert_eq!(parse("expect_db_tree 3\n").unwrap(), vec![Action::ExpectDbTree(3)]);
+        assert!(parse("expect_db_tree x\n").is_err());
+        assert!(parse("expect_db_tree\n").is_err());
+        assert_eq!(
+            parse("expand_db_tree Inventory SQLite\n").unwrap(),
+            vec![Action::ExpandDbTree("Inventory SQLite".into())]
+        );
+        assert!(parse("expand_db_tree\n").is_err());
     }
 
     #[test]

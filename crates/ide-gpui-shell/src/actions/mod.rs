@@ -116,6 +116,7 @@ pub enum ShellAction {
     ActivateDebug,
     ActivateAgents,
     ActivateGithubPullRequests,
+    ActivateDatabase,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -470,6 +471,11 @@ fn install_debug(cx: &App) {
             ShellAction::ActivateGithubPullRequests,
         ),
     );
+    // db.showToolWindow (database/index.ts:381: when projectOpen, title
+    // "Database", category Tools). The Database window anchors left
+    // (DB_TOOL_WINDOW, store.ts:87); the preset binding lands with the
+    // keymap profile regen.
+    register(cx, spec("db.showToolWindow", "Database", Some("projectOpen"), None, ShellAction::ActivateDatabase));
 }
 
 /// The notebook rows, inert by construction (sabertooth's wave-5 memo §3

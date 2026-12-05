@@ -1,0 +1,1340 @@
+//! The conversation stream (wave 6b B3): the row model
+//! (conversationRows.ts port, GPUI-free, unit-testable) plus the entry
+//! fold (store.ts:666-680 `applyEntryEvent` over model.ts:197-237
+//! `upsertEntry`/`appendEntry`), work summaries (timeline.ts:23-95
+//! `summarizeWork`/`workParts`) and the question-form answer payload
+//! (QuestionForm.tsx:425-439), with a thin render over all of it.
+//!
+//! Host ops (ide-host ops/agent.rs): `agent_entries` :468 (the initial
+//! conversation) and `agent_answer_question` :553 (the needsInput form's
+//! answer, QuestionForm.tsx:425). Both hop through `ipc::host(cx).runtime`
+//! — the B9 lesson (ops/mod.rs:160: awaiting host ops on GPUI's executor
+//! panics with "no reactor running"), the agents/list.rs fetch() shape.
+//!
+//! Ruling 3: rendering gates ride `agent_import_session` (ops/agent.rs:487)
+//! with canned fixture sessions; `agent_send_prompt` defers.
+
+use super::model::subagent_key;
+use super::session::SessionInput;
+use crate::theme::IslandsTheme;
+use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::gpui::accesskit::Role;
+use gpui_kit::gpui::{AnyElement, ScrollHandle, prelude::FluentBuilder};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
+};
+use ide_agent::{AgentEntry, AgentEvent, AgentToolStatus};
+use ide_gpui::platform::i18n;
+use ide_gpui::platform::ipc;
+use ide_gpui::platform::window::WindowRegistry;
+use ide_host::Host;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+/// `isProcessEntry`, conversationRows.ts:24: reasoning and tool calls fold
+/// together; direct `!` shell commands keep their own row (`shell-` ids).
+pub fn is_process_entry(entry: &AgentEntry) -> bool {
+    match entry {
+        AgentEntry::Thought { .. } => true,
+        AgentEntry::Tool { id, .. } => !id.starts_with("shell-"),
+        _ => false,
+    }
+}
+
+/// `liveTool`, conversationRows.ts:16: a tool call still working.
+pub fn live_tool(entry: &AgentEntry) -> bool {
+    match entry {
+        AgentEntry::Tool { id, status, .. } => {
+            matches!(status, AgentToolStatus::Running | AgentToolStatus::Pending) && !id.starts_with("shell-")
+        }
+        _ => false,
+    }
+}
+
+/// `IndexedEntry`, conversationRows.ts:6.
+#[derive(Clone, Debug)]
+pub struct IndexedEntry {
+    pub index: usize,
+    pub entry: AgentEntry,
+}
+
+/// `ConversationRow`, conversationRows.ts:9: an entry, or a run of
+/// reasoning/tool calls folded together.
+#[derive(Clone, Debug)]
+pub enum ConversationRow {
+    Entry { index: usize, entry: AgentEntry },
+    Process { index: usize, entries: Vec<IndexedEntry> },
+}
+
+impl ConversationRow {
+    /// The row's anchor index, its first entry's (conversationRows.ts:10).
+    pub fn index(&self) -> usize {
+        match self {
+            ConversationRow::Entry { index, .. } | ConversationRow::Process { index, .. } => *index,
+        }
+    }
+
+    /// `rowEntries`, conversationRows.ts:52: the entries a row paints.
+    pub fn entries(&self) -> Vec<&AgentEntry> {
+        match self {
+            ConversationRow::Entry { entry, .. } => vec![entry],
+            ConversationRow::Process { entries, .. } => entries.iter().map(|i| &i.entry).collect(),
+        }
+    }
+}
+
+/// `conversationRows`, conversationRows.ts:31: a run of process entries
+/// becomes one folded row (a lone run member stays an entry row).
+pub fn conversation_rows(entries: &[AgentEntry], from: usize, group: bool) -> Vec<ConversationRow> {
+    if from >= entries.len() {
+        return Vec::new();
+    }
+    if !group {
+        return entries[from..]
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| ConversationRow::Entry { index: from + i, entry: entry.clone() })
+            .collect();
+    }
+    let mut rows: Vec<ConversationRow> = Vec::new();
+    let mut run: Vec<IndexedEntry> = Vec::new();
+    fn flush(run: &mut Vec<IndexedEntry>, rows: &mut Vec<ConversationRow>) {
+        match run.len() {
+            0 => {}
+            1 => {
+                let IndexedEntry { index, entry } = run.pop().unwrap();
+                rows.push(ConversationRow::Entry { index, entry });
+            }
+            _ => {
+                let index = run[0].index;
+                let taken = std::mem::take(run);
+                rows.push(ConversationRow::Process { index, entries: taken });
+            }
+        }
+    }
+    for (i, entry) in entries[from..].iter().enumerate() {
+        if is_process_entry(entry) {
+            run.push(IndexedEntry { index: from + i, entry: entry.clone() });
+        } else {
+            flush(&mut run, &mut rows);
+            rows.push(ConversationRow::Entry { index: from + i, entry: entry.clone() });
+        }
+    }
+    flush(&mut run, &mut rows);
+    rows
+}
+
+/// `ENTRY_BATCH`, Stream.tsx:251: entries painted per batch.
+pub const ENTRY_BATCH: usize = 40;
+
+/// `historyStart`, Stream.tsx:295: the first entry index painted for a tail
+/// cap, keeping a leading process run intact.
+pub fn history_start(entries: &[AgentEntry], shown: usize) -> usize {
+    let mut start = entries.len().saturating_sub(shown);
+    while start > 0 && is_process_entry(&entries[start]) && is_process_entry(&entries[start - 1]) {
+        start -= 1;
+    }
+    start
+}
+
+/// `WorkSummary`, timeline.ts:10, filled by `summarizeWork` (timeline.ts:23).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkSummary {
+    pub thoughts: u32,
+    pub read: u32,
+    pub search: u32,
+    pub edited: u32,
+    pub run: u32,
+    pub fetch: u32,
+    pub other: u32,
+    pub added: u32,
+    pub removed: u32,
+    pub subagents: u32,
+}
+
+/// `countTool`, timeline.ts:46: the per-tool-kind arm of `summarizeWork`.
+/// `edited` dedupes by path (timeline.ts:41 `edited.add`).
+fn count_tool(summary: &mut WorkSummary, entry: &AgentEntry, edited: &mut Vec<String>) {
+    let AgentEntry::Tool { kind, diffs, locations, .. } = entry else { return };
+    for d in diffs {
+        let path = d.path.to_string_lossy().to_string();
+        if !edited.contains(&path) {
+            edited.push(path);
+        }
+        summary.added += d.added;
+        summary.removed += d.removed;
+    }
+    match kind.as_str() {
+        "read" => summary.read += 1,
+        "search" => summary.search += 1,
+        "execute" => summary.run += 1,
+        "fetch" => summary.fetch += 1,
+        "edit" | "delete" | "move" => {
+            if diffs.is_empty() {
+                for l in locations {
+                    let path = l.to_string_lossy().to_string();
+                    if !edited.contains(&path) {
+                        edited.push(path);
+                    }
+                }
+            }
+        }
+        "think" => {}
+        _ => summary.other += 1,
+    }
+}
+
+/// `summarizeWork`, timeline.ts:23.
+pub fn summarize_work<'a>(entries: impl IntoIterator<Item = &'a AgentEntry>) -> WorkSummary {
+    let mut s = WorkSummary::default();
+    let mut edited: Vec<String> = Vec::new();
+    for e in entries {
+        match e {
+            AgentEntry::Thought { .. } => s.thoughts += 1,
+            AgentEntry::Subagent { .. } => s.subagents += 1,
+            AgentEntry::Tool { .. } => count_tool(&mut s, e, &mut edited),
+            _ => {}
+        }
+    }
+    s.edited = edited.len() as u32;
+    s
+}
+
+/// `workParts`, timeline.ts:81: the summary line parts, most telling first.
+/// The strings are the TS catalog keys; counts ride `{count}`.
+pub fn work_parts(s: &WorkSummary) -> Vec<(&'static str, u32)> {
+    let all = [
+        ("Edited 1 file", "Edited {count} files", s.edited),
+        ("Ran 1 command", "Ran {count} commands", s.run),
+        ("Read 1 file", "Read {count} files", s.read),
+        ("Searched once", "Searched {count} times", s.search),
+        ("Fetched 1 page", "Fetched {count} pages", s.fetch),
+        ("1 subagent", "{count} subagents", s.subagents),
+        ("1 other tool call", "{count} other tool calls", s.other),
+    ];
+    all.into_iter()
+        .filter(|&(_, _, n)| n > 0)
+        .map(|(one, many, count)| (if count == 1 { one } else { many }, count))
+        .collect()
+}
+
+/// `grown`, model.ts:210: `shown` with `text` (which follows its first `from`
+/// UTF-16 units) added; `None` when `shown` is too short to take it.
+fn grown(shown: &str, from: u32, text: &str) -> Option<String> {
+    let from = from as usize;
+    if shown.len() < from {
+        return None;
+    }
+    if shown.len() >= from + text.len() {
+        return Some(shown.to_owned());
+    }
+    Some(format!("{}{}", shown, &text[shown.len() - from..]))
+}
+
+/// `upsertEntry`, model.ts:197: false when the index jumps past the end
+/// (the conversation must be loaded again).
+pub fn upsert_entry(entries: &mut Vec<AgentEntry>, index: usize, entry: AgentEntry) -> bool {
+    if index > entries.len() {
+        return false;
+    }
+    if index == entries.len() {
+        entries.push(entry);
+    } else {
+        entries[index] = entry;
+    }
+    true
+}
+
+/// `applyEntryEvent`, store.ts:666 (over model.ts:216 `appendEntry`):
+/// the Entry/Append/ToolOutput fold. Returns false when the copy cannot
+/// take the event (a gap) and the conversation must be loaded again.
+pub fn apply_entry_event(entries: &mut Vec<AgentEntry>, event: &AgentEvent) -> bool {
+    match event {
+        AgentEvent::Append { index, from, text, .. } | AgentEvent::ToolOutput { index, from, text, .. } => {
+            let index = *index as usize;
+            match entries.get_mut(index) {
+                Some(AgentEntry::Tool { output, .. }) => {
+                    let current = output.clone().unwrap_or_default();
+                    match grown(&current, *from, text) {
+                        Some(next) if next != current => {
+                            *output = Some(next);
+                            true
+                        }
+                        None => false,
+                        Some(_) => true,
+                    }
+                }
+                Some(AgentEntry::Agent { text: shown }) => match grown(shown, *from, text) {
+                    Some(next) if next != *shown => {
+                        *shown = next;
+                        true
+                    }
+                    None => false,
+                    Some(_) => true,
+                },
+                Some(AgentEntry::Thought { text: shown, .. }) => match grown(shown, *from, text) {
+                    Some(next) if next != *shown => {
+                        *shown = next;
+                        true
+                    }
+                    None => false,
+                    Some(_) => true,
+                },
+                _ => false,
+            }
+        }
+        AgentEvent::Entry { index, entry, .. } => {
+            let index = *index as usize;
+            // Sent before the loaded copy was read: that copy already holds
+            // more of the message (store.ts:672-679).
+            if let (Some(AgentEntry::Agent { text: have, .. }), AgentEntry::Agent { text, .. }) =
+                (entries.get(index), entry)
+                && have.len() > text.len()
+                && have.starts_with(text.as_str())
+            {
+                return true;
+            }
+            if let (Some(AgentEntry::Thought { text: have, .. }), AgentEntry::Thought { text, .. }) =
+                (entries.get(index), entry)
+                && have.len() > text.len()
+                && have.starts_with(text.as_str())
+            {
+                return true;
+            }
+            upsert_entry(entries, index, entry.clone())
+        }
+        AgentEvent::Truncated { length, .. } => {
+            entries.truncate(*length as usize);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The answers a question form submits (QuestionForm.tsx:432-439): a JSON
+/// object of question (answer_key, else the question text) to its picked
+/// options. `None` cannot submit (an empty pick, QuestionForm.tsx:325).
+pub fn question_answer(questions: &[ide_agent::AgentQuestion], picked: &[Vec<String>]) -> Option<String> {
+    if questions.len() != picked.len() {
+        return None;
+    }
+    let mut map = serde_json::Map::new();
+    for (q, chosen) in questions.iter().zip(picked) {
+        if chosen.is_empty() {
+            return None;
+        }
+        let key = q.answer_key.clone().unwrap_or_else(|| q.question.clone());
+        map.insert(key, serde_json::Value::Array(chosen.iter().map(|c| c.as_str().into()).collect()));
+    }
+    serde_json::to_string(&serde_json::Value::Object(map)).ok()
+}
+
+/// The conversation store of one task: entries by subagent key
+/// (`entriesKey`, model.ts:41 — this is B2's `subagent_key`), the entry
+/// fold above, load state.
+#[derive(Default)]
+pub struct ConversationStore {
+    conversations: BTreeMap<String, Vec<AgentEntry>>,
+    load_error: BTreeMap<String, String>,
+}
+
+impl ConversationStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Seeds from `agent_entries` (loadEntries, store.ts:190).
+    pub fn seed(&mut self, task: &str, subagent: Option<&str>, entries: Vec<AgentEntry>) {
+        let key = subagent_key(task, subagent);
+        self.conversations.insert(key.clone(), entries);
+        self.load_error.remove(&key);
+    }
+
+    /// A failed `agent_entries` (loadEntries' catch, store.ts:198).
+    pub fn seed_error(&mut self, task: &str, subagent: Option<&str>, error: String) {
+        self.load_error.insert(subagent_key(task, subagent), error);
+    }
+
+    pub fn entries(&self, task: &str, subagent: Option<&str>) -> Option<&[AgentEntry]> {
+        self.conversations.get(&subagent_key(task, subagent)).map(|v| v.as_slice())
+    }
+
+    pub fn load_error(&self, task: &str, subagent: Option<&str>) -> Option<&str> {
+        self.load_error.get(&subagent_key(task, subagent)).map(|s| s.as_str())
+    }
+
+    /// The live-event fold (onEntryEvent, store.ts:681): only conversations
+    /// already loaded take events; a false fold means reload. Returns
+    /// `Some(false)` when the caller must refetch, `None` when nothing is
+    /// loaded for that conversation yet (the tab fetches on open).
+    pub fn apply(&mut self, task: &str, subagent: Option<&str>, event: &AgentEvent) -> Option<bool> {
+        let key = subagent_key(task, subagent);
+        let Some(entries) = self.conversations.get_mut(&key) else {
+            return None;
+        };
+        Some(apply_entry_event(entries, event))
+    }
+}
+
+/// What the stream tells the shell: a row asked for the diff of a changed
+/// file (the ChangesTab row click — changes.rs owns the surface, rhino
+/// wires the shell diff/ open).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamEvent {
+    OpenDiff { task: String, path: String },
+}
+
+impl EventEmitter<StreamEvent> for SessionStream {}
+
+/// The events the host streams to the stream's Channel, queued from the
+/// host runtime and drained on the UI side (list.rs's EventQueue shape).
+#[derive(Default)]
+pub struct EventQueue {
+    events: Mutex<Vec<AgentEvent>>,
+}
+
+impl EventQueue {
+    pub fn push(&self, event: AgentEvent) {
+        self.events.lock().unwrap().push(event);
+    }
+
+    pub fn take(&self) -> Vec<AgentEvent> {
+        std::mem::take(&mut *self.events.lock().unwrap())
+    }
+}
+
+/// The conversation stream pane: rows over [`ConversationStore`], thin
+/// render + host-op hops through the host runtime (the fetch() shape of
+/// agents/list.rs).
+pub struct SessionStream {
+    theme: IslandsTheme,
+    input: SessionInput,
+    store: ConversationStore,
+    /// The tail cap (`shown`, Stream.tsx:338).
+    shown: usize,
+    queue: Arc<EventQueue>,
+    loading: bool,
+    /// A drained fold hit a gap: `fetch` must run again (store.ts:693).
+    refetch_needed: bool,
+    focus_handle: FocusHandle,
+    scroll: ScrollHandle,
+    _load: Option<Task<()>>,
+    _drain: Option<Task<()>>,
+}
+
+/// Convenience constructor, `agents_pane`'s shape; the editor-kind
+/// registration is rhino's main.rs hunk.
+pub fn session_stream(input: SessionInput, window: &mut Window, cx: &mut App) -> Entity<SessionStream> {
+    cx.new(|cx| SessionStream::new(input, window, cx))
+}
+
+async fn load_entries(host: Arc<Host>, task: String) -> ide_core::IdeResult<Vec<AgentEntry>> {
+    ide_host::ops::agent::agent_entries(&host, WindowRegistry::MAIN, task, None).await
+}
+
+impl SessionStream {
+    pub fn new(input: SessionInput, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let stream = Self {
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
+            input,
+            store: ConversationStore::new(),
+            shown: ENTRY_BATCH,
+            queue: Arc::default(),
+            loading: true,
+            refetch_needed: false,
+            focus_handle: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            _load: None,
+            _drain: None,
+        };
+        cx.observe_global::<ide_gpui::platform::theme::Theme>(|pane, cx| {
+            pane.theme = ide_gpui::platform::theme::theme(cx).clone();
+            cx.notify();
+        })
+        .detach();
+        stream
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    pub fn input(&self) -> &SessionInput {
+        &self.input
+    }
+
+    pub fn store(&self) -> &ConversationStore {
+        &self.store
+    }
+
+    pub fn store_mut(&mut self) -> &mut ConversationStore {
+        &mut self.store
+    }
+
+    /// The events the host streams into, for the shell's subscribe bridge
+    /// (the one Channel the subscription feeds).
+    pub fn queue(&self) -> Arc<EventQueue> {
+        self.queue.clone()
+    }
+
+    /// The rows to paint: conversation_rows over the tail
+    /// (historyStart cap, Stream.tsx:339).
+    pub fn rows(&self) -> Vec<ConversationRow> {
+        match self.store.entries(&self.input.task, None) {
+            Some(entries) => {
+                let start = history_start(entries, self.shown);
+                conversation_rows(entries, start, true)
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Grows the tail cap by one batch (`loadEarlier`, Stream.tsx:388):
+    /// keeping a process run intact can paint more than `shown`, so step
+    /// past what is painted (`nextShownBatch`, Stream.tsx:307).
+    pub fn show_earlier(&mut self) {
+        if let Some(entries) = self.store.entries(&self.input.task, None) {
+            let start = history_start(entries, self.shown);
+            self.shown = (entries.len() - start).max(self.shown) + ENTRY_BATCH;
+        }
+    }
+
+    /// `fetch`, the list.rs shape: `agent_entries` on the host runtime, then
+    /// the drain loop folding queued events into the store. A false fold
+    /// refetches (`loadEntries`, store.ts:693).
+    pub fn fetch(&mut self, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = self.input.task.clone();
+        self.loading = true;
+        cx.notify();
+        self._load = Some(cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(load_entries(host, task))
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update(cx, |pane, cx| {
+                pane.loading = false;
+                match result {
+                    Ok(entries) => pane.store.seed(&pane.input.task, None, entries),
+                    Err(e) => pane.store.seed_error(&pane.input.task, None, e.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        self._drain = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                let events = this.update(cx, |pane, _cx| pane.queue.take()).ok();
+                let Some(events) = events else { continue };
+                if events.is_empty() {
+                    continue;
+                }
+                this.update(cx, |pane, cx| {
+                    pane.apply_events(&events);
+                    cx.notify();
+                })
+                .ok();
+            }
+        }));
+    }
+
+    /// Whether a drained fold hit a gap and `agent_entries` must run
+    /// again (store.ts:693).
+    pub fn needs_refetch(&self) -> bool {
+        self.refetch_needed
+    }
+
+    /// Folds streamed events: only this task's conversation arms go to the
+    /// store (Task/Attention/Removed are B2's store's); a false fold
+    /// flags a refetch.
+    fn apply_events(&mut self, events: &[AgentEvent]) {
+        let mut refetch = false;
+        for event in events {
+            let task = match event {
+                AgentEvent::Entry { task, .. }
+                | AgentEvent::Append { task, .. }
+                | AgentEvent::ToolOutput { task, .. }
+                | AgentEvent::Truncated { task, .. } => task,
+                _ => continue,
+            };
+            if *task != self.input.task {
+                continue;
+            }
+            if self.store.apply(task, None, event) == Some(false) {
+                refetch = true;
+            }
+        }
+        if refetch {
+            // A gap in the streamed copy: load the conversation again
+            // (store.ts:693's `void loadEntries`).
+            self.refetch_needed = true;
+        }
+    }
+
+    /// Answers an open question through `agent_answer_question`
+    /// (QuestionForm.tsx:425: `answerQuestion(task, entry.id, answer)`),
+    /// on the host runtime. `answer` is the JSON object the form builds,
+    /// or `None` to skip.
+    pub fn answer_question(&mut self, question: String, answer: Option<String>, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = self.input.task.clone();
+        runtime.spawn(async move {
+            let _ =
+                ide_host::ops::agent::agent_answer_question(&host, WindowRegistry::MAIN, task, question, answer).await;
+        });
+    }
+
+    /// The open question form of a needsInput task: the last unanswered
+    /// Question entry (QuestionForm's trigger, messages.tsx:221-230).
+    pub fn open_question(&self) -> Option<(&str, &str, &[ide_agent::AgentQuestion])> {
+        let entries = self.store.entries(&self.input.task, None)?;
+        entries.iter().rev().find_map(|e| match e {
+            AgentEntry::Question { id, title, questions, chosen: None } if !questions.is_empty() => {
+                Some((id.as_str(), title.as_str(), questions.as_slice()))
+            }
+            _ => None,
+        })
+    }
+
+    /// The process summary line: `workSummaryText` (ProcessRows.tsx:9)
+    /// over `work_parts`, joined with " · ".
+    fn process_summary_text(&self, work: &WorkSummary, tool_calls: usize, cx: &Context<Self>) -> String {
+        let tx = i18n::text_catalogs(cx);
+        let mut parts: Vec<String> =
+            work_parts(work).iter().map(|(key, count)| tx.tx(key, &[("count", &count.to_string())])).collect();
+        if parts.is_empty() && tool_calls > 0 {
+            parts.push(format!(
+                "{tool_calls} {}",
+                if tool_calls == 1 { tx.tx("tool call", &[]) } else { tx.tx("tool calls", &[]) }
+            ));
+        }
+        if parts.is_empty() && work.thoughts > 0 {
+            parts.push(tx.tx("Reasoning", &[]));
+        }
+        parts.join(" · ")
+    }
+
+    /// One folded process run, ProcessRun (ProcessRows.tsx:37): the summary
+    /// line, then its tool and thought entries (ProcessRows.tsx:73-87).
+    fn render_process(&self, entries: &[IndexedEntry], cx: &Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let work = summarize_work(entries.iter().map(|i| &i.entry));
+        let tool_calls = entries.iter().filter(|i| matches!(i.entry, AgentEntry::Tool { .. })).count();
+        let summary = self.process_summary_text(&work, tool_calls, cx);
+        let tx = i18n::text_catalogs(cx);
+        let mut children: Vec<AnyElement> = Vec::new();
+        for item in entries {
+            let el = match &item.entry {
+                AgentEntry::Tool { title, output, status, .. } => {
+                    let running = matches!(status, AgentToolStatus::Running | AgentToolStatus::Pending);
+                    let first_line = output.as_deref().unwrap_or("").lines().next().unwrap_or("").to_owned();
+                    div()
+                        .id(("process-tool", item.index))
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing.one))
+                        .child(
+                            Label::new(tx.tx(title, &[]))
+                                .text_size(px(typography.fs_ui))
+                                .text_color(theme.ink_muted())
+                                .font_family(typography.font_ui),
+                        )
+                        .when(!first_line.is_empty(), |el| {
+                            el.child(
+                                Label::new(first_line)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink_faint())
+                                    .font_family(typography.font_ui),
+                            )
+                        })
+                        .when(running, |el| {
+                            el.child(
+                                Label::new(tx.tx("Running", &[]))
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.accent())
+                                    .font_family(typography.font_ui),
+                            )
+                        })
+                        .into_any_element()
+                }
+                AgentEntry::Thought { text, .. } => div()
+                    .id(("process-thought", item.index))
+                    .child(
+                        Label::new(text.lines().take(2).collect::<Vec<_>>().join("\n"))
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint())
+                            .font_family(typography.font_ui),
+                    )
+                    .into_any_element(),
+                _ => continue,
+            };
+            children.push(el);
+        }
+        let body =
+            div().id("process-body").flex().flex_col().gap(px(spacing.one)).pl(px(spacing.three)).children(children);
+        div()
+            .id(("process-run", entries.first().map(|e| e.index).unwrap_or(0)))
+            .flex()
+            .flex_col()
+            .gap(px(spacing.one))
+            .child(
+                Label::new(summary)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink_muted())
+                    .font_family(typography.font_ui),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    /// messages.tsx EntryView (:140) per entry type.
+    fn render_entry(&self, entry: &AgentEntry, cx: &Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let tx = i18n::text_catalogs(cx);
+        match entry {
+            AgentEntry::User { text, .. } => div()
+                .id("entry-user")
+                .flex()
+                .flex_col()
+                .gap(px(spacing.half))
+                .child(
+                    Label::new(tx.tx("You", &[]))
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint())
+                        .font_family(typography.font_ui),
+                )
+                .child(
+                    div()
+                        .id("entry-user-bubble")
+                        .rounded(px(IslandsTheme::RADIUS.control))
+                        .bg(theme.palette.bg_tree_hover)
+                        .p(px(spacing.two))
+                        .child(
+                            Label::new(text.clone())
+                                .text_size(px(typography.fs_ui))
+                                .text_color(theme.ink())
+                                .font_family(typography.font_ui),
+                        ),
+                )
+                .into_any_element(),
+            AgentEntry::Agent { text } => div()
+                .id("entry-agent")
+                .flex()
+                .flex_col()
+                .child(
+                    Label::new(text.clone())
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink())
+                        .font_family(typography.font_ui),
+                )
+                .into_any_element(),
+            AgentEntry::Error { message } => div()
+                .id("entry-error")
+                .flex()
+                .items_center()
+                .gap(px(spacing.one))
+                .child(
+                    Label::new(message.clone())
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.danger())
+                        .font_family(typography.font_ui),
+                )
+                .into_any_element(),
+            AgentEntry::Question { id, title, questions, chosen: None } if !questions.is_empty() => {
+                self.render_question_form(id, title, questions, cx)
+            }
+            AgentEntry::Question { title, chosen, .. } => div()
+                .id("entry-question-record")
+                .flex()
+                .flex_col()
+                .gap(px(spacing.half))
+                .child(
+                    Label::new(title.clone())
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink())
+                        .font_family(typography.font_ui),
+                )
+                .child(
+                    Label::new(chosen.as_deref().unwrap_or(""))
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint())
+                        .font_family(typography.font_ui),
+                )
+                .into_any_element(),
+            AgentEntry::Subagent { title, status, .. } => div()
+                .id("entry-subagent")
+                .flex()
+                .items_center()
+                .gap(px(spacing.one))
+                .child(
+                    Label::new(title.clone().unwrap_or_default())
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink_muted())
+                        .font_family(typography.font_ui),
+                )
+                .child(
+                    Label::new(format!("{status:?}"))
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint())
+                        .font_family(typography.font_ui),
+                )
+                .into_any_element(),
+            AgentEntry::Tool { title, output, status, .. } => div()
+                .id("entry-tool")
+                .flex()
+                .flex_col()
+                .gap(px(spacing.half))
+                .child(
+                    Label::new(tx.tx(title, &[]))
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink_muted())
+                        .font_family(typography.font_ui),
+                )
+                .when(!matches!(status, AgentToolStatus::Completed), |el| {
+                    el.child(
+                        Label::new(tx.tx("Running", &[]))
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.accent())
+                            .font_family(typography.font_ui),
+                    )
+                })
+                .when_some(output.as_deref(), |el, out| {
+                    el.child(
+                        Label::new(out.to_owned())
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint())
+                            .font_family(typography.font_ui),
+                    )
+                })
+                .into_any_element(),
+            AgentEntry::Plan { items } => div()
+                .id("entry-plan")
+                .flex()
+                .flex_col()
+                .gap(px(spacing.half))
+                .children(items.iter().map(|item| {
+                    Label::new(item.content.clone())
+                        .text_size(px(typography.fs_ui))
+                        .text_color(if item.status == "completed" { theme.ink_faint() } else { theme.ink_muted() })
+                        .font_family(typography.font_ui)
+                }))
+                .into_any_element(),
+            // Permission requests and subagent messages ride later chunks;
+            // an answered question record renders above.
+            _ => div().id("entry-other").into_any_element(),
+        }
+    }
+
+    /// QuestionForm (QuestionForm.tsx:387-690), single-question shape: the
+    /// options as answer buttons, Skip; picking answers through
+    /// `answer_question` with the JSON payload (QuestionForm.tsx:425-439).
+    fn render_question_form(
+        &self,
+        question_id: &str,
+        title: &str,
+        questions: &[ide_agent::AgentQuestion],
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let radius = IslandsTheme::RADIUS;
+        let tx = i18n::text_catalogs(cx);
+        let question = &questions[0];
+        let _answers_key = question.answer_key.clone().unwrap_or_else(|| question.question.clone());
+        let mut answers = div().id("question-answers").flex().flex_col().gap(px(spacing.half));
+        for option in &question.options {
+            let picked = option.label.clone();
+            let owned_id = question_id.to_owned();
+            let answer_payload = question_answer(std::slice::from_ref(question), &[vec![option.label.clone()]]);
+            answers = answers.child(
+                div()
+                    .id(format!("question-option:{picked}"))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .h(px(24.0))
+                    .px(px(spacing.two))
+                    .rounded(px(radius.control))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                    .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                        if let Some(json) = answer_payload.as_ref() {
+                            pane.answer_question(owned_id.clone(), Some(json.clone()), cx);
+                        }
+                    }))
+                    .child(
+                        Label::new(tx.tx(&option.label, &[]))
+                            .text_size(px(typography.fs_ui))
+                            .font_family(typography.font_ui),
+                    ),
+            );
+        }
+        let skip_id = question_id.to_owned();
+        div()
+            .id("question-form")
+            .flex()
+            .flex_col()
+            .gap(px(spacing.one))
+            .p(px(spacing.two))
+            .rounded(px(radius.control))
+            .bg(theme.palette.bg_tree_hover)
+            .child(
+                Label::new(tx.tx(title, &[]))
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink())
+                    .font_family(typography.font_ui),
+            )
+            .child(
+                Label::new(tx.tx(&question.question, &[]))
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink_muted())
+                    .font_family(typography.font_ui),
+            )
+            .child(answers)
+            .child(
+                div()
+                    .id("question-skip")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .h(px(24.0))
+                    .px(px(spacing.two))
+                    .rounded(px(radius.control))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                    .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                        pane.answer_question(skip_id.clone(), None, cx);
+                    }))
+                    .child(
+                        Label::new(tx.tx("Skip", &[])).text_size(px(typography.fs_ui)).font_family(typography.font_ui),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_row(&self, row: &ConversationRow, cx: &Context<Self>) -> AnyElement {
+        let spacing = IslandsTheme::SPACING;
+        div()
+            .id(("stream-row", row.index()))
+            .flex()
+            .flex_col()
+            .gap(px(spacing.half))
+            .px(px(spacing.two))
+            .py(px(spacing.one))
+            .child(match row {
+                ConversationRow::Entry { entry, .. } => self.render_entry(entry, cx),
+                ConversationRow::Process { entries, .. } => self.render_process(entries, cx),
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for SessionStream {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let rows = self.rows();
+
+        let body: AnyElement = if let Some(error) = self.store.load_error(&self.input.task, None) {
+            let typography = IslandsTheme::TYPOGRAPHY;
+            div()
+                .id("stream-error")
+                .flex_1()
+                .p(px(spacing.two))
+                .child(
+                    Label::new(i18n::text_catalogs(cx).tx("Couldn't load the conversation: {0}", &[("0", error)]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.danger()),
+                )
+                .into_any_element()
+        } else if self.loading {
+            div()
+                .id("stream-loading")
+                .flex_1()
+                .p(px(spacing.two))
+                .child(
+                    Label::new(i18n::text_catalogs(cx).tx("Loading…", &[]))
+                        .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
+                        .text_size(px(IslandsTheme::TYPOGRAPHY.fs_ui))
+                        .text_color(theme.ink_muted()),
+                )
+                .into_any_element()
+        } else {
+            let row_els: Vec<AnyElement> = rows.iter().map(|row| self.render_row(row, cx)).collect();
+            div()
+                .id("stream-body")
+                .track_scroll(&self.scroll)
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .py(px(spacing.two))
+                .children(row_els)
+                .into_any_element()
+        };
+
+        div()
+            .id("session-stream")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(body)
+            .child(Scrollbar::vertical(&self.scroll).id("stream-scrollbar-thumb").styles(|styles| {
+                styles
+                    .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                    .thumb(|thumb| thumb.inset(px(2.)).radius(px(5.)).bg(theme.palette.scrollbar_thumb))
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ide_agent::{AgentQuestion, AgentQuestionOption, AgentToolDiff};
+    use ide_core::IpcPath;
+    use std::path::PathBuf;
+
+    fn user(text: &str) -> AgentEntry {
+        AgentEntry::User {
+            text: text.to_owned(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            sent_ms: None,
+            done_ms: None,
+            steered: false,
+            recovery: None,
+            retry_attempt: None,
+        }
+    }
+
+    fn agent(text: &str) -> AgentEntry {
+        AgentEntry::Agent { text: text.to_owned() }
+    }
+
+    fn thought(text: &str) -> AgentEntry {
+        AgentEntry::Thought { text: text.to_owned(), started_ms: None }
+    }
+
+    fn tool(id: &str, kind: &str, diffs: Vec<AgentToolDiff>) -> AgentEntry {
+        AgentEntry::Tool {
+            id: id.to_owned(),
+            title: format!("{kind} something"),
+            kind: kind.to_owned(),
+            status: AgentToolStatus::Completed,
+            locations: Vec::new(),
+            images: Vec::new(),
+            output: None,
+            diffs,
+            started_ms: None,
+            ended_ms: None,
+            command: None,
+        }
+    }
+
+    fn diff(path: &str, added: u32, removed: u32) -> AgentToolDiff {
+        AgentToolDiff { path: IpcPath(PathBuf::from(path)), added, removed }
+    }
+
+    fn shell_tool() -> AgentEntry {
+        tool("shell-1", "execute", Vec::new())
+    }
+
+    fn entry_event(task: &str, index: u32, entry: AgentEntry) -> AgentEvent {
+        AgentEvent::Entry { task: task.to_owned(), subagent: None, index, entry }
+    }
+
+    fn append_event(task: &str, index: u32, from: u32, text: &str) -> AgentEvent {
+        AgentEvent::Append { task: task.to_owned(), subagent: None, index, from, text: text.to_owned() }
+    }
+
+    fn tool_output_event(task: &str, index: u32, from: u32, text: &str) -> AgentEvent {
+        AgentEvent::ToolOutput { task: task.to_owned(), subagent: None, index, from, text: text.to_owned() }
+    }
+
+    #[test]
+    fn process_entries_are_thoughts_and_non_shell_tools() {
+        assert!(is_process_entry(&thought("hmm")));
+        assert!(is_process_entry(&tool("t1", "read", Vec::new())));
+        assert!(!is_process_entry(&shell_tool()));
+        assert!(!is_process_entry(&user("hi")));
+        assert!(!is_process_entry(&agent("hi")));
+    }
+
+    #[test]
+    fn live_tool_flags_running_non_shell_calls() {
+        let mut running = tool("t1", "read", Vec::new());
+        if let AgentEntry::Tool { status, .. } = &mut running {
+            *status = AgentToolStatus::Running;
+        }
+        assert!(live_tool(&running));
+        assert!(!live_tool(&tool("t1", "read", Vec::new())));
+        let mut shell_running = shell_tool();
+        if let AgentEntry::Tool { status, .. } = &mut shell_running {
+            *status = AgentToolStatus::Running;
+        }
+        assert!(!live_tool(&shell_running));
+    }
+
+    #[test]
+    fn rows_fold_process_runs_and_keep_messages() {
+        let entries = vec![
+            user("fix it"),
+            thought("plan"),
+            tool("t1", "read", Vec::new()),
+            tool("t2", "edit", vec![diff("a.rs", 2, 1)]),
+            agent("done"),
+        ];
+        let rows = conversation_rows(&entries, 0, true);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].index(), 0);
+        assert!(matches!(rows[0], ConversationRow::Entry { .. }));
+        assert!(matches!(rows[1], ConversationRow::Process { ref entries, .. } if entries.len() == 3));
+        assert!(matches!(rows[2], ConversationRow::Entry { index: 4, .. }));
+    }
+
+    #[test]
+    fn lone_process_entry_stays_an_entry_row() {
+        let entries = vec![user("hi"), thought("hmm")];
+        let rows = conversation_rows(&entries, 0, true);
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(rows[1], ConversationRow::Entry { index: 1, .. }));
+    }
+
+    #[test]
+    fn ungrouped_rows_are_plain_entries() {
+        let entries = vec![thought("a"), thought("b")];
+        let rows = conversation_rows(&entries, 0, false);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| matches!(r, ConversationRow::Entry { .. })));
+    }
+
+    #[test]
+    fn row_entries_flatten_process_runs() {
+        let entries = vec![thought("a"), tool("t1", "read", Vec::new())];
+        let rows = conversation_rows(&entries, 0, true);
+        assert_eq!(rows[0].entries().len(), 2);
+    }
+
+    #[test]
+    fn from_slice_shifts_indexes() {
+        let entries = vec![user("1"), user("2"), thought("3"), thought("4"), agent("5")];
+        let rows = conversation_rows(&entries, 2, true);
+        assert!(matches!(rows[0], ConversationRow::Process { index: 2, .. }));
+        assert_eq!(rows[1].index(), 4);
+    }
+
+    #[test]
+    fn empty_and_out_of_range_slices_render_nothing() {
+        assert!(conversation_rows(&[], 0, true).is_empty());
+        assert!(conversation_rows(&[user("a")], 5, true).is_empty());
+    }
+
+    #[test]
+    fn history_start_keeps_leading_run_intact() {
+        // 5 messages then 3 thoughts; a cap of 3 lands at the first thought
+        // and walks back while both sides are process entries.
+        let entries: Vec<AgentEntry> =
+            (0..8).map(|i| if i < 5 { user(&i.to_string()) } else { thought(&i.to_string()) }).collect();
+        assert_eq!(history_start(&entries, 3), 5);
+        // A cap covering everything stays at 0.
+        assert_eq!(history_start(&entries, 10), 0);
+    }
+
+    #[test]
+    fn summarize_work_counts_kinds_and_unique_edits() {
+        let entries = vec![
+            thought("a"),
+            tool("t1", "read", Vec::new()),
+            tool("t2", "edit", vec![diff("a.rs", 3, 1)]),
+            tool("t3", "edit", vec![diff("a.rs", 2, 2), diff("b.rs", 1, 0)]),
+            tool("t4", "execute", Vec::new()),
+            AgentEntry::Subagent {
+                id: "s1".to_owned(),
+                title: None,
+                description: None,
+                status: ide_agent::AgentSubagentStatus::Done,
+                error: None,
+                prompt: None,
+                reply: None,
+                tools: 0,
+                activity: None,
+                started_ms: 0.0,
+                ended_ms: None,
+                cancellable: false,
+            },
+        ];
+        let s = summarize_work(entries.iter());
+        assert_eq!(s.thoughts, 1);
+        assert_eq!(s.read, 1);
+        assert_eq!(s.edited, 2);
+        assert_eq!(s.run, 1);
+        assert_eq!(s.subagents, 1);
+        assert_eq!(s.added, 6);
+        assert_eq!(s.removed, 3);
+    }
+
+    #[test]
+    fn edit_without_diffs_falls_back_to_locations() {
+        let mut located = tool("t1", "edit", Vec::new());
+        if let AgentEntry::Tool { locations, .. } = &mut located {
+            locations.push(IpcPath(PathBuf::from("c.rs")));
+        }
+        let s = summarize_work(std::iter::once(&located));
+        assert_eq!(s.edited, 1);
+    }
+
+    #[test]
+    fn work_parts_singular_and_plural_keys() {
+        let mut one = WorkSummary::default();
+        one.edited = 1;
+        assert_eq!(work_parts(&one), vec![("Edited 1 file", 1)]);
+        let mut many = WorkSummary::default();
+        many.edited = 3;
+        many.run = 2;
+        assert_eq!(work_parts(&many), vec![("Edited {count} files", 3), ("Ran {count} commands", 2)]);
+    }
+
+    #[test]
+    fn upsert_entry_replaces_and_appends() {
+        let mut entries = vec![user("a")];
+        assert!(upsert_entry(&mut entries, 0, user("b")));
+        assert!(matches!(&entries[0], AgentEntry::User { text, .. } if text == "b"));
+        assert!(upsert_entry(&mut entries, 1, agent("reply")));
+        assert_eq!(entries.len(), 2);
+        assert!(!upsert_entry(&mut entries, 3, user("gap")));
+        assert_eq!(entries.len(), 2);
+    }
+
+    #[test]
+    fn append_event_grows_agent_text() {
+        let mut store = ConversationStore::new();
+        store.seed("t1", None, vec![agent("Hel")]);
+        assert_eq!(store.apply("t1", None, &append_event("t1", 0, 3, "lo")), Some(true));
+        assert!(matches!(store.entries("t1", None).unwrap()[0], AgentEntry::Agent { ref text, .. } if text == "Hello"));
+    }
+
+    #[test]
+    fn append_with_gap_fails_and_asks_reload() {
+        let mut store = ConversationStore::new();
+        store.seed("t1", None, vec![agent("Hi")]);
+        assert_eq!(store.apply("t1", None, &append_event("t1", 0, 10, "x")), Some(false));
+    }
+
+    #[test]
+    fn tool_output_append_targets_output() {
+        let mut store = ConversationStore::new();
+        store.seed("t1", None, vec![tool("t1", "execute", Vec::new())]);
+        assert_eq!(store.apply("t1", None, &tool_output_event("t1", 0, 0, "$ ls")), Some(true));
+        assert!(matches!(
+            store.entries("t1", None).unwrap()[0],
+            AgentEntry::Tool { ref output, .. } if output.as_deref() == Some("$ ls")
+        ));
+    }
+
+    #[test]
+    fn stale_shorter_entry_event_is_ignored() {
+        let mut store = ConversationStore::new();
+        store.seed("t1", None, vec![agent("Hello world")]);
+        // The loaded copy already holds more: keep it (store.ts:672).
+        assert_eq!(store.apply("t1", None, &entry_event("t1", 0, agent("Hello"))), Some(true));
+        assert!(
+            matches!(store.entries("t1", None).unwrap()[0], AgentEntry::Agent { ref text, .. } if text == "Hello world")
+        );
+    }
+
+    #[test]
+    fn truncated_cuts_the_conversation() {
+        let mut store = ConversationStore::new();
+        store.seed("t1", None, vec![user("a"), agent("b"), user("c")]);
+        let event = AgentEvent::Truncated { task: "t1".to_owned(), length: 2 };
+        assert_eq!(store.apply("t1", None, &event), Some(true));
+        assert_eq!(store.entries("t1", None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn unloaded_conversation_ignores_events() {
+        let mut store = ConversationStore::new();
+        assert_eq!(store.apply("t1", None, &entry_event("t1", 0, user("hi"))), None);
+        assert!(store.entries("t1", None).is_none());
+    }
+
+    #[test]
+    fn subagent_conversations_key_apart() {
+        let mut store = ConversationStore::new();
+        store.seed("t1", None, vec![agent("main")]);
+        store.seed("t1", Some("sub"), vec![agent("sub")]);
+        assert!(matches!(store.entries("t1", None).unwrap()[0], AgentEntry::Agent { ref text, .. } if text == "main"));
+        assert!(
+            matches!(store.entries("t1", Some("sub")).unwrap()[0], AgentEntry::Agent { ref text, .. } if text == "sub")
+        );
+        // A subagent event does not touch the main conversation.
+        let event = AgentEvent::Append {
+            task: "t1".to_owned(),
+            subagent: Some("sub".to_owned()),
+            index: 0,
+            from: 3,
+            text: " it".to_owned(),
+        };
+        assert_eq!(store.apply("t1", Some("sub"), &event), Some(true));
+        assert!(
+            matches!(store.entries("t1", Some("sub")).unwrap()[0], AgentEntry::Agent { ref text, .. } if text == "sub it")
+        );
+    }
+
+    #[test]
+    fn question_answer_builds_json_object() {
+        let questions = vec![
+            AgentQuestion {
+                answer_key: Some("q1".to_owned()),
+                header: "Pick".to_owned(),
+                question: "Which one?".to_owned(),
+                multi_select: false,
+                options: vec![
+                    AgentQuestionOption { label: "A".to_owned(), description: String::new(), preview: None },
+                    AgentQuestionOption { label: "B".to_owned(), description: String::new(), preview: None },
+                ],
+            },
+            AgentQuestion {
+                answer_key: None,
+                header: "Free".to_owned(),
+                question: "Why?".to_owned(),
+                multi_select: true,
+                options: vec![AgentQuestionOption { label: "C".to_owned(), description: String::new(), preview: None }],
+            },
+        ];
+        let json = question_answer(&questions, &[vec!["A".to_owned()], vec!["C".to_owned()]]).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["q1"], serde_json::json!(["A"]));
+        assert_eq!(value["Why?"], serde_json::json!(["C"]));
+        // An empty pick cannot submit.
+        assert_eq!(question_answer(&questions, &[vec!["A".to_owned()], Vec::new()]), None);
+        // A mismatched answer count cannot submit.
+        assert_eq!(question_answer(&questions, &[vec!["A".to_owned()]]), None);
+    }
+
+    #[test]
+    fn grown_follows_utf16_anchored_text() {
+        assert_eq!(grown("Hel", 3, "lo").unwrap(), "Hello");
+        assert_eq!(grown("Hello", 3, "lo").unwrap(), "Hello");
+        assert_eq!(grown("Hi", 5, "x"), None);
+        // The copy already holds part of it.
+        assert_eq!(grown("Hello", 3, "lo world").unwrap(), "Hello world");
+    }
+}

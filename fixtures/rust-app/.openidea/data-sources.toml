@@ -1,0 +1,7 @@
+# B7 gate fixture: one SQLite data source over this project's sample
+# database (no external server; the file ships with the fixture).
+[[data-source]]
+id = "fixture-sqlite"
+name = "Inventory SQLite"
+driver = "sqlite"
+file = "inventory.db"

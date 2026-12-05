@@ -16,6 +16,7 @@ use ide_gpui::platform::ipc;
 use ide_gpui::platform::key_adapter;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_gpui_shell::agents::list::{AgentsPane, agents_pane};
+use ide_gpui_shell::database::tree::{DatabaseTree, database_tree};
 use ide_gpui_shell::debugger;
 use ide_gpui_shell::diff::{DiffInput, DiffSource, DiffView, DiffViewEvent};
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
@@ -182,6 +183,9 @@ enum ShellState {
         /// The Pull Requests tool window (B9): github/index.ts:362's
         /// registerToolWindow port (id "pullRequests", anchor left).
         github: Entity<GithubPane>,
+        /// The Database tool window (B7): store.ts:87's DB_TOOL_WINDOW port
+        /// (id "database", anchor left); the schema tree over the sources.
+        database: Entity<DatabaseTree>,
         editor: Option<Entity<EditorPane>>,
         /// Open files for the tab strip, tabs.ts's flat list minus
         /// preview/pin/splits (v1). One active entry = the visible pane.
@@ -223,6 +227,7 @@ enum LeftWindow {
     Project,
     Commit,
     Github,
+    Database,
 }
 
 impl LeftWindow {
@@ -234,6 +239,7 @@ impl LeftWindow {
             Self::Project => "project",
             Self::Commit => "commit",
             Self::Github => "pullRequests",
+            Self::Database => "database",
         }
         .to_string()
     }
@@ -499,21 +505,23 @@ impl Shell {
     /// Whether the left slot's pane subtree holds focus
     /// (isFocusWithinToolWindow, store.ts:607-612).
     fn left_window_focused(&self, window_id: LeftWindow, window: &Window, cx: &App) -> bool {
-        let ShellState::Ready { tree, vcs, github, .. } = &self.state else { return false };
+        let ShellState::Ready { tree, vcs, github, database, .. } = &self.state else { return false };
         match window_id {
             LeftWindow::Project => tree.read(cx).focus_handle().contains_focused(window, cx),
             LeftWindow::Commit => vcs.read(cx).is_focused(window, cx),
             LeftWindow::Github => github.read(cx).is_focused(window, cx),
+            LeftWindow::Database => database.read(cx).is_focused(window, cx),
         }
     }
 
     /// window.focus on the left slot's pane focus root.
     fn focus_left_window(&mut self, window_id: LeftWindow, window: &mut Window, cx: &mut Context<Self>) {
-        let ShellState::Ready { tree, vcs, github, .. } = &self.state else { return };
+        let ShellState::Ready { tree, vcs, github, database, .. } = &self.state else { return };
         let focus = match window_id {
             LeftWindow::Project => tree.read(cx).focus_handle().clone(),
             LeftWindow::Commit => vcs.read(cx).focus_handle(),
             LeftWindow::Github => github.read(cx).focus_handle(),
+            LeftWindow::Database => database.read(cx).focus_handle(),
         };
         window.focus(&focus, cx);
     }
@@ -528,7 +536,10 @@ impl Shell {
     fn activate_left_window(&mut self, window_id: LeftWindow, window: &mut Window, cx: &mut Context<Self>) {
         if self.left_window == window_id {
             if self.left_window_focused(window_id, window, cx) {
-                if window_id == LeftWindow::Commit || window_id == LeftWindow::Github {
+                if window_id == LeftWindow::Commit
+                    || window_id == LeftWindow::Github
+                    || window_id == LeftWindow::Database
+                {
                     self.left_window = LeftWindow::Project;
                     self.focus_editor_after_dock_hide(window, cx);
                 } else {
@@ -546,6 +557,13 @@ impl Shell {
                 && let ShellState::Ready { github, .. } = &self.state
             {
                 github.update(cx, |pane, cx| pane.refresh(cx));
+            }
+            // The Database pane reloads its sources on every show
+            // (DatabaseView's load on visible, the useOnShown shape).
+            if window_id == LeftWindow::Database
+                && let ShellState::Ready { database, .. } = &self.state
+            {
+                database.update(cx, |pane, cx| pane.fetch(cx));
             }
         }
         cx.notify();
@@ -1475,6 +1493,42 @@ impl Shell {
                     Err(format!("expect_gh_rows: expected {want} rows, filter shows {got}"))
                 }
             }
+            // The Database verbs (B7): db.showToolWindow opens the left
+            // slot's window (the fetch rides the show-arm), the schema
+            // tree's visible rows are the asserts.
+            Action::DatabaseOpenWindow => {
+                self.activate_left_window(LeftWindow::Database, window, cx);
+                Ok(())
+            }
+            Action::ExpectDbTree(want) => {
+                let database = if let ShellState::Ready { database, .. } = &self.state {
+                    database.clone()
+                } else {
+                    return Err("expect_db_tree: project not open".into());
+                };
+                let got = database.read(cx).visible_rows().len();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_db_tree: expected {want} rows, tree shows {got}"))
+                }
+            }
+            Action::ExpandDbTree(label) => {
+                let database = if let ShellState::Ready { database, .. } = &self.state {
+                    database.clone()
+                } else {
+                    return Err("expand_db_tree: project not open".into());
+                };
+                let key = database
+                    .read(cx)
+                    .visible_rows()
+                    .into_iter()
+                    .find(|(node, _)| node.label() == *label)
+                    .map(|(node, _)| node.key())
+                    .ok_or_else(|| format!("expand_db_tree: no visible row labeled '{label}'"))?;
+                database.update(cx, |pane, cx| pane.uitest_expand(&key, cx));
+                Ok(())
+            }
         }
     }
 
@@ -2222,6 +2276,7 @@ impl Shell {
             A::ActivateDebug => self.activate_bottom_window(BottomWindow::Debug, window, cx),
             A::ActivateAgents => self.activate_right_window(window, cx),
             A::ActivateGithubPullRequests => self.activate_left_window(LeftWindow::Github, window, cx),
+            A::ActivateDatabase => self.activate_left_window(LeftWindow::Database, window, cx),
         }
     }
 
@@ -2271,6 +2326,7 @@ impl Render for Shell {
                 terminal,
                 debug,
                 github,
+                database,
                 editor,
                 tabs,
                 status,
@@ -2285,6 +2341,7 @@ impl Render for Shell {
                     LeftWindow::Project => self.island(Some(name.clone().into())).child(tree.clone()),
                     LeftWindow::Commit => self.island(Some("Commit".into())).child(vcs.clone()),
                     LeftWindow::Github => self.island(Some("Pull Requests".into())).child(github.clone()),
+                    LeftWindow::Database => self.island(Some("Database".into())).child(database.clone()),
                 };
                 let structure_island = self
                     .structure_visible
@@ -2981,6 +3038,11 @@ fn main() {
                                     // reloadList run on first activation
                                     // (PullRequestsToolWindow.tsx's useEffect).
                                     let github = github_pane(window, cx);
+                                    // The Database tool window (B7): the
+                                    // schema tree; sources load on first
+                                    // show (the activate_left_window
+                                    // show-arm).
+                                    let database = database_tree(window, cx);
                                     // A match row opens its file in the editor, the
                                     // same path a tree row takes.
                                     cx.subscribe_in(&find, window, move |shell, _, event, window, cx| {
@@ -3076,6 +3138,7 @@ fn main() {
                                         debug,
                                         agents,
                                         github,
+                                        database,
                                         editor: None,
                                         tabs: TabsList::new(),
                                         status: Box::new(StatusData::default()),

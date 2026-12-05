@@ -5610,5 +5610,18 @@
   "{n} days ago": "{n} days ago",
   "{id} · created {date}, by {author}": "{id} · created {date}, by {author}",
   "{id} · created {date}": "{id} · created {date}",
-  "Unread": "Unread"
+  "Unread": "Unread",
+  "file": "file",
+  "files": "files",
+  "tool call": "tool call",
+  "tool calls": "tool calls",
+  "No changes yet": "No changes yet",
+  "Open Diff": "Open Diff",
+  "#{n} on {branch}": "#{n} on {branch}",
+  "Previous Comment": "Previous Comment",
+  "Next Comment": "Next Comment",
+  "Review comment": "Review comment",
+  "Connected": "Connected",
+  "No data sources": "No data sources",
+  "Cannot read data sources": "Cannot read data sources"
 }
