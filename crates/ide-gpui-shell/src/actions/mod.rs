@@ -70,6 +70,7 @@ pub enum ShellAction {
     OpenDocSearch(bool),
     ShowHoverAtCaret,
     ShowCompletions,
+    ShowIntentions,
     SaveActiveDoc,
     /// Inert by construction: the drain never acts on these — the specs
     /// exist so the preset bindings resolve (ledger MISSING-3 closes as
@@ -229,6 +230,10 @@ fn install_editor_keys(cx: &App) {
     // The kit owns the completion popup: the drain reaches the pane's
     // EditorState.show_completions directly, no shell method (B2).
     register(cx, spec("code.completion", "Code Completion", Some(EDITOR_WHEN), None, ShellAction::ShowCompletions));
+    // intentions.ts ⌥↵: the kit owns the popup (ToggleCodeActions fires
+    // handle_code_action_trigger); the drain only routes the keystroke to
+    // the focused editor's kit action.
+    register(cx, spec("code.showIntentions", "Show Context Actions", Some(EDITOR_WHEN), None, ShellAction::ShowIntentions));
 }
 
 fn install_vcs(cx: &App) {

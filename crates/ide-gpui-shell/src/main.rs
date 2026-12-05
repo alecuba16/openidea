@@ -1611,6 +1611,17 @@ impl Shell {
                     }
                 }
             }
+            A::ShowIntentions => {
+                // The kit's ToggleCodeActions listener lives on the editor's
+                // Input element (gpui-base editor/mod.rs:297); dispatching the
+                // action walks the focus path, so the focused editor opens its
+                // own code-action menu (handle_code_action_trigger). No editor
+                // focus: the action dies unclaimed, same as a keystroke in TS.
+                window.dispatch_action(
+                    Box::new(gpui_kit::component::input::ToggleCodeActions),
+                    cx,
+                );
+            }
             A::SaveActiveDoc => {
                 // file.save is Save All (TS actions.ts:2026-2032): the
                 // visible pane goes through request_save (its buffer is

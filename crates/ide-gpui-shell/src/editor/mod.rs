@@ -2,6 +2,7 @@
 //! kit code editor. Keeps the host document in sync with every edit batch,
 //! like the React frontend's live CM6 change forwarding.
 
+pub mod code_actions;
 pub mod completion;
 pub mod diagnostics_render;
 pub mod find_strip;
@@ -546,6 +547,11 @@ impl EditorPane {
                     // the provider only runs the host op and translates items.
                     state.lsp_mut().completion_provider =
                         Some(completion::HostCompletionProvider::new(self.host.clone(), self.runtime.clone(), doc.id));
+                    // intentions.ts: code actions at the caret. The kit owns
+                    // the trigger (ToggleCodeActions), the menu and the accept
+                    // path; the provider runs the host ops and translates.
+                    state.lsp_mut().code_action_providers =
+                        vec![code_actions::HostCodeActionProvider::new(self.host.clone(), self.runtime.clone(), doc.id)];
                     state
                 });
                 if read_only {
