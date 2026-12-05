@@ -2901,32 +2901,51 @@ fn main() {
                             Action::ExpectContext(key, expectation) => {
                                 let key = key.clone();
                                 let expectation = expectation.clone();
-                                Ok(cx.update(|cx| {
-                                    // Same read path the when-clause evaluator
-                                    // uses (key_adapter.rs:140): the runner must
-                                    // see the keys publishers set, not a stale
-                                    // shell-side copy. None means the global is
-                                    // not installed (actions::init missing) —
-                                    // fail loudly, never vacuous-pass.
-                                    let Some(snapshot) =
-                                        ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot())
-                                    else {
-                                        return Err(format!(
-                                            "expect_context {key}: keymap global not installed"
-                                        ));
-                                    };
-                                    let published =
-                                        ide_gpui::platform::context::get_context(&snapshot, &key);
-                                    if uitest::context_matches(&expectation, published) {
-                                        Ok(())
-                                    } else {
-                                        Err(format!(
-                                            "expect_context {key}: expected {:?}, published {:?}",
-                                            expectation,
-                                            published.cloned()
-                                        ))
-                                    }
-                                }))
+                                // The publish is render-driven (editorTextFocus
+                                // lands in EditorPane::render's transition
+                                // block), and the runner pumps draws only on
+                                // Key/DumpPng; under load the first draw can
+                                // trail the assert. Poll like expect_overlay
+                                // (same 2s cap): a genuine publish settles,
+                                // a never-published key still fails loudly.
+                                Ok(cx
+                                    .spawn(async move |cx: &mut AsyncApp| {
+                                        let mut waited = 0u32;
+                                        loop {
+                                            let matched = cx.update(|cx| {
+                                                let Some(snapshot) =
+                                                    ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot())
+                                                else {
+                                                    return Err(format!(
+                                                        "expect_context {key}: keymap global not installed"
+                                                    ));
+                                                };
+                                                let published =
+                                                    ide_gpui::platform::context::get_context(&snapshot, &key);
+                                                Ok(uitest::context_matches(&expectation, published))
+                                            })?;
+                                            if matched {
+                                                return Ok::<(), String>(());
+                                            }
+                                            waited += 1;
+                                            if waited > 40 {
+                                                let published = cx
+                                                    .update(|cx| {
+                                                        ide_gpui::platform::key_adapter::with_context(cx, |live| {
+                                                            ide_gpui::platform::context::get_context(&live.snapshot(), &key).cloned()
+                                                        })
+                                                    })
+                                                    .unwrap_or_default();
+                                                return Err(format!(
+                                                    "expect_context {key}: expected {:?}, published {:?}",
+                                                    expectation,
+                                                    published
+                                                ));
+                                            }
+                                            _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                                        }
+                                    })
+                                    .await)
                             }
                             // Every other action goes through the shell's own
                             // method, the r8 path unchanged.

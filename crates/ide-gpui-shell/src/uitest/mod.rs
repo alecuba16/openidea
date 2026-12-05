@@ -358,9 +358,14 @@ pub fn known_key(name: &str) -> bool {
             continue;
         }
         // A trailing separator is gpui's literal dash key (`key -`,
-        // `key ctrl-`); interior empties would be parse errors.
+        // `key ctrl-`); the `+`-written form (`key cmd+-`) normalizes to a
+        // name with TWO empty parts (`cmd--`), and gpui's parser takes the
+        // literal `-` at the first one (keystroke.rs: empty component +
+        // dash-ending source). Mirror that: any empty component in a
+        // dash-ending name is the literal dash. Interior empties in a
+        // non-dash-ending name remain parse errors.
         if component.is_empty() {
-            if components.peek().is_none() && name.ends_with('-') {
+            if name.ends_with('-') {
                 key = Some("-");
                 break;
             }
@@ -732,6 +737,10 @@ mod tests {
         // Trailing dash is gpui's literal `-` key, not a missing key.
         assert!(known_key("ctrl-"));
         assert!(known_key("-"));
+        // The `+`-written literal dash (`cmd+-`, the folding script's
+        // `cmd+shift+-`) normalizes to the same dash-ending forms.
+        assert!(known_key("cmd+-"));
+        assert!(known_key("cmd+shift+-"));
         // Two key parts is a gpui parse error downstream.
         assert!(!known_key("cmd+a+b"));
     }
