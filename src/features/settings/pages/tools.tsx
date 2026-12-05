@@ -1140,7 +1140,7 @@ export const TOOLS_PAGES: PageSpec[] = [
             label: "Agents panel side",
             options: [
               { value: "left", label: "Left" },
-              { value: "current", label: "Right (current)" },
+              { value: "current", label: "Right (default)" },
             ],
             hint: "Applies to projects where you have not moved the panel yourself.",
           },

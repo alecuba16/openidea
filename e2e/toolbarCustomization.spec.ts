@@ -40,9 +40,11 @@ test("Customize Main Toolbar keeps layout actions above the groups and stacks th
 
   const actions = dialog.getByRole("toolbar", { name: "Toolbar actions" });
   const project = (group: typeof left) => group.getByRole("option", { name: "Project Widget", exact: true });
+  // The agents menu sits before the project selector by default; pick Project Widget to move it.
+  await project(left).click();
   await expect(project(left)).toHaveAttribute("aria-selected", "true");
   await actions.getByRole("button", { name: "Move Down" }).click();
-  await expect(left.getByRole("option").nth(1)).toHaveText("Project Widget");
+  await expect(left.getByRole("option").nth(2)).toHaveText("Project Widget");
   // Left has nothing further left; the arrows step through Center to Right and back.
   await expect(actions.getByRole("button", { name: "Move to Left" })).toBeDisabled();
   await actions.getByRole("button", { name: "Move to Center" }).click();
@@ -63,7 +65,8 @@ test("Customize Main Toolbar keeps layout actions above the groups and stacks th
   await expect(search).toHaveCount(0);
 
   await restore.click();
-  await expect(left.getByRole("option").first()).toHaveText("Project Widget");
+  await expect(left.getByRole("option").first()).toHaveText("New Agent Task");
+  await expect(left.getByRole("option").nth(1)).toHaveText("Project Widget");
   await expect(project(right)).toHaveCount(0);
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(dialog).toBeHidden();

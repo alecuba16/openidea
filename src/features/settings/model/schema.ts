@@ -343,7 +343,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     },
     placement: {
       topMenu: "left-before-project",
-      panel: "left",
+      panel: "current",
     },
     navigation: {
       click: "window",
@@ -498,7 +498,7 @@ function agentPlacementSettings(v: unknown): Required<Required<AgentSettings>["p
   const d = DEFAULT_SETTINGS.agents.placement;
   return {
     topMenu: oneOf(a.topMenu, ["left-before-project", "current"] as const, d.topMenu ?? "left-before-project"),
-    panel: oneOf(a.panel, ["left", "current"] as const, d.panel ?? "left"),
+    panel: oneOf(a.panel, ["left", "current"] as const, d.panel ?? "current"),
   };
 }
 
