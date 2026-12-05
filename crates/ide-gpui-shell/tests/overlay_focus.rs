@@ -8,8 +8,10 @@ use gpui_kit::{
     Render, Styled, TestAppContext, Window, WindowOptions, div, px, size,
 };
 
-use ide_gpui_shell::host::{HostHandle, ProjectSnapshot};
+use ide_gpui_shell::host::ProjectSnapshot;
 use ide_gpui_shell::tree::ProjectTree;
+use ide_host::{Host, HostConfig};
+use ide_language::LanguageRegistry;
 
 /// The shell's overlay-focus pattern in miniature: a tree island below, an
 /// overlay entity above whose focused child (an Input) owns Escape. The
@@ -93,7 +95,54 @@ fn open_harness(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<H
     cx.update(gpui_kit::init);
     let tmp = tempfile::tempdir().unwrap();
     let base = dunce::canonicalize(tmp.path()).unwrap();
-    let host = Arc::new(HostHandle::new(&base.join("host")).unwrap());
+    // The integration test cannot import the crate-private #[cfg(test)]
+    // TestHost, so this is the minimal runtime-thread host build (the
+    // HostHandle::new thread body minus the events half). The runtime is
+    // deliberately leaked: the same DECISION-1 leak as the boot path, and
+    // the harness keeps its tempdir alive (`tmp.keep()` below), so no
+    // teardown is needed — TestAppContext dies with the process.
+    let host = {
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<ide_core::IdeResult<Arc<Host>>>();
+        let base_for_thread = base.clone();
+        let handle = std::thread::Builder::new()
+            .name("overlay-focus-host".into())
+            .spawn(move || {
+                let worker_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(2, 8);
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(worker_threads)
+                    .max_blocking_threads(32)
+                    .enable_all()
+                    .build()
+                    .expect("tokio runtime");
+                // block_on below never returns (`pending().await` parks the
+                // thread), so the runtime lives for the process lifetime —
+                // the leak is structural, no forget needed.
+                runtime.block_on(async move {
+                    let (config_dir, data_dir) = (base_for_thread.join("config"), base_for_thread.join("data"));
+                    for dir in [&config_dir, &data_dir] {
+                        std::fs::create_dir_all(dir).unwrap();
+                    }
+                    let languages = Arc::new(LanguageRegistry::load(Some(&config_dir.join("languages"))).unwrap());
+                    let host = Arc::new(Host::new(HostConfig {
+                        config_dir,
+                        local_data_dir: data_dir.clone(),
+                        data_dir,
+                        languages,
+                        syntax: Arc::default(),
+                        sink_for: Box::new(|_| Arc::new(ide_core::NullSink)),
+                        owner: |w| w,
+                        runtime: tokio::runtime::Handle::current(),
+                        project_environment: false,
+                    }));
+                    let _ = done_tx.send(Ok(host.clone()));
+                    std::future::pending::<()>().await;
+                })
+            })
+            .unwrap();
+        let host = done_rx.recv().unwrap().unwrap();
+        let _ = handle;
+        host
+    };
     let snapshot = ProjectSnapshot { name: "t".into(), root: base.clone(), trusted: true };
     std::fs::write(base.join("zeta.rs"), "fn main() {}").unwrap();
     std::fs::create_dir_all(base.join("alpha")).unwrap();
@@ -105,7 +154,7 @@ fn open_harness(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<H
         // The tree reads the backend through the ipc global (boot path does
         // this in main); install the harness's host the same way or the
         // first `fetch` panics on the missing global.
-        ide_gpui::platform::ipc::set_host(cx, host.host().clone());
+        ide_gpui::platform::ipc::set_host(cx, host.clone());
         let bounds = Bounds { origin: Default::default(), size: size(px(800.), px(600.)) };
         let (window, content) = gpui_kit::open_window(
             WindowOptions { window_bounds: Some(gpui_kit::WindowBounds::Windowed(bounds)), ..Default::default() },

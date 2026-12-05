@@ -10,7 +10,7 @@ pub mod hover;
 
 use crate::editor::find_strip::FindStrip;
 use crate::gutter::{GutterLineDecorations, GutterMark};
-use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::Focusable;
 use gpui_kit::component::input::{
@@ -56,8 +56,8 @@ impl DocHandle {
         }
     }
 
-    pub async fn open(host: &HostHandle, path: PathBuf) -> IdeResult<Self> {
-        let info = doc_open(host.host(), MAIN_WINDOW, path).await?;
+    pub async fn open(host: &Arc<ide_host::Host>, path: PathBuf) -> IdeResult<Self> {
+        let info = doc_open(host, MAIN_WINDOW, path).await?;
         Ok(Self::new(info))
     }
 }
@@ -1396,7 +1396,7 @@ mod tests {
     #[test]
     fn live_sync_applies_batches_and_save_writes_disk() {
         let (host, file) = test_host();
-        let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
+        let doc = host.runtime().block_on(DocHandle::open(host.host(), file.clone())).unwrap();
 
         // Same path the pane uses: batch conversion against doc.text, then
         // DocSync's serialized worker.
@@ -1434,7 +1434,7 @@ mod tests {
     #[test]
     fn out_of_sync_between_batches_recovers_via_snapshot_resync() {
         let (host, file) = test_host();
-        let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
+        let doc = host.runtime().block_on(DocHandle::open(host.host(), file.clone())).unwrap();
         let host_ref = host.host();
 
         // Another writer bumps the version between batch 1 and batch 2.
@@ -1466,7 +1466,7 @@ mod tests {
     fn doc_handle_open_reads_text_language_and_readonly_from_the_host() {
         let (host, _file) = test_host();
 
-        let doc = host.runtime().block_on(DocHandle::open(&host, _file.clone())).unwrap();
+        let doc = host.runtime().block_on(DocHandle::open(host.host(), _file.clone())).unwrap();
         assert_eq!(doc.text, "fn main() {}");
         assert_eq!(doc.language, LanguageId::new("rust"));
         assert!(!doc.read_only);
@@ -1476,7 +1476,7 @@ mod tests {
     fn doc_handle_carries_the_host_doc_id_and_base_version() {
         let (host, _file) = test_host();
 
-        let doc = host.runtime().block_on(DocHandle::open(&host, _file.clone())).unwrap();
+        let doc = host.runtime().block_on(DocHandle::open(host.host(), _file.clone())).unwrap();
 
         let host_ref = host.host();
         let snapshot = host.runtime().block_on(doc_snapshot(host_ref, MAIN_WINDOW, doc.id)).unwrap();
@@ -1487,7 +1487,7 @@ mod tests {
     #[test]
     fn doc_handle_open_failure_is_reported_not_panicked() {
         let (host, root) = TestHost::with_temp_base();
-        let missing = host.runtime().block_on(DocHandle::open(&host, root.join("nope.rs")));
+        let missing = host.runtime().block_on(DocHandle::open(host.host(), root.join("nope.rs")));
         assert!(missing.is_err(), "opening a nonexistent file must be an error");
     }
 
@@ -1515,7 +1515,7 @@ mod tests {
     fn sync_and_save_writes_the_buffer_and_reports_a_closed_document_as_an_error() {
         let (host, file) = test_host();
 
-        let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
+        let doc = host.runtime().block_on(DocHandle::open(host.host(), file.clone())).unwrap();
         let edited = "fn main() { let x = 1; }".to_string();
         let host_ref = host.host();
         let version =
@@ -1533,7 +1533,7 @@ mod tests {
     fn out_of_sync_edit_is_retried_against_a_fresh_snapshot_without_losing_the_buffer() {
         let (host, file) = test_host();
 
-        let doc = host.runtime().block_on(DocHandle::open(&host, file.clone())).unwrap();
+        let doc = host.runtime().block_on(DocHandle::open(host.host(), file.clone())).unwrap();
         let host_ref = host.host();
 
         // Another writer bumps the version past doc.base_version.
@@ -1555,7 +1555,7 @@ mod tests {
         // Pins the error contract the retry path branches on.
         let (host, _file) = test_host();
 
-        let doc = host.runtime().block_on(DocHandle::open(&host, _file.clone())).unwrap();
+        let doc = host.runtime().block_on(DocHandle::open(host.host(), _file.clone())).unwrap();
         let host_ref = host.host();
         let first = super::full_replace_change_set(&doc.text, "two");
         host.runtime().block_on(doc_edit(host_ref, MAIN_WINDOW, doc.id, doc.base_version, first)).unwrap();
