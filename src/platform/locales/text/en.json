@@ -7603,5 +7603,7 @@
   "Needs input": "Needs input",
   "Usage limit": "Usage limit",
   "Archived": "Archived",
-  "Workers": "Workers"
+  "Workers": "Workers",
+  "Interrupted": "Interrupted",
+  "Waiting for network": "Waiting for network"
 }
