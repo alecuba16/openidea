@@ -14,6 +14,7 @@ use gpui_kit::{
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeEvent, OutlineItem};
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use std::path::{Path, PathBuf};
@@ -345,10 +346,11 @@ impl StructureToolWindow {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
         match &self.state {
             StructureState::NoFile => {
                 div().id("structure-empty").flex_1().py(px(spacing.two + spacing.half)).px(px(spacing.three)).child(
-                    Label::new("No file open")
+                    Label::new(tx.tx("No file is open", &[]))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
                         .text_color(theme.ink_muted()),
@@ -356,7 +358,7 @@ impl StructureToolWindow {
             }
             StructureState::Loading(_) => {
                 div().id("structure-loading").flex_1().py(px(spacing.two + spacing.half)).px(px(spacing.three)).child(
-                    Label::new("Loading symbols…")
+                    Label::new(tx.tx("Loading symbols…", &[]))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
                         .text_color(theme.ink_muted()),
@@ -375,7 +377,7 @@ impl StructureToolWindow {
                 // file, not an error. The path names the blank so the state is
                 // readable, not faked.
                 div().id("structure-none").flex_1().py(px(spacing.two + spacing.half)).px(px(spacing.three)).child(
-                    Label::new(format!("No symbols in {}", path.display()))
+                    Label::new(tx.tx("No symbols in {path}", &[("path", path.display().to_string().as_str())]))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
                         .text_color(theme.ink_muted()),
@@ -545,7 +547,7 @@ impl Render for StructureToolWindow {
                     .border_b_1()
                     .border_color(self.theme.hairline())
                     .child(
-                        Label::new("Structure")
+                        Label::new(i18n::text_catalogs(cx).tx("Structure", &[]))
                             .id("structure-title")
                             .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
                             .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))

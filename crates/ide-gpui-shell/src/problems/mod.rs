@@ -13,6 +13,7 @@ use gpui_kit::{
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{Diagnostic, IdeEvent, Severity};
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use std::collections::{BTreeMap, HashSet};
@@ -67,6 +68,16 @@ impl SeverityGroup {
             Self::Error => show.error,
             Self::Warning => show.warning,
             Self::Info => show.info,
+        }
+    }
+
+    /// The ProblemsToolbar toggle titles (ProblemsView.tsx:249-266): the
+    /// catalog key with a {count} slot, the row renders through tx().
+    pub fn title_key(self) -> &'static str {
+        match self {
+            Self::Error => "Show Errors ({count})",
+            Self::Warning => "Show Warnings ({count})",
+            Self::Info => "Show Infos and Hints ({count})",
         }
     }
 }
@@ -312,12 +323,20 @@ pub enum ProblemsState {
 }
 
 impl ProblemsState {
-    pub fn empty_note(&self) -> Option<String> {
+    /// Key and params of the pane's blank-state note; None = rows show.
+    pub fn empty_note_parts(&self) -> Option<(&'static str, Vec<(&'static str, String)>)> {
         match self {
-            Self::Loading => Some("Waiting for diagnostics…".into()),
-            Self::Live(store) if store.is_empty() => Some("No problems found".into()),
+            Self::Loading => Some(("Waiting for diagnostics…", Vec::new())),
+            Self::Live(store) if store.is_empty() => Some(("No problems found", Vec::new())),
             Self::Live(_) => None,
         }
+    }
+
+    /// The pane's blank-state note through the active catalogs; None = rows show.
+    pub fn empty_note(&self, cx: &App) -> Option<String> {
+        let (key, params) = self.empty_note_parts()?;
+        let borrowed: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+        Some(i18n::text_catalogs(cx).tx(key, &borrowed))
     }
 }
 
@@ -697,14 +716,14 @@ impl ProblemsToolWindow {
             .border_b_1()
             .border_color(theme.hairline())
             .child(self.tool_button(
-                "Expand All",
+                &i18n::text_catalogs(cx).tx("Expand All", &[]),
                 &self.expand_focus_handle,
                 cx.listener(|problems, _: &ClickEvent, _, cx| {
                     problems.collapse_all(false, cx);
                 }),
             ))
             .child(self.tool_button(
-                "Collapse All",
+                &i18n::text_catalogs(cx).tx("Collapse All", &[]),
                 &self.collapse_focus_handle,
                 cx.listener(|problems, _: &ClickEvent, _, cx| {
                     problems.collapse_all(true, cx);
@@ -712,10 +731,8 @@ impl ProblemsToolWindow {
             ));
         for (index, (group, count)) in toggles.into_iter().enumerate() {
             let pressed = group.is_on(self.show);
-            let label = match group {
-                SeverityGroup::Info => "info (incl. hints)",
-                _ => group.label(),
-            };
+            let count = count.to_string();
+            let label = i18n::text_catalogs(cx).tx(group.title_key(), &[("count", count.as_str())]);
             bar = bar.child(
                 div()
                     .id(format!("problems-toggle-{}", group.label()))
@@ -744,7 +761,7 @@ impl ProblemsToolWindow {
                         }
                     }))
                     .child(
-                        Label::new(format!("{label} {count}"))
+                        Label::new(label)
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small))
                             .text_color(if pressed { theme.ink() } else { theme.ink_secondary() }),
@@ -819,7 +836,7 @@ impl ProblemsToolWindow {
                         .flex_1()
                         .p(px(spacing.two))
                         .child(
-                            Label::new("No problems match the filters")
+                            Label::new(i18n::text_catalogs(cx).tx("No problems match the filters", &[]))
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_ui))
                                 .text_color(theme.ink_muted()),
@@ -880,7 +897,7 @@ impl ProblemsToolWindow {
                 wrapper.into_any_element()
             }
             state => {
-                let note = state.empty_note().unwrap_or_else(|| "No problems found".to_string());
+                let note = state.empty_note(cx).unwrap_or_else(|| i18n::text_catalogs(cx).tx("No problems found", &[]));
                 div()
                     .flex_1()
                     .p(px(spacing.two))
@@ -1221,13 +1238,21 @@ mod tests {
 
     #[test]
     fn state_notes_are_honest_per_state() {
-        assert_eq!(ProblemsState::Loading.empty_note().as_deref(), Some("Waiting for diagnostics…"));
+        // Keys match the pane's blank-state notes; rendered through the
+        // English catalog like i18n.rs's own tests (no globals).
+        let catalog = ide_gpui::platform::i18n::TextCatalog::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+            "en",
+        )
+        .expect("English catalog loads");
+        let render = |key: &str| catalog.tx(key, &[]);
+        assert_eq!(ProblemsState::Loading.empty_note_parts().map(|(k, _)| render(k)), Some("Waiting for diagnostics…"));
         let mut state = ProblemsState::Live(ProblemsStore::default());
-        assert_eq!(state.empty_note().as_deref(), Some("No problems found"));
+        assert_eq!(state.empty_note_parts().map(|(k, _)| render(k)), Some("No problems found"));
         let mut store = ProblemsStore::default();
         store.replace(PathBuf::from("/p/a.rs"), "s".into(), &[item("boom", Severity::Error)]);
         state = ProblemsState::Live(store);
-        assert_eq!(state.empty_note(), None, "a populated list shows rows, not a note");
+        assert_eq!(state.empty_note_parts(), None, "a populated list shows rows, not a note");
     }
 
     /// Mirrors the store semantics the event loop exercises, without a host:
