@@ -117,6 +117,16 @@ pub enum ShellAction {
     ActivateAgents,
     ActivateGithubPullRequests,
     ActivateDatabase,
+    /// `agents.openTaskInEditor` (taskActions.ts:324): a hidden drop/row
+    /// action, its payload (the task id) resolves at the drain — `RunFn`
+    /// carries no arg, so the drain reads the Agents pane's selected task.
+    OpenAgentTask,
+    /// `agents.findInConversation` (index.ts:320): opens the focused
+    /// session's find surface; the drain owns that surface.
+    FindInConversation,
+    /// `github.pullRequest.showTimeline` (github/index.ts:222): opens the
+    /// selected PR's timeline tab; the drain reads the PR pane's selection.
+    OpenPrTimeline,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -476,6 +486,45 @@ fn install_debug(cx: &App) {
     // (DB_TOOL_WINDOW, store.ts:87); the preset binding lands with the
     // keymap profile regen.
     register(cx, spec("db.showToolWindow", "Database", Some("projectOpen"), None, ShellAction::ActivateDatabase));
+    // The kind-tab rows. `agents.openTaskInEditor` (taskActions.ts:324-331)
+    // is hidden and arg-driven: the drag-drop and row paths execute it
+    // with the task id; `RunFn` carries no arg, so the drain resolves the
+    // selected task from the Agents pane. `agents.findInConversation`
+    // (agents/index.ts:320-326) gates on `agentSessionFocus` and opens the
+    // focused session's find surface. `github.pullRequest.showTimeline`
+    // (github/index.ts:220-226) is the PR timeline route, gated on the
+    // connected context.
+    register(
+        cx,
+        ActionSpec {
+            id: "agents.openTaskInEditor".into(),
+            title: "Open Agent Task in Editor".into(),
+            category: Some("Agents".into()),
+            hidden: true,
+            run: Some(Box::new(move |_| push(ShellAction::OpenAgentTask))),
+            ..Default::default()
+        },
+    );
+    register(
+        cx,
+        spec(
+            "agents.findInConversation",
+            "Find in Conversation",
+            Some("agentSessionFocus"),
+            None,
+            ShellAction::FindInConversation,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "github.pullRequest.showTimeline",
+            "View Timeline",
+            Some("projectOpen && githubConnected"),
+            None,
+            ShellAction::OpenPrTimeline,
+        ),
+    );
 }
 
 /// The notebook rows, inert by construction (sabertooth's wave-5 memo §3

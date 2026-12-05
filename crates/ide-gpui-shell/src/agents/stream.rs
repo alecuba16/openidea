@@ -333,6 +333,28 @@ pub fn question_answer(questions: &[ide_agent::AgentQuestion], picked: &[Vec<Str
     serde_json::to_string(&serde_json::Value::Object(map)).ok()
 }
 
+/// The uitest verb arm's canned conversation (three rows: a user entry,
+/// an assistant entry, a thought — the same shapes the stream's tests
+/// seed). The shell's `open_agent_task` mounts the tab, seeds the store
+/// with these, and `expect_conversation_rows` reads the painted rows.
+pub fn canned_session_entries() -> Vec<AgentEntry> {
+    vec![
+        AgentEntry::User {
+            text: "Fix the failing test".to_owned(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            sent_ms: None,
+            done_ms: None,
+            steered: false,
+            recovery: None,
+            retry_attempt: None,
+            turn_summary: None,
+        },
+        AgentEntry::Agent { text: "Looking into it.".to_owned() },
+        AgentEntry::Thought { text: "Reading the test file first.".to_owned(), started_ms: None },
+    ]
+}
+
 /// The conversation store of one task: entries by subagent key
 /// (`entriesKey`, model.ts:41 — this is B2's `subagent_key`), the entry
 /// fold above, load state.
@@ -489,6 +511,18 @@ impl SessionStream {
             }
             None => Vec::new(),
         }
+    }
+
+    /// The painted-row count, the `expect_conversation_rows` verb's read.
+    pub fn conversation_row_count(&self) -> usize {
+        self.rows().len()
+    }
+
+    /// The verb path's load-settled marker (ruling 4): the canned seed
+    /// stands in for a completed `agent_entries`, so the loading veil
+    /// lifts without a host hop.
+    pub fn set_loaded(&mut self) {
+        self.loading = false;
     }
 
     /// Grows the tail cap by one batch (`loadEarlier`, Stream.tsx:388):

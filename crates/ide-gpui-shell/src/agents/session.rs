@@ -22,6 +22,15 @@ pub fn session_key(task: &str) -> String {
     format!("agent:{task}")
 }
 
+/// The uitest verb arm's canned session input: a task whose tab the
+/// `open_agent_task` verb opens. Seeding the conversation is the shell's
+/// `SessionStream::store_mut().seed(&task, None, canned_session_entries())`
+/// after mounting — the stream starts empty, the verb fills it (rhino's
+/// main.rs arm owns that call sequence).
+pub fn canned_agent_session(task: &str) -> SessionInput {
+    SessionInput { task: task.to_owned(), title: Some("Fix the failing test".to_owned()) }
+}
+
 /// The session editor's input: one task's conversation as a tab.
 /// index.ts:190's `data: { task }`, plus the title snapshot a restored
 /// tab carries when the store has not loaded yet (`data.title`).

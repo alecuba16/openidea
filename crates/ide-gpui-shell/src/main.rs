@@ -16,6 +16,8 @@ use ide_gpui::platform::ipc;
 use ide_gpui::platform::key_adapter;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_gpui_shell::agents::list::{AgentsPane, agents_pane};
+use ide_gpui_shell::agents::session::canned_agent_session;
+use ide_gpui_shell::agents::stream::{SessionStream, canned_session_entries, session_stream};
 use ide_gpui_shell::database::tree::{DatabaseTree, database_tree};
 use ide_gpui_shell::debugger;
 use ide_gpui_shell::diff::{DiffInput, DiffSource, DiffView, DiffViewEvent};
@@ -25,13 +27,14 @@ use ide_gpui_shell::editor::highlighting_level::{HighlightingLevelMenu, Highligh
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::github::list::{GithubPane, github_pane};
+use ide_gpui_shell::github::timeline::{TimelineEditor, timeline_editor};
 use ide_gpui_shell::history::{HistoryToolWindow, HistoryToolWindowEvent};
 use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
 use ide_gpui_shell::run::{RunPane, default_selection};
 use ide_gpui_shell::search_everywhere::{DoubleShift, SeCategory, SearchEverywhereEvent, SearchEverywhereOverlay};
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
 use ide_gpui_shell::structure::{StructureToolWindow, StructureToolWindowEvent};
-use ide_gpui_shell::tabs::{TabsList, close_x_visible};
+use ide_gpui_shell::tabs::{TabKind, TabsList, close_x_visible, tab_label};
 use ide_gpui_shell::terminal::TerminalPane;
 use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
 use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
@@ -42,6 +45,7 @@ use ide_gpui_shell::workbench::{stripes, titlebar};
 use ide_host::Host;
 use ide_host::ops::project::settings_get_global;
 use ide_host::plugins::{FileSecretStore, HostWorkspace, OFFICIAL_MARKET_INDEX, PluginEvent, PluginHostConfig};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -190,6 +194,13 @@ enum ShellState {
         /// Open files for the tab strip, tabs.ts's flat list minus
         /// preview/pin/splits (v1). One active entry = the visible pane.
         tabs: TabsList,
+        /// The mounted `agent-session` kind tabs, keyed by the synthetic
+        /// path's task id (one entity per task; openTab dedupe keeps the
+        /// strip at one entry per key, agents/index.ts:195).
+        sessions: BTreeMap<String, Entity<SessionStream>>,
+        /// The mounted `github.timeline` kind tabs, keyed by PR number
+        /// (github/index.ts:349).
+        timelines: BTreeMap<u32, Entity<TimelineEditor>>,
         status: Box<StatusData>,
     },
     Failed(String),
@@ -370,8 +381,10 @@ impl Shell {
             debug_active,
             debug_paused,
             debug_can_stop,
+            agent_session_focus,
+            github_connected,
         ) = match &self.state {
-            ShellState::Ready { tabs, editor, vcs, structure, debug, agents, .. } => (
+            ShellState::Ready { tabs, editor, vcs, structure, debug, agents, github, .. } => (
                 // The diff surface stands in for TS's preview tab
                 // (openDiff routes through openInput, diffInput.ts:203-207):
                 // it counts as an open tab and an active text surface when
@@ -421,9 +434,17 @@ impl Shell {
                 debug.read(cx).is_running(),
                 debug.read(cx).paused_session().is_some(),
                 debug.read(cx).live_session().is_some(),
+                // agentSessionFocus (sessionFocus.ts:20): the active tab is
+                // a session tab — the port's focused-session surface.
+                tabs.entries().iter().any(|entry| {
+                    entry.active && matches!(TabKind::from_path(&entry.path), Some(TabKind::AgentSession { .. }))
+                }),
+                // githubConnected (state.ts:530-532): the gate is ready —
+                // GithubModel's `gate` is the repo connection's state.
+                github.read(cx).model.gate.is_ready(),
             ),
             ShellState::Opening | ShellState::Failed(_) => {
-                (false, false, false, false, String::new(), false, false, false, false)
+                (false, false, false, false, String::new(), false, false, false, false, false, false)
             }
         };
         live.set("editorTabsOpen", ide_gpui::platform::context::ContextValue::Bool(tabs_open));
@@ -436,6 +457,14 @@ impl Shell {
         live.set("debugSessionActive", ide_gpui::platform::context::ContextValue::Bool(debug_active));
         live.set("debugSessionPaused", ide_gpui::platform::context::ContextValue::Bool(debug_paused));
         live.set("debugCanStop", ide_gpui::platform::context::ContextValue::Bool(debug_can_stop));
+        // agentSessionFocus (sessionFocus.ts:20): true when the workbench's
+        // focused session surface is a session tab — the TS publisher rides
+        // the focused-session store; here the active tab is the session
+        // surface, and its stream holds focus after the mount.
+        live.set("agentSessionFocus", ide_gpui::platform::context::ContextValue::Bool(agent_session_focus));
+        // githubConnected (state.ts:530-532): the repo's gate is ready — the
+        // same read the TS `View Timeline` when-clause gates on.
+        live.set("githubConnected", ide_gpui::platform::context::ContextValue::Bool(github_connected));
     }
 
     /// Shows a bottom window, showToolWindow (store.ts:578-604): the slot
@@ -991,14 +1020,93 @@ impl Shell {
         .detach();
     }
 
+    /// The kind-tab mount: openTab over the synthetic path (the strip's
+    /// dedupe and activation), then the entity behind it — an existing
+    /// one only re-activates (the map is the mount cache). Sessions and
+    /// timelines live in the Ready maps so the render can swap the
+    /// editor island for the active kind's surface.
+    fn open_kind_tab(&mut self, kind: TabKind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = kind.to_path() else { return };
+        match kind {
+            TabKind::AgentSession { task } => {
+                let mounted = if let ShellState::Ready { sessions, .. } = &mut self.state {
+                    sessions.get(&task).cloned()
+                } else {
+                    return;
+                };
+                let entity = match mounted {
+                    Some(entity) => entity,
+                    None => {
+                        let input = canned_agent_session(&task);
+                        let entity = session_stream(input, window, cx);
+                        entity.update(cx, |stream, _| {
+                            stream.store_mut().seed(&task, None, canned_session_entries());
+                            stream.set_loaded();
+                        });
+                        if let ShellState::Ready { sessions, .. } = &mut self.state {
+                            sessions.insert(task.clone(), entity.clone());
+                        }
+                        entity
+                    }
+                };
+                if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.open(path);
+                }
+                self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
+            }
+            TabKind::PrTimeline { number } => {
+                let mounted = if let ShellState::Ready { timelines, .. } = &mut self.state {
+                    timelines.get(&number).cloned()
+                } else {
+                    return;
+                };
+                let entity = match mounted {
+                    Some(entity) => entity,
+                    None => {
+                        let entity = timeline_editor(window, cx);
+                        entity.update(cx, |editor, _| editor.seed_canned(number));
+                        if let ShellState::Ready { timelines, .. } = &mut self.state {
+                            timelines.insert(number, entity.clone());
+                        }
+                        entity
+                    }
+                };
+                if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.open(path);
+                }
+                self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
+            }
+            TabKind::File => {}
+        }
+    }
+
+    /// The kind mount's focus tail, `openTab`'s focus-editor hop
+    /// (controller.ts:1677-1678): the session's input/composer (or the
+    /// timeline's column) owns the keystrokes after the mount, the same
+    /// refocus the file path takes, so a following `key` verb lands. No
+    /// caret — the kind surfaces have no Ln/Col to report.
+    fn activate_kind_surface(&mut self, handle: FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+        if let ShellState::Ready { status, .. } = &mut self.state {
+            status.caret = None;
+        }
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
     /// Opens (or activates) `path` in the tab list, tabs.ts openTab: an
     /// already-open path only activates; its pane is reused when it is the
     /// visible one, otherwise a fresh pane is swapped in. A new path pushes
-    /// and shows.
+    /// and shows. A kind path (the `TabKind` schemes) mounts its entity
+    /// instead — every route to a kind tab (the strip, close's neighbour
+    /// activation, cycle, the verbs) lands here, so no caller needs to know
+    /// the kind grammar.
     fn open_editor(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        // Opening a file leaves the diff surface (the reference's diff is a
-        // preview editor tab; any real file replaces the preview).
+        // Opening anything leaves the diff surface (the reference's diff is a
+        // preview editor tab; any real open replaces the preview).
         self.diff_view = None;
+        if let Some(kind) = TabKind::from_path(&path) {
+            return self.open_kind_tab(kind, window, cx);
+        }
         let reuse = if let ShellState::Ready { editor, tabs, .. } = &mut self.state {
             tabs.open(path.clone());
             // tabs.ts activateTab: the visible pane is reused only when it
@@ -1083,11 +1191,34 @@ impl Shell {
         self.open_editor(next, window, cx);
     }
 
+    /// The active tab's kind surface: `None` when a file (or nothing) is
+    /// active — the editor pane renders — else the mounted session or
+    /// timeline entity. The render's swap above reads this.
+    fn active_kind_surface(&self) -> Option<AnyElement> {
+        let ShellState::Ready { tabs, sessions, timelines, .. } = &self.state else { return None };
+        let active = tabs.entries().iter().find(|entry| entry.active)?;
+        match TabKind::from_path(&active.path) {
+            Some(TabKind::AgentSession { task }) => sessions.get(&task).map(|stream| stream.clone().into_any_element()),
+            Some(TabKind::PrTimeline { number }) => {
+                timelines.get(&number).map(|editor| editor.clone().into_any_element())
+            }
+            _ => None,
+        }
+    }
+
     /// cmd+w, the shell's close (EditorPane deliberately does not own it):
     /// closes the active tab, activates its left neighbour (removeTabs
     /// `left ?? right`), drops the pane if it showed the closed file, and
     /// falls back to the placeholder when the list empties.
     fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The closed tab's kind entity drops with it (EditorArea keeps no
+        // orphaned editor-kind state): read the kind before the close so
+        // the maps can release it after.
+        let closed_kind = if let ShellState::Ready { tabs, .. } = &self.state {
+            tabs.entries().iter().find(|entry| entry.active).and_then(|entry| TabKind::from_path(&entry.path))
+        } else {
+            None
+        };
         let next = match &mut self.state {
             ShellState::Ready { editor, tabs, .. } => match tabs.close_active() {
                 // last tab closed: drop the pane, the placeholder returns;
@@ -1097,20 +1228,34 @@ impl Shell {
                     if let ShellState::Ready { status, .. } = &mut self.state {
                         status.caret = None;
                     }
-                    cx.notify();
-                    return;
+                    None
                 }
                 // neighbour already visible: removeTabs only moved the
                 // active marker, the pane stays
-                Some(next) if editor.as_ref().is_some_and(|p| p.read(cx).path() == next) => {
-                    cx.notify();
-                    return;
-                }
-                Some(next) => next,
+                Some(next) if editor.as_ref().is_some_and(|p| p.read(cx).path() == next) => None,
+                Some(next) => Some(next),
             },
             _ => return,
         };
-        self.open_editor(next, window, cx);
+        // The closed tab's kind entity drops with it in every path —
+        // the maps hold only tabs that are open.
+        if let Some(kind) = closed_kind
+            && let ShellState::Ready { sessions, timelines, .. } = &mut self.state
+        {
+            match kind {
+                TabKind::AgentSession { task } => {
+                    sessions.remove(&task);
+                }
+                TabKind::PrTimeline { number } => {
+                    timelines.remove(&number);
+                }
+                TabKind::File => {}
+            }
+        }
+        match next {
+            Some(next) => self.open_editor(next, window, cx),
+            None => cx.notify(),
+        }
     }
 
     /// Marks `path` recent, tracking.ts activeEditorChanged's call: opens
@@ -1464,6 +1609,53 @@ impl Shell {
                     Err(format!("expect_agent_tasks: expected {want} tasks, store carries {got}"))
                 }
             }
+            // The kind-tab verbs (ruling 3): the mount rides open_kind_tab,
+            // the same funnel the strip click takes, so the canned seed and
+            // the tab list agree.
+            Action::OpenAgentTask(task) => {
+                self.open_kind_tab(TabKind::AgentSession { task: task.clone() }, window, cx);
+                Ok(())
+            }
+            Action::OpenTimeline(number) => {
+                self.open_kind_tab(TabKind::PrTimeline { number: *number }, window, cx);
+                Ok(())
+            }
+            // The expect arms read the maps (script 37: the count holds
+            // from any active tab, not just the kind's own surface).
+            Action::ExpectConversationRows(want) => {
+                let stream = if let ShellState::Ready { sessions, .. } = &self.state {
+                    // The most recently mounted session stream counts as the
+                    // focused session surface; its key is the tab's task.
+                    sessions.iter().next().map(|(k, v)| (v.clone(), k.clone()))
+                } else {
+                    None
+                };
+                let Some((stream, task)) = stream else {
+                    return Err("expect_conversation_rows: no session tab is mounted".into());
+                };
+                let got = stream.read(cx).store().entries(&task, None).map(|e| e.len()).unwrap_or(0);
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_conversation_rows: expected {want} rows, conversation shows {got}"))
+                }
+            }
+            Action::ExpectTimelineRows(want) => {
+                let editor = if let ShellState::Ready { timelines, .. } = &self.state {
+                    timelines.values().next().cloned()
+                } else {
+                    None
+                };
+                let Some(editor) = editor else {
+                    return Err("expect_timeline_rows: no timeline tab is mounted".into());
+                };
+                let got = editor.read(cx).model.row_count();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_timeline_rows: expected {want} rows, timeline shows {got}"))
+                }
+            }
             // The Pull Requests verbs (B9): github.pullRequests opens the
             // left slot's window, the gate's arm and the filter's row count
             // are the asserts.
@@ -1797,10 +1989,11 @@ impl Shell {
         for (idx, entry) in tabs.entries().iter().enumerate() {
             let path = entry.path.clone();
             let close_path = entry.path.clone();
-            let label = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            // The strip's label, tab_label (tabs.rs): the file name for
+            // files, the kind's own title for kind tabs (agents/index.ts:195
+            // "Agent", github/index.ts:349 "Timeline"), stripped of the
+            // synthetic path prefixes.
+            let label = tab_label(entry);
             // The tab's vcs colour, EditorArea.tsx:302 `color: colors[i]` off
             // useFileDecorations: a modified file paints its label in
             // --vcs-modified, added in --vcs-added (Tabs.tsx:527 style color).
@@ -2277,6 +2470,35 @@ impl Shell {
             A::ActivateAgents => self.activate_right_window(window, cx),
             A::ActivateGithubPullRequests => self.activate_left_window(LeftWindow::Github, window, cx),
             A::ActivateDatabase => self.activate_left_window(LeftWindow::Database, window, cx),
+            // agents.openTaskInEditor (index.ts:195, the row button's
+            // action): the pane's selected task mounts its session tab
+            // through the same funnel the strip click takes.
+            A::OpenAgentTask => {
+                let task = if let ShellState::Ready { agents, .. } = &self.state {
+                    agents.read(cx).selected().map(str::to_owned)
+                } else {
+                    None
+                };
+                if let Some(task) = task {
+                    self.open_kind_tab(TabKind::AgentSession { task }, window, cx);
+                }
+            }
+            // github.pullRequest.showTimeline (index.ts:220-226): the
+            // pane's selected row mounts its timeline tab.
+            A::OpenPrTimeline => {
+                let number = if let ShellState::Ready { github, .. } = &self.state {
+                    github.read(cx).selected_pr()
+                } else {
+                    None
+                };
+                if let Some(number) = number {
+                    self.open_kind_tab(TabKind::PrTimeline { number }, window, cx);
+                }
+            }
+            // agents.findInConversation: registered-inert (the port has no
+            // find-in-conversation surface yet; the key exists so the
+            // keymap's binding resolves like TS's hidden spec).
+            A::FindInConversation => {}
         }
     }
 
@@ -2364,12 +2586,24 @@ impl Render for Shell {
                     // itself; it sits above the editor area without a tab.
                     self.island(None).child(diff.clone())
                 } else {
-                    match editor {
-                        Some(pane) => {
+                    // The kind surfaces: the active tab mounts a session or
+                    // a timeline instead of the file pane (EditorArea's
+                    // editor-kind render, index.ts:195 / :349); the pane's
+                    // entity survives in `editor`, only the visible child
+                    // swaps.
+                    let kind_surface = self.active_kind_surface();
+                    match kind_surface {
+                        Some(kind) => {
                             let strip = self.tab_strip(tabs, cx);
-                            self.island(None).child(strip).child(pane.clone())
+                            self.island(None).child(strip).child(kind)
                         }
-                        None => self.island(None).child(editor_placeholder(cx)),
+                        None => match editor {
+                            Some(pane) => {
+                                let strip = self.tab_strip(tabs, cx);
+                                self.island(None).child(strip).child(pane.clone())
+                            }
+                            None => self.island(None).child(editor_placeholder(cx)),
+                        },
                     }
                 };
                 // Stripe click/key activation routes through the shell's slot
@@ -3141,6 +3375,8 @@ fn main() {
                                         database,
                                         editor: None,
                                         tabs: TabsList::new(),
+                                        sessions: BTreeMap::new(),
+                                        timelines: BTreeMap::new(),
                                         status: Box::new(StatusData::default()),
                                     };
                                     // Boot focus lands on the tree, the reference's

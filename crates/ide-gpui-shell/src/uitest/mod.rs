@@ -202,6 +202,20 @@ pub enum Action {
     DatabaseOpenWindow,
     ExpectDbTree(usize),
     ExpandDbTree(String),
+    /// Opens an agent session tab (the `agent-session` kind, the
+    /// `agents.openTaskInEditor` route): the canned task id is the tab's
+    /// data, the synthetic path `agents://session/<task>` its key.
+    OpenAgentTask(String),
+    /// Opens a PR timeline tab (the `github.timeline` kind, the
+    /// `github.pullRequest.showTimeline` route): the canned PR number is
+    /// the tab's data, `github://timeline/<number>` its key.
+    OpenTimeline(u32),
+    /// The session tab's conversation-row assert: how many rows the open
+    /// session stream paints right now.
+    ExpectConversationRows(usize),
+    /// The timeline tab's row assert: how many items the open timeline
+    /// editor paints right now.
+    ExpectTimelineRows(usize),
 }
 
 impl Action {
@@ -252,6 +266,10 @@ impl Action {
             Action::DatabaseOpenWindow => "database_open_window",
             Action::ExpectDbTree(_) => "expect_db_tree",
             Action::ExpandDbTree(_) => "expand_db_tree",
+            Action::OpenAgentTask(_) => "open_agent_task",
+            Action::OpenTimeline(_) => "open_timeline",
+            Action::ExpectConversationRows(_) => "expect_conversation_rows",
+            Action::ExpectTimelineRows(_) => "expect_timeline_rows",
         }
     }
 }
@@ -534,6 +552,34 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 }
             }
             "expand_db_tree" => Action::ExpandDbTree(arg(verb, rest, idx)?),
+            "open_agent_task" => Action::OpenAgentTask(arg(verb, rest, idx)?),
+            "open_timeline" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u32>() {
+                    Ok(n) => Action::OpenTimeline(n),
+                    Err(_) => {
+                        return Err(format!("line {}: open_timeline needs a PR number, got '{}'", idx + 1, n));
+                    }
+                }
+            }
+            "expect_conversation_rows" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectConversationRows(n),
+                    Err(_) => {
+                        return Err(format!("line {}: expect_conversation_rows needs a count, got '{}'", idx + 1, n));
+                    }
+                }
+            }
+            "expect_timeline_rows" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectTimelineRows(n),
+                    Err(_) => {
+                        return Err(format!("line {}: expect_timeline_rows needs a count, got '{}'", idx + 1, n));
+                    }
+                }
+            }
             "expect_agent_tasks" => {
                 let n = arg(verb, rest, idx)?;
                 match n.parse::<usize>() {

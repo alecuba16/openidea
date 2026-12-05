@@ -160,10 +160,97 @@ impl TimelineModel {
     pub fn description(&self) -> Option<&str> {
         self.details.as_ref().map(|d| if d.body.trim().is_empty() { "No description provided" } else { &d.body })
     }
+
+    /// The painted-item count, the `expect_timeline_rows` verb's read
+    /// (the commits item plus the merged posts).
+    pub fn row_count(&self) -> usize {
+        self.items().len()
+    }
+}
+
+/// The uitest verb arm's canned timeline (ruling 4): the model's test
+/// `details` shape lifted to a pub fn so the shell's `open_timeline` arm
+/// can inject it without inline test data. Three posts: a comment, an
+/// approved review, a changes-requested review — the merge test's honest
+/// spread (merge_groups_posts_with_stable_keys).
+pub fn canned_timeline(number: u32) -> PullRequestDetails {
+    PullRequestDetails {
+        summary: ide_github::PullRequestSummary {
+            number,
+            title: "Fix".into(),
+            author: "ann".into(),
+            state: ide_github::PrState::Open,
+            is_draft: false,
+            head_ref: "fix".into(),
+            base_ref: "main".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-02T00:00:00Z".into(),
+            labels: Vec::new(),
+            review_decision: None,
+            url: "u".into(),
+            additions: 1,
+            deletions: 0,
+        },
+        body: "Description".into(),
+        head_oid: "h".into(),
+        base_oid: "b".into(),
+        mergeable: "MERGEABLE".into(),
+        merge_state_status: "CLEAN".into(),
+        is_cross_repository: false,
+        merged_at: None,
+        closed_at: None,
+        checks: Vec::new(),
+        reviewers: Vec::new(),
+        assignees: Vec::new(),
+        commits: Vec::new(),
+        files: Vec::new(),
+        timeline: vec![
+            ide_github::PrTimelineItem {
+                author: "ann".into(),
+                body: "body of ann".into(),
+                created_at: "2026-01-01T10:00:00Z".into(),
+                review_state: None,
+                url: None,
+            },
+            ide_github::PrTimelineItem {
+                author: "bob".into(),
+                body: "body of bob".into(),
+                created_at: "2026-01-01T10:00:10Z".into(),
+                review_state: Some("APPROVED".into()),
+                url: None,
+            },
+            ide_github::PrTimelineItem {
+                author: "ann".into(),
+                body: "body of ann 2".into(),
+                created_at: "2026-01-01T10:01:00Z".into(),
+                review_state: Some("CHANGES_REQUESTED".into()),
+                url: None,
+            },
+        ],
+    }
 }
 
 // ---------------------------------------------------------------------------
 // The editor kind entity
+
+/// The verb path's canned header row (ruling 4): the render reads
+/// `model.pr` for the title/state tag, so the seed carries both halves of
+/// the canned PR — the `PullRequestSummary` shape mapped onto `PrRow`.
+pub fn canned_pr_row(number: u32) -> PrRow {
+    let details = canned_timeline(number);
+    let s = details.summary;
+    PrRow {
+        number,
+        title: s.title,
+        author: s.author,
+        state: ide_github::PrState::Open,
+        is_draft: s.is_draft,
+        head_ref: s.head_ref,
+        base_ref: s.base_ref,
+        url: s.url,
+        created_at: s.created_at,
+    }
+}
 
 /// What the editor tells the shell: a comment or review was submitted
 /// (the timeline reloads through [`TimelineEditor::load`]).
@@ -219,6 +306,14 @@ impl TimelineEditor {
     /// The pane's focus root (GithubPane's accessor shape).
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    /// The verb path's canned seed (ruling 4): the render reads `model.pr`
+    /// for the header, so both halves arrive together — the row and the
+    /// `gh_pr_view`-shaped details — and no host hop runs.
+    pub fn seed_canned(&mut self, number: u32) {
+        self.model.pr = Some(canned_pr_row(number));
+        self.model.details = Some(canned_timeline(number));
     }
 
     /// Loads the PR's details on the host runtime (the B9 lesson: gh ops

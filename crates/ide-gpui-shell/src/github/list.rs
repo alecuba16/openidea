@@ -183,6 +183,12 @@ impl GithubPane {
         self.focus_handle.contains_focused(window, cx)
     }
 
+    /// The selected row's PR number, `github.pullRequest.showTimeline`'s
+    /// target (index.ts:220-226 resolves the row the pane selected).
+    pub fn selected_pr(&self) -> Option<u32> {
+        self.selected
+    }
+
     /// Checkout of the selected pull request (`github.checkoutPullRequest`,
     /// index.ts:102 "Checkout Pull Request…"; the streaming op is
     /// ops/github.rs:92). Output streams into the pane's line list.

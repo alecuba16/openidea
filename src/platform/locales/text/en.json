@@ -6243,5 +6243,8 @@
   "On": "On",
   "What should the agent do?": "What should the agent do?",
   "{command} was not found on PATH": "{command} was not found on PATH",
-  "{provider} didn't start: {error}": "{provider} didn't start: {error}"
+  "{provider} didn't start: {error}": "{provider} didn't start: {error}",
+  "Open Agent Task in Editor": "Open Agent Task in Editor",
+  "Find in Conversation": "Find in Conversation",
+  "View Timeline": "View Timeline"
 }

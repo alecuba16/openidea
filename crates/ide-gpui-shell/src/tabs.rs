@@ -1,4 +1,80 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// A tab strip entry's content kind. Files stay `PathBuf`-keyed (the
+/// entry's key is its path, the reference's input key); the two editor
+/// kinds that are not files encode their input in a synthetic path
+/// (`agents://session/<task>`, `github://timeline/<number>`) so the strip's
+/// dedupe/close/cycle logic keeps working over one key type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabKind {
+    /// A file in the editor.
+    File,
+    /// An agent session tab (`agent-session`, agents/index.ts:195): the
+    /// task id is the tab's data.
+    AgentSession { task: String },
+    /// A PR timeline tab (`github.timeline`, github/index.ts:349): the
+    /// PR number is the tab's data.
+    PrTimeline { number: u32 },
+}
+
+impl TabKind {
+    /// The synthetic-path scheme prefix of each kind.
+    pub const AGENTS_SCHEME: &'static str = "agents://session/";
+    pub const GITHUB_SCHEME: &'static str = "github://timeline/";
+
+    /// The kind a tab key encodes. `sessionKey` is `agent:{task}`
+    /// (agents/model.ts:36) but that collides with the tab-key grammar
+    /// colon usage on some platforms' path handling, so the strip encodes
+    /// the same data in an unambiguous scheme path.
+    pub fn from_path(path: &Path) -> Option<TabKind> {
+        let s = path.to_string_lossy();
+        if let Some(task) = s.strip_prefix(Self::AGENTS_SCHEME)
+            && !task.is_empty()
+        {
+            return Some(TabKind::AgentSession { task: task.to_owned() });
+        }
+        if let Some(number) = s.strip_prefix(Self::GITHUB_SCHEME)
+            && let Ok(number) = number.parse::<u32>()
+        {
+            return Some(TabKind::PrTimeline { number });
+        }
+        None
+    }
+
+    /// The synthetic path of a kind tab, the strip's key for it. A `File`
+    /// has none — its key is its own path.
+    pub fn to_path(&self) -> Option<PathBuf> {
+        match self {
+            TabKind::File => None,
+            TabKind::AgentSession { task } => Some(PathBuf::from(format!("{}{task}", Self::AGENTS_SCHEME))),
+            TabKind::PrTimeline { number } => Some(PathBuf::from(format!("{}{number}", Self::GITHUB_SCHEME))),
+        }
+    }
+}
+
+/// The strip label of a tab. Files keep the reference's file-name rule
+/// (EditorArea's tab title is the file name, Tabs.tsx `label`); the two
+/// kind tabs carry the TS editor-kind titles verbatim: the session tab
+/// is the task's title with the restored-snapshot then "Agent Task"
+/// fallback (agents/index.ts:195-196), the timeline tab is `#N` with the
+/// unknown-number "?" arm (github/index.ts:351). `agent_title` is the
+/// live task title (`data.title` fallback chain resolves there).
+pub fn tab_label(entry: &TabEntry) -> String {
+    let s = entry.path.to_string_lossy();
+    if let Some(task) = s.strip_prefix(TabKind::AGENTS_SCHEME) {
+        return if task.is_empty() { "Agent Task".to_owned() } else { task.to_owned() };
+    }
+    if let Some(number) = s.strip_prefix(TabKind::GITHUB_SCHEME)
+        && let Ok(number) = number.parse::<u32>()
+    {
+        return format!("#{number}");
+    }
+    entry
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| entry.path.to_string_lossy().into_owned())
+}
 
 /// One open file in the tab strip. Plain data, the Rust mirror of the
 /// reference's Tab (src/editor/core/model/tabs.ts:18) minus split: one flat
@@ -603,5 +679,59 @@ mod tests {
         tabs.open_with(OpenOptions::new(p("b.rs")).without_activating());
         assert!(tabs.entries()[0].active, "a stays active");
         assert!(!tabs.entries()[1].active);
+    }
+
+    // --- kind tabs ---------------------------------------------------------
+
+    #[test]
+    fn kind_paths_round_trip_through_from_path() {
+        let session = TabKind::AgentSession { task: "task-7".into() };
+        let timeline = TabKind::PrTimeline { number: 42 };
+        let sp = session.to_path().unwrap();
+        let tp = timeline.to_path().unwrap();
+        assert_eq!(sp, p("agents://session/task-7"));
+        assert_eq!(tp, p("github://timeline/42"));
+        assert_eq!(TabKind::from_path(&sp), Some(session));
+        assert_eq!(TabKind::from_path(&tp), Some(timeline));
+        // A file never matches a scheme (github/index.ts:351's `#?` arm is
+        // the unknown-number case, not a file).
+        assert_eq!(TabKind::from_path(&p("src/agents.rs")), None);
+    }
+
+    #[test]
+    fn from_path_rejects_malformed_schemes() {
+        // No task id, non-numeric number, trailing junk: none is a kind tab.
+        assert_eq!(TabKind::from_path(&p("agents://session/")), None);
+        assert_eq!(TabKind::from_path(&p("github://timeline/x")), None);
+        assert_eq!(TabKind::from_path(&p("github://timeline/12a")), None);
+    }
+
+    #[test]
+    fn kind_tabs_dedupe_by_their_synthetic_path() {
+        // The strip's key is the path: opening the same task twice is one
+        // entry, the openTab dedupe (tabs.ts:180-188).
+        let mut tabs = TabsList::new();
+        let key = TabKind::AgentSession { task: "t1".into() }.to_path().unwrap();
+        assert!(tabs.open(key.clone()));
+        assert!(!tabs.open(key));
+        assert_eq!(tabs.entries().len(), 1);
+    }
+
+    #[test]
+    fn tab_label_matches_the_reference_titles() {
+        // File: the file name (EditorArea's tab label).
+        let file = TabEntry { path: p("src/main.rs"), active: true, preview: false, pinned: false };
+        assert_eq!(tab_label(&file), "main.rs");
+        // Session: the live task title via the shell's input resolution —
+        // here the synthetic path carries the task id; the store-backed
+        // title chain (index.ts:195-196) resolves at the strip, plain data
+        // here shows the fallbacks.
+        let session = TabEntry { path: p("agents://session/task-7"), active: true, preview: false, pinned: false };
+        assert_eq!(tab_label(&session), "task-7");
+        let unnamed = TabEntry { path: p("agents://session/"), active: true, preview: false, pinned: false };
+        assert_eq!(tab_label(&unnamed), "Agent Task");
+        // Timeline: `#N` (github/index.ts:351).
+        let timeline = TabEntry { path: p("github://timeline/42"), active: true, preview: false, pinned: false };
+        assert_eq!(tab_label(&timeline), "#42");
     }
 }
