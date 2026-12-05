@@ -963,7 +963,7 @@ mod tests {
     fn empty_children_show_empty_message() {
         let mut model = SchemaTreeModel::new();
         model.seed_sources(vec![sqlite("s", "S")], vec![]);
-        model.set_children("s".into(), vec![]);
+        model.set_children("s", vec![]);
         model.expand("s");
         assert_eq!(model.visible_rows()[1].0, NodeKind::Empty);
     }
@@ -1038,6 +1038,6 @@ mod tests {
         let detail =
             NodeKind::Detail { target: "s".into(), schema: "main".into(), table: "t".into(), label: "Columns".into() };
         assert_eq!(detail.key(), "s/main/t/Columns");
-        assert!(!table.expandable() == false);
+        assert!(table.expandable());
     }
 }

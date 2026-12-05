@@ -1158,7 +1158,7 @@ mod tests {
 
     #[test]
     fn summarize_work_counts_kinds_and_unique_edits() {
-        let entries = vec![
+        let entries = [
             thought("a"),
             tool("t1", "read", Vec::new()),
             tool("t2", "edit", vec![diff("a.rs", 3, 1)]),
