@@ -103,6 +103,9 @@ pub enum Action {
     /// The gutter-marks count assert: how many diagnostic marks the pane
     /// paints right now (S4's highlighting-level gate surface).
     ExpectGutterMarks(usize),
+    /// The semantic-token count assert: how many tokens the last completed
+    /// provider answer carried (S5's push surface).
+    ExpectSemanticTokens(usize),
     PressModifier(String),
     ReleaseModifier(String),
     PresetSwitch(String),
@@ -135,6 +138,7 @@ impl Action {
             Action::ExpectOverlay(_) => "expect_overlay",
             Action::ExpectOverlayNot(_) => "expect_overlay_not",
             Action::ExpectGutterMarks(_) => "expect_gutter_marks",
+            Action::ExpectSemanticTokens(_) => "expect_semantic_tokens",
             Action::PressModifier(_) => "press_modifier",
             Action::ReleaseModifier(_) => "release_modifier",
             Action::PresetSwitch(_) => "preset_switch",
@@ -202,6 +206,19 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 match n.parse::<usize>() {
                     Ok(n) => Action::ExpectGutterMarks(n),
                     Err(_) => return Err(format!("line {}: expect_gutter_marks needs a count, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_semantic_tokens" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectSemanticTokens(n),
+                    Err(_) => {
+                        return Err(format!(
+                            "line {}: expect_semantic_tokens needs a minimum count, got '{}'",
+                            idx + 1,
+                            n
+                        ));
+                    }
                 }
             }
             "expect_overlay" => {
@@ -756,6 +773,13 @@ mod tests {
         assert_eq!(parse("expect_gutter_marks 3\n").unwrap(), vec![Action::ExpectGutterMarks(3)]);
         assert!(parse("expect_gutter_marks x\n").is_err());
         assert!(parse("expect_gutter_marks\n").is_err());
+    }
+
+    #[test]
+    fn expect_semantic_tokens_parses_a_minimum() {
+        assert_eq!(parse("expect_semantic_tokens 10\n").unwrap(), vec![Action::ExpectSemanticTokens(10)]);
+        assert!(parse("expect_semantic_tokens x\n").is_err());
+        assert!(parse("expect_semantic_tokens\n").is_err());
     }
 
     #[test]

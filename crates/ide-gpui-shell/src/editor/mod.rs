@@ -11,6 +11,7 @@ pub mod goto_dialog;
 pub mod highlighting_level;
 pub mod hover;
 pub mod save_all;
+pub mod semantic;
 pub mod snippet;
 
 use crate::editor::find_strip::FindStrip;
@@ -25,6 +26,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Task, Window, div, px, relative};
 use ide_core::error::ErrorKind;
+use ide_core::event::LspRefreshKind;
 use ide_core::{ChangeSet, Diagnostic, DocId, IdeError, IdeEvent, IdeResult, LanguageId, TextChange};
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::doc::{doc_edit, doc_open, doc_save, doc_snapshot};
@@ -412,8 +414,16 @@ pub struct EditorPane {
     _goto: Option<Task<()>>,
     /// Same for the diagnostics drain task.
     _diagnostics: Option<Task<()>>,
+    /// Same for the semantic lspRefresh drain task.
+    _semantic_drain: Option<Task<()>>,
     /// Keeps the EventBus subscription alive; dropping unsubscribes.
     _events: Option<ipc::Subscription>,
+    /// Same for the lspRefresh subscription (semantic.rs Spec 4).
+    _semantic_events: Option<ipc::Subscription>,
+    /// Queued lspRefresh kicks; the drain folds them into one refetch.
+    _semantic_pending: Arc<std::sync::Mutex<bool>>,
+    /// Wakes the semantic drain task.
+    _semantic_notify: Arc<tokio::sync::Notify>,
     /// Queued diagnostics batches the handler pushes and the drain task takes.
     _diagnostics_pending: DiagnosticsQueue,
     /// Wakes the drain task when a batch is queued.
@@ -431,6 +441,11 @@ pub struct EditorPane {
     /// The current file's highlighting level (highlighting_level.rs, IDEA's
     /// PopupHector). Per-editor state like TS's highlightingLevelField.
     highlighting_level: highlighting_level::HighlightingLevel,
+    /// semantic.rs: the shared HighlightingLevel gate the semantic provider
+    /// reads (None suppresses the push), and the counter of the last
+    /// completed push (expect_semantic_tokens).
+    semantic_gate: Arc<semantic::SemanticGate>,
+    semantic_token_count: Arc<std::sync::atomic::AtomicUsize>,
     /// The last editorTextFocus value published, so render publishes
     /// transitions only (the terminalFocus cache shape, terminal/pane.rs).
     published_focus: bool,
@@ -487,6 +502,34 @@ impl EditorPane {
                 }
             }),
         );
+        // availability.ts onLspRefresh("semanticTokens") + onServerSettled:
+        // a `workspace/semanticTokens/refresh` (e.g. after indexing) re-asks
+        // out of band, through the kit's own pending-update path. Same
+        // queue+Notify shape as the diagnostics drain above.
+        let semantic_pending: Arc<std::sync::Mutex<bool>> = Arc::new(std::sync::Mutex::new(false));
+        let semantic_notify = Arc::new(tokio::sync::Notify::new());
+        let handler_semantic_pending = Arc::clone(&semantic_pending);
+        let handler_semantic_notify = Arc::clone(&semantic_notify);
+        let semantic_events = cx.global::<ipc::EventBus>().subscribe(
+            WindowRegistry::MAIN,
+            "lspRefresh",
+            Arc::new(move |event: &IdeEvent| {
+                let IdeEvent::LspRefresh { kind: LspRefreshKind::SemanticTokens, .. } = event else { return };
+                *handler_semantic_pending.lock().unwrap() = true;
+                handler_semantic_notify.notify_one();
+            }),
+        );
+        let semantic_drain_notify = Arc::clone(&semantic_notify);
+        let semantic_drain = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                semantic_drain_notify.notified().await;
+                let _ = this.update_in(cx, |pane, _window, cx| {
+                    if let PaneState::Ready { editor, .. } = &pane.state {
+                        semantic::request_refresh(editor, cx);
+                    }
+                });
+            }
+        });
         let diagnostics = cx.spawn_in(window, async move |this, cx| {
             loop {
                 drain_notify.notified().await;
@@ -515,6 +558,10 @@ impl EditorPane {
             _goto: None,
             _diagnostics: Some(diagnostics),
             _events: Some(events),
+            _semantic_events: Some(semantic_events),
+            _semantic_drain: Some(semantic_drain),
+            _semantic_pending: semantic_pending,
+            _semantic_notify: semantic_notify,
             _diagnostics_pending: pending,
             _diagnostics_notify: notify,
             diagnostics_by_source: BTreeMap::new(),
@@ -522,6 +569,8 @@ impl EditorPane {
             gutter_collection: None,
             diagnostics_collection: None,
             highlighting_level: highlighting_level::HighlightingLevel::Inspections,
+            semantic_gate: Arc::new(semantic::SemanticGate::new(highlighting_level::HighlightingLevel::Inspections)),
+            semantic_token_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             published_focus: false,
         }
     }
@@ -563,6 +612,18 @@ impl EditorPane {
                         self.runtime.clone(),
                         doc.id,
                     )];
+                    // semantic/index.ts: the server's semantic tokens painted
+                    // over the syntax colours. The kit owns the edit debounce
+                    // (100 ms) and the paint; the provider runs the host op,
+                    // the gate carries the highlighting level, last_count is
+                    // the uitest surface.
+                    state.lsp_mut().semantic_tokens_provider = Some(semantic::HostSemanticTokensProvider::new(
+                        self.host.clone(),
+                        self.runtime.clone(),
+                        doc.id,
+                        self.semantic_gate.clone(),
+                        self.semantic_token_count.clone(),
+                    ));
                     state
                 });
                 if read_only {
@@ -779,6 +840,13 @@ impl EditorPane {
             return;
         }
         self.highlighting_level = level;
+        // semantic/index.ts:343-347: the level switch re-decorates from the
+        // cached answer without a new request; the kit has no out-of-band
+        // refetch, so the gate flips and the pane kicks its pending-update.
+        self.semantic_gate.set(level);
+        if let PaneState::Ready { editor, .. } = &self.state {
+            semantic::request_refresh(editor, cx);
+        }
         let all: Vec<Diagnostic> = self.diagnostics_by_source.values().flatten().cloned().collect();
         *self.gutter_marks.borrow_mut() =
             if level.applies_diagnostics() { GutterMark::from_diagnostics(&all) } else { Vec::new() };
@@ -798,6 +866,12 @@ impl EditorPane {
     /// the pane paints right now (expect_gutter_marks).
     pub fn gutter_mark_count(&self) -> usize {
         self.gutter_marks.borrow().len()
+    }
+
+    /// The uitest surface for the semantic push: how many tokens the last
+    /// completed provider answer carried (expect_semantic_tokens).
+    pub fn semantic_token_count(&self) -> usize {
+        self.semantic_token_count.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// actions.ts:1018-1031 editor.highlightingLevel: the workbench chrome

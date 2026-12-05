@@ -1131,6 +1131,17 @@ impl Shell {
                     Err(format!("expect_gutter_marks: expected {want}, pane paints {got}"))
                 }
             }
+            Action::ExpectSemanticTokens(min) => {
+                let Some(pane) = self.uitest_editor() else {
+                    return Err("expect_semantic_tokens: no editor open".into());
+                };
+                let got = pane.read(cx).semantic_token_count();
+                if got >= *min {
+                    Ok(())
+                } else {
+                    Err(format!("expect_semantic_tokens: expected at least {min}, last push carried {got}"))
+                }
+            }
         }
     }
 
