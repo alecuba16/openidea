@@ -82,7 +82,11 @@ const UNCHECKED_FILES = new Set([
 ]);
 
 /** Entries for text the code assembles from parts, which no literal spells out. */
-const BUILT_AT_RUNTIME = new Set<string>([]);
+const BUILT_AT_RUNTIME = new Set<string>([
+  // Port-only key (gpui settings row error); the Rust literal escapes the
+  // quotes (\"{value}\"), so the raw-source scan cannot see the JSON key shape.
+  '"{value}" is not a valid value',
+]);
 
 /** Text that stays as written in every locale: names, code, formats, shortcuts. */
 const UNTRANSLATED = new Set<string>([
