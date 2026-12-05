@@ -72,6 +72,7 @@ pub enum ShellAction {
     ShowCompletions,
     ShowIntentions,
     SaveActiveDoc,
+    ShowHighlightingLevelMenu,
     /// Inert by construction: the drain never acts on these — the specs
     /// exist so the preset bindings resolve (ledger MISSING-3 closes as
     /// REGISTERED-INERT), and `notebookFocus` never publishes true, so the
@@ -236,6 +237,18 @@ fn install_editor_keys(cx: &App) {
     register(
         cx,
         spec("code.showIntentions", "Show Context Actions", Some(EDITOR_WHEN), None, ShellAction::ShowIntentions),
+    );
+    register(
+        cx,
+        // actions.ts:1010-1033 PopupHector: the current file's highlighting
+        // level. The when is TS's bare `textEditorActive`, not EDITOR_WHEN.
+        spec(
+            "editor.highlightingLevel",
+            "Configure Current File Analysis…",
+            Some("textEditorActive"),
+            None,
+            ShellAction::ShowHighlightingLevelMenu,
+        ),
     );
 }
 

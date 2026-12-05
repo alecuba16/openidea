@@ -100,6 +100,9 @@ pub enum Action {
     ExpectStatusBarNot(String),
     ExpectOverlay(String),
     ExpectOverlayNot(String),
+    /// The gutter-marks count assert: how many diagnostic marks the pane
+    /// paints right now (S4's highlighting-level gate surface).
+    ExpectGutterMarks(usize),
     PressModifier(String),
     ReleaseModifier(String),
     PresetSwitch(String),
@@ -131,6 +134,7 @@ impl Action {
             Action::ExpectStatusBarNot(_) => "expect_status_bar_not",
             Action::ExpectOverlay(_) => "expect_overlay",
             Action::ExpectOverlayNot(_) => "expect_overlay_not",
+            Action::ExpectGutterMarks(_) => "expect_gutter_marks",
             Action::PressModifier(_) => "press_modifier",
             Action::ReleaseModifier(_) => "release_modifier",
             Action::PresetSwitch(_) => "preset_switch",
@@ -193,11 +197,18 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
             }
             "expect_status_bar" => Action::ExpectStatusBar(arg(verb, rest, idx)?),
             "expect_status_bar_not" => Action::ExpectStatusBarNot(arg(verb, rest, idx)?),
+            "expect_gutter_marks" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectGutterMarks(n),
+                    Err(_) => return Err(format!("line {}: expect_gutter_marks needs a count, got '{}'", idx + 1, n)),
+                }
+            }
             "expect_overlay" => {
                 let name = arg(verb, rest, idx)?;
                 if !known_overlay(&name) {
                     return Err(format!(
-                        "line {}: expect_overlay needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion|codeActions, got '{}'",
+                        "line {}: expect_overlay needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|diff|quickDocumentation|completion|codeActions, got '{}'",
                         idx + 1,
                         name
                     ));
@@ -208,7 +219,7 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 let name = arg(verb, rest, idx)?;
                 if !known_overlay(&name) {
                     return Err(format!(
-                        "line {}: expect_overlay_not needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion|codeActions, got '{}'",
+                        "line {}: expect_overlay_not needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|diff|quickDocumentation|completion|codeActions, got '{}'",
                         idx + 1,
                         name
                     ));
@@ -371,6 +382,7 @@ pub fn known_overlay(name: &str) -> bool {
         name,
         "gotoLine"
             | "definitionChooser"
+            | "highlightingLevelMenu"
             | "settings"
             | "searchEverywhere"
             | "diff"
@@ -740,10 +752,18 @@ mod tests {
     }
 
     #[test]
+    fn expect_gutter_marks_parses_a_count() {
+        assert_eq!(parse("expect_gutter_marks 3\n").unwrap(), vec![Action::ExpectGutterMarks(3)]);
+        assert!(parse("expect_gutter_marks x\n").is_err());
+        assert!(parse("expect_gutter_marks\n").is_err());
+    }
+
+    #[test]
     fn expect_overlay_parses_known_names() {
         for name in [
             "gotoLine",
             "definitionChooser",
+            "highlightingLevelMenu",
             "settings",
             "searchEverywhere",
             "diff",
@@ -762,11 +782,11 @@ mod tests {
     fn expect_overlay_rejects_unknown_names() {
         assert_eq!(
             parse("expect_overlay hoverCard\n").unwrap_err(),
-            "line 1: expect_overlay needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion|codeActions, got 'hoverCard'"
+            "line 1: expect_overlay needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|diff|quickDocumentation|completion|codeActions, got 'hoverCard'"
         );
         assert_eq!(
             parse("expect_overlay_not menu\n").unwrap_err(),
-            "line 1: expect_overlay_not needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion|codeActions, got 'menu'"
+            "line 1: expect_overlay_not needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|diff|quickDocumentation|completion|codeActions, got 'menu'"
         );
     }
 

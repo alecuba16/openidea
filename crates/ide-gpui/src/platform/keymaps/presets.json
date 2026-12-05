@@ -790,6 +790,9 @@
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
   "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": [
+   "Meta+Alt+Shift+H"
+  ],
   "build.buildProject": [
    "Meta+F9"
   ],
@@ -2088,6 +2091,9 @@
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
   "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": [
+   "Ctrl+Alt+Shift+H"
+  ],
   "build.buildProject": [
    "Ctrl+F9"
   ],
@@ -3047,6 +3053,7 @@
   "editor.toggleLocalIndentGuides": [],
   "editor.toggleRenderedDocsForAll": [],
   "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": [],
   "window.toggleFullScreen": [
    "Meta+Ctrl+F"
   ],
@@ -4163,6 +4170,9 @@
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
   "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": [
+   "Meta+Alt+Shift+H"
+  ],
   "build.buildProject": [
    "Meta+B"
   ],
@@ -5367,6 +5377,9 @@
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
   "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": [
+   "Ctrl+Alt+Shift+H"
+  ],
   "build.buildProject": [
    "Ctrl+F9",
    "Ctrl+B"
@@ -6668,6 +6681,9 @@
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
   "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": [
+   "Meta+Alt+Shift+H"
+  ],
   "build.buildProject": [
    "Meta+F9"
   ],
@@ -7944,6 +7960,9 @@
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
   "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": [
+   "Ctrl+Alt+Shift+H"
+  ],
   "build.buildProject": [
    "Ctrl+F9"
   ],
@@ -8889,6 +8908,7 @@
   "editor.toggleLocalIndentGuides": [],
   "editor.toggleRenderedDocsForAll": [],
   "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": [],
   "window.toggleFullScreen": [
    "F11"
   ],

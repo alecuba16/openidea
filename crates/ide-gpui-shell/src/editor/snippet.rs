@@ -192,9 +192,7 @@ impl<'a> Parser<'a> {
         let mut text = String::new();
         while self.i < self.src.len() {
             let c = self.src[self.i];
-            if c == b'\\'
-                && matches!(self.src.get(self.i + 1).copied(), Some(e) if b"$}\\".contains(&e))
-            {
+            if c == b'\\' && matches!(self.src.get(self.i + 1).copied(), Some(e) if b"$}\\".contains(&e)) {
                 text.push(self.src[self.i + 1] as char);
                 self.i += 2;
                 continue;
@@ -202,7 +200,9 @@ impl<'a> Parser<'a> {
             if inside && c == b'}' {
                 break;
             }
-            if c == b'$' && let Some(node) = self.parse_dollar() {
+            if c == b'$'
+                && let Some(node) = self.parse_dollar()
+            {
                 if !text.is_empty() {
                     out.push(Node::Text(std::mem::take(&mut text)));
                 }

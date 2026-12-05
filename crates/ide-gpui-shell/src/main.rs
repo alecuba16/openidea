@@ -14,6 +14,7 @@ use ide_gpui::platform::window::WindowRegistry;
 use ide_gpui_shell::diff::{DiffInput, DiffSource, DiffView, DiffViewEvent};
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
+use ide_gpui_shell::editor::highlighting_level::{HighlightingLevelMenu, HighlightingLevelMenuEvent};
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::history::{HistoryToolWindow, HistoryToolWindowEvent};
@@ -46,6 +47,9 @@ struct Shell {
     /// The definitions chooser, cmd+b with several targets (navigation.ts's
     /// chooser popup); overlay like goto_dialog so it renders above all.
     definition_chooser: Option<Entity<DefinitionChooser>>,
+    /// The highlighting-level chooser, cmd+alt+shift+h (PopupHector);
+    /// overlay like definition_chooser so it renders above all.
+    highlighting_level_menu: Option<Entity<HighlightingLevelMenu>>,
     /// The settings overlay, opened with cmd+, ("file.settings"); independent
     /// of goto_dialog so both can be up at once.
     settings_window: Option<Entity<SettingsWindow>>,
@@ -495,6 +499,11 @@ impl Shell {
             EditorPaneEvent::DefinitionChooserRequested { targets } => {
                 shell.open_definition_chooser(targets.clone(), window, cx);
             }
+            // editor.highlightingLevel: the PopupHector overlay with the
+            // pane's current level.
+            EditorPaneEvent::HighlightingLevelMenuRequested => {
+                shell.open_highlighting_level_menu(pane, window, cx);
+            }
         })
         .detach();
         // Caret readout for the status bar. No cursor-move event exists in
@@ -548,6 +557,33 @@ impl Shell {
         .detach();
         chooser.update(cx, |chooser, cx| chooser.focus(window, cx));
         self.definition_chooser = Some(chooser);
+        cx.notify();
+    }
+
+    /// editor.highlightingLevel (actions.ts:1018-1031): the 3-item
+    /// PopupHector overlay over the workbench. A pick forwards to the
+    /// pane's set_highlighting_level (the pane repaints its diagnostics
+    /// paint from the buffered union); escape just closes.
+    fn open_highlighting_level_menu(&mut self, pane: &Entity<EditorPane>, window: &mut Window, cx: &mut Context<Self>) {
+        let current = pane.read(cx).highlighting_level();
+        let menu = cx.new(|cx| HighlightingLevelMenu::new(current, window, cx));
+        let target = pane.clone();
+        cx.subscribe_in(&menu, window, move |shell, _, event: &HighlightingLevelMenuEvent, window, cx| match event {
+            HighlightingLevelMenuEvent::Chosen(level) => {
+                target.update(cx, |pane, cx| pane.set_highlighting_level(*level, cx));
+                shell.highlighting_level_menu = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            HighlightingLevelMenuEvent::Closed => {
+                shell.highlighting_level_menu = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        menu.update(cx, |menu, cx| menu.focus(window, cx));
+        self.highlighting_level_menu = Some(menu);
         cx.notify();
     }
 
@@ -1084,6 +1120,17 @@ impl Shell {
                     Ok(())
                 }
             }
+            Action::ExpectGutterMarks(want) => {
+                let Some(pane) = self.uitest_editor() else {
+                    return Err("expect_gutter_marks: no editor open".into());
+                };
+                let got = pane.read(cx).gutter_mark_count();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_gutter_marks: expected {want}, pane paints {got}"))
+                }
+            }
         }
     }
 
@@ -1136,6 +1183,7 @@ impl Shell {
         match name {
             "gotoLine" => self.goto_dialog.is_some(),
             "definitionChooser" => self.definition_chooser.is_some(),
+            "highlightingLevelMenu" => self.highlighting_level_menu.is_some(),
             "settings" => self.settings_window.is_some(),
             "searchEverywhere" => self.search_everywhere.is_some(),
             "diff" => self.diff_view.is_some(),
@@ -1635,6 +1683,14 @@ impl Shell {
                     ide_gpui_shell::editor::save_all::sweep_dirty_docs(&host);
                 }
             }
+            A::ShowHighlightingLevelMenu => {
+                // actions.ts:1018-1031: the menu opens for the active
+                // editor's current level; no editor, the action dies
+                // unclaimed (TS's enabled() gate).
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.request_highlighting_level_menu(cx));
+                }
+            }
             // Registered-inert (MISSING-3): the specs exist so the preset
             // bindings resolve; notebookFocus never publishes true, so the
             // drain never acts.
@@ -1856,6 +1912,12 @@ impl Render for Shell {
                         cx.stop_propagation();
                         return;
                     }
+                    if shell.highlighting_level_menu.is_some() {
+                        shell.highlighting_level_menu = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     if shell.definition_chooser.is_some() {
                         shell.definition_chooser = None;
                         shell.focus_editor_after_overlay(window, cx);
@@ -1925,6 +1987,11 @@ impl Render for Shell {
                 self.definition_chooser
                     .clone()
                     .map(|chooser| div().absolute().top_0().left_0().size_full().child(chooser)),
+            )
+            .children(
+                self.highlighting_level_menu
+                    .clone()
+                    .map(|menu| div().absolute().top_0().left_0().size_full().child(menu)),
             );
         root
     }
@@ -2384,6 +2451,7 @@ fn main() {
                         state: ShellState::Opening,
                         goto_dialog: None,
                         definition_chooser: None,
+                        highlighting_level_menu: None,
                         settings_window: None,
                         search_everywhere: None,
                         diff_view: None,

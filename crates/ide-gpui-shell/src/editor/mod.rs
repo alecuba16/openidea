@@ -8,6 +8,7 @@ pub mod diagnostics_render;
 pub mod find_strip;
 pub mod goto_definition;
 pub mod goto_dialog;
+pub mod highlighting_level;
 pub mod hover;
 pub mod save_all;
 pub mod snippet;
@@ -335,6 +336,9 @@ pub enum EditorPaneEvent {
     DefinitionChooserRequested {
         targets: Vec<goto_definition::GotoTarget>,
     },
+    /// editor.highlightingLevel: the shell opens the PopupHector overlay
+    /// with the pane's current level.
+    HighlightingLevelMenuRequested,
 }
 
 impl gpui_kit::gpui::EventEmitter<EditorPaneEvent> for EditorPane {}
@@ -424,6 +428,9 @@ pub struct EditorPane {
     /// The editor's text-decoration collection the wavy diagnostic
     /// underlines are set on (diagnostics_render.rs).
     diagnostics_collection: Option<TextDecorationCollection>,
+    /// The current file's highlighting level (highlighting_level.rs, IDEA's
+    /// PopupHector). Per-editor state like TS's highlightingLevelField.
+    highlighting_level: highlighting_level::HighlightingLevel,
     /// The last editorTextFocus value published, so render publishes
     /// transitions only (the terminalFocus cache shape, terminal/pane.rs).
     published_focus: bool,
@@ -514,6 +521,7 @@ impl EditorPane {
             gutter_marks: Rc::new(RefCell::new(Vec::new())),
             gutter_collection: None,
             diagnostics_collection: None,
+            highlighting_level: highlighting_level::HighlightingLevel::Inspections,
             published_focus: false,
         }
     }
@@ -637,13 +645,21 @@ impl EditorPane {
             self.diagnostics_by_source.insert(source, items);
         }
         let all: Vec<Diagnostic> = self.diagnostics_by_source.values().flatten().cloned().collect();
-        *self.gutter_marks.borrow_mut() = GutterMark::from_diagnostics(&all);
+        // diagnostics.ts:285: Syntax and None show no diagnostics in the
+        // editor; the union stays buffered so a level switch repaints
+        // without a new batch.
+        *self.gutter_marks.borrow_mut() =
+            if self.highlighting_level.applies_diagnostics() { GutterMark::from_diagnostics(&all) } else { Vec::new() };
         // Wavy underlines from the same union (diagnostics_render.rs), set
         // whole on the pane's collection; decorations follow edits between
-        // batches on their own.
+        // batches on their own. Same level gate as the marks.
         if let (PaneState::Ready { doc, .. }, Some(collection)) = (&self.state, &self.diagnostics_collection) {
             let theme = ide_gpui::platform::theme::theme(cx).clone();
-            let entries = diagnostics_render::diagnostic_entries(&doc.text, &all);
+            let entries = if self.highlighting_level.applies_diagnostics() {
+                diagnostics_render::diagnostic_entries(&doc.text, &all)
+            } else {
+                Vec::new()
+            };
             collection.set(diagnostics_render::text_decorations(&theme, &entries), cx);
         }
         cx.notify();
@@ -745,6 +761,49 @@ impl EditorPane {
     /// [`Self::goto_position`].
     pub fn request_goto_line_dialog(&mut self, cx: &mut Context<Self>) {
         cx.emit(EditorPaneEvent::GotoLineRequested);
+    }
+
+    /// actions.ts:1022 slot.highlightingLevel(): the current level, the
+    /// menu's preselect and the shell's overlay argument.
+    pub fn highlighting_level(&self) -> highlighting_level::HighlightingLevel {
+        self.highlighting_level
+    }
+
+    /// actions.ts:1027 slot.setHighlightingLevel: switch the level and
+    /// repaint the diagnostics paint from the buffered union so the change
+    /// shows immediately (TS re-dispatches on the effect; the port has no
+    /// batch pending, so the repaint is the switch itself). Gutter marks
+    /// and wavy underlines both clear below Inspections.
+    pub fn set_highlighting_level(&mut self, level: highlighting_level::HighlightingLevel, cx: &mut Context<Self>) {
+        if self.highlighting_level == level {
+            return;
+        }
+        self.highlighting_level = level;
+        let all: Vec<Diagnostic> = self.diagnostics_by_source.values().flatten().cloned().collect();
+        *self.gutter_marks.borrow_mut() =
+            if level.applies_diagnostics() { GutterMark::from_diagnostics(&all) } else { Vec::new() };
+        if let (PaneState::Ready { doc, .. }, Some(collection)) = (&self.state, &self.diagnostics_collection) {
+            let theme = ide_gpui::platform::theme::theme(cx).clone();
+            let entries = if level.applies_diagnostics() {
+                diagnostics_render::diagnostic_entries(&doc.text, &all)
+            } else {
+                Vec::new()
+            };
+            collection.set(diagnostics_render::text_decorations(&theme, &entries), cx);
+        }
+        cx.notify();
+    }
+
+    /// The uitest surface for the diagnostics gate: how many gutter marks
+    /// the pane paints right now (expect_gutter_marks).
+    pub fn gutter_mark_count(&self) -> usize {
+        self.gutter_marks.borrow().len()
+    }
+
+    /// actions.ts:1018-1031 editor.highlightingLevel: the workbench chrome
+    /// (the shell) owns the menu, the pane supplies its current level.
+    pub fn request_highlighting_level_menu(&mut self, cx: &mut Context<Self>) {
+        cx.emit(EditorPaneEvent::HighlightingLevelMenuRequested);
     }
 
     /// cmd+b, navigation.ts goto: asks the host for the caret identifier's

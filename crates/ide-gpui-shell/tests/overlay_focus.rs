@@ -92,6 +92,13 @@ impl Render for Harness {
 
 fn open_harness(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<Harness>) {
     cx.update(gpui_kit::init);
+    // The harness's Host runs real fs I/O on a leaked Tokio runtime
+    // (fs_read_dir's spawn_blocking); its completion wakes foreground tasks
+    // from that foreign thread. allow_parking is the scheduler's sanctioned
+    // mode for deterministic tests that also touch real I/O (assert_correct_thread
+    // early-returns while it is set), without it every fetch panics as
+    // non-deterministic.
+    cx.update(|cx| cx.background_executor().allow_parking());
     let tmp = tempfile::tempdir().unwrap();
     let base = dunce::canonicalize(tmp.path()).unwrap();
     // The integration test cannot import the crate-private #[cfg(test)]
@@ -149,6 +156,16 @@ fn open_harness(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<H
         ide_gpui::platform::theme::init(
             cx,
             ide_gpui::platform::theme::Theme::new(ide_gpui::platform::theme::ThemeMode::Light),
+        );
+        // The tree's render reads the catalog global for its labels (tx
+        // sweep: tree); install it like boot does or the first render
+        // panics on the missing global. A failed load still installs an
+        // empty catalog, so the ignore is boot's warn-only shape.
+        let _ = ide_gpui::platform::i18n::init(
+            cx,
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+            None,
+            "en",
         );
         // The tree reads the backend through the ipc global (boot path does
         // this in main); install the harness's host the same way or the
