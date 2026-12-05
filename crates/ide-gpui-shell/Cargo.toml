@@ -24,6 +24,7 @@ lsp-types.workspace = true
 ide-search = { path = "../ide-search" }
 ide-terminal = { path = "../ide-terminal" }
 ide-vcs = { path = "../ide-vcs" }
+dunce.workspace = true
 similar = { version = "2.7", default-features = false }
 anyhow = "1"
 vte = "0.15.0"
@@ -36,7 +37,6 @@ tracing.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
-dunce.workspace = true
 tempfile.workspace = true
 
 gpui-kit = { workspace = true, features = ["syntect"] }

@@ -1987,17 +1987,27 @@ fn main() {
         };
         first = argv.next();
     }
+    // The project path must be absolute and canonical: the shell keeps this
+    // spelling for the tree, uitest paths and dumps, and ide-lsp builds the
+    // servers' file: URIs from it, so a relative argv would become a phantom
+    // `file:///fixtures/…` URI no language server can map into its workspace.
+    let canon = |p: PathBuf| {
+        dunce::canonicalize(&p)
+            .unwrap_or_else(|_| std::env::current_dir().expect("cannot read the working directory").join(p))
+    };
     let (project, uitest_script) = if first.as_deref() == Some("--uitest") {
         let script = argv.next();
         let project = argv
             .next()
             .map(PathBuf::from)
+            .map(&canon)
             .unwrap_or_else(|| std::env::current_dir().expect("cannot read the working directory"));
         (project, Some(script.expect("--uitest needs a script path")))
     } else {
         (
             first
                 .map(PathBuf::from)
+                .map(&canon)
                 .unwrap_or_else(|| std::env::current_dir().expect("cannot read the working directory")),
             None,
         )
