@@ -17,6 +17,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Disableable as _, IconName, Selectable as _, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, Window, div, px, relative};
+use ide_gpui::platform::key_adapter;
 
 // Tab inside the strip. The kit input binds tab to IndentInline
 // (gpui-base input/base/state.rs:225) and its root binds the same
@@ -57,6 +58,9 @@ pub(crate) struct FindStrip {
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
     case_toggle_focus: FocusHandle,
+    /// The last plainInputFocus value published, so render publishes
+    /// transitions only (the terminalFocus pattern).
+    published_plain_focus: bool,
 }
 
 impl FindStrip {
@@ -73,7 +77,7 @@ impl FindStrip {
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
         let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
         let case_toggle_focus = cx.focus_handle();
-        cx.new(|_| Self { search_input, replace_input, case_toggle_focus })
+        cx.new(|_| Self { search_input, replace_input, case_toggle_focus, published_plain_focus: false })
     }
 
     pub(crate) fn search_input(&self) -> &Entity<InputState> {
@@ -166,7 +170,7 @@ pub(crate) fn render_strip(
     theme: &IslandsTheme,
     strip: &Entity<FindStrip>,
     window: &Window,
-    cx: &Context<EditorPane>,
+    cx: &mut Context<EditorPane>,
 ) -> impl IntoElement {
     let (query, replace_mode, case_insensitive, matches, current) = pane.find_snapshot(cx);
     let p = &theme.palette;
@@ -179,6 +183,19 @@ pub(crate) fn render_strip(
     let case_focus = strip_data.case_toggle_focus().clone();
     let search_focused = search_input.read(cx).focus_handle(cx).contains_focused(window, cx);
     let replace_focused = replace_input.read(cx).focus_handle(cx).contains_focused(window, cx);
+
+    // The strip's inputs publish the D3 plain-input gate (keymap.ts:696-702):
+    // focus in a strip field means printables route to it, not the dispatcher.
+    // The case toggle stays out: it is a button, not a plain text field.
+    // Transition-guarded like terminalFocus, so focus leave (Escape close,
+    // TabOut) publishes the clear.
+    let plain_focused = search_focused || replace_focused;
+    if plain_focused != strip_data.published_plain_focus {
+        if let Some(live) = key_adapter::live(cx) {
+            live.plain_input_focus(plain_focused);
+        }
+        strip.update(cx, |s, _| s.published_plain_focus = plain_focused);
+    }
 
     // Button.module.css .iconButton (:76-90): idle ink --fg-muted, hover
     // --toolbar-hover. The kit Ghost paints foreground ink and an accent

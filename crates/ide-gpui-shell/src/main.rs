@@ -8,6 +8,7 @@ use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, WindowOptions, div, px,
 };
+use ide_gpui::platform::key_adapter;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_gpui_shell::diff::{DiffInput, DiffSource, DiffView, DiffViewEvent};
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
@@ -1408,8 +1409,121 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// Applies one queued shell action (commit-B intent channel). Every
+    /// variant is a no-op unless the shell is Ready — the honest mirror of
+    /// the removed key arms, which only ran on the focused shell.
+    fn apply_shell_action(
+        &mut self,
+        action: ide_gpui_shell::actions::ShellAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::actions::ShellAction as A;
+        match action {
+            A::OpenSettings => self.open_settings(window, cx),
+            A::ActivateProject => self.activate_left_window(LeftWindow::Project, window, cx),
+            A::ActivateFind => self.activate_bottom_window(BottomWindow::Find, window, cx),
+            A::ActivateRun => self.activate_bottom_window(BottomWindow::Run, window, cx),
+            A::ActivateProblems => self.activate_bottom_window(BottomWindow::Problems, window, cx),
+            A::ActivateStructure => self.activate_structure(window, cx),
+            A::ActivateCommit => self.activate_left_window(LeftWindow::Commit, window, cx),
+            A::ActivateGit => self.activate_bottom_window(BottomWindow::Git, window, cx),
+            A::ActivateTerminal => self.activate_bottom_window(BottomWindow::Terminal, window, cx),
+            A::ChooseRunConfig => {
+                let run = if let ShellState::Ready { run, .. } = &self.state {
+                    run.clone()
+                } else {
+                    return;
+                };
+                self.show_bottom_window(BottomWindow::Run, window, cx);
+                run.update(cx, |pane, cx| pane.choose_config(window, cx));
+            }
+            A::Rerun => {
+                if let ShellState::Ready { run, .. } = &self.state {
+                    run.update(cx, |run, cx| run.rerun(window, cx));
+                }
+            }
+            A::RequestShowDiff => {
+                let source = if let ShellState::Ready { vcs, .. } = &self.state {
+                    vcs.read(cx).selected_diff_source()
+                } else {
+                    None
+                };
+                if let Some(source) = source {
+                    self.open_diff(source, window, cx);
+                }
+            }
+            A::CloseTab => self.close_active_tab(window, cx),
+            A::NextTab => self.cycle_tab(1, window, cx),
+            A::PrevTab => self.cycle_tab(-1, window, cx),
+            A::OpenSearchEverywhere => self.open_search_everywhere(window, cx),
+            A::OpenSearchEverywhereOn(category) => {
+                if self.search_everywhere.is_none() {
+                    self.open_search_everywhere_on(category, window, cx);
+                }
+            }
+            A::RequestGotoLineDialog => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.request_goto_line_dialog(cx));
+                }
+            }
+            A::RequestGotoDefinition => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.request_goto_definition(window, cx));
+                }
+            }
+            A::RepeatDocSearch(forward) => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.repeat_doc_search(forward, window, cx));
+                }
+            }
+            A::OpenDocSearch(replace_mode) => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.open_doc_search(replace_mode, window, cx));
+                }
+            }
+            A::ShowHoverAtCaret => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.show_hover_at_caret(window, cx));
+                }
+            }
+            A::ShowCompletions => {
+                if let Some(pane) = self.ready_editor() {
+                    let kit = pane.read(cx).kit_editor().cloned();
+                    if let Some(kit) = kit {
+                        kit.update(cx, |state, cx| state.show_completions(window, cx));
+                    }
+                }
+            }
+            A::SaveActiveDoc => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.request_save(window, cx));
+                }
+            }
+            // Registered-inert (MISSING-3): the specs exist so the preset
+            // bindings resolve; notebookFocus never publishes true, so the
+            // drain never acts.
+            A::NotebookRunCell | A::NotebookRunCellSelectBelow => {}
+        }
+    }
+
+    /// The Ready editor pane when one exists — key arms only ever ran on a
+    /// live editor, and the drain keeps that honesty for dispatch intents.
+    fn ready_editor(&self) -> Option<Entity<EditorPane>> {
+        if let ShellState::Ready { editor: Some(pane), .. } = &self.state { Some(pane.clone()) } else { None }
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Commit-B intent channel: RunFn handlers push synchronously on the
+        // dispatch thread, and a dispatch already schedules this render, so
+        // the queue holds the intent by the time the body runs — apply it
+        // before the state match so a fresh intent renders in its own frame.
+        for action in ide_gpui_shell::actions::drain() {
+            self.apply_shell_action(action, window, cx);
+        }
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
 
@@ -1554,7 +1668,10 @@ impl Render for Shell {
         // the handler since Shell does not store it. Overlays are absolute:
         // a flex row would squeeze the workbench and the overlay side by side
         // instead of stacking them.
-        let mut root = div().id("shell-root").relative().size_full().child(shell);
+        // The dispatcher consumes keys through the registered actions
+        // (commit B); the attached element records the focus path dispatch
+        // walks to resolve a binding's target pane.
+        let mut root = key_adapter::attach(div().id("shell-root").relative().size_full().child(shell));
         // Bare Shift never reaches on_key_down (GPUI delivers it as a
         // ModifiersChanged event), so the double-shift detector hooks the
         // modifiers stream; the gesture opens the overlay here.
@@ -1626,84 +1743,11 @@ impl Render for Shell {
                     }
                     cx.stop_propagation();
                 }
-                if k.modifiers.platform && k.key == "," {
-                    shell.open_settings(window, cx);
-                    cx.stop_propagation();
-                }
-                // Double shift opens Search Everywhere, the reference's
-                // "Shift Shift" binding; no other key may sit between the
-                // two presses. Skipped while the overlay is already up.
-                if shell.search_everywhere.is_none() && shell.double_shift.key_down(&k.key, std::time::Instant::now()) {
-                    shell.open_search_everywhere(window, cx);
-                    cx.stop_propagation();
-                }
-                // Meta+1 activates the Project tool window (intellij-macos
-                // "toolwindow.project", Meta+1 at :310): activateToolWindow
-                // semantics, hidden -> show+focus / unfocused -> focus /
-                // focused -> hide. The tree stays docked (the spike's one
-                // left stripe slot), so its hide arm only releases focus.
-                if k.modifiers.platform && k.key == "1" {
-                    shell.activate_left_window(LeftWindow::Project, window, cx);
-                    cx.stop_propagation();
-                }
-                // Meta+3 activates the Find tool window (intellij-macos
-                // "toolwindow.find", :312): activateToolWindow semantics,
-                // hidden -> show+focus / unfocused -> focus / focused -> hide.
-                if k.modifiers.platform && k.key == "3" {
-                    shell.activate_bottom_window(BottomWindow::Find, window, cx);
-                    cx.stop_propagation();
-                }
-                // Meta+4 activates the Run tool window (intellij-macos
-                // "toolwindow.run", :313).
-                if k.modifiers.platform && k.key == "4" {
-                    shell.activate_bottom_window(BottomWindow::Run, window, cx);
-                    cx.stop_propagation();
-                }
-                // Ctrl+Alt+R opens the run configuration chooser from
-                // anywhere: run.chooseConfig (intellij-macos.ts:374), the
-                // reference's toggle (chooserOpen, closed by a second press,
-                // index.ts:849-855). The Run window shows first so the
-                // pane-local popup has its anchor surface.
-                if k.modifiers.control && k.modifiers.alt && k.key == "r" {
-                    shell.show_bottom_window(BottomWindow::Run, window, cx);
-                    if let ShellState::Ready { run, .. } = &shell.state {
-                        run.update(cx, |pane, cx| pane.choose_config(window, cx));
-                    }
-                    cx.stop_propagation();
-                }
-                // Meta+6 activates the Problems tool window (intellij-macos
-                // "toolwindow.problems", :315; Meta+5 is debug, :314).
-                if k.modifiers.platform && k.key == "6" {
-                    shell.activate_bottom_window(BottomWindow::Problems, window, cx);
-                    cx.stop_propagation();
-                }
-                // Meta+7 activates the Structure tool window (intellij-macos
-                // "toolwindow.structure", :316) in its left split slot:
-                // hidden -> show+focus / shown unfocused -> focus / focused
-                // -> hide (activateToolWindow, store.ts:642-647).
-                if k.modifiers.platform && k.key == "7" {
-                    shell.activate_structure(window, cx);
-                    cx.stop_propagation();
-                }
-                // Meta+0 activates the Commit tool window (intellij-macos
-                // "toolwindow.commit", :319) in the left primary slot,
-                // replacing the Project window (visible[slot]=id).
-                if k.modifiers.platform && k.key == "0" {
-                    shell.activate_left_window(LeftWindow::Commit, window, cx);
-                    cx.stop_propagation();
-                }
-                // Meta+9 activates the Git tool window (intellij-macos
-                // "toolwindow.git", :318), the port's History log pane.
-                if k.modifiers.platform && k.key == "9" {
-                    shell.activate_bottom_window(BottomWindow::Git, window, cx);
-                    cx.stop_propagation();
-                }
-                // Alt+F12 activates the Terminal tool window (intellij-macos
-                // "toolwindow.terminal", :320).
-                if k.modifiers.alt && k.key == "f12" {
-                    shell.activate_bottom_window(BottomWindow::Terminal, window, cx);
-                    cx.stop_propagation();
-                }
+                // Commit-B: the registered actions own every key the
+                // removed arms handled; the keymap's when-clauses carry
+                // their gates. Bare Shift and the Escape modal cascade
+                // stay local (ModifiersChanged never reaches the
+                // dispatcher; the cascade must run before it).
                 // Escape closes the diff surface back to the editor area
                 // (the reference's diff window/preview tab, DiffWindow.tsx:210
                 // onKey Escape closes). No diff = the key is not ours. Focus
@@ -1717,78 +1761,6 @@ impl Render for Shell {
                     }
                     shell.focus_tree_after_overlay_if_no_editor(window, cx);
                     cx.notify();
-                    cx.stop_propagation();
-                }
-                // Meta+D shows the selected change row's diff
-                // (intellij-macos "vcs.showDiff", Meta+D at keymaps/intellij-macos.ts:410;
-                // the action at actions.tsx:881-917 with keyWhen !editorTextFocus
-                // (line 886), so the binding only fires while the commit view
-                // owns focus, matching the reference's focusedSelection).
-                // No selection: nothing happens here; the reference notifies
-                // "Select a changed file" (actions.tsx:905-907), the port has
-                // no notification surface yet, so the honest no-op is silent.
-                if k.modifiers.platform
-                    && !k.modifiers.shift
-                    && k.key == "d"
-                    && let ShellState::Ready { vcs, .. } = &shell.state
-                    && vcs.read(cx).is_focused(window, cx)
-                    && let Some(source) = vcs.read(cx).selected_diff_source()
-                {
-                    shell.open_diff(source, window, cx);
-                    cx.stop_propagation();
-                }
-                // Meta+R reruns the run pane's config (intellij-macos
-                // "run.rerun", keymaps/intellij-macos.ts:368; vscode-macos
-                // leaves it empty). Only while the run pane owns focus, the
-                // reference's action is view-scoped.
-                if k.modifiers.platform
-                    && !k.modifiers.shift
-                    && k.key == "r"
-                    && let ShellState::Ready { run, .. } = &shell.state
-                    && run.read(cx).is_focused(window, cx)
-                {
-                    run.update(cx, |run, cx| run.rerun(window, cx));
-                    cx.stop_propagation();
-                }
-                // cmd+w closes the active editor tab (EditorPane.tsx leaves
-                // pane removal to the shell, so the root owns the key); no
-                // editor open = nothing to close, a no-op.
-                if k.modifiers.platform && k.key == "w" {
-                    shell.close_active_tab(window, cx);
-                    cx.stop_propagation();
-                }
-                // cmd+shift+O: Go to File, intellij-macos "navigate.gotoFile"
-                // (Meta+Shift+O), the reference opens Search Everywhere on the
-                // files tab via showSearchEverywhere("files").
-                if k.modifiers.platform && k.modifiers.shift && k.key == "o" && shell.search_everywhere.is_none() {
-                    shell.open_search_everywhere_on(SeCategory::Files, window, cx);
-                    cx.stop_propagation();
-                }
-                // cmd+E: Recent Files, intellij-macos "navigate.recentFiles"
-                // (Meta+E). The port has no separate recents dialog; SE's
-                // empty-query state already lists nav::recent_files under
-                // Files, so the honest minimal is opening SE there.
-                if k.modifiers.platform && !k.modifiers.shift && k.key == "e" && shell.search_everywhere.is_none() {
-                    shell.open_search_everywhere(window, cx);
-                    cx.stop_propagation();
-                }
-                // Tab cycling, intellij-macos "editor.nextTab"/
-                // "editor.prevTab": Ctrl+Right/Left and Meta+Shift+]/[.
-                // tabs.ts cycleTab wraps modulo the list length.
-                if k.modifiers.platform && k.modifiers.shift && k.key == "]" {
-                    shell.cycle_tab(1, window, cx);
-                    cx.stop_propagation();
-                }
-                if k.modifiers.platform && k.modifiers.shift && k.key == "[" {
-                    shell.cycle_tab(-1, window, cx);
-                    cx.stop_propagation();
-                }
-                if k.modifiers.control && k.key == "right" {
-                    shell.cycle_tab(1, window, cx);
-                    cx.stop_propagation();
-                }
-                if k.modifiers.control && k.key == "left" {
-                    shell.cycle_tab(-1, window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -1905,6 +1877,15 @@ fn main() {
             ide_gpui::platform::theme::init(cx, IslandsTheme::new(ThemeMode::Light));
             let sink_for = ide_gpui::platform::ipc::init(cx);
             ide_gpui::platform::actions::init(cx);
+            // The dispatcher consumes keys through the registered actions
+            // from here on; the preset is the same intellij-macos table the
+            // TS app ships.
+            ide_gpui::platform::key_adapter::init(
+                cx,
+                ide_gpui::platform::dispatch::BindingTable::from_preset("intellij-macos"),
+            );
+            ide_gpui_shell::actions::install(cx);
+            ide_gpui::platform::key_adapter::enable(cx);
             // The catalogs load from the same JSON the TS app reads; the
             // system language decides the active locale (i18n.ts).
             let system_language = std::env::var("LANG")
@@ -2574,6 +2555,36 @@ fn main() {
                                                 Ok(())
                                             }
                                         })
+                                }))
+                            }
+                            Action::ExpectContext(key, expectation) => {
+                                let key = key.clone();
+                                let expectation = expectation.clone();
+                                Ok(cx.update(|cx| {
+                                    // Same read path the when-clause evaluator
+                                    // uses (key_adapter.rs:140): the runner must
+                                    // see the keys publishers set, not a stale
+                                    // shell-side copy. None means the global is
+                                    // not installed (actions::init missing) —
+                                    // fail loudly, never vacuous-pass.
+                                    let Some(snapshot) =
+                                        ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot())
+                                    else {
+                                        return Err(format!(
+                                            "expect_context {key}: keymap global not installed"
+                                        ));
+                                    };
+                                    let published =
+                                        ide_gpui::platform::context::get_context(&snapshot, &key);
+                                    if uitest::context_matches(&expectation, published) {
+                                        Ok(())
+                                    } else {
+                                        Err(format!(
+                                            "expect_context {key}: expected {:?}, published {:?}",
+                                            expectation,
+                                            published.cloned()
+                                        ))
+                                    }
                                 }))
                             }
                             // Every other action goes through the shell's own

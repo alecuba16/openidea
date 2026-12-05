@@ -18,7 +18,7 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, KeyDownEvent, Task, Window, div, px, relative};
+use gpui_kit::{App, Context, Entity, Task, Window, div, px, relative};
 use ide_core::error::ErrorKind;
 use ide_core::{ChangeSet, Diagnostic, DocId, IdeError, IdeEvent, IdeResult, LanguageId, TextChange};
 use ide_gpui::platform::window::WindowRegistry;
@@ -77,19 +77,6 @@ pub fn kit_language(id: &LanguageId) -> &'static str {
 
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
-}
-
-/// docSearch.ts shortcuts: cmd+F opens find, cmd+R opens replace. Only the
-/// platform modifier counts, like cmd+g above; no shift/alt variants.
-fn doc_search_shortcut(platform: bool, key: &str) -> Option<bool> {
-    if !platform {
-        return None;
-    }
-    match key {
-        "f" => Some(false),
-        "r" => Some(true),
-        _ => None,
-    }
 }
 
 /// The buffer value expressed as one full-document replacement of `old`.
@@ -428,6 +415,9 @@ pub struct EditorPane {
     gutter_marks: Rc<RefCell<Vec<GutterMark>>>,
     /// The editor's line-decoration collection the provider is registered in.
     gutter_collection: Option<LineDecorationCollection>,
+    /// The last editorTextFocus value published, so render publishes
+    /// transitions only (the terminalFocus cache shape, terminal/pane.rs).
+    published_focus: bool,
 }
 
 enum PaneState {
@@ -514,6 +504,7 @@ impl EditorPane {
             diagnostics_by_source: BTreeMap::new(),
             gutter_marks: Rc::new(RefCell::new(Vec::new())),
             gutter_collection: None,
+            published_focus: false,
         }
     }
 
@@ -728,7 +719,7 @@ impl EditorPane {
     /// definitions on the host runtime (same pattern as request_save) and
     /// tells the workbench what to do with the answer. Zero targets stay a
     /// quiet no-op, one navigates, several open the chooser.
-    fn request_goto_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn request_goto_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ctx = match &self.state {
             PaneState::Ready { doc, .. } => Some((doc.id, self.cursor)),
             _ => None,
@@ -766,67 +757,11 @@ impl EditorPane {
         self._goto = Some(goto);
     }
 
-    /// cmd-s / ctrl-s saves; cmd+l announces the Goto Line dialog
-    /// (intellij-macos.ts:22 navigate.gotoLine = Meta+L only; Meta+G is
-    /// find.next, :71, not goto); cmd+g / cmd+shift+g repeat the in-doc
-    /// search (intellij-macos.ts:71-72 find.next = Meta+G, find.previous =
-    /// Meta+Shift+G); cmd+b, navigation.ts goto; cmd+f / cmd+r open the kit's
-    /// in-doc search (docSearch.ts: find, replace). Closing (cmd-w) is
-    /// deliberately not wired: removing the pane is the shell's state
-    /// (main.rs owns it), not the pane's.
-    fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let save_key = keystroke.modifiers.platform || keystroke.modifiers.control;
-        if save_key && keystroke.key == "s" {
-            self.request_save(window, cx);
-            cx.stop_propagation();
-        } else if keystroke.modifiers.platform && !keystroke.modifiers.shift && keystroke.key == "l" {
-            // cmd+l, intellij-macos.ts:22 navigate.gotoLine. stop_propagation
-            // marks the key handled: the uitest runner treats an unhandled
-            // cmd+l as a failed run (the r9 quorum-A cmd+f/esc/cmd+l abort).
-            self.request_goto_line_dialog(cx);
-            cx.stop_propagation();
-        } else if keystroke.modifiers.platform && keystroke.key == "g" {
-            // cmd+g / cmd+shift+g, intellij-macos.ts:71-72 find.next/find.previous.
-            // FindBar.tsx:263-269 findAgain: without a usable query the
-            // reference reopens the find bar instead of jumping, which here
-            // is open_doc_search seeding the strip (the retained query rides
-            // along when the engine kept one).
-            self.repeat_doc_search(!keystroke.modifiers.shift, window, cx);
-            cx.stop_propagation();
-        } else if keystroke.modifiers.platform && keystroke.key == "b" {
-            // cmd+b, navigation.ts goto: the caret's identifier's definition.
-            self.request_goto_definition(window, cx);
-            cx.stop_propagation();
-        } else if let Some(replace_mode) = doc_search_shortcut(keystroke.modifiers.platform, &keystroke.key) {
-            self.open_doc_search(replace_mode, window, cx);
-        } else if (keystroke.key == "f1" && keystroke.modifiers == gpui_kit::Modifiers::default())
-            || (keystroke.key == "j" && keystroke.modifiers.control)
-        {
-            // F1 / ctrl+j, intellij-macos.ts:92 code.quickDocumentation on
-            // the caret. F1 is bare (intellij-macos binds no modifier for
-            // it); the kit's own show_hover anchors the popover and drops
-            // stale answers (caret moved, buffer edited) on its own.
-            self.show_hover_at_caret(window, cx);
-        } else if keystroke.key == "space" && keystroke.modifiers.control {
-            // ctrl+space: completion.ts's explicit request at the caret. The
-            // kit's show_completions takes the identifier prefix as the
-            // query and closes nothing when the host answers empty.
-            if let PaneState::Ready { editor, .. } = &self.state {
-                editor.update(cx, |state, cx| state.show_completions(window, cx));
-            }
-            // Claimed like the f1/ctrl+j sibling above: the arm fired, so the
-            // stroke is handled (run-1: the completion opened but the key
-            // still bubbled out unhandled and aborted the uitest).
-            cx.stop_propagation();
-        }
-    }
-
     /// hover.ts quickDocumentation: ask the kit for the caret's hover docs.
     /// The provider installed in `loaded` forwards to the host op; the kit
     /// renders the popover (present_hover path) and clears it on Escape or
     /// caret move.
-    fn show_hover_at_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_hover_at_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let PaneState::Ready { editor, .. } = &self.state else { return };
         if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
             return;
@@ -845,7 +780,7 @@ impl EditorPane {
     /// text, search panel, kit popovers), so a tool-window focus never
     /// lands here; the gate would drop the bar-focused cmd+F reopen that
     /// the reference serves via openFindBar (seq++, actions.ts:1648).
-    fn open_doc_search(&mut self, replace_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_doc_search(&mut self, replace_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
         let PaneState::Ready { editor, .. } = &self.state else { return };
         // FindBar.tsx:209-258 seedFind: the selection seeds the query, else
         // the field keeps the previous one; the bar opens empty-handed only
@@ -1068,13 +1003,13 @@ impl EditorPane {
     /// here means seeding the engine and showing the strip. No editor: no-op,
     /// find needs the editor. cmd+g must NOT open the goto dialog, that is
     /// cmd+l only (intellij-macos.ts:22).
-    fn repeat_doc_search(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn repeat_doc_search(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let PaneState::Ready { editor, .. } = &self.state else { return };
         // No contains_focused gate: FindBar.tsx:263-269 findAgain runs from
         // editor context regardless of where the key arrives, and after esc the
         // kit's hide_with_focus has already handed focus back to the editor.
-        // The pane's handle_key only runs when the focused editor element did
-        // not claim the key, so a gate here would silently drop cmd+g (the
+        // The dispatch path (find.next/previous) reaches here the same way,
+        // so a gate here would silently drop cmd+g (the
         // "key cmd-g: unhandled" abort in the A-2 uitest).
         // FindBar.tsx:263-269 findAgain: with a usable query it jumps to
         // the next match directly; only without one it opens the find
@@ -1144,7 +1079,7 @@ impl EditorPane {
         cx.stop_propagation();
     }
 
-    fn request_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn request_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let save_ctx = match &self.state {
             PaneState::Ready { doc, editor } if !doc.read_only && self.dirty && !self.saving => {
                 Some((doc.id, doc.base_version, doc.text.clone(), editor.clone()))
@@ -1195,16 +1130,25 @@ impl Render for EditorPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ide_gpui::platform::theme::theme(cx).clone();
         let ty = &IslandsTheme::TYPOGRAPHY;
+        // editorTextFocus on focus transitions (context.rs:351, the
+        // terminalFocus shape): dispatch's when-clauses read it (vcs.showDiff
+        // keyWhen, find.inFile family), and the cached flag keeps the no-op
+        // set_context guard from churning on every frame. Loading/Failed have
+        // no editor element, so they publish false.
+        let focused = match &self.state {
+            PaneState::Ready { editor, .. } => editor.read(cx).focus_handle(cx).contains_focused(window, cx),
+            PaneState::Loading | PaneState::Failed(_) => false,
+        };
+        if focused != self.published_focus {
+            if let Some(live) = ide_gpui::platform::key_adapter::live(cx) {
+                live.editor_text_focus(focused);
+            }
+            self.published_focus = focused;
+        }
         // EditorArea.tsx has no per-file header strip above the editor: the
         // file name lives on the tab, cursor and dirty state on the status
         // bar, so the island is just the editor.
-        let pane = div()
-            .id("editor-pane")
-            .on_key_down(cx.listener(Self::handle_key))
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(theme.island());
+        let pane = div().id("editor-pane").size_full().flex().flex_col().bg(theme.island());
         match &self.state {
             PaneState::Loading => pane.child(
                 div()
@@ -1265,8 +1209,7 @@ impl Render for EditorPane {
 #[cfg(test)]
 mod tests {
     use super::{
-        DocHandle, DocSync, GotoTarget, doc_search_shortcut, edits_to_change_set, full_replace_change_set,
-        kit_language, sync_and_save,
+        DocHandle, DocSync, GotoTarget, edits_to_change_set, full_replace_change_set, kit_language, sync_and_save,
     };
     use crate::test_host::TestHost;
     use gpui_kit::component::input::{InputEdit, Rope};
@@ -1308,16 +1251,6 @@ mod tests {
         // no-op, so nothing is stored and nothing is applied later.
         let mut on_failed: Option<GotoTarget> = None;
         assert_eq!(on_failed.take(), None);
-    }
-
-    #[test]
-    fn doc_search_shortcut_maps_cmd_f_and_cmd_r_only() {
-        // docSearch.ts: cmd+F find, cmd+R replace; anything else is not ours.
-        assert_eq!(doc_search_shortcut(true, "f"), Some(false));
-        assert_eq!(doc_search_shortcut(true, "r"), Some(true));
-        assert_eq!(doc_search_shortcut(false, "f"), None);
-        assert_eq!(doc_search_shortcut(true, "g"), None);
-        assert_eq!(doc_search_shortcut(true, ""), None);
     }
 
     #[test]

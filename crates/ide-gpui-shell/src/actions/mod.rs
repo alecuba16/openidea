@@ -1,0 +1,274 @@
+//! Commit-B action registrations (root-migration-spec §1c/§4, diff-plan B1-B3).
+//!
+//! The 26 ActionSpecs the key adapter dispatches once `key_adapter::enable`
+//! runs at the flip. Every `run` handler is a pure push onto the
+//! [`SHELL_ACTIONS`] queue — `RunFn` has no window/cx
+//! (platform/actions.rs:40), so the Shell (main.rs, root lane) drains at
+//! render time and owns every window-taking call. Titles are the TS
+//! registrations' literals: wave-4's tx() sweep turns them into catalog keys
+//! (textCatalog.test.ts's Rust literal scan counts them as used meanwhile).
+//!
+//! Explicit non-registrations (registrations.md §5, grep-verifiable):
+//! `navigate.searchEverywhere` (double-Shift stays the shell's
+//! `on_modifiers_changed` MERGE feed), `toolwindow.focusEditor` (preset
+//! Escape must pass through to the root cascade, criterion 8).
+
+use crate::search_everywhere::SeCategory;
+use gpui_kit::App;
+use ide_gpui::platform::actions::{self, ActionSpec};
+use std::sync::Mutex;
+
+/// The when clause every editor-scoped action shares, the TS registration's
+/// `EDITOR_WHEN` verbatim (editor/core/actions.ts:185).
+const EDITOR_WHEN: &str = "textEditorActive && (editorFocus || !toolWindowFocus)";
+
+/// Tab cycling's clause, TS's `TABS_WHEN` verbatim (actions.ts:184).
+const TABS_WHEN: &str = "editorTabsOpen && !toolWindowFocus";
+
+/// An intent a `run` handler queues for the Shell. Payloads per the prereq
+/// precheck (macaque's three findings, absorbed): the queue stays
+/// `RunFn`-shaped (no window/cx at push time), the drain (main.rs render
+/// site, root lane) maps each variant to the removed local arm's body.
+///
+/// - `ChooseRunConfig` carries no payload on purpose: the drain looks up
+///   the run pane itself (`ShellState::Ready { run, .. }`), then
+///   `show_bottom_window(Run)` + `run.choose_config` — the two-step the
+///   main.rs:1667 arm performed inline.
+/// - `request_goto_line_dialog` (editor/mod.rs:723) takes cx WITHOUT
+///   window; the asymmetry lives at the drain, not here — the drain site
+///   has window anyway and skips passing it for this variant.
+/// - The editor-pane variants take their second hop at the drain via
+///   `ShellState::Ready { editor, .. }` — all pane handlers are private,
+///   so the drain forwards, nothing here reaches around.
+/// - `code.completion` has NO shell method by design: the drain hops to
+///   the pane's kit-owned `EditorState`
+///   (`editor.update(cx, |state, cx| state.show_completions(window, cx))`,
+///   gpui-base completions.rs:324) — kit owns the popup, not the shell.
+#[derive(Clone, Debug)]
+pub enum ShellAction {
+    OpenSettings,
+    ActivateProject,
+    ActivateFind,
+    ActivateRun,
+    ActivateProblems,
+    ActivateStructure,
+    ActivateCommit,
+    ActivateGit,
+    ActivateTerminal,
+    ChooseRunConfig,
+    Rerun,
+    CloseTab,
+    NextTab,
+    PrevTab,
+    OpenSearchEverywhere,
+    OpenSearchEverywhereOn(SeCategory),
+    RequestGotoLineDialog,
+    RequestGotoDefinition,
+    RequestShowDiff,
+    RepeatDocSearch(bool),
+    OpenDocSearch(bool),
+    ShowHoverAtCaret,
+    ShowCompletions,
+    SaveActiveDoc,
+    /// Inert by construction: the drain never acts on these — the specs
+    /// exist so the preset bindings resolve (ledger MISSING-3 closes as
+    /// REGISTERED-INERT), and `notebookFocus` never publishes true, so the
+    /// keyWhen is the inertness mechanism itself.
+    NotebookRunCell,
+    NotebookRunCellSelectBelow,
+}
+
+static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
+
+/// Queue an intent from a `run` handler. One keystroke dispatches at a
+/// time, so the lock is uncontended; poisoned means a handler panicked
+/// mid-drain on another thread, the drop is the least-bad recovery.
+pub fn push(action: ShellAction) {
+    match SHELL_ACTIONS.lock() {
+        Ok(mut queue) => queue.push(action),
+        Err(poisoned) => tracing::warn!("shell action queue poisoned; dropping {action:?} ({poisoned})"),
+    }
+}
+
+/// Take every queued intent. The Shell calls this at render time (main.rs,
+/// root lane); an empty result is the steady state.
+pub fn drain() -> Vec<ShellAction> {
+    SHELL_ACTIONS.lock().map(|mut queue| std::mem::take(&mut *queue)).unwrap_or_default()
+}
+
+/// One spec from the row's columns (sample.rs:31-48 template).
+fn spec(id: &str, title: &str, when: Option<&str>, key_when: Option<&str>, action: ShellAction) -> ActionSpec {
+    ActionSpec {
+        id: id.to_string(),
+        title: title.to_string(),
+        when: when.map(str::to_string),
+        key_when: key_when.map(str::to_string),
+        keymap: true,
+        run: Some(Box::new(move |_| push(action.clone()))),
+        ..Default::default()
+    }
+}
+
+/// Register one spec. A malformed when clause is a developer error
+/// surfaced in the log, never a boot panic (RegisterError's intent,
+/// actions.rs:137-140).
+fn register(cx: &App, spec: ActionSpec) {
+    if let Err(e) = actions::registry(cx).register(spec) {
+        tracing::warn!("action registration failed: {e}");
+    }
+}
+
+/// Registers every shell action. main() calls this after
+/// `actions::init(cx)` and `key_adapter::init`, immediately before
+/// `key_adapter::enable(cx)` — the folded commit B (root-migration-spec §4).
+pub fn install(cx: &mut App) {
+    install_toolwindows(cx);
+    install_navigate(cx);
+    install_editor_keys(cx);
+    install_vcs(cx);
+    install_file(cx);
+    install_notebook(cx);
+}
+
+/// The toolwindow.* family, the settings row and the run config chooser
+/// (diff-plan §1a rows). TS toolwindows/actions.ts registers the family
+/// from the tool-window table, so titles come from there.
+fn install_toolwindows(cx: &App) {
+    register(cx, spec("file.settings", "Settings…", None, None, ShellAction::OpenSettings));
+    register(cx, spec("toolwindow.project", "Project", None, None, ShellAction::ActivateProject));
+    register(cx, spec("toolwindow.find", "Find", None, None, ShellAction::ActivateFind));
+    register(cx, spec("toolwindow.run", "Run", None, None, ShellAction::ActivateRun));
+    register(
+        cx,
+        spec(
+            "run.chooseConfig",
+            "Select Run/Debug Configuration…",
+            Some("projectOpen"),
+            None,
+            ShellAction::ChooseRunConfig,
+        ),
+    );
+    register(cx, spec("toolwindow.problems", "Problems", None, None, ShellAction::ActivateProblems));
+    register(cx, spec("toolwindow.structure", "Structure", None, None, ShellAction::ActivateStructure));
+    register(cx, spec("toolwindow.commit", "Commit", None, None, ShellAction::ActivateCommit));
+    register(cx, spec("toolwindow.git", "Git", None, None, ShellAction::ActivateGit));
+    register(cx, spec("toolwindow.terminal", "Terminal", None, None, ShellAction::ActivateTerminal));
+}
+
+/// Tab cycling + search-everywhere entry points (diff-plan §1a rows).
+fn install_navigate(cx: &App) {
+    // editorSplit publishes false (no split editor in the port), so the TS
+    // clause passes verbatim (actions.ts:1740).
+    register(
+        cx,
+        spec(
+            "editor.closeTab",
+            "Close Tab",
+            Some("(editorTabsOpen || editorSplit) && !toolWindowFocus"),
+            None,
+            ShellAction::CloseTab,
+        ),
+    );
+    register(cx, spec("editor.nextTab", "Select Next Tab", Some(TABS_WHEN), None, ShellAction::NextTab));
+    register(cx, spec("editor.prevTab", "Select Previous Tab", Some(TABS_WHEN), None, ShellAction::PrevTab));
+    // The old arm's search_everywhere.is_none() guard moves into the drain
+    // handler (open_search_everywhere keeps its own guard semantics).
+    register(
+        cx,
+        spec(
+            "navigate.gotoFile",
+            "Go to File…",
+            Some("projectOpen"),
+            None,
+            ShellAction::OpenSearchEverywhereOn(SeCategory::Files),
+        ),
+    );
+    register(
+        cx,
+        spec("navigate.recentFiles", "Recent Files", Some("projectOpen"), None, ShellAction::OpenSearchEverywhere),
+    );
+}
+
+/// The editor-pane keys (diff-plan §1b rows). Every handler is a queue
+/// push; the drain forwards to `ShellState::Ready`'s editor entity.
+fn install_editor_keys(cx: &App) {
+    // file.save: TS registers saveAll; the port saves the active doc only.
+    // id + port behaviour kept, delta noted (registrations.md §1b ruling).
+    register(cx, spec("file.save", "Save All", None, None, ShellAction::SaveActiveDoc));
+    register(
+        cx,
+        spec("navigate.gotoLine", "Go to Line:Column…", Some(EDITOR_WHEN), None, ShellAction::RequestGotoLineDialog),
+    );
+    register(
+        cx,
+        spec("find.next", "Find Next Occurrence", Some(EDITOR_WHEN), None, ShellAction::RepeatDocSearch(true)),
+    );
+    register(
+        cx,
+        spec("find.previous", "Find Previous Occurrence", Some(EDITOR_WHEN), None, ShellAction::RepeatDocSearch(false)),
+    );
+    // Meta+B resolves to navigate.declaration (presets.json intellij-macos
+    // single look-up, diff-plan B3); the removed cmd+b arm's
+    // request_goto_definition body moves to the drain.
+    register(
+        cx,
+        spec("navigate.declaration", "Go to Declaration", Some(EDITOR_WHEN), None, ShellAction::RequestGotoDefinition),
+    );
+    register(cx, spec("find.inFile", "Find", Some(EDITOR_WHEN), None, ShellAction::OpenDocSearch(false)));
+    // Meta+R collides with run.rerun; when resolves it (EDITOR_WHEN vs
+    // activeToolWindow == 'run'), criterion 6.
+    register(cx, spec("find.replaceInFile", "Replace", Some(EDITOR_WHEN), None, ShellAction::OpenDocSearch(true)));
+    register(
+        cx,
+        spec("code.quickDocumentation", "Quick Documentation", Some(EDITOR_WHEN), None, ShellAction::ShowHoverAtCaret),
+    );
+    // The kit owns the completion popup: the drain reaches the pane's
+    // EditorState.show_completions directly, no shell method (B2).
+    register(cx, spec("code.completion", "Code Completion", Some(EDITOR_WHEN), None, ShellAction::ShowCompletions));
+}
+
+fn install_vcs(cx: &App) {
+    // keyWhen trimmed from the TS clause to !editorTextFocus: the port has
+    // no diffEditorFocus/vcsLog* publishers (they evaluate false, so the
+    // full clause is also safe today; trim chosen with a ledger note —
+    // diff-plan B3). The old hand-rolled vcs.is_focused gate is replaced
+    // by this keyWhen (criterion 5).
+    register(
+        cx,
+        spec("vcs.showDiff", "Show Diff", Some("vcsAvailable"), Some("!editorTextFocus"), ShellAction::RequestShowDiff),
+    );
+    // run.rerun's old run.is_focused gate is replaced by when; the Meta+R
+    // collision with find.replaceInFile resolves by these clauses.
+    register(
+        cx,
+        spec("run.rerun", "Rerun", Some("projectOpen && activeToolWindow == 'run'"), None, ShellAction::Rerun),
+    );
+}
+
+/// file.* rows beyond the editor's save (diff-plan §1a: file.settings sits
+/// in install_toolwindows with its Meta+, binding). Kept as its own group
+/// for the registrations plan's symmetry; no rows today.
+fn install_file(cx: &App) {
+    let _ = cx;
+}
+
+/// The notebook rows, inert by construction (sabertooth's wave-5 memo §3
+/// fold): no notebookFocus publisher exists, so keyWhen never matches —
+/// that IS the inertness mechanism. runCellInsertBelow is unbound in TS
+/// (intellij-macos.ts:500) and gets no spec.
+fn install_notebook(cx: &App) {
+    register(
+        cx,
+        spec("notebook.runCell", "Run Cell", Some("projectOpen"), Some("notebookFocus"), ShellAction::NotebookRunCell),
+    );
+    register(
+        cx,
+        spec(
+            "notebook.runCellSelectBelow",
+            "Run Cell and Select Below",
+            Some("projectOpen"),
+            Some("notebookFocus"),
+            ShellAction::NotebookRunCellSelectBelow,
+        ),
+    );
+}
