@@ -112,7 +112,7 @@ fn open_harness(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<H
             cx,
             |_window, cx| {
                 cx.new(|cx| {
-                    let tree = cx.new(|cx| ProjectTree::new(host.clone(), snapshot, cx));
+                    let tree = cx.new(|cx| ProjectTree::new(snapshot, cx));
                     Harness { tree, overlay: None }
                 })
             },

@@ -1662,7 +1662,7 @@ impl FindToolWindow {
 #[cfg(test)]
 mod tests {
     use super::{
-        FileGroup, HostHandle, MatchRow, SearchOutcome, SearchResults, SearchToggle, Usage, build_query, confirm_text,
+        FileGroup, MatchRow, SearchOutcome, SearchResults, SearchToggle, Usage, build_query, confirm_text,
         count_usages, may_match_line_break, pending_usages, replace_targets, skip_targets, summary_text,
     };
     use ide_core::RequestId;
@@ -1774,13 +1774,13 @@ mod tests {
     /// the same `ops::Channel` the op's direct call sites pass (spawn_search
     /// without a GPUI app): the stream plumbing is the running app's concern.
     fn spawn_search(
-        host: &HostHandle,
+        host: &Arc<ide_host::Host>,
         request: RequestId,
         query: SearchQuery,
         queue: Arc<Mutex<Vec<SearchEvent>>>,
     ) -> tokio::task::JoinHandle<ide_core::IdeResult<()>> {
-        let runtime = host.runtime().clone();
-        let host = host.host().clone();
+        let runtime = host.runtime.clone();
+        let host = host.clone();
         runtime.spawn(async move {
             let events = queue.clone();
             let channel = ide_host::ops::Channel::new(move |event: SearchEvent| {
@@ -1866,7 +1866,7 @@ mod tests {
         let query = build_query("alpha", false, false, false);
         let queue: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
         let request = RequestId::next();
-        let search = spawn_search(&host, request, query, queue.clone());
+        let search = spawn_search(host.host(), request, query, queue.clone());
         host.runtime()
             .block_on(async { tokio::time::timeout(Duration::from_secs(30), search).await })
             .expect("search timed out")
@@ -1900,7 +1900,7 @@ mod tests {
         let query = build_query("alpha", false, false, false);
         let queue: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
         let request = RequestId::next();
-        let search = spawn_search(&host, request, query, queue.clone());
+        let search = spawn_search(host.host(), request, query, queue.clone());
         // Cancel while the search is in flight: the host's cancel_request
         // flips the token; the op then ends its walk early.
         host.host().cancel_request(request);
@@ -1928,7 +1928,7 @@ mod tests {
         let query = build_query("", false, false, false);
         let queue: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
         let request = RequestId::next();
-        let search = spawn_search(&host, request, query, queue.clone());
+        let search = spawn_search(host.host(), request, query, queue.clone());
         host.runtime()
             .block_on(async { tokio::time::timeout(Duration::from_secs(30), search).await })
             .expect("search timed out")
