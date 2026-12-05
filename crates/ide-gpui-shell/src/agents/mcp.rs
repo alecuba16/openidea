@@ -1152,8 +1152,8 @@ mod tests {
 
     #[test]
     fn selected_detected_pair() {
-        let mut model = McpModel::default();
-        model.sources = vec![source("copilot-cli", "GitHub Copilot CLI", &["c"])];
+        let mut model =
+            McpModel { sources: vec![source("copilot-cli", "GitHub Copilot CLI", &["c"])], ..Default::default() };
         model.set_filter(McpFilter::Detected);
         model.selected = Some("c".into());
         let (source, server) = model.selected_detected().expect("detected pair");

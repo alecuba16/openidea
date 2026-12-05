@@ -248,7 +248,7 @@ pub struct SkillsPage {
 /// Convenience constructor; the settings-surface registration is rhino's
 /// hunk.
 pub fn skills_page(_window: &mut Window, cx: &mut App) -> Entity<SkillsPage> {
-    cx.new(|cx| SkillsPage::new(cx))
+    cx.new(SkillsPage::new)
 }
 
 impl SkillsPage {

@@ -105,8 +105,11 @@ pub fn compare_automations_by_schedule(a: &AgentAutomation, b: &AgentAutomation)
     if t != std::cmp::Ordering::Equal {
         return t;
     }
-    if a.enabled && b.enabled && a.next_run_ms.is_some() && b.next_run_ms.is_some() {
-        let next = a.next_run_ms.unwrap().total_cmp(&b.next_run_ms.unwrap());
+    if a.enabled
+        && b.enabled
+        && let (Some(a_next), Some(b_next)) = (a.next_run_ms, b.next_run_ms)
+    {
+        let next = a_next.total_cmp(&b_next);
         if next != std::cmp::Ordering::Equal {
             return next;
         }
@@ -324,11 +327,11 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 /// `formatLoopInterval`, automationsModel.ts:920: "10m", "2h", "1d".
 pub fn format_loop_interval(secs: u64) -> String {
-    if secs % 86_400 == 0 {
+    if secs.is_multiple_of(86_400) {
         format!("{}d", secs / 86_400)
-    } else if secs % 3600 == 0 {
+    } else if secs.is_multiple_of(3600) {
         format!("{}h", secs / 3600)
-    } else if secs % 60 == 0 {
+    } else if secs.is_multiple_of(60) {
         format!("{}m", secs / 60)
     } else {
         format!("{secs}s")
@@ -787,7 +790,7 @@ impl Render for AutomationsPane {
             let n = params.iter().find(|(k, _)| *k == "activeSchedules").map(|(_, v)| v.clone()).unwrap_or_default();
             if key == "1 active schedule" { key.to_owned() } else { tx.tx(key, &[("activeSchedules", n.as_str())]) }
         });
-        drop(tx);
+        let _ = tx;
 
         let body: AnyElement = if !self.model.loaded {
             div()
@@ -1093,8 +1096,8 @@ mod tests {
         let mut later = automation("l", "Later", true, Some(2_000.0), 2.0);
         later.trigger = AutomationTrigger::Daily { hour: 9, minute: 0, time_zone: "local".to_owned() };
         let manual = automation("m", "Manual", true, None, 3.0);
-        let mut autos = vec![paused.clone(), later.clone(), manual, soon.clone()];
-        autos.sort_by(|a, b| compare_automations_by_schedule(a, b));
+        let mut autos = [paused.clone(), later.clone(), manual, soon.clone()];
+        autos.sort_by(compare_automations_by_schedule);
         assert_eq!(autos.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["s", "l", "m", "p"]);
         assert!(is_automation_actively_scheduled(&soon));
         assert!(!is_automation_actively_scheduled(&paused));

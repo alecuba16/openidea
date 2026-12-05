@@ -287,7 +287,7 @@ pub fn command_choices(command: &AgentCommand) -> Vec<AgentCommandChoice> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     for raw in inner.split('|') {
-        let mut parts = raw.trim().split_whitespace();
+        let mut parts = raw.split_whitespace();
         let Some(head) = parts.next() else { continue };
         // Allow a literal subcommand followed by flags/placeholders
         // (`collect --run`, `advance <commit>`), skip multi-word prose
@@ -649,9 +649,7 @@ fn utf16_slice(text: &str, from: usize, to: usize) -> String {
     let mut out = String::new();
     for ch in text.chars() {
         let len = ch.len_utf16();
-        if start < from && start + len > from && to == usize::MAX {
-            out.push(ch);
-        } else if start >= from && start + len <= to {
+        if (start >= from && start + len <= to) || (start < from && start + len > from && to == usize::MAX) {
             out.push(ch);
         }
         start += len;

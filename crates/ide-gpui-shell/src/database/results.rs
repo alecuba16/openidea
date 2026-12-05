@@ -27,6 +27,9 @@ pub const MAX_TABS: usize = 12;
 /// store.ts:147 `MAX_OUTPUT`: the log keeps its last lines.
 pub const MAX_OUTPUT: usize = 2000;
 
+/// The catalog translator the result surfaces take (TS `t`).
+pub type Tx<'a> = &'a dyn Fn(&str, &[(&str, &str)]) -> String;
+
 /// ResultsView.tsx:122 `PAGE_SIZES`: what the page-size select offers.
 pub const PAGE_SIZES: [u32; 4] = [10, 100, 500, 1000];
 
@@ -139,6 +142,7 @@ impl ResultsModel {
     /// `Result N-k` through `t` — an error or plain DML only logs
     /// (store.ts:1676-1681). `index` is the statement's 1-based position
     /// in the run. Returns the tab id when one opened.
+    #[allow(clippy::too_many_arguments)]
     pub fn outcome(
         &mut self,
         run_number: u64,
@@ -148,7 +152,7 @@ impl ResultsModel {
         schema: Option<&str>,
         page_size: u32,
         outcome: StatementOutcome,
-        t: &dyn Fn(&str, &[(&str, &str)]) -> String,
+        t: Tx,
     ) -> Option<u64> {
         let text = outcome.statement.text.clone();
         let summary = outcome_summary(&outcome);
@@ -419,7 +423,7 @@ pub fn countable(tab: &ResultTab) -> bool {
 
 /// What the pager shows between the arrows (ResultsView.tsx:174-221):
 /// `1-500 of 501+`, tx key `{first}-{last} of {total}`.
-pub fn pager_text(w: &PageWindow, t: &dyn Fn(&str, &[(&str, &str)]) -> String) -> String {
+pub fn pager_text(w: &PageWindow, t: Tx) -> String {
     let total = w.total.map(|n| n.to_string()).unwrap_or_else(|| format!("{}+", w.last + 1));
     t("{first}-{last} of {total}", &[("first", &w.first.to_string()), ("last", &w.last.to_string()), ("total", &total)])
 }
