@@ -6,6 +6,7 @@ pub mod code_actions;
 pub mod completion;
 pub mod diagnostics_render;
 pub mod find_strip;
+pub mod folding;
 pub mod goto_definition;
 pub mod goto_dialog;
 pub mod highlighting_level;
@@ -441,6 +442,17 @@ pub struct EditorPane {
     /// The current file's highlighting level (highlighting_level.rs, IDEA's
     /// PopupHector). Per-editor state like TS's highlightingLevelField.
     highlighting_level: highlighting_level::HighlightingLevel,
+    /// document.ts's changeCounter for the folding feed: stamps each
+    /// doc_folding request; an answer stamped older than the current
+    /// counter describes pre-edit text and is dropped (folding.rs
+    /// RefreshGuard).
+    fold_guard: folding::RefreshGuard,
+    /// Held so the async doc_folding fetch is not dropped mid-flight;
+    /// underscore because nothing reads it after construction.
+    _folding: Option<Task<()>>,
+    /// The pending debounce timer task (schedule_fold_refresh); replacing
+    /// it cancels the older re-fetch.
+    _fold_debounce: Option<Task<()>>,
     /// semantic.rs: the shared HighlightingLevel gate the semantic provider
     /// reads (None suppresses the push), and the counter of the last
     /// completed push (expect_semantic_tokens).
@@ -569,6 +581,9 @@ impl EditorPane {
             gutter_collection: None,
             diagnostics_collection: None,
             highlighting_level: highlighting_level::HighlightingLevel::Inspections,
+            fold_guard: folding::RefreshGuard::new(),
+            _folding: None,
+            _fold_debounce: None,
             semantic_gate: Arc::new(semantic::SemanticGate::new(highlighting_level::HighlightingLevel::Inspections)),
             semantic_token_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             published_focus: false,
@@ -674,6 +689,9 @@ impl EditorPane {
                 if let Some(target) = self.pending_goto.take() {
                     self.apply_goto(target, window, cx);
                 }
+                // document.ts:390 scheduleRefresh(0): the first folding
+                // ranges arrive right after open, no debounce.
+                self.refresh_folds(cx);
             }
             Err(e) => self.state = PaneState::Failed(e.to_string()),
         }
@@ -692,6 +710,10 @@ impl EditorPane {
         let batch = edits_to_change_set(&doc.text, event.edits());
         doc.text = batch.resulting_text.clone();
         sync.send(batch);
+        // document.ts:501/516: every edit bumps the counter (stales any
+        // in-flight answer) and re-schedules the debounced folding fetch.
+        self.fold_guard.edited();
+        self.schedule_fold_refresh(cx);
         cx.notify();
     }
 
@@ -932,6 +954,104 @@ impl EditorPane {
             return;
         }
         editor.update(cx, |state, cx| state.show_hover(window, cx));
+        cx.stop_propagation();
+    }
+
+    /// document.ts:696-740 refresh(): ask doc_folding for this doc and
+    /// push the ranges to the kit as fold candidates. The stamp drops
+    /// answers that raced an edit batch.
+    fn refresh_folds(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, editor } = &self.state else { return };
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let doc_id = doc.id;
+        let stamp = self.fold_guard.stamp();
+        let editor = editor.clone();
+        self._folding = Some(cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move { folding::folding_at(&host, doc_id).await })
+                .await
+                .unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
+            let _ = this.update(cx, move |pane, cx| {
+                let Ok(ranges) = result else { return };
+                if !pane.fold_guard.still_current(stamp) {
+                    return;
+                }
+                let lines = pane.total_lines(cx).unwrap_or(0);
+                let candidates = folding::fold_candidates(&ranges, lines);
+                editor.update(cx, |state, cx| {
+                    state.apply_highlighter_fold_candidates(folding::kit_ranges(&candidates), cx)
+                });
+            });
+        }));
+    }
+
+    /// document.ts:698-701 scheduleRefresh(): debounce the re-fetch after
+    /// edits (REFRESH_DELAY_MS = 450). One pending task at a time: a newer
+    /// edit cancels the older timer by replacing the handle.
+    fn schedule_fold_refresh(&mut self, cx: &mut Context<Self>) {
+        self._fold_debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(folding::REFRESH_DELAY_MS)).await;
+            let _ = this.update(cx, |pane, cx| pane.refresh_folds(cx));
+        }));
+    }
+
+    /// actions.ts:1132 code.fold (⌘-): collapse the innermost not-yet-folded
+    /// region containing the caret (cm/folding.ts foldAtCaret /
+    /// enclosingFoldRange; the line-world walk is folding.rs).
+    pub fn fold_at_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        editor.update(cx, |state, cx| {
+            let caret = state.cursor_position().line as usize;
+            let candidates: Vec<_> = state.fold_candidates().to_vec();
+            let folded: Vec<usize> = state.display_map().folded_ranges().iter().map(|c| c.start_line).collect();
+            if let Some(range) = folding::enclosing_fold(&candidates, caret, &folded) {
+                state.set_folded(range.start_line, true, cx);
+            }
+        });
+        cx.stop_propagation();
+    }
+
+    /// actions.ts:1133 code.unfold (⌘=): expand the visible fold at the
+    /// caret (foldToExpand).
+    pub fn unfold_at_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        editor.update(cx, |state, cx| {
+            let caret = state.cursor_position().line as usize;
+            let candidates: Vec<_> = state.fold_candidates().to_vec();
+            let folded: Vec<usize> = state.display_map().folded_ranges().iter().map(|c| c.start_line).collect();
+            if let Some(range) = folding::fold_to_expand(&candidates, caret, &folded) {
+                state.set_folded(range.start_line, false, cx);
+            }
+        });
+        cx.stop_propagation();
+    }
+
+    /// actions.ts:1232 code.foldAll (⇧⌘-): every candidate, nested included
+    /// (collapseAllEffects); the kit's fold_all sets the folded set whole.
+    pub fn fold_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        editor.update(cx, |state, _cx| state.fold_all(_cx));
+        cx.stop_propagation();
+    }
+
+    /// actions.ts:1233 code.unfoldAll (⇧⌘=): clear every fold, keep the
+    /// candidates (expandAllEffects).
+    pub fn unfold_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        editor.update(cx, |state, _cx| state.unfold_all(_cx));
         cx.stop_propagation();
     }
 

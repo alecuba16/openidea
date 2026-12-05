@@ -1702,6 +1702,26 @@ impl Shell {
                     pane.update(cx, |pane, cx| pane.request_highlighting_level_menu(cx));
                 }
             }
+            A::FoldAtCaret => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.fold_at_caret(window, cx));
+                }
+            }
+            A::UnfoldAtCaret => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.unfold_at_caret(window, cx));
+                }
+            }
+            A::FoldAll => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.fold_all(window, cx));
+                }
+            }
+            A::UnfoldAll => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.unfold_all(window, cx));
+                }
+            }
             // Registered-inert (MISSING-3): the specs exist so the preset
             // bindings resolve; notebookFocus never publishes true, so the
             // drain never acts.

@@ -73,6 +73,10 @@ pub enum ShellAction {
     ShowIntentions,
     SaveActiveDoc,
     ShowHighlightingLevelMenu,
+    FoldAtCaret,
+    UnfoldAtCaret,
+    FoldAll,
+    UnfoldAll,
     /// Inert by construction: the drain never acts on these — the specs
     /// exist so the preset bindings resolve (ledger MISSING-3 closes as
     /// REGISTERED-INERT), and `notebookFocus` never publishes true, so the
@@ -249,6 +253,28 @@ fn install_editor_keys(cx: &App) {
             None,
             ShellAction::ShowHighlightingLevelMenu,
         ),
+    );
+    // actions.ts:1132-1133, 1232-1233: the four folding commands. Titles
+    // are the TS literals ("Collapse"/"Expand"/"Collapse All"/"Expand
+    // All"); register() tx-resolves them, so the catalog rows ride this
+    // chunk's commit.
+    register(cx, spec("code.fold", "Collapse", Some(EDITOR_WHEN), None, ShellAction::FoldAtCaret));
+    register(cx, spec("code.unfold", "Expand", Some(EDITOR_WHEN), None, ShellAction::UnfoldAtCaret));
+    register(cx, spec("code.foldAll", "Collapse All", Some(EDITOR_WHEN), None, ShellAction::FoldAll));
+    register(cx, spec("code.unfoldAll", "Expand All", Some(EDITOR_WHEN), None, ShellAction::UnfoldAll));
+    // actions.ts:1485-1495: registered-inert — TS's own run() is empty (the
+    // mouse selection style owns alt-click), and the kit implements the
+    // caret add/remove natively (gpui-base add_cursor_at, Alt+Left). The
+    // spec exists so Alt+Shift+Button1 resolves; no drain arm.
+    register(
+        cx,
+        ActionSpec {
+            id: "editor.addOrRemoveCaret".to_string(),
+            title: "Add or Remove Caret".to_string(),
+            when: Some("textEditorActive".to_string()),
+            keymap: true,
+            ..Default::default()
+        },
     );
 }
 
