@@ -26,6 +26,7 @@ use gpui_kit::{
 };
 use ide_core::{IdeEvent, TerminalId};
 use ide_gpui::platform::context::ContextValue;
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::key_adapter;
 use ide_gpui::platform::window::WindowRegistry;
@@ -726,6 +727,7 @@ impl TerminalPane {
 
     fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
+        let tx = i18n::text_catalogs(cx);
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS.toolbar_button;
         let running = matches!(self.state, TerminalSessionState::Running) && self.session.is_some();
@@ -744,7 +746,7 @@ impl TerminalPane {
                     .role(Role::Button)
                     .tab_index(0)
                     .track_focus(&self.new_focus_handle.clone())
-                    .aria_label("New Session")
+                    .aria_label(tx.tx("New Session", &[]))
                     .flex()
                     .items_center()
                     .h(px(26.0))
@@ -760,7 +762,7 @@ impl TerminalPane {
                         }
                     }))
                     .child(
-                        Label::new("New Session").font_family(typography.font_ui).text_size(px(typography.fs_small)),
+                        Label::new(tx.tx("New Session", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small)),
                     ),
             );
         if running {
@@ -770,7 +772,7 @@ impl TerminalPane {
                     .role(Role::Button)
                     .tab_index(0)
                     .track_focus(&self.kill_focus_handle.clone())
-                    .aria_label("Kill Session")
+                    .aria_label(tx.tx("Kill Session", &[]))
                     .flex()
                     .items_center()
                     .h(px(26.0))
@@ -785,7 +787,7 @@ impl TerminalPane {
                             pane.kill_session(cx);
                         }
                     }))
-                    .child(Label::new("Kill").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(Label::new(tx.tx("Kill", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
             );
         }
         row
@@ -794,15 +796,16 @@ impl TerminalPane {
     fn body(&self, cx: &Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
         let note = match &self.state {
-            TerminalSessionState::Spawning => Some(("Starting terminal…".to_string(), theme.ink_muted())),
+            TerminalSessionState::Spawning => Some((tx.tx("Starting terminal…", &[]), theme.ink_muted())),
             TerminalSessionState::Failed(message) => {
-                Some((format!("Cannot start terminal: {message}"), theme.danger()))
+                Some((tx.tx("Cannot start terminal: {message}", &[("message", message.as_str())]), theme.danger()))
             }
             TerminalSessionState::Exited => Some((
                 match pane_exit_text(self.exit_code) {
-                    Some(text) => text,
-                    None => "Terminal exited".to_string(),
+                    Some((key, code)) => tx.tx(key, &[("code", code.as_str())]),
+                    None => tx.tx("Terminal exited", &[]),
                 },
                 theme.ink_muted(),
             )),
@@ -1071,9 +1074,12 @@ fn ime_cancel(preedit: &mut Option<String>) {
     *preedit = None;
 }
 
-/// The exited-state text: exit code when the shell reported one.
-fn pane_exit_text(exit_code: Option<Option<i32>>) -> Option<String> {
-    exit_code.flatten().map(|code| format!("Terminal exited with code {code}"))
+/// The exited-state text as key + params (the plural convention's split):
+/// exit code when the shell reported one.
+fn pane_exit_text(exit_code: Option<Option<i32>>) -> Option<(&'static str, String)> {
+    exit_code
+        .flatten()
+        .map(|code| ("Terminal exited with code {code}", code.to_string()))
 }
 
 /// Whether the cursor layer renders at all. While running the block cursor
@@ -1433,7 +1439,10 @@ mod tests {
         let state = TerminalSessionState::Spawning;
         assert!(matches!(state, TerminalSessionState::Spawning));
         assert_eq!(pane_exit_text(None), None);
-        assert_eq!(pane_exit_text(Some(Some(0))), Some("Terminal exited with code 0".to_string()));
+        assert_eq!(
+            pane_exit_text(Some(Some(0))),
+            Some(("Terminal exited with code {code}", "0".to_string()))
+        );
     }
 
     #[test]
