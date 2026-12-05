@@ -44,7 +44,7 @@ pub fn spec(run: RunFn) -> ActionSpec {
 /// Registers the sample action in the installed registry.
 pub fn init(cx: &mut App, run: RunFn) {
     actions::init(cx);
-    let _ = actions::registry(cx).register(spec(run));
+    let _ = actions::register(cx, spec(run));
 }
 
 /// Sets the context keys the sample action needs.
@@ -67,9 +67,12 @@ mod tests {
         let registry = ActionRegistry::default();
         let hits = Arc::new(AtomicUsize::new(0));
         let hits_for_run = hits.clone();
-        let _ = registry.register(spec(Box::new(move |_ctx| {
-            hits_for_run.fetch_add(1, Ordering::Relaxed);
-        })));
+        let _ = registry.register_with(
+            None,
+            spec(Box::new(move |_ctx| {
+                hits_for_run.fetch_add(1, Ordering::Relaxed);
+            })),
+        );
 
         let mut keys = ContextKeys::new();
 

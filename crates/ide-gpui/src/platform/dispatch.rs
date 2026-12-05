@@ -668,7 +668,7 @@ mod tests {
         // The intellij-macos preset values of wave3-gap analysis §3.
         let table = BindingTable::from_preset("intellij-macos");
         let registry = ActionRegistry::default();
-        registry.register(spec("toolwindow.project")).unwrap();
+        registry.register_with(None, spec("toolwindow.project")).unwrap();
         let ctx = ContextKeys::new();
         // cmd+1
         let out = table.resolve_strokes(
@@ -678,7 +678,7 @@ mod tests {
         );
         assert_eq!(out, Some("toolwindow.project".to_string()));
         // alt+f12
-        registry.register(spec("toolwindow.terminal")).unwrap();
+        registry.register_with(None, spec("toolwindow.terminal")).unwrap();
         let out = table.resolve_strokes(
             &[stroke_of(&KeyInput::new("F12", false, true, false, false)).unwrap()],
             &registry,
@@ -686,7 +686,7 @@ mod tests {
         );
         assert_eq!(out, Some("toolwindow.terminal".to_string()));
         // meta+shift+o normalizes: shift held, key 'o'
-        registry.register(spec("navigate.gotoFile")).unwrap();
+        registry.register_with(None, spec("navigate.gotoFile")).unwrap();
         let out = table.resolve_strokes(
             &[stroke_of(&KeyInput::new("o", false, false, true, true)).unwrap()],
             &registry,
@@ -700,7 +700,7 @@ mod tests {
         let table = table(&[("file.save", "Meta+S")]);
         let registry = ActionRegistry::default();
         let (s, hits) = spy("file.save");
-        registry.register(s).unwrap();
+        registry.register_with(None, s).unwrap();
         let (mut d, _) = dispatcher(table, &[1000]);
         let out = d.dispatch_key(&KeyInput::new("s", false, false, false, true), &registry, &ContextKeys::new(), false);
         assert_eq!(out, Outcome::Executed("file.save".to_string()));
@@ -712,7 +712,7 @@ mod tests {
         // The uitest path: bare Escape must keep bubbling (wave-3 §4).
         let table = table(&[("find.inFile", "Meta+F")]);
         let registry = ActionRegistry::default();
-        registry.register(spec("find.inFile")).unwrap();
+        registry.register_with(None, spec("find.inFile")).unwrap();
         let (mut d, _) = dispatcher(table, &[1000]);
         let out =
             d.dispatch_key(&KeyInput::new("Escape", false, false, false, false), &registry, &ContextKeys::new(), false);
@@ -728,7 +728,7 @@ mod tests {
         let table = table(&[("vcs.showDiff", "Meta+D")]);
         let registry = ActionRegistry::default();
         let (s, hits) = spy("vcs.showDiff");
-        registry.register(ActionSpec { key_when: Some("!editorTextFocus".into()), ..s }).unwrap();
+        registry.register_with(None, ActionSpec { key_when: Some("!editorTextFocus".into()), ..s }).unwrap();
         let (mut d, _) = dispatcher(table, &[1000, 2000]);
         let typing = keys(&[("editorTextFocus", ContextValue::Bool(true))]);
         let out = d.dispatch_key(&KeyInput::new("d", false, false, false, true), &registry, &typing, false);
@@ -746,9 +746,9 @@ mod tests {
         // the run pane's focus gate (keymap.ts:1020-1034 ordering).
         let table = table(&[("find.replaceInFile", "Meta+R"), ("run.rerun", "Meta+R")]);
         let registry = ActionRegistry::default();
-        registry.register(spec("find.replaceInFile")).unwrap();
+        registry.register_with(None, spec("find.replaceInFile")).unwrap();
         let (s, hits) = spy("run.rerun");
-        registry.register(ActionSpec { key_when: Some("focus.run".into()), ..s }).unwrap();
+        registry.register_with(None, ActionSpec { key_when: Some("focus.run".into()), ..s }).unwrap();
         let (mut d, _) = dispatcher(table, &[1000]);
         let run_focused = keys(&[("focus.run", ContextValue::Bool(true))]);
         let out = d.dispatch_key(&KeyInput::new("r", false, false, false, true), &registry, &run_focused, false);
@@ -763,8 +763,8 @@ mod tests {
         let table = table(&[("find.inFile", "Meta+F")])
             .with_overrides(vec![("editor.search".to_string(), vec![parse_binding("Meta+F").unwrap()])]);
         let registry = ActionRegistry::default();
-        registry.register(spec("find.inFile")).unwrap();
-        registry.register(spec("editor.search")).unwrap();
+        registry.register_with(None, spec("find.inFile")).unwrap();
+        registry.register_with(None, spec("editor.search")).unwrap();
         let (mut d, _) = dispatcher(table, &[1000]);
         let out = d.dispatch_key(&KeyInput::new("f", false, false, false, true), &registry, &ContextKeys::new(), false);
         assert_eq!(out, Outcome::Executed("editor.search".to_string()));
@@ -777,7 +777,7 @@ mod tests {
         let table = table(&[("code.foo", "Meta+K Meta+C")]);
         let registry = ActionRegistry::default();
         let (s, hits) = spy("code.foo");
-        registry.register(s).unwrap();
+        registry.register_with(None, s).unwrap();
         let (mut d, _) = dispatcher(table, &[1000, 1100]);
         let out = d.dispatch_key(&KeyInput::new("k", false, false, false, true), &registry, &ContextKeys::new(), false);
         assert_eq!(out, Outcome::Consumed);
@@ -790,7 +790,7 @@ mod tests {
     fn chord_expires_after_the_timeout() {
         let table = table(&[("code.foo", "Meta+K Meta+C")]);
         let registry = ActionRegistry::default();
-        registry.register(spec("code.foo")).unwrap();
+        registry.register_with(None, spec("code.foo")).unwrap();
         // First stroke at t=1000; the second stroke arrives at t=4000, past
         // CHORD_TIMEOUT: the pending chord expired, the second key matches
         // nothing and passes through.
@@ -807,7 +807,7 @@ mod tests {
         let table = table(&[("find.openInWindow", "Meta+Enter")]);
         let registry = ActionRegistry::default();
         let (s, hits) = spy("find.openInWindow");
-        registry.register(s).unwrap();
+        registry.register_with(None, s).unwrap();
         let (mut d, _) = dispatcher(table, &[1000]);
         let guard = d.register_key_claim(Arc::new(
             |stroke| matches!(stroke, Stroke::Key { key: Key::Name(n), .. } if n == "Enter"),
@@ -827,7 +827,7 @@ mod tests {
         let table = table(&[("file.save", "Meta+S")]);
         let registry = ActionRegistry::default();
         let (s, hits) = spy("file.save");
-        registry.register(s).unwrap();
+        registry.register_with(None, s).unwrap();
         let (mut d, _) = dispatcher(table, &[1000, 1100]);
         let suspend = d.suspend();
         let out = d.dispatch_key(&KeyInput::new("s", false, false, false, true), &registry, &ContextKeys::new(), false);
@@ -845,7 +845,7 @@ mod tests {
         let table = BindingTable::from_preset("intellij-macos");
         let registry = ActionRegistry::default();
         let (s, hits) = spy("navigate.searchEverywhere");
-        registry.register(s).unwrap();
+        registry.register_with(None, s).unwrap();
         let shift = KeyInput::new("Shift", false, false, false, false);
         let none = ContextKeys::new();
         // Clean sequence: press (100), release (150), press (200), release (250).
@@ -872,7 +872,7 @@ mod tests {
         let table = BindingTable::from_preset("intellij-macos");
         let registry = ActionRegistry::default();
         let (s, hits) = spy("navigate.searchEverywhere");
-        registry.register(s).unwrap();
+        registry.register_with(None, s).unwrap();
         let shift = KeyInput::new("Shift", false, false, false, false);
         let none = ContextKeys::new();
         let (mut d, _) = dispatcher(table, &[100, 150, 200, 250, 260]);
@@ -890,7 +890,7 @@ mod tests {
     fn slow_double_tap_does_not_complete() {
         let table = BindingTable::from_preset("intellij-macos");
         let registry = ActionRegistry::default();
-        registry.register(spec("navigate.searchEverywhere")).unwrap();
+        registry.register_with(None, spec("navigate.searchEverywhere")).unwrap();
         let shift = KeyInput::new("Shift", false, false, false, false);
         let none = ContextKeys::new();
         // The second press comes more than DOUBLE_TAP_STEP_MS after the
@@ -910,7 +910,7 @@ mod tests {
         // the field.
         let table = table(&[("editor.wordRight", "Ctrl+Right")]);
         let registry = ActionRegistry::default();
-        registry.register(spec("editor.wordRight")).unwrap();
+        registry.register_with(None, spec("editor.wordRight")).unwrap();
         let plain = keys(&[("plainInputFocus", ContextValue::Bool(true))]);
         let (mut d, _) = dispatcher(table, &[0, 10]);
         let right = KeyInput::new("Right", true, false, false, false);
@@ -926,7 +926,7 @@ mod tests {
         // the field like the bare key.
         let table = table(&[("editor.deleteLine", "Ctrl+Backspace")]);
         let registry = ActionRegistry::default();
-        registry.register(spec("editor.deleteLine")).unwrap();
+        registry.register_with(None, spec("editor.deleteLine")).unwrap();
         let plain = keys(&[("plainInputFocus", ContextValue::Bool(true))]);
         let (mut d, _) = dispatcher(table, &[0, 10]);
         let bs = KeyInput::new("Backspace", false, false, false, false);
@@ -946,8 +946,8 @@ mod tests {
         // help and dismissal work while typing in a field.
         let table = table(&[("menu.show", "Shift+F10"), ("actions.escape", "Escape")]);
         let registry = ActionRegistry::default();
-        registry.register(spec("menu.show")).unwrap();
-        registry.register(spec("actions.escape")).unwrap();
+        registry.register_with(None, spec("menu.show")).unwrap();
+        registry.register_with(None, spec("actions.escape")).unwrap();
         let plain = keys(&[("plainInputFocus", ContextValue::Bool(true))]);
         let (mut d, _) = dispatcher(table, &[0, 10, 20]);
         let f10 = KeyInput::new("F10", false, false, true, false);
@@ -962,7 +962,7 @@ mod tests {
         // stroke of Ctrl+X Ctrl+C lands even with a plain input focused.
         let table = table(&[("editor.exit", "Ctrl+X Ctrl+C")]);
         let registry = ActionRegistry::default();
-        registry.register(spec("editor.exit")).unwrap();
+        registry.register_with(None, spec("editor.exit")).unwrap();
         let plain = keys(&[("plainInputFocus", ContextValue::Bool(true))]);
         let (mut d, _) = dispatcher(table, &[0, 10, 20]);
         let x = KeyInput::new("x", true, false, false, false);
@@ -980,7 +980,10 @@ mod tests {
         let registry = ActionRegistry::default();
         let s = spec("editor.claim");
         registry
-            .register(ActionSpec { when: Some("editorTextFocus".into()), key_when: Some("projectOpen".into()), ..s })
+            .register_with(
+                None,
+                ActionSpec { when: Some("editorTextFocus".into()), key_when: Some("projectOpen".into()), ..s },
+            )
             .unwrap();
         let raw = keys(&[("editorTextFocus", ContextValue::Bool(true)), ("projectOpen", ContextValue::Bool(true))]);
         // The D4 overlay for a key with focus in a plain input.
