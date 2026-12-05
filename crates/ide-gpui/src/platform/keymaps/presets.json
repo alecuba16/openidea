@@ -379,12 +379,16 @@
   "editor.right": [],
   "editor.lineStart": [],
   "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
   "editor.upWithSelection": [],
   "editor.downWithSelection": [],
   "editor.leftWithSelection": [],
   "editor.rightWithSelection": [],
   "editor.lineStartWithSelection": [],
   "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
   "editor.scrollToCenter": [
    "Ctrl+L"
   ],
@@ -1129,6 +1133,14 @@
   "db.execute": [
    "Meta+Enter"
   ],
+  "notebook.runCell": [
+   "Meta+Enter",
+   "Ctrl+Enter"
+  ],
+  "notebook.runCellSelectBelow": [
+   "Shift+Enter"
+  ],
+  "notebook.runCellInsertBelow": [],
   "python.console.executeSelection": [
    "Alt+Shift+E"
   ],
@@ -1191,6 +1203,9 @@
   "agents.archiveTasks": [
    "Meta+Shift+E"
   ],
+  "agents.taskSwitcher": [
+   "Alt+Shift+T"
+  ],
   "agents.deleteTasks": [
    "Delete",
    "Meta+Backspace"
@@ -1209,6 +1224,9 @@
    "Meta+N"
   ],
   "github.refresh": [
+   "Meta+R"
+  ],
+  "github.issue.refresh": [
    "Meta+R"
   ],
   "github.pullRequest.refresh": [
@@ -1696,12 +1714,16 @@
   "editor.right": [],
   "editor.lineStart": [],
   "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
   "editor.upWithSelection": [],
   "editor.downWithSelection": [],
   "editor.leftWithSelection": [],
   "editor.rightWithSelection": [],
   "editor.lineStartWithSelection": [],
   "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
   "editor.scrollToCenter": [
    "Ctrl+M"
   ],
@@ -2437,6 +2459,13 @@
   "db.execute": [
    "Ctrl+Enter"
   ],
+  "notebook.runCell": [
+   "Ctrl+Enter"
+  ],
+  "notebook.runCellSelectBelow": [
+   "Shift+Enter"
+  ],
+  "notebook.runCellInsertBelow": [],
   "python.console.executeSelection": [
    "Alt+Shift+E"
   ],
@@ -2500,6 +2529,9 @@
   "agents.archiveTasks": [
    "Ctrl+Shift+E"
   ],
+  "agents.taskSwitcher": [
+   "Alt+Shift+T"
+  ],
   "agents.deleteTasks": [
    "Delete"
   ],
@@ -2517,6 +2549,9 @@
    "Alt+Insert"
   ],
   "github.refresh": [
+   "Ctrl+F5"
+  ],
+  "github.issue.refresh": [
    "Ctrl+F5"
   ],
   "github.pullRequest.refresh": [
@@ -3073,12 +3108,16 @@
   "editor.right": [],
   "editor.lineStart": [],
   "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
   "editor.upWithSelection": [],
   "editor.downWithSelection": [],
   "editor.leftWithSelection": [],
   "editor.rightWithSelection": [],
   "editor.lineStartWithSelection": [],
   "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
   "editor.scrollToCenter": [],
   "tree.scrollToCenter": [],
   "editor.scrollUp": [],
@@ -3379,6 +3418,16 @@
   "db.execute": [
    "Meta+Enter"
   ],
+  "notebook.runCell": [
+   "Ctrl+Enter",
+   "Meta+Enter"
+  ],
+  "notebook.runCellSelectBelow": [
+   "Shift+Enter"
+  ],
+  "notebook.runCellInsertBelow": [
+   "Alt+Enter"
+  ],
   "db.nextResultTab": [
    "Meta+Alt+Right",
    "Meta+Shift+]"
@@ -3394,6 +3443,7 @@
   "services.addService": [],
   "github.createPullRequest": [],
   "github.refresh": [],
+  "github.issue.refresh": [],
   "github.pullRequest.refresh": [],
   "github.pullRequest.timeline.refresh": [],
   "github.pullRequest.toggleViewed": [],
@@ -3458,6 +3508,9 @@
   "agents.sendToAgent": [],
   "agents.archiveTasks": [
    "Meta+Shift+E"
+  ],
+  "agents.taskSwitcher": [
+   "Alt+Shift+T"
   ],
   "agents.deleteTasks": [
    "Meta+Backspace"
@@ -3821,12 +3874,16 @@
   "editor.right": [],
   "editor.lineStart": [],
   "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
   "editor.upWithSelection": [],
   "editor.downWithSelection": [],
   "editor.leftWithSelection": [],
   "editor.rightWithSelection": [],
   "editor.lineStartWithSelection": [],
   "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
   "editor.scrollToCenter": [
    "Ctrl+L"
   ],
@@ -4467,6 +4524,14 @@
   "db.execute": [
    "Meta+Enter"
   ],
+  "notebook.runCell": [
+   "Meta+Enter",
+   "Ctrl+Enter"
+  ],
+  "notebook.runCellSelectBelow": [
+   "Shift+Enter"
+  ],
+  "notebook.runCellInsertBelow": [],
   "python.console.executeSelection": [
    "Alt+Shift+E"
   ],
@@ -4523,6 +4588,9 @@
   "agents.archiveTasks": [
    "Meta+Shift+E"
   ],
+  "agents.taskSwitcher": [
+   "Alt+Shift+T"
+  ],
   "agents.deleteTasks": [
    "Delete",
    "Meta+Backspace"
@@ -4541,6 +4609,9 @@
    "Meta+N"
   ],
   "github.refresh": [
+   "Meta+R"
+  ],
+  "github.issue.refresh": [
    "Meta+R"
   ],
   "github.pullRequest.refresh": [
@@ -5005,12 +5076,16 @@
   "editor.right": [],
   "editor.lineStart": [],
   "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
   "editor.upWithSelection": [],
   "editor.downWithSelection": [],
   "editor.leftWithSelection": [],
   "editor.rightWithSelection": [],
   "editor.lineStartWithSelection": [],
   "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
   "editor.scrollToCenter": [
    "Ctrl+M"
   ],
@@ -5695,6 +5770,13 @@
   "db.execute": [
    "Ctrl+Enter"
   ],
+  "notebook.runCell": [
+   "Ctrl+Enter"
+  ],
+  "notebook.runCellSelectBelow": [
+   "Shift+Enter"
+  ],
+  "notebook.runCellInsertBelow": [],
   "python.console.executeSelection": [
    "Alt+Shift+E"
   ],
@@ -5758,6 +5840,9 @@
   "agents.showToolWindow": [],
   "agents.sendToAgent": [],
   "agents.archiveTasks": [],
+  "agents.taskSwitcher": [
+   "Alt+Shift+T"
+  ],
   "agents.deleteTasks": [
    "Delete"
   ],
@@ -5775,6 +5860,9 @@
    "Alt+Insert"
   ],
   "github.refresh": [
+   "Ctrl+F5"
+  ],
+  "github.issue.refresh": [
    "Ctrl+F5"
   ],
   "github.pullRequest.refresh": [
@@ -6268,12 +6356,16 @@
   "editor.right": [],
   "editor.lineStart": [],
   "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
   "editor.upWithSelection": [],
   "editor.downWithSelection": [],
   "editor.leftWithSelection": [],
   "editor.rightWithSelection": [],
   "editor.lineStartWithSelection": [],
   "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
   "editor.scrollToCenter": [
    "Ctrl+L"
   ],
@@ -7013,6 +7105,14 @@
   "db.execute": [
    "Meta+Enter"
   ],
+  "notebook.runCell": [
+   "Meta+Enter",
+   "Ctrl+Enter"
+  ],
+  "notebook.runCellSelectBelow": [
+   "Shift+Enter"
+  ],
+  "notebook.runCellInsertBelow": [],
   "python.console.executeSelection": [],
   "db.nextResultTab": [
    "Ctrl+PageDown"
@@ -7071,6 +7171,9 @@
   "agents.archiveTasks": [
    "Meta+Shift+E"
   ],
+  "agents.taskSwitcher": [
+   "Alt+Shift+T"
+  ],
   "agents.deleteTasks": [
    "Delete",
    "Meta+Backspace"
@@ -7089,6 +7192,9 @@
    "Meta+N"
   ],
   "github.refresh": [
+   "Meta+R"
+  ],
+  "github.issue.refresh": [
    "Meta+R"
   ],
   "github.pullRequest.refresh": [
@@ -7573,12 +7679,16 @@
   "editor.right": [],
   "editor.lineStart": [],
   "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
   "editor.upWithSelection": [],
   "editor.downWithSelection": [],
   "editor.leftWithSelection": [],
   "editor.rightWithSelection": [],
   "editor.lineStartWithSelection": [],
   "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
   "editor.scrollToCenter": [
    "Ctrl+M"
   ],
@@ -8295,6 +8405,13 @@
   "db.execute": [
    "Ctrl+Enter"
   ],
+  "notebook.runCell": [
+   "Ctrl+Enter"
+  ],
+  "notebook.runCellSelectBelow": [
+   "Shift+Enter"
+  ],
+  "notebook.runCellInsertBelow": [],
   "python.console.executeSelection": [],
   "db.nextResultTab": [
    "Ctrl+PageDown"
@@ -8355,6 +8472,9 @@
   "agents.archiveTasks": [
    "Ctrl+Shift+E"
   ],
+  "agents.taskSwitcher": [
+   "Alt+Shift+T"
+  ],
   "agents.deleteTasks": [
    "Delete"
   ],
@@ -8372,6 +8492,9 @@
    "Alt+Insert"
   ],
   "github.refresh": [
+   "Ctrl+F5"
+  ],
+  "github.issue.refresh": [
    "Ctrl+F5"
   ],
   "github.pullRequest.refresh": [
@@ -8928,12 +9051,16 @@
   "editor.right": [],
   "editor.lineStart": [],
   "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
   "editor.upWithSelection": [],
   "editor.downWithSelection": [],
   "editor.leftWithSelection": [],
   "editor.rightWithSelection": [],
   "editor.lineStartWithSelection": [],
   "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
   "editor.scrollToCenter": [],
   "tree.scrollToCenter": [],
   "editor.scrollUp": [
@@ -9236,6 +9363,15 @@
   "db.execute": [
    "Ctrl+Enter"
   ],
+  "notebook.runCell": [
+   "Ctrl+Enter"
+  ],
+  "notebook.runCellSelectBelow": [
+   "Shift+Enter"
+  ],
+  "notebook.runCellInsertBelow": [
+   "Alt+Enter"
+  ],
   "db.nextResultTab": [
    "Ctrl+PageDown"
   ],
@@ -9249,6 +9385,7 @@
   "services.addService": [],
   "github.createPullRequest": [],
   "github.refresh": [],
+  "github.issue.refresh": [],
   "github.pullRequest.refresh": [],
   "github.pullRequest.timeline.refresh": [],
   "github.pullRequest.toggleViewed": [],
@@ -9313,6 +9450,9 @@
   "agents.sendToAgent": [],
   "agents.archiveTasks": [
    "Ctrl+Shift+E"
+  ],
+  "agents.taskSwitcher": [
+   "Alt+Shift+T"
   ],
   "agents.deleteTasks": [
    "Delete"
