@@ -49,7 +49,6 @@ struct RowInput {
 
 /// The settings overlay: page list left, the page's rows right.
 pub struct SettingsWindow {
-    host: Arc<HostHandle>,
     theme: IslandsTheme,
     page: PageId,
     /// Effective settings read at open and after each commit; rows show values from it.
@@ -76,10 +75,9 @@ const ROW_INPUT_HEIGHT: f32 = 28.0;
 const PAGE_ROW_HEIGHT: f32 = 24.0;
 
 impl SettingsWindow {
-    pub fn new(host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let settings = settings_get(host.host(), MAIN_WINDOW);
+    pub fn new(_host: Arc<HostHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = settings_get(&ide_gpui::platform::ipc::host(cx), MAIN_WINDOW);
         let mut this = Self {
-            host,
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             page: PageId::Appearance,
             settings,
@@ -144,13 +142,14 @@ impl SettingsWindow {
             cx.notify();
             return;
         };
-        let host = self.host.host().clone();
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
         let key = row.key.to_string();
         let scope = row.scope;
         let theme_key = row.key == "appearance.theme";
         let row_key = row.key;
         let commit_idx = row_idx;
-        let result = self.host.runtime().spawn_blocking(move || settings_set(&host, MAIN_WINDOW, scope, key, raw));
+        let result = runtime.spawn_blocking(move || settings_set(&host, MAIN_WINDOW, scope, key, raw));
         cx.spawn_in(window, async move |this, cx| {
             let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
             let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {

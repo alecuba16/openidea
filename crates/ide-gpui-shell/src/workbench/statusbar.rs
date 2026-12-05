@@ -6,7 +6,7 @@
 //! right-click menu toggles each titled widget with a checkmark
 //! (statusBarWidgets.ts:63-76, StatusBar.tsx:170-174).
 
-use crate::host::{HostHandle, MAIN_WINDOW};
+use crate::host::MAIN_WINDOW;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
@@ -147,11 +147,11 @@ pub fn caret_label(data: &StatusData) -> Option<String> {
 /// Reads the current branch of the project's primary Git repository on the
 /// host runtime. `Repo::head` is a cheap ref read, the same source the React
 /// VCS branch widget serves from; no repository means no branch shown.
-pub async fn collect_branch(host: &HostHandle) -> Option<BranchState> {
+pub async fn collect_branch(host: &std::sync::Arc<ide_host::Host>) -> Option<BranchState> {
     // repo head read hits tokio spawn_blocking, so it must run on the host
     // runtime, never a bare GPUI executor thread.
-    let handle = host.runtime().clone();
-    let inner = host.host().clone();
+    let handle = host.runtime.clone();
+    let inner = host.clone();
     let project = inner.project(MAIN_WINDOW).ok()?;
     let head = handle
         .spawn(
@@ -191,9 +191,12 @@ pub fn painted_text(data: &StatusData, overrides: &BTreeMap<String, bool>) -> St
 /// 76): every titled widget in bar order with a checkmark that toggles it.
 /// Kept as pure data wiring: the rows come from [`widget_menu_rows`], the
 /// click flips through [`set_widget_visibility`].
-pub fn context_menu_rows(host: &HostHandle, overrides: &BTreeMap<String, bool>) -> Vec<PopupMenuRow> {
-    let inner: std::sync::Arc<ide_host::Host> = host.host().clone();
-    let runtime = host.runtime().clone();
+pub fn context_menu_rows(
+    host: &std::sync::Arc<ide_host::Host>,
+    overrides: &BTreeMap<String, bool>,
+) -> Vec<PopupMenuRow> {
+    let inner = host.clone();
+    let runtime = host.runtime.clone();
     widget_menu_rows(overrides)
         .into_iter()
         .map(|(id, title, visible)| PopupMenuRow { host: Some((inner.clone(), runtime.clone())), id, title, visible })
@@ -201,8 +204,7 @@ pub fn context_menu_rows(host: &HostHandle, overrides: &BTreeMap<String, bool>) 
 }
 
 /// One checkmark row of the status bar menu, with the toggle applied.
-/// `HostHandle` is not cloneable, so the row carries the pieces the toggle
-/// needs: the host and its runtime handle.
+/// The row carries the host and its runtime handle the toggle needs.
 pub struct PopupMenuRow {
     host: Option<(std::sync::Arc<ide_host::Host>, tokio::runtime::Handle)>,
     id: &'static str,
@@ -289,11 +291,11 @@ pub fn status_bar(theme: IslandsTheme, data: &StatusData, overrides: &BTreeMap<S
 pub fn status_bar_with_menu(
     theme: IslandsTheme,
     data: &StatusData,
-    host: &HostHandle,
+    host: &std::sync::Arc<ide_host::Host>,
     _window: &mut Window,
     _cx: &mut App,
 ) -> impl IntoElement {
-    let overrides = settings_get_global(host.host()).appearance.status_bar_widgets;
+    let overrides = settings_get_global(host).appearance.status_bar_widgets;
     let rows = context_menu_rows(host, &overrides);
     status_bar(theme, data, &overrides).context_menu(move |menu, _, _| {
         let mut menu = menu;
