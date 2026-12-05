@@ -6712,6 +6712,7 @@ dependencies = [
  "anyhow",
  "dunce",
  "gpui-kit",
+ "ide-db",
  "ide-core",
  "ide-dap",
  "ide-gpui",
