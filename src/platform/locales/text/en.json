@@ -6041,7 +6041,7 @@
   "Right side (current)": "Right side (current)",
   "Applies until you drag it somewhere else; a saved toolbar layout always wins.": "Applies until you drag it somewhere else; a saved toolbar layout always wins.",
   "Agents panel side": "Agents panel side",
-  "Right (current)": "Right (current)",
+  "Right (default)": "Right (default)",
   "Applies to projects where you have not moved the panel yourself.": "Applies to projects where you have not moved the panel yourself.",
   "This Project": "This Project",
   "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.": "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.",

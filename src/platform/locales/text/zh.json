@@ -12750,7 +12750,7 @@
   "Right side (current)": "右侧（当前）",
   "Applies until you drag it somewhere else; a saved toolbar layout always wins.": "在你手动拖动之前生效；已保存的工具栏布局始终优先。",
   "Agents panel side": "Agent 面板位置",
-  "Right (current)": "右侧（当前）",
+  "Right (default)": "右侧（默认）",
   "Applies to projects where you have not moved the panel yourself.": "仅对未手动移动过面板的项目生效。",
   "This Project": "本项目",
   "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.": "这些规则会附加到你的用户级禁止命令上，项目无法允许你禁止的命令。允许命令和审批模式属于用户设置。",
