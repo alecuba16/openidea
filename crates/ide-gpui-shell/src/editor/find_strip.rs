@@ -17,6 +17,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Disableable as _, IconName, Selectable as _, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, Window, div, px, relative};
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::key_adapter;
 
 // Tab inside the strip. The kit input binds tab to IndentInline
@@ -71,11 +72,13 @@ impl FindStrip {
         // the pane's first cmd+F, not at app init (main.rs is not this
         // module's to touch).
         cx.bind_keys([KeyBinding::new("tab", TabOut, Some(STRIP_CONTEXT))]);
-        // FindBar.tsx:660-668 / :741-746: "Find" / "Replace" placeholders.
+        // FindBar.tsx:660-668 / :741-746: "Find" / "Replace" placeholders,
+        // through the catalog like every other port input (fixed at
+        // construction, when the strip is built with its pane).
         // clean_on_escape stays off: the bar's esc closes it
         // (FindBar.tsx:543-546), it does not wipe the query.
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
-        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(&i18n::text_catalogs(cx).tx("Find", &[])));
+        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder(&i18n::text_catalogs(cx).tx("Replace", &[])));
         let case_toggle_focus = cx.focus_handle();
         cx.new(|_| Self { search_input, replace_input, case_toggle_focus, published_plain_focus: false })
     }
@@ -296,10 +299,11 @@ pub(crate) fn render_strip(
     //
     // The icon_variant closure above carries the .iconButton tokens.
     let case_pressed = !case_insensitive;
+    let case_label = i18n::text_catalogs(cx).tx("Match Case", &[]);
     let case_toggle = Button::new("find-case")
         .icon(IconName::CaseSensitive)
-        .accessibility_label("Match Case")
-        .tooltip("Match Case")
+        .accessibility_label(case_label.clone())
+        .tooltip(case_label)
         .track_focus(&case_focus)
         .xsmall()
         .compact()
@@ -314,10 +318,11 @@ pub(crate) fn render_strip(
     // shows, chevron-right collapsed, chevron-down with the replace row,
     // and it toggles replace mode. EditorArea.module.css:279-284 gives it
     // margin-block-start 4 / margin-inline-end 4.
+    let expand_label = i18n::text_catalogs(cx).tx("Toggle Replace", &[]);
     let expand = Button::new("find-expand")
         .icon(if replace_mode { IconName::ChevronDown } else { IconName::ChevronRight })
-        .accessibility_label("Toggle Replace")
-        .tooltip("Toggle Replace")
+        .accessibility_label(expand_label.clone())
+        .tooltip(expand_label)
         .xsmall()
         .compact()
         .custom(icon_variant(cx))
@@ -381,8 +386,8 @@ pub(crate) fn render_strip(
         .child(
             Button::new("find-close")
                 .icon(IconName::Close)
-                .accessibility_label("Close")
-                .tooltip("Close")
+                .accessibility_label(i18n::text_catalogs(cx).tx("Close", &[]))
+                .tooltip(i18n::text_catalogs(cx).tx("Close", &[]))
                 .xsmall()
                 .compact()
                 .custom(icon_variant(cx))

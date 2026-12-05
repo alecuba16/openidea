@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 use ide_core::{IdeError, RequestId};
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::search::SearchEvent;
 use ide_host::ops::search::commands::{replace_in_files, replace_preview};
@@ -52,12 +53,14 @@ impl SearchToggle {
 
     pub const ALL: [Self; 3] = [Self::Case, Self::Word, Self::Regex];
 
-    /// The accessible name, IDEA's toggle tooltips.
-    pub fn aria_label(self) -> &'static str {
+    /// The accessible name, FindInFiles.tsx toggle titles ("Match Case",
+    /// "Words", "Regex"); the render site applies the active catalogs
+    /// (labels "Aa"/"ab"/".*" stay glyphs).
+    pub fn aria_key(self) -> &'static str {
         match self {
-            Self::Case => "Match case",
-            Self::Word => "Whole words only",
-            Self::Regex => "Regular expression",
+            Self::Case => "Match Case",
+            Self::Word => "Words",
+            Self::Regex => "Regex",
         }
     }
 }
@@ -257,29 +260,149 @@ pub fn count_usages(usages: &[Usage]) -> (u32, u32) {
     (usages.len() as u32, files as u32)
 }
 
-/// replaceFlow.ts confirmText: "Replace N occurrences in M files?".
-pub fn confirm_text(usages: u32, files: u32) -> String {
+/// replaceFlow.ts confirmText: "Replace N occurrences in M files?". Key and
+/// params only, so tests can render them through any catalog
+/// (`TextCatalog::load`, i18n.rs's own test pattern); the render sites
+/// apply the active catalogs through tx().
+pub fn confirm_parts(usages: u32, files: u32) -> (&'static str, Vec<(&'static str, String)>) {
     if usages == 1 {
-        "Replace 1 occurrence in 1 file?".into()
+        ("Replace 1 occurrence in 1 file?", Vec::new())
     } else if files == 1 {
-        format!("Replace {usages} occurrences in 1 file?")
+        ("Replace {usages} occurrences in 1 file?", vec![("usages", usages.to_string())])
     } else {
-        format!("Replace {usages} occurrences in {files} files?")
+        (
+            "Replace {usages} occurrences in {files} files?",
+            vec![("usages", usages.to_string()), ("files", files.to_string())],
+        )
     }
 }
 
-/// replaceFlow.ts summaryText for the replace outcome line.
-pub fn summary_text(s: &ReplaceSummary) -> String {
-    let files = format!("{} file{}", s.files, s_plural(s.files));
-    let head = if s.cancelled { "Stopped after replacing" } else { "Replaced" };
-    let mut out = format!("{head} {} occurrence{} in {files}", s.replacements, s_plural(s.replacements));
-    if s.unsaved > 0 {
-        out.push_str(&format!(" ({} not saved: changed on disk)", s.unsaved));
-    }
-    if s.failed > 0 {
-        out = format!("{out} ({} failed)", s.failed);
-    }
-    out
+/// The confirm line through the active catalogs.
+fn confirm_text(cx: &App, usages: u32, files: u32) -> String {
+    let (key, params) = confirm_parts(usages, files);
+    tx(cx, key, &params)
+}
+
+/// The (n, files) plural shape of a summary line.
+enum SummaryShape {
+    OneInOne,
+    NInOne,
+    NInFiles,
+}
+
+/// replaceFlow.ts summaryText: key and params of the outcome line, a
+/// whole-sentence matrix (one key per plural variant; the no-splice rule
+/// forbids the TS plain path's inline `(${failed} failed)` suffix, so the
+/// failed-only variants mirror the unsaved half's sentence style). Param
+/// names match the catalog keys ({n}, {files}, {failed}, {unsaved}). Pure so
+/// tests render it through `TextCatalog::load` like i18n.rs's own tests.
+pub fn summary_parts(s: &ReplaceSummary) -> (&'static str, Vec<(&'static str, String)>) {
+    let n = ("n", s.replacements.to_string());
+    let files = ("files", s.files.to_string());
+    let failed = ("failed", s.failed.to_string());
+    let unsaved = ("unsaved", s.unsaved.to_string());
+    let shape = match (s.replacements, s.files) {
+        (1, 1) => SummaryShape::OneInOne,
+        (_, 1) => SummaryShape::NInOne,
+        (_, _) => SummaryShape::NInFiles,
+    };
+    let (key, params) = if s.unsaved > 0 {
+        match (s.cancelled, s.failed > 0, shape) {
+            (false, false, SummaryShape::OneInOne) => (
+                "Replaced 1 occurrence in 1 file ({unsaved} not saved: changed on disk)",
+                vec![unsaved.clone()],
+            ),
+            (false, false, SummaryShape::NInOne) => (
+                "Replaced {n} occurrences in 1 file ({unsaved} not saved: changed on disk)",
+                vec![n.clone(), unsaved.clone()],
+            ),
+            (false, false, SummaryShape::NInFiles) => (
+                "Replaced {n} occurrences in {files} files ({unsaved} not saved: changed on disk)",
+                vec![n.clone(), files.clone(), unsaved.clone()],
+            ),
+            (false, true, SummaryShape::OneInOne) => (
+                "Replaced 1 occurrence in 1 file ({failed} failed, {unsaved} not saved: changed on disk)",
+                vec![failed.clone(), unsaved.clone()],
+            ),
+            (false, true, SummaryShape::NInOne) => (
+                "Replaced {n} occurrences in 1 file ({failed} failed, {unsaved} not saved: changed on disk)",
+                vec![n.clone(), failed.clone(), unsaved.clone()],
+            ),
+            (false, true, SummaryShape::NInFiles) => (
+                "Replaced {n} occurrences in {files} files ({failed} failed, {unsaved} not saved: changed on disk)",
+                vec![n.clone(), files.clone(), failed.clone(), unsaved.clone()],
+            ),
+            (true, false, SummaryShape::OneInOne) => (
+                "Stopped after replacing 1 occurrence in 1 file ({unsaved} not saved: changed on disk)",
+                vec![unsaved.clone()],
+            ),
+            (true, false, SummaryShape::NInOne) => (
+                "Stopped after replacing {n} occurrences in 1 file ({unsaved} not saved: changed on disk)",
+                vec![n.clone(), unsaved.clone()],
+            ),
+            (true, false, SummaryShape::NInFiles) => (
+                "Stopped after replacing {n} occurrences in {files} files ({unsaved} not saved: changed on disk)",
+                vec![n.clone(), files.clone(), unsaved.clone()],
+            ),
+            (true, true, SummaryShape::OneInOne) => (
+                "Stopped after replacing 1 occurrence in 1 file ({failed} failed, {unsaved} not saved: changed on disk)",
+                vec![failed.clone(), unsaved.clone()],
+            ),
+            (true, true, SummaryShape::NInOne) => (
+                "Stopped after replacing {n} occurrences in 1 file ({failed} failed, {unsaved} not saved: changed on disk)",
+                vec![n.clone(), failed.clone(), unsaved.clone()],
+            ),
+            (true, true, SummaryShape::NInFiles) => (
+                "Stopped after replacing {n} occurrences in {files} files ({failed} failed, {unsaved} not saved: changed on disk)",
+                vec![n.clone(), files.clone(), failed.clone(), unsaved.clone()],
+            ),
+        }
+    } else if s.failed > 0 {
+        match (s.cancelled, shape) {
+            (false, SummaryShape::OneInOne) => ("Replaced 1 occurrence in 1 file ({failed} failed)", vec![failed.clone()]),
+            (false, SummaryShape::NInOne) => ("Replaced {n} occurrences in 1 file ({failed} failed)", vec![n.clone(), failed.clone()]),
+            (false, SummaryShape::NInFiles) => (
+                "Replaced {n} occurrences in {files} files ({failed} failed)",
+                vec![n.clone(), files.clone(), failed.clone()],
+            ),
+            (true, SummaryShape::OneInOne) => ("Stopped after replacing 1 occurrence in 1 file ({failed} failed)", vec![failed.clone()]),
+            (true, SummaryShape::NInOne) => (
+                "Stopped after replacing {n} occurrences in 1 file ({failed} failed)",
+                vec![n.clone(), failed.clone()],
+            ),
+            (true, SummaryShape::NInFiles) => (
+                "Stopped after replacing {n} occurrences in {files} files ({failed} failed)",
+                vec![n.clone(), files.clone(), failed.clone()],
+            ),
+        }
+    } else {
+        match (s.cancelled, shape) {
+            (false, SummaryShape::OneInOne) => ("Replaced 1 occurrence in 1 file", Vec::new()),
+            (false, SummaryShape::NInOne) => ("Replaced {n} occurrences in 1 file", vec![n.clone()]),
+            (false, SummaryShape::NInFiles) => ("Replaced {n} occurrences in {files} files", vec![n.clone(), files.clone()]),
+            (true, SummaryShape::OneInOne) => ("Stopped after replacing 1 occurrence in 1 file", Vec::new()),
+            (true, SummaryShape::NInOne) => ("Stopped after replacing {n} occurrences in 1 file", vec![n.clone()]),
+            (true, SummaryShape::NInFiles) => (
+                "Stopped after replacing {n} occurrences in {files} files",
+                vec![n.clone(), files.clone()],
+            ),
+        }
+    };
+    (key, params)
+}
+
+/// The summary line through the active catalogs.
+fn summary_text(cx: &App, s: &ReplaceSummary) -> String {
+    let (key, params) = summary_parts(s);
+    tx(cx, key, &params)
+}
+
+/// The catalog lookup the find surfaces share: (key, params) through the
+/// active catalogs. The first argument stays a literal in this file, so the
+/// TS-side stale scan keeps counting the key as used.
+fn tx(cx: &App, key: &str, params: &[(&str, String)]) -> String {
+    let borrowed: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    i18n::text_catalogs(cx).tx(key, &borrowed)
 }
 
 /// Whether replacing may move lines (replaceFlow.ts mayMatchLineBreak), so
@@ -400,10 +523,6 @@ impl ReplaceEvents {
         }
     }
 
-    /// FindToolWindow.tsx: `Replacing… ${progress.done}/${progress.total} files`.
-    pub fn progress_text(&self) -> String {
-        format!("Replacing… {}/{} files", self.done, self.total)
-    }
 }
 
 /// Replace event queue, the Channel bridge of spawn_search.
@@ -539,14 +658,14 @@ impl FindToolWindow {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in Files…"));
+        let query_input = cx.new(|cx| InputState::new(window, cx).placeholder(&i18n::text_catalogs(cx).tx("Search", &[])));
         cx.subscribe(&query_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         })
         .detach();
-        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
+        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder(&i18n::text_catalogs(cx).tx("Replace", &[])));
         cx.subscribe(&replace_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -699,7 +818,10 @@ impl FindToolWindow {
         self.replace_outcome = None;
         let request = ipc::next_request_id();
         self.replace_running = Some(request);
-        self.replace_progress = Some("Replacing… 0/0 files".into());
+        self.replace_progress = Some(i18n::text_catalogs(cx).tx(
+            "Replacing… {done}/{total} files",
+            &[("done", "0"), ("total", "0")],
+        ));
         cx.notify();
 
         let query = self.current_query(cx);
@@ -738,7 +860,7 @@ impl FindToolWindow {
                             || replacement.contains("\\n")
                             || may_match_line_break(&pattern, is_regex)
                             || summary.replacements < requested;
-                        find.replace_outcome = Some(ReplaceOutcome::Done { text: summary_text(&summary), rerun });
+                        find.replace_outcome = Some(ReplaceOutcome::Done { text: summary_text(cx, &summary), rerun });
                         if !rerun {
                             for u in usages {
                                 find.marks.done.insert(u.key());
@@ -850,7 +972,8 @@ impl FindToolWindow {
                 Err(e) => {
                     // The reference notifies "Preview failed"; the summary
                     // line is this port's notification surface.
-                    find.replace_outcome = Some(ReplaceOutcome::Failed(format!("Preview failed: {e}")));
+                    find.replace_outcome =
+                        Some(ReplaceOutcome::Failed(tx(cx, "Preview failed: {message}", &[("message", e.to_string())])));
                     cx.notify();
                 }
             });
@@ -902,7 +1025,7 @@ impl FindToolWindow {
             let mut button = div()
                 .id(toggle.label())
                 .role(Role::Switch)
-                .aria_label(toggle.aria_label())
+                .aria_label(&i18n::text_catalogs(cx).tx(toggle.aria_key(), &[]))
                 .track_focus(&focus)
                 .tab_index(0)
                 .w(px(SUMMARY_HEIGHT))
@@ -942,7 +1065,7 @@ impl FindToolWindow {
                 div()
                     .id("cancel-search")
                     .role(Role::Button)
-                    .aria_label("Cancel search")
+                    .aria_label(&i18n::text_catalogs(cx).tx("Cancel search", &[]))
                     .track_focus(&cancel_focus)
                     .tab_index(0)
                     .h(px(SUMMARY_HEIGHT))
@@ -959,20 +1082,33 @@ impl FindToolWindow {
                         }
                     }))
                     .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
-                    .child(Label::new("Cancel").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(Label::new(i18n::text_catalogs(cx).tx("Cancel", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
             );
         }
         row
     }
 
-    fn summary_line(&self) -> Option<String> {
+    /// The results line, FindToolWindow.tsx's summary; the count shape is the
+    /// per-variant key set (the ICU-plural named key the TS side reads needs
+    /// plural formatting the port's i18n does not do, so one key per
+    /// matches×files plural variant).
+    fn summary_line(&self, cx: &App) -> Option<String> {
+        let tx = i18n::text_catalogs(cx);
         match &self.results.outcome {
             Some(SearchOutcome::Complete { matches, files }) => {
-                Some(format!("{matches} match{} in {files} file{}", plural(*matches), plural(*files)))
+                let (m, f) = (matches.to_string(), files.to_string());
+                let (key, params) = match (*matches, *files) {
+                    (1, 1) => ("1 match in 1 file", vec![]),
+                    (1, _) => ("1 match in {files} files", vec![("files", f)]),
+                    (_, 1) => ("{matches} matches in 1 file", vec![("matches", m)]),
+                    (_, _) => ("{matches} matches in {files} files", vec![("matches", m), ("files", f)]),
+                };
+                let borrowed: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                Some(tx.tx(key, &borrowed))
             }
-            Some(SearchOutcome::Cancelled) => Some("Cancelled".into()),
-            Some(SearchOutcome::Failed(message)) => Some(format!("Search failed: {message}")),
-            None if self.running.is_some() => Some("Searching…".into()),
+            Some(SearchOutcome::Cancelled) => Some(tx.tx("Cancelled", &[])),
+            Some(SearchOutcome::Failed(message)) => Some(tx.tx("Search failed: {message}", &[("message", message)])),
+            None if self.running.is_some() => Some(tx.tx("Searching…", &[])),
             None => None,
         }
     }
@@ -1014,7 +1150,7 @@ impl FindToolWindow {
                 div()
                     .id("find-replace-mode-toggle")
                     .role(Role::Switch)
-                    .aria_label("Toggle Replace mode")
+                    .aria_label(&i18n::text_catalogs(cx).tx("Toggle Replace mode", &[]))
                     .track_focus(&self.replace_focus_handles[0])
                     .tab_index(0)
                     .h(px(SUMMARY_HEIGHT))
@@ -1031,7 +1167,7 @@ impl FindToolWindow {
                         }
                     }))
                     .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
-                    .child(Label::new("Replace").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(Label::new(i18n::text_catalogs(cx).tx("Replace", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small))),
             )
     }
 
@@ -1047,7 +1183,7 @@ impl FindToolWindow {
         let mut button = div()
             .id("find-preserve-case")
             .role(Role::Switch)
-            .aria_label("Preserve case (Alt+E)")
+            .aria_label(&i18n::text_catalogs(cx).tx("Preserve case (Alt+E)", &[]))
             .track_focus(&self.preserve_case_focus_handle)
             .tab_index(0)
             .w(px(SUMMARY_HEIGHT))
@@ -1062,7 +1198,7 @@ impl FindToolWindow {
                     find.toggle_preserve_case(cx);
                 }
             }))
-            .child(Label::new("Aa").font_family(typography.font_ui).text_size(px(typography.fs_small)));
+            .child(Label::new(i18n::text_catalogs(cx).tx("Aa", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small)));
         button = if on {
             button
                 .bg(theme.accent())
@@ -1109,7 +1245,7 @@ impl FindToolWindow {
             .child(button)
     }
 
-    fn summary_row(&self) -> impl IntoElement {
+    fn summary_row(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -1130,7 +1266,7 @@ impl FindToolWindow {
                 // A warning when files failed or stayed unsaved, like the
                 // reference notification level.
                 ReplaceOutcome::Done { text, .. } => (Some(text.clone()), theme.ink_muted()),
-                ReplaceOutcome::Failed(message) => (Some(format!("Replace failed: {message}")), theme.danger()),
+                ReplaceOutcome::Failed(message) => (Some(tx(cx, "Replace failed: {message}", &[("message", message.clone())])), theme.danger()),
             }
         } else {
             let text_color = match &self.results.outcome {
@@ -1138,18 +1274,24 @@ impl FindToolWindow {
                 Some(SearchOutcome::Complete { matches, files }) if *matches == 0 && *files == 0 => theme.ink_faint(),
                 _ => theme.ink_muted(),
             };
-            (self.summary_line(), text_color)
+            (self.summary_line(cx), text_color)
         };
         if let Some(text) = text {
             row = row.text_color(text_color).child(Label::new(text));
         }
-        // FindToolWindow.tsx: `· N excluded` while usages are excluded.
+        // FindToolWindow.tsx: `· N excluded` while usages are excluded; the
+        // separator is punctuation, not copy, so only `{count} excluded`
+        // goes through the catalog.
         if !self.marks.excluded.is_empty() {
+            let count = self.marks.excluded.len().to_string();
             row = row.child(
-                Label::new(format!("· {} excluded", self.marks.excluded.len()))
-                    .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_ui))
-                    .text_color(theme.ink_faint()),
+                Label::new(format!(
+                    "· {}",
+                    i18n::text_catalogs(cx).tx("{count} excluded", &[("count", count.as_str())])
+                ))
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_ui))
+                .text_color(theme.ink_faint()),
             );
         }
         row
@@ -1293,16 +1435,6 @@ impl FindToolWindow {
     }
 }
 
-/// "s" plural for file/occurrence; the search line's "matches" uses the
-/// "es" one (replaceFlow.ts summaryText).
-fn s_plural(n: u32) -> &'static str {
-    if n == 1 { "" } else { "s" }
-}
-
-fn plural(n: u32) -> &'static str {
-    if n == 1 { "" } else { "es" }
-}
-
 /// Enter or space activates a toggle, the stripe-button key rule.
 fn key_activates(event: &KeyDownEvent) -> bool {
     matches!(event.keystroke.key.as_ref(), "enter" | "space")
@@ -1317,18 +1449,19 @@ impl Render for FindToolWindow {
                 .flex_1()
                 .p(px(IslandsTheme::SPACING.two))
                 .child(
-                    Label::new("Searching…")
+                    Label::new(i18n::text_catalogs(cx).tx("Searching…", &[]))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
                         .text_color(theme.ink_muted()),
                 )
                 .into_any_element()
         } else if self.results.groups.is_empty() {
+            let tx = i18n::text_catalogs(cx);
             let note = match &self.results.outcome {
                 Some(SearchOutcome::Failed(message)) => message.clone(),
-                Some(SearchOutcome::Complete { .. }) => "No matches".to_string(),
-                Some(SearchOutcome::Cancelled) => "Cancelled".to_string(),
-                None => "Type a query and press Enter to search the project".to_string(),
+                Some(SearchOutcome::Complete { .. }) => tx.tx("No matches", &[]),
+                Some(SearchOutcome::Cancelled) => tx.tx("Cancelled", &[]),
+                None => tx.tx("Type a query and press Enter to search the project", &[]),
             };
             let color = match &self.results.outcome {
                 Some(SearchOutcome::Failed(_)) => theme.danger(),
@@ -1370,7 +1503,7 @@ impl Render for FindToolWindow {
             .bg(theme.island())
             .child(self.header(cx))
             .when(self.replace_mode, |el| el.child(self.replace_field(cx)))
-            .child(self.summary_row())
+            .child(self.summary_row(cx))
             .child(
                 // Relative wrapper so the overlay scrollbar hangs off the
                 // results list's box, not the panel: the overlay's layout
@@ -1425,6 +1558,8 @@ impl FindToolWindow {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        // The label is the catalog's (shared with the TS actions).
+        let label = i18n::text_catalogs(cx).tx(label, &[]);
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -1432,7 +1567,7 @@ impl FindToolWindow {
         let mut button = div()
             .id(SharedString::from(id.to_string()))
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(label.as_str())
             .track_focus(&focus)
             .tab_index(0)
             .h(px(SUMMARY_HEIGHT))
@@ -1450,7 +1585,7 @@ impl FindToolWindow {
             }))
             .on_click(cx.listener(move |find, _: &ClickEvent, window, cx| (on_click)(find, window, cx)))
             .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
-            .child(Label::new(label).font_family(typography.font_ui).text_size(px(typography.fs_small)));
+            .child(Label::new(label.as_str()).font_family(typography.font_ui).text_size(px(typography.fs_small)));
         if disabled {
             button = button.text_color(theme.ink_faint());
         } else {
@@ -1547,9 +1682,9 @@ impl FindToolWindow {
         let question = if all_in_scope {
             // Past the limit the backend replaces every match in the scope,
             // listed or not (ReplaceAllConfirmation.tsx note).
-            "Replace every occurrence in the scope?".to_string()
+            tx(cx, "Replace every occurrence in the scope?", &[])
         } else {
-            confirm_text(usages, files)
+            confirm_text(cx, usages, files)
         };
         let pattern = self.pattern(cx);
         let replacement = self.replacement(cx);
@@ -1561,7 +1696,7 @@ impl FindToolWindow {
         div()
             .id("find-replace-confirm")
             .role(Role::Dialog)
-            .aria_label("Replace All")
+            .aria_label(&i18n::text_catalogs(cx).tx("Replace All", &[]))
             .absolute()
             .size_full()
             .top_0()
@@ -1584,7 +1719,7 @@ impl FindToolWindow {
                     .border_color(theme.hairline())
                     .shadow_md()
                     .child(
-                        Label::new("Replace All")
+                        Label::new(i18n::text_catalogs(cx).tx("Replace All", &[]))
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
                             .text_color(theme.ink()),
@@ -1605,7 +1740,7 @@ impl FindToolWindow {
                                     .flex()
                                     .flex_col()
                                     .child(
-                                        Label::new("Text to find")
+                                        Label::new(i18n::text_catalogs(cx).tx("Text to find", &[]))
                                             .font_family(typography.font_ui)
                                             .text_size(px(typography.fs_tiny))
                                             .text_color(theme.ink_faint()),
@@ -1617,7 +1752,7 @@ impl FindToolWindow {
                                     .flex()
                                     .flex_col()
                                     .child(
-                                        Label::new("Replace with")
+                                        Label::new(i18n::text_catalogs(cx).tx("Replace with", &[]))
                                             .font_family(typography.font_ui)
                                             .text_size(px(typography.fs_tiny))
                                             .text_color(theme.ink_faint()),
@@ -1627,15 +1762,20 @@ impl FindToolWindow {
                     )
                     .when(all_in_scope, |el| {
                         el.child(
-                            Label::new("The search hit its limit, so it runs again to find any additional matches.")
-                                .font_family(typography.font_ui)
-                                .text_size(px(typography.fs_small))
-                                .text_color(theme.ink_faint()),
+                            Label::new(
+                                i18n::text_catalogs(cx).tx(
+                                    "The search hit its limit, so it runs again to find any additional matches.",
+                                    &[],
+                                ),
+                            )
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint()),
                         )
                     })
                     .when(!self.marks.excluded.is_empty(), |el| {
                         el.child(
-                            Label::new("Excluded usages are skipped.")
+                            Label::new(i18n::text_catalogs(cx).tx("Excluded usages are skipped.", &[]))
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_small))
                                 .text_color(theme.ink_faint()),
@@ -1673,10 +1813,11 @@ impl FindToolWindow {
 #[cfg(test)]
 mod tests {
     use super::{
-        FileGroup, MatchRow, SearchOutcome, SearchResults, SearchToggle, Usage, build_query, confirm_text,
-        count_usages, may_match_line_break, pending_usages, replace_targets, skip_targets, summary_text,
+        FileGroup, MatchRow, SearchOutcome, SearchResults, SearchToggle, Usage, build_query, confirm_parts,
+        count_usages, may_match_line_break, pending_usages, replace_targets, skip_targets, summary_parts,
     };
     use ide_core::RequestId;
+    use ide_gpui::platform::i18n;
     use ide_host::ops::search::SearchEvent;
     use ide_search::{FileMatches, LineMatch, ReplaceSummary, SearchQuery, SearchScope, SearchSummary};
     use std::path::PathBuf;
@@ -1741,20 +1882,30 @@ mod tests {
 
     #[test]
     fn confirm_and_summary_texts_match_the_reference_words() {
-        // replaceFlow.ts confirmText / summaryText.
-        assert_eq!(confirm_text(1, 1), "Replace 1 occurrence in 1 file?");
-        assert_eq!(confirm_text(3, 1), "Replace 3 occurrences in 1 file?");
-        assert_eq!(confirm_text(3, 2), "Replace 3 occurrences in 2 files?");
+        // replaceFlow.ts confirmText / summaryText, rendered through the
+        // English catalog like i18n.rs's own tests do.
+        let catalog = i18n::TextCatalog::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+            "en",
+        )
+        .expect("English catalog loads");
+        let render = |key, params: Vec<(&str, String)>| {
+            let borrowed: Vec<(&str, &str)> =
+                params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+            catalog.tx(key, &borrowed)
+        };
+        assert_eq!(render(confirm_parts(1, 1).0, confirm_parts(1, 1).1), "Replace 1 occurrence in 1 file?");
+        assert_eq!(render(confirm_parts(3, 1).0, confirm_parts(3, 1).1), "Replace 3 occurrences in 1 file?");
+        assert_eq!(render(confirm_parts(3, 2).0, confirm_parts(3, 2).1), "Replace 3 occurrences in 2 files?");
         let groups = [group("/p/a.rs", &[(0, 3), (2, 3)]), group("/p/b.rs", &[(1, 0)])];
         assert_eq!(count_usages(&pending_usages(&groups, &super::ReplaceMarks::default())), (3, 2));
         let summary =
             ReplaceSummary { files: 2, replacements: 3, failed: 1, unsaved: 1, cancelled: false, elapsed_ms: 5 };
-        assert_eq!(
-            summary_text(&summary),
-            "Replaced 3 occurrences in 2 files (1 not saved: changed on disk) (1 failed)"
-        );
+        let (key, params) = summary_parts(&summary);
+        assert_eq!(render(key, params), "Replaced 3 occurrences in 2 files (1 failed, 1 not saved: changed on disk)");
         let cancelled = ReplaceSummary { cancelled: true, files: 1, replacements: 1, ..Default::default() };
-        assert_eq!(summary_text(&cancelled), "Stopped after replacing 1 occurrence in 1 file");
+        let (key, params) = summary_parts(&cancelled);
+        assert_eq!(render(key, params), "Stopped after replacing 1 occurrence in 1 file");
     }
 
     #[test]
