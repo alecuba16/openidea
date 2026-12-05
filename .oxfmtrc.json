@@ -9,6 +9,7 @@
     "dist",
     "target",
     "src/bindings.ts",
+    "crates/ide-gpui/src/platform/keymaps/presets.json",
     "docs/snippets/plugin-catalog.jsx",
     "evals/*/golden",
     "src/editor/core/cm/angular/parser*.ts",
