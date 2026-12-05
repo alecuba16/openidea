@@ -12659,5 +12659,8 @@
   "Used when --host and OPENIDEA_HOST are absent.": "在未指定 --host 和 OPENIDEA_HOST 时使用。",
   "Agent notice: information": "提示",
   "Agent notice: warning": "警告",
-  "Agent notice: error": "错误"
+  "Agent notice: error": "错误",
+  "{n} file changed": "已更改 {n} 个文件",
+  "{n} files changed": "已更改 {n} 个文件",
+  "Open the changes of the last turn": "打开上一轮的更改"
 }

@@ -5772,5 +5772,8 @@
   "Used when --host and OPENIDEA_HOST are absent.": "Used when --host and OPENIDEA_HOST are absent.",
   "Agent notice: information": "Information",
   "Agent notice: warning": "Warning",
-  "Agent notice: error": "Error"
+  "Agent notice: error": "Error",
+  "{n} file changed": "{n} file changed",
+  "{n} files changed": "{n} files changed",
+  "Open the changes of the last turn": "Open the changes of the last turn"
 }

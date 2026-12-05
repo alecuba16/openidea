@@ -1,4 +1,4 @@
-import type { AgentEntry, AgentImage } from "@/bindings";
+import type { AgentEntry, AgentImage, AgentTurnSummary } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -32,6 +32,8 @@ import {
   updateComposer,
   useAgents,
 } from "../store";
+import { openTaskChanges } from "./ChangesTab";
+import { setChangesOptions } from "../changesOptions";
 import { PermissionLine, QuestionForm, QuestionRecord, type QuestionAnswer } from "./QuestionForm";
 import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./shared";
 import { SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
@@ -493,7 +495,32 @@ function UserMessage({
           )}
         </div>
       )}
+      {entry.doneMs != null && entry.turnSummary != null && <TurnDiff task={task} summary={entry.turnSummary} />}
     </div>
+  );
+}
+
+/**
+ * What the finished turn changed, as a quiet line under the message: click opens the task's
+ * Changes tab on the last turn. Only the task's last turn has a live scope, so the line stays
+ * for it alone; the counts stay readable on older turns.
+ */
+function TurnDiff({ task, summary }: { task: RowTask; summary: AgentTurnSummary }) {
+  const tx = useTx();
+  return (
+    <button
+      type="button"
+      className={styles.turnDiff}
+      aria-label={tx("Open the changes of the last turn")}
+      onClick={() => {
+        setChangesOptions({ scope: "turn" });
+        openTaskChanges(task.id);
+      }}
+    >
+      {summary.files === 1 ? tx`${summary.files} file changed` : tx`${summary.files} files changed`}
+      <span className={styles.added}>+{summary.added}</span>
+      <span className={styles.removed}>−{summary.removed}</span>
+    </button>
   );
 }
 
