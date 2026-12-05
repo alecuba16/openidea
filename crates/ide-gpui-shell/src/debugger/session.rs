@@ -19,10 +19,10 @@
 //! session entry the `Started { parent }` event names.
 
 use ide_core::{DebugSessionId, IdeResult};
-use ide_dap::{LaunchConfig, Scope, StackFrame, ThreadInfo};
+use ide_dap::{LaunchConfig, Scope, StackFrame, StepKind, ThreadInfo};
 use ide_host::Host;
 use ide_host::ops::debug::{
-    debug_pause, debug_resume, debug_scopes, debug_stack_trace, debug_start, debug_stop, debug_threads,
+    debug_pause, debug_resume, debug_scopes, debug_stack_trace, debug_start, debug_step, debug_stop, debug_threads,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -489,6 +489,16 @@ pub fn resume(host: &Arc<Host>, runtime: &tokio::runtime::Handle, session: Debug
     let host = host.clone();
     runtime.spawn(async move {
         let _ = debug_resume(&host, session, thread).await;
+    });
+}
+
+/// Steps the stopped thread (the `step` factory's body, actions.ts:564-577:
+/// one of the `debug.stepOver/Into/Out` actions routes `debug_step` on the
+/// paused target's thread).
+pub fn step(host: &Arc<Host>, runtime: &tokio::runtime::Handle, session: DebugSessionId, thread: i64, kind: StepKind) {
+    let host = host.clone();
+    runtime.spawn(async move {
+        let _ = debug_step(&host, session, thread, kind).await;
     });
 }
 

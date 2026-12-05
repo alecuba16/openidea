@@ -175,6 +175,13 @@ pub enum Action {
     /// pane's console carries right now. Output events feed it, so a
     /// started session shows adapter/system lines.
     ExpectDebugConsoleLines(usize),
+    /// The REPL evaluate verb (C7): types the expression into the Debug
+    /// pane's input and submits, the DebugConsole.tsx:341 enter path —
+    /// echo plus evaluate fold into the console lines.
+    DebugEvaluate(String),
+    /// The variables section assert (C7): the row count the Debug pane
+    /// shows right now (the paused session's scope rows).
+    ExpectDebugVariables(usize),
 }
 
 impl Action {
@@ -215,6 +222,8 @@ impl Action {
             Action::DebugStop => "debug_stop",
             Action::ExpectDebugSession(_) => "expect_debug_session",
             Action::ExpectDebugConsoleLines(_) => "expect_debug_console_lines",
+            Action::DebugEvaluate(_) => "debug_evaluate",
+            Action::ExpectDebugVariables(_) => "expect_debug_variables",
         }
     }
 }
@@ -451,6 +460,16 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                     Ok(n) => Action::ExpectDebugConsoleLines(n),
                     Err(_) => {
                         return Err(format!("line {}: expect_debug_console_lines needs a count, got '{}'", idx + 1, n));
+                    }
+                }
+            }
+            "debug_evaluate" => Action::DebugEvaluate(arg(verb, rest, idx)?),
+            "expect_debug_variables" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectDebugVariables(n),
+                    Err(_) => {
+                        return Err(format!("line {}: expect_debug_variables needs a count, got '{}'", idx + 1, n));
                     }
                 }
             }
@@ -985,6 +1004,23 @@ mod tests {
         assert_eq!(parse("expect_debug_console_lines 4\n").unwrap(), vec![Action::ExpectDebugConsoleLines(4)]);
         assert!(parse("expect_debug_console_lines x\n").is_err());
         assert!(parse("expect_debug_console_lines\n").is_err());
+    }
+
+    #[test]
+    fn debug_evaluate_parses_an_expression() {
+        assert_eq!(parse("debug_evaluate inventory\n").unwrap(), vec![Action::DebugEvaluate("inventory".into())]);
+        assert_eq!(
+            parse("debug_evaluate inventory.len()\n").unwrap(),
+            vec![Action::DebugEvaluate("inventory.len()".into())]
+        );
+        assert!(parse("debug_evaluate\n").is_err());
+    }
+
+    #[test]
+    fn expect_debug_variables_parses_a_count() {
+        assert_eq!(parse("expect_debug_variables 2\n").unwrap(), vec![Action::ExpectDebugVariables(2)]);
+        assert!(parse("expect_debug_variables x\n").is_err());
+        assert!(parse("expect_debug_variables\n").is_err());
     }
 
     #[test]

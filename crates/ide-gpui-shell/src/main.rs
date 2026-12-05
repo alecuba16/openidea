@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 use ide_core::event::DebugEvent;
 use ide_core::{DebugSessionId, IdeEvent};
+use ide_dap::StepKind;
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::key_adapter;
@@ -1305,6 +1306,34 @@ impl Shell {
                     Err(format!("expect_debug_console_lines: expected at least {want} lines, pane carries {got}"))
                 }
             }
+            // The REPL evaluate verb: the input's own submit route — echo,
+            // history, then the evaluate fold. Same in-shell class as
+            // DebugStart (the pane update needs the window).
+            Action::DebugEvaluate(expression) => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state {
+                    debug.clone()
+                } else {
+                    return Err("debug_evaluate: project not open".into());
+                };
+                self.show_bottom_window(BottomWindow::Debug, window, cx);
+                debug.update(cx, |pane, cx| pane.submit_repl(expression, window, cx));
+                Ok(())
+            }
+            // The variables section assert: the row count the pane's tree
+            // renders right now (the paused session's scopes).
+            Action::ExpectDebugVariables(want) => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state {
+                    debug.clone()
+                } else {
+                    return Err("expect_debug_variables: project not open".into());
+                };
+                let got = debug.read(cx).variable_row_count();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_debug_variables: expected {want} rows, pane renders {got}"))
+                }
+            }
         }
     }
 
@@ -2018,6 +2047,34 @@ impl Shell {
                     let host = ipc::host(cx);
                     debugger::session::resume(&host, &host.runtime.clone(), id, thread);
                 }
+            }
+            // The step family (actions.ts:564-577): same target shape as
+            // debug.resume — the paused session's stopped thread, one
+            // debug_step per kind.
+            A::DebugStepOver | A::DebugStepInto | A::DebugStepOut => {
+                let kind = match action {
+                    A::DebugStepOver => StepKind::Over,
+                    A::DebugStepInto => StepKind::Into,
+                    A::DebugStepOut => StepKind::Out,
+                    _ => unreachable!(),
+                };
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let paused = debug.read(cx).paused_session().map(|s| (s.id, s.current_thread));
+                if let Some((id, thread)) = paused
+                    && let Some(thread) = thread
+                {
+                    let host = ipc::host(cx);
+                    debugger::session::step(&host, &host.runtime.clone(), id, thread, kind);
+                }
+            }
+            // debug.evaluate (actions.ts:1440): TS opens the evaluate
+            // dialog on the caret's seed; the port has no dialog yet, so
+            // the action focuses the pane's REPL input — the surface the
+            // uitest drives too.
+            A::DebugEvaluate => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                self.show_bottom_window(BottomWindow::Debug, window, cx);
+                debug.update(cx, |pane, cx| pane.focus_repl(window, cx));
             }
             // toolwindow.debug: activateToolWindow's toggle shape, same as
             // every other bottom window.

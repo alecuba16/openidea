@@ -22,11 +22,12 @@ use super::console::{DebugCategory, DebugConsoleModel, DebugLine, ExpressionHist
 use super::session::{self, DebugSession, EventOutcome, LaunchOutcome, SessionState};
 use super::variables::VariablesFetcher;
 use crate::theme::IslandsTheme;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, FocusHandle, InteractiveElement, ParentElement, Render, ScrollHandle, Styled, Task,
-    Window, div, px,
+    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    ScrollHandle, Styled, Task, Window, div, px,
 };
 use ide_core::DebugSessionId;
 use ide_core::event::DebugEvent;
@@ -49,6 +50,9 @@ struct DebugModel {
     /// The config name the last start used, shown until the `Started`
     /// event names the session.
     config_name: String,
+    /// The history walk's cursor: -1 is the fresh input, 0 the most
+    /// recent entry (DebugConsole.tsx:190 `historyPos`, reset on submit).
+    history_pos: i64,
 }
 
 impl Default for DebugModel {
@@ -60,6 +64,7 @@ impl Default for DebugModel {
             configs: Vec::new(),
             selected: 0,
             config_name: String::new(),
+            history_pos: -1,
         }
     }
 }
@@ -121,6 +126,7 @@ impl DebugModel {
             return None;
         }
         self.history.push(expression);
+        self.history_pos = -1;
         self.console.push_line(DebugCategory::Input, &format!("> {expression}"));
         let paused = self.sessions.iter().find(|s| s.state.is_paused())?;
         let frame_id = paused.frames.first()?.id;
@@ -160,6 +166,18 @@ impl DebugModel {
     fn variable_row_count(&self) -> usize {
         self.paused_session().map(|s| s.scopes.len()).unwrap_or(0)
     }
+
+    /// The up/down walk over the expression history
+    /// (DebugConsole.tsx:392-396): Up goes older, Down newer, -1 is the
+    /// fresh input again (empty text). `None` when there is no history.
+    fn history_walk(&mut self, up: bool) -> Option<String> {
+        let len = self.history.entries().len() as i64;
+        if len == 0 {
+            return None;
+        }
+        self.history_pos = if up { (self.history_pos + 1).min(len - 1) } else { (self.history_pos - 1).max(-1) };
+        Some(self.history.at(self.history_pos).unwrap_or("").to_string())
+    }
 }
 
 /// The toolbar chip's catalog key for a state (free fn so tests drive it
@@ -191,11 +209,26 @@ pub struct DebugPane {
     _refresh: Option<Task<()>>,
     /// One in-flight REPL evaluate (fire-and-forget like send_stdin).
     _repl: Option<Task<()>>,
+    /// The REPL input field (DebugConsole.tsx:576's input; the run pane's
+    /// stdin_input shape).
+    repl_input: Entity<InputState>,
     scroll: ScrollHandle,
 }
 
 impl DebugPane {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let repl_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Evaluate in the debug console", &[]))
+        });
+        cx.subscribe_in(&repl_input, window, |pane, _, event: &InputEvent, window, cx| {
+            match event {
+                // Enter submits, shift+enter too (DebugConsole.tsx:391).
+                InputEvent::PressEnter { .. } => pane.submit_repl_input(window, cx),
+                InputEvent::Change => cx.notify(),
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            }
+        })
+        .detach();
         Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             model: DebugModel::default(),
@@ -203,8 +236,25 @@ impl DebugPane {
             _start: None,
             _refresh: None,
             _repl: None,
+            repl_input,
             scroll: ScrollHandle::new(),
         }
+    }
+
+    /// The REPL input entity, for the shell's debug.evaluate focus route
+    /// and the uitest typing verb (the run pane exposes stdin via
+    /// `is_focused` only; this accessor is the minimal shape).
+    pub fn repl_input(&self) -> &Entity<InputState> {
+        &self.repl_input
+    }
+
+    /// Focuses the REPL input (the debug.evaluate action's route,
+    /// DebugConsole.tsx's autofocus shape).
+    pub fn focus_repl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::gpui::Focusable;
+        let handle = self.repl_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
     }
 
     /// The pane's focus root, for the shell's tool window activation key.
@@ -214,7 +264,9 @@ impl DebugPane {
 
     /// Whether the debug pane owns focus (the run pane's gate shape).
     pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        use gpui_kit::gpui::Focusable;
         self.focus_handle.contains_focused(window, cx)
+            || self.repl_input.read(cx).focus_handle(cx).contains_focused(window, cx)
     }
 
     /// The shell hands the pane the debug-adapter-carrying RunConfig for
@@ -294,6 +346,12 @@ impl DebugPane {
     ) {
         if self.model.apply_event(session, event) == EventOutcome::Paused {
             self.refresh_paused_session(session, window, cx);
+        }
+        // Output events keep the newest line visible (the TS console
+        // scrolls on append; RunView.tsx:196's follow is always-on in
+        // DebugConsole).
+        if matches!(event, DebugEvent::Output { .. }) {
+            self.scroll.scroll_to_bottom();
         }
         cx.notify();
     }
@@ -390,6 +448,10 @@ impl DebugPane {
         let fetcher = VariablesFetcher::new(ipc::host(cx), ipc::host(cx).runtime.clone(), request.session);
         let frame_id = request.frame_id;
         let expression = request.expression;
+        // The submit keeps the newest lines visible (DebugConsole.tsx:355
+        // pins the console to its bottom): both the Enter route and the
+        // uitest verb land here, so the follow belongs to the shared path.
+        self.scroll.scroll_to_bottom();
         self._repl = Some(cx.spawn_in(window, async move |this, cx| {
             let result = fetcher.evaluate(Some(frame_id), &expression, "repl").await;
             let _ = this.update_in(cx, |pane, _window, cx| {
@@ -397,10 +459,36 @@ impl DebugPane {
                     Ok(variable) => pane.model.console.push_line(DebugCategory::Result, &variable.value),
                     Err(e) => pane.model.console.push_line(DebugCategory::Stderr, &e.to_string()),
                 }
+                pane.scroll.scroll_to_bottom();
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    /// The input field's Enter route (DebugConsole.tsx:391 `submit`): the
+    /// typed text, then the field clears (DebugConsole.tsx:357). Blank
+    /// input never lands (DebugConsole.tsx:352).
+    fn submit_repl_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.repl_input.update(cx, |state, cx| {
+            let text = state.text().to_string();
+            state.set_value("", window, cx);
+            text
+        });
+        if !text.trim().is_empty() {
+            self.submit_repl(&text, window, cx);
+        }
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// The up/down history recall into the input field
+    /// (DebugConsole.tsx:392-396).
+    fn recall_history(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.model.history_walk(up) {
+            self.repl_input.update(cx, |state, cx| state.set_value(entry, window, cx));
+            cx.notify();
+        }
     }
 
     fn line_color(&self, category: DebugCategory) -> gpui_kit::Hsla {
@@ -546,6 +634,107 @@ impl DebugPane {
         }
         list.into_any_element()
     }
+
+    /// The variables section (VariablesPane's scope roots,
+    /// VariablesView.tsx's collapsed scope rows): one row per scope of the
+    /// paused session, no expansion yet (a later chunk adds the tree).
+    fn scopes_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let mut rows = vec![
+            div()
+                .id("debug-variables-header")
+                .flex()
+                .items_center()
+                .h(px(26.0))
+                .px(px(IslandsTheme::SPACING.two))
+                .child(
+                    Label::new(i18n::text_catalogs(cx).tx("Threads & Variables", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_secondary()),
+                ),
+        ];
+        if let Some(paused) = self.paused_session() {
+            for scope in &paused.scopes {
+                rows.push(
+                    div()
+                        .id(("debug-scope", scope.variables_reference as u64))
+                        .flex()
+                        .items_center()
+                        .gap(px(IslandsTheme::SPACING.two))
+                        .h(px(22.0))
+                        .pl(px(IslandsTheme::SPACING.two))
+                        .child(
+                            Label::new(scope.name.clone())
+                                .font_family(typography.font_mono)
+                                .text_size(px(typography.fs_code))
+                                .text_color(theme.ink()),
+                        )
+                        .child(
+                            Label::new(scope.variables_reference.to_string())
+                                .font_family(typography.font_mono)
+                                .text_size(px(typography.fs_code))
+                                .text_color(theme.ink_faint()),
+                        ),
+                );
+            }
+        }
+        div()
+            .id("debug-variables")
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(theme.palette.border)
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// The REPL input row (DebugConsole.tsx:576-601): shown while a
+    /// session is live (`interactive && !isLive` gates the TS input's
+    /// disabled state; the port hides it when nothing runs), Enter
+    /// submits, Up/Down recall history (DebugConsole.tsx:391-397).
+    fn repl_row(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        if !self.is_running() {
+            return div().into_any_element();
+        }
+        div()
+            .id("debug-repl-row")
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.two))
+            .h(px(30.0))
+            .px(px(IslandsTheme::SPACING.two))
+            .border_t_1()
+            .border_color(theme.palette.border)
+            .child(
+                Label::new("\u{203a}")
+                    .font_family(typography.font_mono)
+                    .text_size(px(typography.fs_code))
+                    .text_color(theme.ink_secondary()),
+            )
+            .child(
+                div()
+                    .id("debug-repl-input-wrap")
+                    .flex_1()
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "up" {
+                            pane.recall_history(true, window, cx);
+                        } else if event.keystroke.key == "down" {
+                            pane.recall_history(false, window, cx);
+                        }
+                    }))
+                    .child(
+                        Input::new(&self.repl_input)
+                            .bordered(false)
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_code))
+                            .h(px(26.0)),
+                    ),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for DebugPane {
@@ -560,6 +749,8 @@ impl Render for DebugPane {
             .bg(theme.island())
             .child(self.toolbar(cx))
             .child(self.body(cx))
+            .when(self.variable_row_count() > 0, |row| row.child(self.scopes_section(cx)))
+            .child(self.repl_row(cx))
     }
 }
 
@@ -723,6 +914,32 @@ mod tests {
         late.state = SessionState::Running;
         model.fold_refreshed(late);
         assert_eq!(model.session_count(), 1);
+    }
+
+    #[test]
+    fn history_walk_goes_older_on_up_and_newer_on_down() {
+        let mut model = DebugModel::default();
+        assert_eq!(model.history_walk(true), None, "no history, no walk");
+        model.history.push("a");
+        model.history.push("b");
+        // entries are most recent first: b, a (console.rs push).
+        assert_eq!(model.history_walk(true).as_deref(), Some("b"), "Up recalls the most recent");
+        assert_eq!(model.history_walk(true).as_deref(), Some("a"), "Up keeps going older");
+        assert_eq!(model.history_walk(true).as_deref(), Some("a"), "Up clamps at the oldest");
+        assert_eq!(model.history_walk(false).as_deref(), Some("b"), "Down goes newer");
+        assert_eq!(model.history_walk(false), Some(String::new()), "Down past newest empties");
+        assert_eq!(model.history_walk(false), Some(String::new()), "Down clamps at fresh");
+    }
+
+    #[test]
+    fn submit_resets_the_history_walk() {
+        let mut model = DebugModel::default();
+        model.history.push("x");
+        model.history_walk(true);
+        assert_eq!(model.history_pos, 0);
+        let _ = model.submit_repl("y");
+        assert_eq!(model.history_pos, -1, "submit resets the cursor (DebugConsole.tsx:359)");
+        assert_eq!(model.history_walk(true).as_deref(), Some("y"), "the new entry fronts the walk");
     }
 
     #[test]

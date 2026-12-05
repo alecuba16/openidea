@@ -101,6 +101,15 @@ pub enum ShellAction {
     /// run/index.ts:328-340), `debug.stop`/`debug.resume` act on the
     /// live session (actions.ts:822/:1005), `toolwindow.debug` shows
     /// the pane (the TS registerToolWindow id "debug", index.ts:107).
+    /// The C7 session rows: the step family and evaluate gate on the
+    /// paused session exactly like `debug.resume` (actions.ts:564-577,
+    /// :1440 — the `paused` clause `debugSessionPaused &&
+    /// !debugStreamTracing`; the port has no stream tracing, so the
+    /// keyWhen is just `debugSessionPaused`).
+    DebugStepOver,
+    DebugStepInto,
+    DebugStepOut,
+    DebugEvaluate,
     DebugStart,
     DebugStop,
     DebugResume,
@@ -435,6 +444,13 @@ fn install_debug(cx: &App) {
     register(cx, spec("run.debug", "Debug", Some("projectOpen"), None, ShellAction::DebugStart));
     register(cx, spec("debug.stop", "Stop", Some("debugCanStop"), None, ShellAction::DebugStop));
     register(cx, spec("debug.resume", "Resume", Some("debugSessionPaused"), None, ShellAction::DebugResume));
+    register(cx, spec("debug.stepOver", "Step Over", Some("debugSessionPaused"), None, ShellAction::DebugStepOver));
+    register(cx, spec("debug.stepInto", "Step Into", Some("debugSessionPaused"), None, ShellAction::DebugStepInto));
+    register(cx, spec("debug.stepOut", "Step Out", Some("debugSessionPaused"), None, ShellAction::DebugStepOut));
+    register(
+        cx,
+        spec("debug.evaluate", "Evaluate Expression…", Some("debugSessionActive"), None, ShellAction::DebugEvaluate),
+    );
     register(cx, spec("toolwindow.debug", "Debug", None, None, ShellAction::ActivateDebug));
 }
 
