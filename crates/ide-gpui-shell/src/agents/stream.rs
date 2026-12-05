@@ -64,6 +64,7 @@ pub struct IndexedEntry {
 /// `ConversationRow`, conversationRows.ts:9: an entry, or a run of
 /// reasoning/tool calls folded together.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum ConversationRow {
     Entry { index: usize, entry: AgentEntry },
     Process { index: usize, entries: Vec<IndexedEntry> },
@@ -372,9 +373,7 @@ impl ConversationStore {
     /// loaded for that conversation yet (the tab fetches on open).
     pub fn apply(&mut self, task: &str, subagent: Option<&str>, event: &AgentEvent) -> Option<bool> {
         let key = subagent_key(task, subagent);
-        let Some(entries) = self.conversations.get_mut(&key) else {
-            return None;
-        };
+        let entries = self.conversations.get_mut(&key)?;
         Some(apply_entry_event(entries, event))
     }
 }
@@ -1202,12 +1201,9 @@ mod tests {
 
     #[test]
     fn work_parts_singular_and_plural_keys() {
-        let mut one = WorkSummary::default();
-        one.edited = 1;
+        let one = WorkSummary { edited: 1, ..Default::default() };
         assert_eq!(work_parts(&one), vec![("Edited 1 file", 1)]);
-        let mut many = WorkSummary::default();
-        many.edited = 3;
-        many.run = 2;
+        let many = WorkSummary { edited: 3, run: 2, ..Default::default() };
         assert_eq!(work_parts(&many), vec![("Edited {count} files", 3), ("Ran {count} commands", 2)]);
     }
 

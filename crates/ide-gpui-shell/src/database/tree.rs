@@ -948,7 +948,7 @@ mod tests {
     fn children_cache_expands_visible_rows() {
         let mut model = SchemaTreeModel::new();
         model.seed_sources(vec![sqlite("s", "S")], vec![]);
-        model.set_children("s".into(), vec![NodeKind::Schema { target: "s".into(), name: "main".into() }]);
+        model.set_children("s", vec![NodeKind::Schema { target: "s".into(), name: "main".into() }]);
         model.expand("s");
         let rows = model.visible_rows();
         assert_eq!(rows.len(), 2);

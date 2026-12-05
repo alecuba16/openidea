@@ -450,7 +450,7 @@ impl Render for ReviewHook {
         let body = self.body_input.read(cx).value().to_string();
         let has_body = !body.trim().is_empty();
         let has_pr = self.state.number.is_some();
-        let widget_text = self.state.widget_text(&tx);
+        let widget_text = self.state.widget_text(tx);
         let error = self.error.clone();
         let previous_label = tx.tx("Previous Comment", &[]);
         let next_label = tx.tx("Next Comment", &[]);

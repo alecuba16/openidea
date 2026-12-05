@@ -315,7 +315,7 @@ impl TimelineEditor {
         let radius = IslandsTheme::RADIUS;
         let tx = i18n::text_catalogs(cx);
         let row = div()
-            .id(("timeline-item", usize::from(item.key.as_str().len())))
+            .id(("timeline-item", item.key.as_str().len()))
             .flex()
             .flex_col()
             .gap(px(spacing.one))
