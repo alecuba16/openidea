@@ -578,7 +578,7 @@ mod tests {
                      editor_type hello world\n\
                      key down\n\
                      se_open\n\
-                     expect_status_bar Ln 1, Col 1\n\
+                     expect_status_bar rust-app 1:1\n\
                      dump_png shot\n";
         let actions = parse(script).unwrap();
         assert_eq!(
@@ -589,7 +589,7 @@ mod tests {
                 Action::EditorType("hello world".into()),
                 Action::Key("down".into()),
                 Action::SeOpen,
-                Action::ExpectStatusBar("Ln 1, Col 1".into()),
+                Action::ExpectStatusBar("rust-app 1:1".into()),
                 Action::DumpPng("shot".into()),
             ]
         );

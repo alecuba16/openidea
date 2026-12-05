@@ -25,6 +25,7 @@ use gpui_kit::{
     ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ide_core::settings::Settings;
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::project::{settings_get, settings_set};
 use model::{PageId, active_page_rows, encode_value, page_list, theme_mode_of};
@@ -137,7 +138,10 @@ impl SettingsWindow {
         let Some(input) = self.rows.get(row_idx) else { return };
         let text = input.input.read(cx).value().trim().to_string();
         let Some(raw) = encode_value(row.kind, &text).map(|value| value.to_string()) else {
-            self.error = Some((row.key, format!("\"{text}\" is not a valid value")));
+            self.error = Some((
+                row.key,
+                i18n::text_catalogs(cx).tx("\"{value}\" is not a valid value", &[("value", text.as_str())]),
+            ));
             cx.notify();
             return;
         };
@@ -309,6 +313,7 @@ impl Render for SettingsWindow {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
         let error_banner = self.error.as_ref().map(|(_, message)| {
             div().id("settings-error").px(px(spacing.two)).py(px(spacing.one)).child(
                 Label::new(message)
@@ -341,7 +346,7 @@ impl Render for SettingsWindow {
                     .border_b_1()
                     .border_color(theme.hairline())
                     .child(
-                        Label::new("Settings")
+                        Label::new(tx.tx("Settings", &[]))
                             .mr_auto()
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
@@ -351,7 +356,7 @@ impl Render for SettingsWindow {
                         div()
                             .id("settings-close")
                             .role(Role::Button)
-                            .aria_label("Close settings")
+                            .aria_label(tx.tx("Close settings", &[]))
                             .track_focus(&close_focus)
                             .tab_index(0)
                             .h(px(ROW_INPUT_HEIGHT))
@@ -371,7 +376,7 @@ impl Render for SettingsWindow {
                                 s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring())
                             })
                             .child(
-                                Label::new("Close").font_family(typography.font_ui).text_size(px(typography.fs_small)),
+                                Label::new(tx.tx("Close", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small)),
                             ),
                     ),
             )

@@ -138,10 +138,10 @@ pub fn widget_text(widget: &StatusWidget, data: &StatusData) -> Option<String> {
     }
 }
 
-/// The caret label, 1-based "Ln X, Col Y" like the reference bar (the kit
-/// cursor is 0-based, so both parts get +1).
+/// The caret label, 1-based "X:Y" like the reference bar (the kit
+/// cursor is 0-based, so both parts get +1; StatusItems.tsx CaretStatus).
 pub fn caret_label(data: &StatusData) -> Option<String> {
-    data.caret.map(|(line, col)| format!("Ln {}, Col {}", line + 1, col + 1))
+    data.caret.map(|(line, col)| format!("{}:{}", line + 1, col + 1))
 }
 
 /// Reads the current branch of the project's primary Git repository on the
@@ -335,9 +335,9 @@ mod tests {
     #[test]
     fn caret_label_converts_zero_based_kit_to_one_based_display() {
         let caret = StatusData::new("proj", None).with_caret(Some((0, 0)));
-        assert_eq!(caret_label(&caret).as_deref(), Some("Ln 1, Col 1"));
+        assert_eq!(caret_label(&caret).as_deref(), Some("1:1"));
         let caret = StatusData::new("proj", None).with_caret(Some((4, 7)));
-        assert_eq!(caret_label(&caret).as_deref(), Some("Ln 5, Col 8"));
+        assert_eq!(caret_label(&caret).as_deref(), Some("5:8"));
     }
 
     #[test]
@@ -407,7 +407,7 @@ mod tests {
         assert!(registry.iter().all(|w| widget_text(w, &empty).is_none()));
         let full = StatusData::new("proj", Some(BranchState::On("main".into()))).with_caret(Some((3, 9)));
         let caret = registry.iter().find(|w| w.id == "editor.caret").unwrap();
-        assert_eq!(widget_text(caret, &full).as_deref(), Some("Ln 4, Col 10"));
+        assert_eq!(widget_text(caret, &full).as_deref(), Some("4:10"));
         let branch = registry.iter().find(|w| w.id == "vcs.statusBranch").unwrap();
         assert_eq!(widget_text(branch, &full).as_deref(), Some("main"));
         // A setting saying "visible" cannot conjure data: detached HEAD
@@ -434,10 +434,10 @@ mod tests {
         // never pass on a hidden widget's data.
         let full = StatusData::new("proj", Some(BranchState::On("main".into()))).with_caret(Some((3, 9)));
         let defaults = BTreeMap::new();
-        assert_eq!(painted_text(&full, &defaults), "proj Ln 4, Col 10");
+        assert_eq!(painted_text(&full, &defaults), "proj 4:10");
         // Turning the branch widget on adds its label, reference override map.
         let branch_on = [("vcs.statusBranch".to_string(), true)].into();
-        assert_eq!(painted_text(&full, &branch_on), "proj Ln 4, Col 10 main");
+        assert_eq!(painted_text(&full, &branch_on), "proj 4:10 main");
         // Hiding the caret widget while turning the branch on: only proj + branch.
         let caret_off_branch_on = [("editor.caret".to_string(), false), ("vcs.statusBranch".to_string(), true)].into();
         assert_eq!(painted_text(&full, &caret_off_branch_on), "proj main");
