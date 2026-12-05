@@ -2,4 +2,5 @@
 //! then session stream, composer, settings pages, automations.
 //! B2 owns the store; see execution-plan-6b.md.
 
-pub mod agents_placeholder {}
+pub mod list;
+pub mod model;

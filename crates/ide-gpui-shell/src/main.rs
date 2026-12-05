@@ -15,6 +15,7 @@ use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::key_adapter;
 use ide_gpui::platform::window::WindowRegistry;
+use ide_gpui_shell::agents::list::{AgentsPane, agents_pane};
 use ide_gpui_shell::debugger;
 use ide_gpui_shell::diff::{DiffInput, DiffSource, DiffView, DiffViewEvent};
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
@@ -22,6 +23,7 @@ use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::highlighting_level::{HighlightingLevelMenu, HighlightingLevelMenuEvent};
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
+use ide_gpui_shell::github::list::{GithubPane, github_pane};
 use ide_gpui_shell::history::{HistoryToolWindow, HistoryToolWindowEvent};
 use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
 use ide_gpui_shell::run::{RunPane, default_selection};
@@ -94,6 +96,9 @@ struct Shell {
     /// The left slot's visible window, `visible.left` (store.ts:41-49):
     /// Project at boot, Commit replaces it (both anchor "left").
     left_window: LeftWindow,
+    /// The right slot's visible window, `visible.right` (store.ts:41-49:
+    /// None at boot; agents.showToolWindow shows and focuses it).
+    right_window: Option<RightWindow>,
     /// Whether the Structure split slot shows, `visible["left-split"]`
     /// (store.ts:41-49: null at boot; Meta+7 activate shows/focuses it).
     structure_visible: bool,
@@ -171,6 +176,12 @@ enum ShellState {
         /// The Debug tool window (C6): session machine + debug console;
         /// the debugger/index.ts:107 registerToolWindow port.
         debug: Entity<debugger::pane::DebugPane>,
+        /// The Agents tool window (B2): task store + list; the
+        /// agents/index.ts:149 registerToolWindow port.
+        agents: Entity<AgentsPane>,
+        /// The Pull Requests tool window (B9): github/index.ts:362's
+        /// registerToolWindow port (id "pullRequests", anchor left).
+        github: Entity<GithubPane>,
         editor: Option<Entity<EditorPane>>,
         /// Open files for the tab strip, tabs.ts's flat list minus
         /// preview/pin/splits (v1). One active entry = the visible pane.
@@ -178,6 +189,25 @@ enum ShellState {
         status: Box<StatusData>,
     },
     Failed(String),
+}
+
+/// The right slot's visible window, `visible.right` in the reference's
+/// layout store (None at boot, DEFAULT_VISIBLE store.ts:41-49). The Agents
+/// tool window is the first right-anchored registration (index.ts:149).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RightWindow {
+    Agents,
+}
+
+impl RightWindow {
+    /// The reference tool-window id, the string setFocusedToolWindow publishes
+    /// as activeToolWindow (store.ts:869): agents/model.ts:10 "agents".
+    fn context_id(self) -> String {
+        match self {
+            Self::Agents => "agents",
+        }
+        .to_string()
+    }
 }
 
 /// The bottom slot's current window. Find/Run/Terminal/Problems/Git all
@@ -192,6 +222,7 @@ enum ShellState {
 enum LeftWindow {
     Project,
     Commit,
+    Github,
 }
 
 impl LeftWindow {
@@ -202,6 +233,7 @@ impl LeftWindow {
         match self {
             Self::Project => "project",
             Self::Commit => "commit",
+            Self::Github => "pullRequests",
         }
         .to_string()
     }
@@ -333,7 +365,7 @@ impl Shell {
             debug_paused,
             debug_can_stop,
         ) = match &self.state {
-            ShellState::Ready { tabs, editor, vcs, structure, debug, .. } => (
+            ShellState::Ready { tabs, editor, vcs, structure, debug, agents, .. } => (
                 // The diff surface stands in for TS's preview tab
                 // (openDiff routes through openInput, diffInput.ts:203-207):
                 // it counts as an open tab and an active text surface when
@@ -353,7 +385,10 @@ impl Shell {
                     // slot holds focus like the dock's other windows.
                     let structure_focused =
                         self.structure_visible && structure.read(cx).focus_handle().contains_focused(window, cx);
-                    bottom || left || structure_focused
+                    // The Agents pane joins when the right slot holds focus.
+                    let right =
+                        self.right_window.is_some_and(|_| agents.read(cx).focus_handle().contains_focused(window, cx));
+                    bottom || left || structure_focused || right
                 },
                 {
                     // The focused tool window's id, TS's setFocusedToolWindow
@@ -368,7 +403,11 @@ impl Shell {
                     let structure = (self.structure_visible
                         && structure.read(cx).focus_handle().contains_focused(window, cx))
                     .then(|| "structure".to_string());
-                    bottom.or(left).or(structure).unwrap_or_default()
+                    let right = self
+                        .right_window
+                        .filter(|_| agents.read(cx).focus_handle().contains_focused(window, cx))
+                        .map(RightWindow::context_id);
+                    bottom.or(left).or(structure).or(right).unwrap_or_default()
                 },
                 vcs.read(cx).repository_present(),
                 // state.ts:562-566 publishContext: anyLive, the paused
@@ -460,19 +499,21 @@ impl Shell {
     /// Whether the left slot's pane subtree holds focus
     /// (isFocusWithinToolWindow, store.ts:607-612).
     fn left_window_focused(&self, window_id: LeftWindow, window: &Window, cx: &App) -> bool {
-        let ShellState::Ready { tree, vcs, .. } = &self.state else { return false };
+        let ShellState::Ready { tree, vcs, github, .. } = &self.state else { return false };
         match window_id {
             LeftWindow::Project => tree.read(cx).focus_handle().contains_focused(window, cx),
             LeftWindow::Commit => vcs.read(cx).is_focused(window, cx),
+            LeftWindow::Github => github.read(cx).is_focused(window, cx),
         }
     }
 
     /// window.focus on the left slot's pane focus root.
     fn focus_left_window(&mut self, window_id: LeftWindow, window: &mut Window, cx: &mut Context<Self>) {
-        let ShellState::Ready { tree, vcs, .. } = &self.state else { return };
+        let ShellState::Ready { tree, vcs, github, .. } = &self.state else { return };
         let focus = match window_id {
             LeftWindow::Project => tree.read(cx).focus_handle().clone(),
             LeftWindow::Commit => vcs.read(cx).focus_handle(),
+            LeftWindow::Github => github.read(cx).focus_handle(),
         };
         window.focus(&focus, cx);
     }
@@ -487,7 +528,7 @@ impl Shell {
     fn activate_left_window(&mut self, window_id: LeftWindow, window: &mut Window, cx: &mut Context<Self>) {
         if self.left_window == window_id {
             if self.left_window_focused(window_id, window, cx) {
-                if window_id == LeftWindow::Commit {
+                if window_id == LeftWindow::Commit || window_id == LeftWindow::Github {
                     self.left_window = LeftWindow::Project;
                     self.focus_editor_after_dock_hide(window, cx);
                 } else {
@@ -499,6 +540,57 @@ impl Shell {
         } else {
             self.left_window = window_id;
             self.focus_left_window(window_id, window, cx);
+            // The PR pane's useOnShown (PullRequestsToolWindow.tsx:41):
+            // every show runs refreshConnection + reloadList.
+            if window_id == LeftWindow::Github
+                && let ShellState::Ready { github, .. } = &self.state
+            {
+                github.update(cx, |pane, cx| pane.refresh(cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// The Agents stripe badge (useBadge, index.ts:163-168): needsInput,
+    /// interrupted or unread tasks; `None` when zero, TS's `n || null`.
+    fn agents_badge(&self, cx: &App) -> Option<usize> {
+        let ShellState::Ready { agents, .. } = &self.state else { return None };
+        let pane = agents.read(cx);
+        let store = pane.store();
+        let n = store
+            .tasks()
+            .filter(|t| {
+                t.status == ide_agent::AgentStatus::NeedsInput
+                    || ide_gpui_shell::agents::model::is_interrupted(t)
+                    || store.is_unread(&t.id)
+            })
+            .count();
+        (n > 0).then_some(n)
+    }
+
+    /// activateToolWindow for the right slot (store.ts:642-647): hidden ->
+    /// show+focus, shown but unfocused -> focus, focused -> hide with the
+    /// editor refocus. agents.showToolWindow runs this (index.ts:511).
+    fn activate_right_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = if let ShellState::Ready { agents, .. } = &self.state {
+            agents.read(cx).focus_handle().contains_focused(window, cx)
+        } else {
+            return;
+        };
+        match (self.right_window, focused) {
+            (Some(RightWindow::Agents), true) => {
+                self.right_window = None;
+                self.focus_editor_after_dock_hide(window, cx);
+            }
+            (Some(RightWindow::Agents), false) => {
+                let ShellState::Ready { agents, .. } = &self.state else { return };
+                window.focus(&agents.read(cx).focus_handle(), cx);
+            }
+            (None, _) => {
+                self.right_window = Some(RightWindow::Agents);
+                let ShellState::Ready { agents, .. } = &self.state else { return };
+                window.focus(&agents.read(cx).focus_handle(), cx);
+            }
         }
         cx.notify();
     }
@@ -1335,6 +1427,54 @@ impl Shell {
                     Err(format!("expect_debug_variables: expected {want} rows, pane renders {got}"))
                 }
             }
+            // The Agents verbs (B2): the stripe's activate path opens the
+            // window, the store's task count is the list assert.
+            Action::AgentsOpenWindow => {
+                self.activate_right_window(window, cx);
+                Ok(())
+            }
+            Action::ExpectAgentTasks(want) => {
+                let agents = if let ShellState::Ready { agents, .. } = &self.state {
+                    agents.clone()
+                } else {
+                    return Err("expect_agent_tasks: project not open".into());
+                };
+                let got = agents.read(cx).store().task_count();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_agent_tasks: expected {want} tasks, store carries {got}"))
+                }
+            }
+            // The Pull Requests verbs (B9): github.pullRequests opens the
+            // left slot's window, the gate's arm and the filter's row count
+            // are the asserts.
+            Action::GithubOpenWindow => {
+                self.activate_left_window(LeftWindow::Github, window, cx);
+                Ok(())
+            }
+            Action::ExpectGhGate(want) => {
+                let github = if let ShellState::Ready { github, .. } = &self.state {
+                    github.clone()
+                } else {
+                    return Err("expect_gh_gate: project not open".into());
+                };
+                let got = github.read(cx).model.gate.term();
+                if got == want { Ok(()) } else { Err(format!("expect_gh_gate: expected {want}, gate is {got}")) }
+            }
+            Action::ExpectGhRows(want) => {
+                let github = if let ShellState::Ready { github, .. } = &self.state {
+                    github.clone()
+                } else {
+                    return Err("expect_gh_rows: project not open".into());
+                };
+                let got = github.read(cx).model.filtered_rows().len();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_gh_rows: expected {want} rows, filter shows {got}"))
+                }
+            }
         }
     }
 
@@ -2080,6 +2220,8 @@ impl Shell {
             // toolwindow.debug: activateToolWindow's toggle shape, same as
             // every other bottom window.
             A::ActivateDebug => self.activate_bottom_window(BottomWindow::Debug, window, cx),
+            A::ActivateAgents => self.activate_right_window(window, cx),
+            A::ActivateGithubPullRequests => self.activate_left_window(LeftWindow::Github, window, cx),
         }
     }
 
@@ -2128,9 +2270,11 @@ impl Render for Shell {
                 run,
                 terminal,
                 debug,
+                github,
                 editor,
                 tabs,
                 status,
+                ..
             } => {
                 // Left dock mirrors the reference's slot model: one window
                 // in the primary slot (Project or Commit, both anchor "left",
@@ -2140,6 +2284,7 @@ impl Render for Shell {
                 let primary_island = match self.left_window {
                     LeftWindow::Project => self.island(Some(name.clone().into())).child(tree.clone()),
                     LeftWindow::Commit => self.island(Some("Commit".into())).child(vcs.clone()),
+                    LeftWindow::Github => self.island(Some("Pull Requests".into())).child(github.clone()),
                 };
                 let structure_island = self
                     .structure_visible
@@ -2175,6 +2320,12 @@ impl Render for Shell {
                 // handle, not the tree's: one handle per element keeps
                 // keystroke dispatch on the tree.
                 let stripe_focus = self.stripe_focus.clone();
+                // The right dock's island, DEFAULT_SIZES.right = 300
+                // (toolwindows/store.ts:33); None while no right window shows.
+                let right_island = self.right_window.map(|_window_id| {
+                    let ShellState::Ready { agents, .. } = &self.state else { unreachable!() };
+                    self.island(Some("Agents".into())).flex_none().w(px(300.0)).child(agents.clone())
+                });
                 let editor_row = div()
                     .id("editor-row")
                     .flex_1()
@@ -2193,7 +2344,21 @@ impl Render for Shell {
                         }
                     }))
                     .child(editor_island)
-                    .child(stripes::right_stripe());
+                    .children(right_island)
+                    .child(stripes::right_stripe(
+                        theme.clone(),
+                        &stripe_focus,
+                        self.right_window == Some(RightWindow::Agents),
+                        self.agents_badge(cx),
+                        {
+                            let shell = cx.entity();
+                            move |window, cx| {
+                                // Same toggle rule as the left slot: shown+
+                                // focused hides, otherwise shows and focuses.
+                                shell.update(cx, |shell, cx| shell.activate_right_window(window, cx));
+                            }
+                        },
+                    ));
                 // The bottom dock is one slot: at most one window shows
                 // (visible[slot] = id, store.ts:573-598), None while hidden.
                 // A new show replaces the previous window's island, and the
@@ -2571,6 +2736,10 @@ fn main() {
                 // (ide-tools lib.rs:148), inlined here — the shell does not
                 // depend on ide-tools.
                 ide_dap::adapter::set_tools_root(data_dir.join("tools"));
+                // Captured before HostConfig moves `data_dir`; the plugin
+                // host shares the same app-data root (Tauri: create_host's
+                // data_dir.join("plugins"), commands/plugin.rs:72).
+                let (plugins_dir, secrets_dir) = (data_dir.join("plugins"), data_dir.join("secrets"));
                 let host = Arc::new(ide_host::Host::new(ide_host::HostConfig {
                     config_dir,
                     local_data_dir: data_dir.clone(),
@@ -2596,10 +2765,10 @@ fn main() {
                     ide_gpui::platform::ipc::queue_plugin_event(event);
                 };
                 match ide_host::plugins::construct(PluginHostConfig {
-                    plugins_dir: data_dir.join("plugins"),
+                    plugins_dir,
                     sink: Arc::new(plugin_sink),
                     workspace: Some(Arc::new(HostWorkspace(Arc::downgrade(&host)))),
-                    secret_store: Some(Arc::new(FileSecretStore { dir: data_dir.join("secrets") })),
+                    secret_store: Some(Arc::new(FileSecretStore { dir: secrets_dir })),
                     use_credential_store: false,
                     default_market_url: Some(OFFICIAL_MARKET_INDEX.into()),
                     downloads: Some(host.global_settings.effective().tool_downloads.clone()),
@@ -2801,6 +2970,17 @@ fn main() {
                                         });
                                     })
                                     .detach();
+                                    // The Agents tool window (B2): constructed with
+                                    // the window like every pane; `fetch` starts the
+                                    // subscribe + drain cycle once the host global
+                                    // is live (store.ts:570 connect on activate).
+                                    let agents = agents_pane(window, cx);
+                                    agents.update(cx, |pane, cx| pane.fetch(cx));
+                                    // The Pull Requests tool window (B9): same
+                                    // construction shape; refreshConnection +
+                                    // reloadList run on first activation
+                                    // (PullRequestsToolWindow.tsx's useEffect).
+                                    let github = github_pane(window, cx);
                                     // A match row opens its file in the editor, the
                                     // same path a tree row takes.
                                     cx.subscribe_in(&find, window, move |shell, _, event, window, cx| {
@@ -2894,6 +3074,8 @@ fn main() {
                                         run,
                                         terminal,
                                         debug,
+                                        agents,
+                                        github,
                                         editor: None,
                                         tabs: TabsList::new(),
                                         status: Box::new(StatusData::default()),
@@ -2963,6 +3145,7 @@ fn main() {
                     let shell = Shell {
                         theme: ide_gpui::platform::theme::theme(cx).clone(),
                         state: ShellState::Opening,
+                        right_window: None,
                         goto_dialog: None,
                         definition_chooser: None,
                         highlighting_level_menu: None,

@@ -2,4 +2,5 @@
 //! first, then timeline editor + review mode. Data flows through gh_api
 //! like the TS reference; see execution-plan-6b.md.
 
-pub mod github_placeholder {}
+pub mod list;
+pub mod model;

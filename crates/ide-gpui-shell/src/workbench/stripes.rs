@@ -30,9 +30,15 @@ pub fn project_slot() -> StripeSlot {
     StripeSlot { id: "project", label: "Project" }
 }
 
+/// The right stripe's first real slot: the Agents tool window (index.ts:149
+/// registerToolWindow id "agents", anchor right, order 0.5).
+pub fn agents_slot() -> StripeSlot {
+    StripeSlot { id: "agents", label: "Agents" }
+}
+
 /// Whether `slot` is the active tool window. The Project island is docked
-/// permanently in the spike, so it is active by construction; a future
-/// hide/show toggle will make this a shell query instead.
+/// permanently in the spike, so it is active by construction; the Agents
+/// window reports the shell's right-slot state instead.
 pub fn is_active(slot: &StripeSlot) -> bool {
     slot.id == "project"
 }
@@ -49,7 +55,11 @@ type Activate = Rc<dyn Fn(&mut gpui_kit::Window, &mut gpui_kit::App)>;
 /// The slot a click/key activation refers to, or none when the stripe has no
 /// such slot (honest: unknown ids activate nothing).
 pub fn slot_by_id(id: &str) -> Option<StripeSlot> {
-    (id == "project").then(project_slot)
+    match id {
+        "project" => Some(project_slot()),
+        "agents" => Some(agents_slot()),
+        _ => None,
+    }
 }
 
 /// Renders the Project stripe button. IDEA stripe states: muted at rest, hover
@@ -105,6 +115,65 @@ pub fn project_stripe_button(
     })
 }
 
+/// Renders the Agents stripe button (right stripe). Same states as the
+/// Project button; `active` and the badge come from the shell's right-slot
+/// state (useBadge: needsInput/interrupted/unread count, index.ts:163).
+pub fn agents_stripe_button(
+    theme: IslandsTheme,
+    focus: &FocusHandle,
+    active: bool,
+    badge: Option<usize>,
+    on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> Stateful<Div> {
+    let on_activate: Activate = Rc::new(on_activate);
+    let click_activate = on_activate.clone();
+    let key_activate = on_activate.clone();
+    let typography = IslandsTheme::TYPOGRAPHY;
+    let radius = IslandsTheme::RADIUS.toolbar_button;
+    let slot = agents_slot();
+    let mut button = div()
+        .id("stripe-agents")
+        .track_focus(focus)
+        .tab_index(0)
+        .w(px(STRIPE_WIDTH))
+        .min_h(px(BUTTON_HEIGHT))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius))
+        .on_click(move |_: &ClickEvent, window, cx| click_activate(window, cx))
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if key_activates(event) {
+                key_activate(window, cx);
+            }
+        })
+        .child(
+            Label::new(slot.label)
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_tiny))
+                .font_weight(FontWeight::SEMIBOLD),
+        );
+    if let Some(n) = badge {
+        button = button.child(
+            Label::new(n.to_string())
+                .font_family(typography.font_mono)
+                .text_size(px(typography.fs_tiny))
+                .text_color(if active { theme.island() } else { theme.accent() }),
+        );
+    }
+    if active {
+        button = button.bg(theme.accent()).text_color(theme.island());
+    } else {
+        button = button
+            .text_color(theme.ink_muted())
+            .hover(|s| s.bg(theme.palette.bg_stripe_hover).text_color(theme.ink_secondary()));
+    }
+    button.focus_visible(|s| {
+        s.bg(theme.palette.bg_stripe_hover).text_color(theme.ink()).border_1().border_color(theme.focus_ring())
+    })
+}
+
 /// The left stripe column: the Project button at the top, frame-transparent
 /// below (.stripe sits on the frame colour).
 pub fn left_stripe(
@@ -126,10 +195,27 @@ pub fn left_stripe(
         .into_any_element()
 }
 
-/// The right stripe: no tool window for it exists yet, so it renders only the
-/// window-edge gap IDEA's right stripe provides (Workbench.tsx keeps it too).
-pub fn right_stripe() -> Stateful<Div> {
-    div().id("right-stripe").w(px(STRIPE_WIDTH)).flex_none()
+/// The right stripe column: the Agents button at the top (the spike's first
+/// right-anchored tool window), frame-transparent below like the left.
+pub fn right_stripe(
+    theme: IslandsTheme,
+    focus: &FocusHandle,
+    active: bool,
+    badge: Option<usize>,
+    on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let spacing = IslandsTheme::SPACING;
+    div()
+        .id("right-stripe")
+        .w(px(STRIPE_WIDTH))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(spacing.one))
+        .pt(px(spacing.half))
+        .child(agents_stripe_button(theme, focus, active, badge, on_activate))
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -145,8 +231,17 @@ mod tests {
     }
 
     #[test]
+    fn agents_slot_joins_the_right_stripe() {
+        let slot = agents_slot();
+        assert_eq!(slot.id, "agents");
+        assert_eq!(slot.label, "Agents");
+        assert!(!is_active(&slot)); // active state is the shell's, not the slot's
+    }
+
+    #[test]
     fn unknown_slot_ids_activate_nothing() {
         assert_eq!(slot_by_id("project"), Some(project_slot()));
+        assert_eq!(slot_by_id("agents"), Some(agents_slot()));
         assert_eq!(slot_by_id("terminal"), None);
         assert_eq!(slot_by_id("vcs"), None);
         assert_eq!(slot_by_id("run"), None);

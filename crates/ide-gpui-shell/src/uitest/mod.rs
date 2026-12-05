@@ -182,6 +182,20 @@ pub enum Action {
     /// The variables section assert (C7): the row count the Debug pane
     /// shows right now (the paused session's scope rows).
     ExpectDebugVariables(usize),
+    /// Shows the Agents tool window (B2): the stripe's activate path,
+    /// what agents.showToolWindow runs.
+    AgentsOpenWindow,
+    /// The Agents list assert (B2): the task row count the pane's store
+    /// carries right now.
+    ExpectAgentTasks(usize),
+    /// Shows the Pull Requests tool window (B9): the github.pullRequests
+    /// activate path.
+    GithubOpenWindow,
+    /// The connection gate assert (B9): which arm the gate renders —
+    /// missing-binary, unauthenticated, not-github, error or ready.
+    ExpectGhGate(String),
+    /// The PR list assert (B9): the row count the pane's filter shows.
+    ExpectGhRows(usize),
 }
 
 impl Action {
@@ -224,6 +238,11 @@ impl Action {
             Action::ExpectDebugConsoleLines(_) => "expect_debug_console_lines",
             Action::DebugEvaluate(_) => "debug_evaluate",
             Action::ExpectDebugVariables(_) => "expect_debug_variables",
+            Action::AgentsOpenWindow => "agents_open_window",
+            Action::ExpectAgentTasks(_) => "expect_agent_tasks",
+            Action::GithubOpenWindow => "github_open_window",
+            Action::ExpectGhGate(_) => "expect_gh_gate",
+            Action::ExpectGhRows(_) => "expect_gh_rows",
         }
     }
 }
@@ -464,6 +483,43 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 }
             }
             "debug_evaluate" => Action::DebugEvaluate(arg(verb, rest, idx)?),
+            "agents_open_window" => {
+                no_arg(verb, rest, idx)?;
+                Action::AgentsOpenWindow
+            }
+            "github_open_window" => {
+                no_arg(verb, rest, idx)?;
+                Action::GithubOpenWindow
+            }
+            "expect_gh_gate" => {
+                let term = arg(verb, rest, idx)?;
+                match term.as_str() {
+                    "checking" | "missing-binary" | "unauthenticated" | "not-github" | "error" | "ready" => {
+                        Action::ExpectGhGate(term)
+                    }
+                    _ => {
+                        return Err(format!("line {}: expect_gh_gate needs a known term, got '{}'", idx + 1, term));
+                    }
+                }
+            }
+            "expect_gh_rows" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectGhRows(n),
+                    Err(_) => {
+                        return Err(format!("line {}: expect_gh_rows needs a count, got '{}'", idx + 1, n));
+                    }
+                }
+            }
+            "expect_agent_tasks" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectAgentTasks(n),
+                    Err(_) => {
+                        return Err(format!("line {}: expect_agent_tasks needs a count, got '{}'", idx + 1, n));
+                    }
+                }
+            }
             "expect_debug_variables" => {
                 let n = arg(verb, rest, idx)?;
                 match n.parse::<usize>() {
@@ -988,6 +1044,27 @@ mod tests {
         assert_eq!(parse("debug_stop\n").unwrap(), vec![Action::DebugStop]);
         assert!(parse("debug_start now\n").is_err());
         assert!(parse("debug_stop 1\n").is_err());
+    }
+
+    #[test]
+    fn agents_verbs_parse() {
+        assert_eq!(parse("agents_open_window\n").unwrap(), vec![Action::AgentsOpenWindow]);
+        assert!(parse("agents_open_window 2\n").is_err());
+        assert_eq!(parse("expect_agent_tasks 3\n").unwrap(), vec![Action::ExpectAgentTasks(3)]);
+        assert!(parse("expect_agent_tasks x\n").is_err());
+        assert!(parse("expect_agent_tasks\n").is_err());
+    }
+
+    #[test]
+    fn github_verbs_parse() {
+        assert_eq!(parse("github_open_window\n").unwrap(), vec![Action::GithubOpenWindow]);
+        assert!(parse("github_open_window 2\n").is_err());
+        assert_eq!(parse("expect_gh_gate ready\n").unwrap(), vec![Action::ExpectGhGate("ready".into())]);
+        assert!(parse("expect_gh_gate bogus\n").is_err());
+        assert!(parse("expect_gh_gate\n").is_err());
+        assert_eq!(parse("expect_gh_rows 4\n").unwrap(), vec![Action::ExpectGhRows(4)]);
+        assert!(parse("expect_gh_rows x\n").is_err());
+        assert!(parse("expect_gh_rows\n").is_err());
     }
 
     #[test]

@@ -20,12 +20,15 @@ ide-lsp = { path = "../ide-lsp" }
 ide-vfs = { path = "../ide-vfs" }
 ide-workspace = { path = "../ide-workspace" }
 ide-host = { path = "../ide-host" }
+ide-agent = { path = "../ide-agent" }
 ide-run = { path = "../ide-run" }
 ide-language = { path = "../ide-language" }
 lsp-types.workspace = true
 ide-search = { path = "../ide-search" }
 ide-terminal = { path = "../ide-terminal" }
 ide-vcs = { path = "../ide-vcs" }
+ide-github = { path = "../ide-github" }
+serde.workspace = true
 dunce.workspace = true
 similar = { version = "2.7", default-features = false }
 anyhow = "1"

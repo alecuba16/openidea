@@ -114,6 +114,8 @@ pub enum ShellAction {
     DebugStop,
     DebugResume,
     ActivateDebug,
+    ActivateAgents,
+    ActivateGithubPullRequests,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -452,6 +454,22 @@ fn install_debug(cx: &App) {
         spec("debug.evaluate", "Evaluate Expression…", Some("debugSessionActive"), None, ShellAction::DebugEvaluate),
     );
     register(cx, spec("toolwindow.debug", "Debug", None, None, ShellAction::ActivateDebug));
+    // agents.showToolWindow (index.ts:504-511: when projectOpen, title
+    // "Agents"), the right stripe's tool window.
+    register(cx, spec("agents.showToolWindow", "Agents", Some("projectOpen"), None, ShellAction::ActivateAgents));
+    // github.pullRequests (github/index.ts:83-88: when projectOpen, title
+    // "View Pull Requests", no default keybinding). The PR window anchors
+    // left (index.ts:362 order 2, stripe "onUse": no boot stripe button).
+    register(
+        cx,
+        spec(
+            "github.pullRequests",
+            "View Pull Requests",
+            Some("projectOpen"),
+            None,
+            ShellAction::ActivateGithubPullRequests,
+        ),
+    );
 }
 
 /// The notebook rows, inert by construction (sabertooth's wave-5 memo §3
