@@ -7,8 +7,8 @@
 //! runtime + host per case. [`TestHost`] therefore owns the runtime thread
 //! and joins it in Drop.
 
-use crate::host::MAIN_WINDOW;
 use ide_core::{IdeError, IdeResult, NullSink};
+use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::project::{open_project, project_trust_set};
 use ide_host::{Host, HostConfig};
 use ide_language::LanguageRegistry;
@@ -82,11 +82,11 @@ impl TestHost {
         Self { host, runtime, stop, thread: Some(thread), _base: None }
     }
 
-    /// Builds the host under `base` and opens `root` in `MAIN_WINDOW` with
-    /// the auto-trust the shell's boot path applies (host/mod.rs §1.3).
+    /// Builds the host under `base` and opens `root` in the main window with
+    /// the same auto-trust the shell's boot path applies (`open_boot_project`).
     fn opening(base: &Path, root: &Path) -> IdeResult<SpawnedHost> {
         let (host, runtime, stop, thread) = Self::spawn_host_thread(base)?;
-        let opened = runtime.block_on(open_project(&host, MAIN_WINDOW, root.to_path_buf()))?;
+        let opened = runtime.block_on(open_project(&host, WindowRegistry::MAIN, root.to_path_buf()))?;
         if !opened.trusted {
             runtime.block_on(project_trust_set(&host, opened.root.clone().into_path_buf(), true, false))?;
         }

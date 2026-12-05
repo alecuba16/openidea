@@ -4,7 +4,6 @@ pub mod editor;
 pub mod find;
 pub mod gutter;
 pub mod history;
-pub mod host;
 pub mod problems;
 pub mod run;
 pub mod search_everywhere;
