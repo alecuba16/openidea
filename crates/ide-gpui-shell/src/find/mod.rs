@@ -1213,11 +1213,7 @@ impl FindToolWindow {
                     find.toggle_preserve_case(cx);
                 }
             }))
-            .child(
-                Label::new(i18n::text_catalogs(cx).tx("Aa", &[]))
-                    .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_small)),
-            );
+            .child(Label::new("Aa").font_family(typography.font_ui).text_size(px(typography.fs_small)));
         button = if on {
             button
                 .bg(theme.accent())
