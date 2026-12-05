@@ -36,6 +36,54 @@ pub struct Invocation {
     pub editor: Option<EditorContext>,
     /// Files and folders the command was run on.
     pub selected_paths: Vec<PathBuf>,
+    /// Git menu selection captured by the invoking workbench.
+    pub git_action: Option<GitActionContext>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GitActionBranch {
+    pub name: String,
+    pub full_ref: String,
+    pub remote: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GitActionContext {
+    pub repositories: Vec<String>,
+    pub branch: Option<GitActionBranch>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionComparison {
+    pub repository: String,
+    pub left: String,
+    pub right: String,
+    pub left_label: Option<String>,
+    pub right_label: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectViewNodeKind {
+    File,
+    Directory,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct ProjectViewNativeNode {
+    pub id: String,
+    pub path: String,
+    pub label: String,
+    pub kind: ProjectViewNodeKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ProjectViewProjectionNode {
+    ExistingNode { id: String, parent: Option<String> },
+    VirtualFolder { id: String, parent: Option<String>, label: String, icon: Option<String> },
 }
 
 /// A failed host call, as the plugin sees it (WIT `types.error`).
@@ -1167,12 +1215,27 @@ pub struct Decoration {
     /// The item's own colors (API 1.17 `set-styled`), validated `#rrggbb` / `#rrggbbaa`.
     #[serde(default)]
     pub colors: Option<DecorationColors>,
+    /// Hover-card actions (API 1.21 `set-actionable`); each runs one of the plugin's
+    /// declared commands as if from Find Action, then closes the card.
+    #[serde(default)]
+    pub actions: Vec<CardAction>,
 }
 /// Colors of a styled editor decoration (API 1.17).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct DecorationColors {
     pub foreground: Option<String>,
     pub background: Option<String>,
+}
+/// A hover-card action button (API 1.21): runs one of the plugin's declared commands
+/// as if the user ran it from Find Action, then closes the card. No new capability.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CardAction {
+    pub icon: Option<String>,
+    pub label: String,
+    pub tooltip: Option<String>,
+    pub command: String,
+    pub argument: Option<String>,
 }
 /// A tree decoration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

@@ -35,9 +35,7 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
   defaultAgent: "",
   skills: {},
   memory: {
-    autoMemory: "inherit",
     providers: {},
-    entries: {},
   },
   plugins: {
     marketplaces: [],

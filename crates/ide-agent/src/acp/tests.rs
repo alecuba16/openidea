@@ -136,6 +136,8 @@ fn the_negotiating_request_carries_both_versions() {
     assert_eq!(p["clientCapabilities"]["elicitation"], json!({ "form": {} }));
     // jcode publishes its memory activity as `notice` updates when told we take them.
     assert_eq!(p["clientCapabilities"]["session"]["notices"], json!({}));
+    assert_eq!(p["clientCapabilities"]["session"]["promptSuggestions"], json!({}));
+    assert_eq!(p["capabilities"]["session"], json!({ "promptSuggestions": {} }));
     // What we sent in the capture is what claude-agent-acp negotiated v2 and v1 from.
     let sent = frames(TURN, "out")[0]["params"]["clientCapabilities"].clone();
     let mut expected = sent;

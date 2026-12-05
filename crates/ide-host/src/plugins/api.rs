@@ -80,6 +80,17 @@ pub trait PluginWorkspace: Send + Sync {
     ) -> Result<String, HostError> {
         Err(HostError::Failed("agent fork unavailable".into()))
     }
+    /// Start a new agent task in the invoking window's project, unsent, and open it in
+    /// the Agents window for the user to review and send (API 1.21).
+    fn start_agent_task(
+        &self,
+        _client: &str,
+        _provider: &str,
+        _prompt: &str,
+        _fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError> {
+        Err(HostError::Failed("agent task unavailable".into()))
+    }
 
     /// Roots of the open projects.
     fn projects(&self) -> Vec<PathBuf>;
@@ -159,6 +170,10 @@ pub trait PluginWorkspace: Send + Sync {
     fn trusted(&self, root: &Path) -> bool;
     /// Git roots with the same directory mappings as the VCS tool window.
     fn repositories(&self, _root: &Path) -> Result<ide_vcs::Repos, HostError> {
+        Err(HostError::NotFound("no open project repositories".into()))
+    }
+    /// The invoking window's project, mapped Git roots, and project-close token.
+    fn git_comparison_project(&self, _window: &str) -> Result<(PathBuf, ide_vcs::Repos, CancellationToken), HostError> {
         Err(HostError::NotFound("no open project repositories".into()))
     }
     /// The git executable of the project at `root` (see [`crate::Project::git_executable`]).
@@ -786,6 +801,8 @@ pub(super) struct Shared {
     status: Mutex<BTreeMap<(String, String), StatusItem>>,
     setting_snapshots: Mutex<SettingSnapshots>,
     window_status: Mutex<BTreeMap<(String, String, String), StatusItem>>,
+    /// (window, plugin, view) → normalized stripe badge text (API 1.21).
+    view_badges: Mutex<BTreeMap<(String, String, String), String>>,
     /// (scope, plugin, key) → JSON value.
     contexts: Mutex<BTreeMap<ContextKey, String>>,
     pub(super) closed_clients: Mutex<BTreeSet<String>>,
@@ -895,6 +912,7 @@ impl Shared {
             console_rules: Mutex::default(),
             console_links: Mutex::default(),
             window_status: Mutex::default(),
+            view_badges: Mutex::default(),
             setting_snapshots: Mutex::default(),
             contexts: Mutex::default(),
             closed_clients: Mutex::default(),
@@ -1009,6 +1027,19 @@ impl Shared {
         items
     }
 
+    pub fn view_badges_snapshot(&self, client: &str) -> Vec<super::PluginViewBadge> {
+        self.view_badges
+            .lock()
+            .iter()
+            .filter(|((w, ..), _)| w == client)
+            .map(|((_, plugin_id, view), badge)| super::PluginViewBadge {
+                plugin_id: plugin_id.clone(),
+                view: view.clone(),
+                badge: badge.clone(),
+            })
+            .collect()
+    }
+
     pub fn context_keys(&self, client: Option<&str>) -> Vec<PluginContextKey> {
         let contexts = self.contexts.lock();
         let mut keys: BTreeMap<(&str, &str), &str> = BTreeMap::new();
@@ -1035,6 +1066,7 @@ impl Shared {
         self.contexts.lock().retain(|(scope, ..), _| scope.as_deref() != Some(client));
         self.loopbacks.read().forget_window(client);
         self.window_status.lock().retain(|(window, ..), _| window != client);
+        self.view_badges.lock().retain(|(window, ..), _| window != client);
         self.operations.lock().retain(|_, op| op.client != client);
         self.content_tabs.lock().retain(|(_, window, _), _| window != client);
         self.content_requests.lock().retain(|(_, window, _), _| window != client);
@@ -1141,6 +1173,18 @@ impl Shared {
         for (window, _, id) in removed {
             self.sink
                 .emit(Some(&window), PluginEvent::WindowStatusItemChanged { plugin_id: plugin.into(), id, item: None });
+        }
+        let removed: Vec<_> = {
+            let mut badges = self.view_badges.lock();
+            let keys: Vec<_> = badges.keys().filter(|(_, p, _)| p == plugin).cloned().collect();
+            for key in &keys {
+                badges.remove(key);
+            }
+            keys
+        };
+        for (window, _, view) in removed {
+            self.sink
+                .emit(Some(&window), PluginEvent::ViewBadgeChanged { plugin_id: plugin.into(), view, badge: None });
         }
         if self.decorations.lock().remove(plugin).is_some() {
             self.sink.emit(None, PluginEvent::DecorationsChanged { plugin_id: plugin.into(), sets: Vec::new() });
@@ -1362,6 +1406,14 @@ pub(super) struct PluginApi {
 impl PluginApi {
     fn id(&self) -> &str {
         self.pkg.id()
+    }
+
+    fn project_view_pane(&self, view: &str, allow_project: bool) -> Result<(), HostError> {
+        let panes = self.shared.ui.items(super::ui_points::PROJECT_VIEW_PANES, Some(self.id()));
+        if (allow_project && view == "project" && !panes.is_empty()) || panes.iter().any(|pane| pane.key == view) {
+            return Ok(());
+        }
+        Err(HostError::NotFound(format!("the plugin declares no project view pane {view:?}")))
     }
 
     /// The storage directory, after moving a `storage.json` written by an
@@ -2278,6 +2330,15 @@ impl HostApi for PluginApi {
         self.shared.sink.emit(Some(client), PluginEvent::OpenDiff { plugin_id: self.id().into(), diff, file_name });
         Ok(())
     }
+    fn open_revision_comparison(
+        &self,
+        invocation: &ide_plugin::Invocation,
+        comparison: ide_plugin::RevisionComparison,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
+        self.open_git_comparison(invocation, comparison, cancel, timeout)
+    }
     fn reply_content_tab(
         &self,
         client: &str,
@@ -2390,6 +2451,23 @@ impl HostApi for PluginApi {
             .workspace()
             .ok_or_else(|| HostError::NotFound("window project".into()))?
             .fork_agent_session(client, agent, session_id, cwd)
+    }
+    fn start_agent_task(
+        &self,
+        client: &str,
+        provider: &str,
+        prompt: &str,
+        fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError> {
+        let task_id = self
+            .shared
+            .workspace()
+            .ok_or_else(|| HostError::NotFound("window project".into()))?
+            .start_agent_task(client, provider, prompt, fork)?;
+        self.shared
+            .sink
+            .emit(Some(client), PluginEvent::OpenAgentTask { task_id: task_id.clone(), prompt: prompt.to_owned() });
+        Ok(task_id)
     }
     fn console_rules(&self, rules: Vec<ide_plugin::ConsoleRule>) -> Result<(), HostError> {
         let rules = super::console_rules::normalize(rules).map_err(HostError::Invalid)?;
@@ -2788,6 +2866,44 @@ impl HostApi for PluginApi {
         self.shared
             .sink
             .emit(Some(client), PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
+        Ok(())
+    }
+
+    fn set_view_badge(&self, client: Option<&str>, view: &str, badge: Option<String>) -> Result<(), HostError> {
+        let client = from_window(client, "set a view badge")?;
+        let declared = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
+        }
+        let badge = ide_plugin::normalize_view_badge(badge.as_deref()).map_err(HostError::Invalid)?;
+        let closed = self.shared.closed_clients.lock();
+        let blocked = self.shared.prompts_blocked.lock();
+        if closed.contains(client) || blocked.contains(self.id()) {
+            return Err(HostError::Cancelled);
+        }
+        let key = (client.to_owned(), self.id().to_owned(), view.to_owned());
+        let changed = {
+            let mut badges = self.shared.view_badges.lock();
+            match &badge {
+                Some(value) => {
+                    if badges.get(&key) == Some(value) {
+                        false
+                    } else {
+                        badges.insert(key, value.clone());
+                        true
+                    }
+                }
+                None => badges.remove(&key).is_some(),
+            }
+        };
+        drop(blocked);
+        drop(closed);
+        if changed {
+            self.shared.sink.emit(
+                Some(client),
+                PluginEvent::ViewBadgeChanged { plugin_id: self.id().to_owned(), view: view.to_owned(), badge },
+            );
+        }
         Ok(())
     }
 
@@ -3963,6 +4079,50 @@ impl HostApi for PluginApi {
             .emit(None, PluginEvent::ViewChanged { plugin_id: self.id().to_owned(), view: view.to_owned() });
     }
 
+    fn refresh_project_view(
+        &self,
+        client: Option<&str>,
+        root: Option<&Path>,
+        view: &str,
+        directory: Option<String>,
+    ) -> Result<(), HostError> {
+        self.project_view_pane(view, false)?;
+        let directory = directory
+            .map(|directory| {
+                let root = root.ok_or_else(|| HostError::NotFound("the invoking project is closed".into()))?;
+                let path = super::project_view::resolve_path(root, &directory)?;
+                if !path.is_dir() {
+                    return Err(HostError::Invalid("project view refresh requires a directory".into()));
+                }
+                Ok(path.into())
+            })
+            .transpose()?;
+        self.shared.sink.emit(
+            client,
+            PluginEvent::ProjectViewRefresh { plugin_id: self.id().into(), view_id: view.into(), directory },
+        );
+        Ok(())
+    }
+
+    fn select_in_project_view(&self, client: &str, view: &str, path: String, focus: bool) -> Result<(), HostError> {
+        self.project_view_pane(view, true)?;
+        let root = self
+            .shared
+            .project_of(client)
+            .ok_or_else(|| HostError::NotFound("the window's project is closed".into()))?;
+        let path = super::project_view::resolve_path(&root, &path)?;
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::ProjectViewSelect {
+                plugin_id: self.id().into(),
+                view_id: view.into(),
+                path: path.into(),
+                focus,
+            },
+        );
+        Ok(())
+    }
+
     fn post_view_message(&self, view: &str, message: String) -> Result<(), HostError> {
         let declared = super::ui_points::WEB_POINTS
             .iter()
@@ -4110,7 +4270,7 @@ impl HostApi for PluginApi {
         if private {
             ide_vfs::write_atomic_private(real, bytes).map(drop).map_err(|e| not_writable(real, e))
         } else {
-            ide_vfs::write_atomic(real, bytes).map(drop).map_err(|e| not_writable(real, e))
+            ide_vfs::save_file(real, bytes).map(drop).map_err(|e| not_writable(real, e))
         }
     }
 }
@@ -4259,6 +4419,31 @@ impl PluginWorkspace for HostWorkspace {
         project.require_trust().map_err(failed)?;
         // Scans the recorded transcripts on disk; plugin calls already run off the UI thread.
         Ok(project.agents.fork_session(agent, session_id, cwd).map_err(failed)?.id)
+    }
+
+    fn start_agent_task(
+        &self,
+        client: &str,
+        provider: &str,
+        prompt: &str,
+        fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = host.project(client).map_err(failed)?;
+        project.require_trust().map_err(failed)?;
+        if let Some((session_id, cwd)) = fork {
+            // The fork path validates the recording and builds the invocation itself.
+            return Ok(project.agents.fork_session(provider, session_id, cwd).map_err(failed)?.id);
+        }
+        let request = ide_agent::NewAgentTask {
+            prompt: ide_agent::AgentPrompt { text: prompt.to_owned(), ..Default::default() },
+            provider: provider.to_owned(),
+            isolation: ide_agent::Isolation::Local,
+            // Unsent: the prompt only names the task; the user reviews it in the Agents window and sends.
+            idle: true,
+            ..Default::default()
+        };
+        Ok(host.runtime.block_on(project.agents.create(request)).map_err(failed)?.id)
     }
 
     fn buffer_text_in(&self, client: Option<&str>, path: &Path) -> Option<String> {
@@ -4559,6 +4744,18 @@ impl PluginWorkspace for HostWorkspace {
             .project_covering(root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?
             .repos())
+    }
+
+    fn git_comparison_project(&self, window: &str) -> Result<(PathBuf, ide_vcs::Repos, CancellationToken), HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = host.project(window).map_err(|error| HostError::NotFound(error.message))?;
+        if !project.is_trusted() {
+            return Err(HostError::Denied("the project is not trusted".into()));
+        }
+        if !project.git_enabled() {
+            return Err(HostError::NotFound("Git integration is disabled".into()));
+        }
+        Ok((project.root.clone(), project.repos(), project.closed.clone()))
     }
 
     fn git_executable(&self, root: &Path) -> Option<PathBuf> {
@@ -5721,6 +5918,33 @@ impl PluginApi {
         items
             .iter_mut()
             .for_each(|d| d.colors = d.colors.take().filter(|c| c.foreground.is_some() || c.background.is_some()));
+        // Hover-card actions (API 1.21): bounded, and each command must be one the plugin declares.
+        for item in &items {
+            if item.actions.len() > 4 {
+                return Err(HostError::Invalid("at most 4 actions per decoration".into()));
+            }
+            for a in &item.actions {
+                if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {
+                    return Err(HostError::Invalid(
+                        "action label must be 1-64 bytes without control characters".into(),
+                    ));
+                }
+                if a.tooltip.as_ref().is_some_and(|t| t.len() > 256) {
+                    return Err(HostError::Invalid("action tooltip is at most 256 bytes".into()));
+                }
+                if a.argument.as_ref().is_some_and(|s| s.len() > 4096) {
+                    return Err(HostError::Invalid("action argument is at most 4 KiB".into()));
+                }
+            }
+        }
+        if items.iter().any(|d| !d.actions.is_empty()) {
+            let commands = self.shared.ui.items("commands", Some(self.id()));
+            for a in items.iter().flat_map(|d| &d.actions) {
+                if !commands.iter().any(|c| c.key == a.command) {
+                    return Err(HostError::NotFound(format!("the plugin declares no command {:?}", a.command)));
+                }
+            }
+        }
         // An item with its own colors (API 1.17) may leave the style empty.
         items.retain(|d| decoration_style(&d.style) || (d.style.is_empty() && d.colors.is_some()));
         if items.iter().any(|d| d.range.start > d.range.end) {
@@ -6073,6 +6297,7 @@ mod workbench_tests {
             after: Some("after".into()),
             markdown_hover: None,
             colors: None,
+            actions: vec![],
         };
         api.decorations(Some(&path), "set", vec![item("highlight"), item("unknown")]).unwrap();
         assert_eq!(api.shared.decoration_sets()["test"][0].items.len(), 1);

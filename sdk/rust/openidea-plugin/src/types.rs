@@ -978,6 +978,45 @@ pub struct StyledDecoration {
     pub markdown_hover: Option<String>,
     pub colors: Option<DecorationColors>,
 }
+/// A hover-card action button (API 1.21): runs one of this plugin's declared commands
+/// as if the user ran it from Find Action, then closes the card. No new capability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardAction {
+    pub icon: Option<String>,
+    pub label: String,
+    pub tooltip: Option<String>,
+    pub command: String,
+    pub argument: Option<String>,
+}
+/// An editor annotation with its own colors and hover-card actions (API 1.21).
+/// Like [`StyledDecoration`], with buttons rendered on the Markdown hover card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionableDecoration {
+    pub range: Range,
+    pub style: String,
+    pub hover: Option<String>,
+    pub after: Option<String>,
+    pub markdown_hover: Option<String>,
+    pub colors: Option<DecorationColors>,
+    pub actions: Vec<CardAction>,
+}
+/// A recorded native session to continue as a fork (API 1.21). The host validates it and
+/// builds the fork invocation itself, like `fork_agent_session`; a plugin never puts
+/// tokens on an agent's command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedSession {
+    pub session_id: String,
+    pub cwd: String,
+}
+/// A new task a plugin starts (API 1.21). The host does NOT send the prompt: the task opens
+/// in the Agents window with the provider selected and the prompt in its message field,
+/// focused, for the user to review and send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewTask {
+    pub provider: String,
+    pub prompt: String,
+    pub fork: Option<RecordedSession>,
+}
 /// A project-tree annotation. Badge is at most two Unicode characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileDecoration {
@@ -1140,6 +1179,31 @@ pub struct DatabaseTableSchema {
     pub indexes: Vec<DatabaseIndex>,
     pub foreign_keys: Vec<DatabaseForeignKey>,
 }
+/// A branch selected inside a Git menu. `full_ref` includes the Git namespace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitActionBranch {
+    pub name: String,
+    pub full_ref: String,
+    pub remote: bool,
+}
+
+/// The Git menu's repository and branch selection when a command was invoked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitActionContext {
+    pub repositories: Vec<String>,
+    pub branch: Option<GitActionBranch>,
+}
+
+/// A native comparison of two full commit object IDs in a Git repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevisionComparison {
+    pub repository: String,
+    pub left: String,
+    pub right: String,
+    pub left_label: Option<String>,
+    pub right_label: Option<String>,
+}
+
 /// Non-secret identity of an already-connected project data source (API 1.21).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

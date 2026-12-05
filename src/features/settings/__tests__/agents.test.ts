@@ -33,9 +33,7 @@ describe("agent chat settings", () => {
       defaultAgent: "",
       skills: {},
       memory: {
-        autoMemory: "inherit",
         providers: {},
-        entries: {},
       },
       plugins: {
         marketplaces: [],

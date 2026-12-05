@@ -286,6 +286,10 @@ mod imp {
         wit::views::reveal(view).map_err(error)
     }
 
+    pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
+        wit::views::set_badge(view, badge).map_err(error)
+    }
+
     pub fn locale() -> String {
         wit::ui::locale()
     }
@@ -361,6 +365,17 @@ mod imp {
 
     pub fn invocation_selected_paths(i: InvocationRef<'_>) -> Vec<String> {
         i.selected_paths()
+    }
+
+    pub fn invocation_git_action_context(i: InvocationRef<'_>) -> Option<GitActionContext> {
+        i.git_action_context().map(|context| GitActionContext {
+            repositories: context.repositories,
+            branch: context.branch.map(|branch| GitActionBranch {
+                name: branch.name,
+                full_ref: branch.full_ref,
+                remote: branch.remote,
+            }),
+        })
     }
 
     pub fn editor_path(e: &EditorRes) -> String {
@@ -511,6 +526,34 @@ mod imp {
             })
             .collect::<Vec<_>>();
         wit::decorations::set_styled(path, set, &items).map_err(error)
+    }
+    pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDecoration]) -> Result<(), Error> {
+        let items = items
+            .iter()
+            .map(|d| wit::decorations::ActionableDecoration {
+                range: range_out(d.range),
+                style: d.style.clone(),
+                hover: d.hover.clone(),
+                after: d.after.clone(),
+                markdown_hover: d.markdown_hover.clone(),
+                colors: d.colors.as_ref().map(|c| wit::decorations::DecorationColors {
+                    foreground: c.foreground.clone(),
+                    background: c.background.clone(),
+                }),
+                actions: d
+                    .actions
+                    .iter()
+                    .map(|a| wit::types::CardAction {
+                        icon: a.icon.clone(),
+                        label: a.label.clone(),
+                        tooltip: a.tooltip.clone(),
+                        command: a.command.clone(),
+                        argument: a.argument.clone(),
+                    })
+                    .collect(),
+            })
+            .collect::<Vec<_>>();
+        wit::decorations::set_actionable(path, set, &items).map_err(error)
     }
     pub fn clear_decorations(set: &str) -> Result<(), Error> {
         wit::decorations::clear(set).map_err(error)
@@ -897,6 +940,14 @@ mod imp {
 
     pub fn refresh_view(view: &str) {
         wit::views::refresh(view)
+    }
+
+    pub fn refresh_project_view(view_id: &str, directory: Option<&str>) -> Result<(), Error> {
+        wit::project_view::refresh(view_id, directory).map_err(error)
+    }
+
+    pub fn select_in_project_view(view_id: &str, path: &str, focus: Option<bool>) -> Result<(), Error> {
+        wit::project_view::select_in(view_id, path, focus).map_err(error)
     }
 
     pub fn post_view_message(view: &str, message: &str) -> Result<(), Error> {
@@ -1348,6 +1399,20 @@ mod imp {
         wit::views::open_file_diff(&file_diff_to(diff), file_name).map_err(error)
     }
 
+    fn revision_comparison_to(comparison: &RevisionComparison) -> wit::views::RevisionComparison {
+        wit::views::RevisionComparison {
+            repository: comparison.repository.clone(),
+            left: comparison.left.clone(),
+            right: comparison.right.clone(),
+            left_label: comparison.left_label.clone(),
+            right_label: comparison.right_label.clone(),
+        }
+    }
+
+    pub fn open_revision_comparison(comparison: &RevisionComparison) -> Result<(), Error> {
+        wit::views::open_revision_comparison(&revision_comparison_to(comparison)).map_err(error)
+    }
+
     pub fn open_terminal(title: &str, program: &str, args: &[String]) -> Result<(), Error> {
         wit::views::open_terminal(title, program, args).map_err(error)
     }
@@ -1383,6 +1448,17 @@ mod imp {
 
     pub fn fork_agent_session(agent: &str, session_id: &str, cwd: &str) -> Result<String, Error> {
         wit::agents::fork_session(agent, session_id, cwd).map_err(error)
+    }
+    pub fn start_agent_task(task: &NewTask) -> Result<String, Error> {
+        wit::agents::start_task(&wit::agents::NewTask {
+            provider: task.provider.clone(),
+            prompt: task.prompt.clone(),
+            fork: task
+                .fork
+                .as_ref()
+                .map(|f| wit::agents::RecordedSession { session_id: f.session_id.clone(), cwd: f.cwd.clone() }),
+        })
+        .map_err(error)
     }
 
     pub fn run_process(
@@ -1523,6 +1599,12 @@ impl<'a> Invocation<'a> {
     /// run on any, or when the menu was for a tab without a file (a virtual document).
     pub fn selected_paths(&self) -> Vec<String> {
         imp::invocation_selected_paths(self.inner)
+    }
+
+    /// The click-time repository and branch selection of a Git menu command (API 1.21).
+    /// Requires `vcs.read`. Commands invoked from other surfaces have no Git action context.
+    pub fn git_action_context(&self) -> Option<GitActionContext> {
+        imp::invocation_git_action_context(self.inner)
     }
 }
 
@@ -1929,6 +2011,17 @@ pub fn secret_is_set(name: &str) -> bool {
 /// The content of view (or custom editor) `view` changed: the IDE renders it again.
 pub fn refresh_view(view: &str) {
     imp::refresh_view(view)
+}
+
+/// Recomputes one of the plugin's native Project panes, optionally only below a given directory.
+pub fn refresh_project_view(view_id: &str, directory: Option<&str>) -> Result<(), Error> {
+    imp::refresh_project_view(view_id, directory)
+}
+
+/// Selects a native path in an owned pane or in the built-in `project` pane of the invoking window.
+/// `None` for `focus` gives keyboard focus to the pane.
+pub fn select_in_project_view(view_id: &str, path: &str, focus: Option<bool>) -> Result<(), Error> {
+    imp::select_in_project_view(view_id, path, focus)
 }
 
 /// Sends `message` to the script of view `view`'s HTML body.
@@ -2343,6 +2436,14 @@ pub fn reveal_view(view: &str) -> Result<(), Error> {
     imp::reveal_view(view)
 }
 
+/// Sets (`Some`) or clears (`None`) the stripe badge of this plugin's view
+/// `view` in the invoking window (API 1.21). Badge text is at most 4
+/// characters (longer values fail with [`Error::Invalid`]); numeric strings
+/// above 99 display as `"99+"`, and `None`, `""` or `"0"` clears the badge.
+pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
+    imp::set_view_badge(view, badge)
+}
+
 /// The IDE's UI language as a BCP 47 tag (`en`, `fr`, `zh-CN`, …), for the
 /// text the plugin builds itself (notifications, error messages, HTML). The
 /// strings of the manifest and of views are translated by the IDE from the
@@ -2656,6 +2757,13 @@ pub fn set_markdown_decorations(path: &str, set: &str, items: &[MarkdownDecorati
 pub fn set_styled_decorations(path: &str, set: &str, items: &[StyledDecoration]) -> Result<(), Error> {
     imp::set_styled_decorations(path, set, items)
 }
+/// Replace a file's editor decorations with items whose Markdown hover cards carry action
+/// buttons (API 1.21). Each action runs one of this plugin's declared commands as if from
+/// Find Action and closes the card; an undeclared command fails the call.
+/// Requires project.read; the same limits and set ids as [`set_decorations`].
+pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDecoration]) -> Result<(), Error> {
+    imp::set_actionable_decorations(path, set, items)
+}
 /// Clear this plugin's editor decoration set in all projects. Requires project.read.
 pub fn clear_decorations(set: &str) -> Result<(), Error> {
     imp::clear_decorations(set)
@@ -2741,6 +2849,13 @@ pub fn open_file_diff(diff: &crate::FileDiff, file_name: Option<&str>) -> Result
     imp::open_file_diff(diff, file_name)
 }
 
+/// Opens the IDE's comparison of two full commit IDs (API 1.21): a tab of the Compare tool
+/// window with the changed-file tree, as Compare Versions in the Git Log does. Requires
+/// `vcs.read` and a trusted project window; the repository must be a mapped Git root.
+pub fn open_revision_comparison(comparison: &RevisionComparison) -> Result<(), Error> {
+    imp::open_revision_comparison(comparison)
+}
+
 /// Registers/replaces a read-only project target. Requires the program's process grant.
 pub fn register_run_target(project: &Project, target: &crate::PluginRunTarget) -> Result<(), Error> {
     imp::register_run_target(&project.inner, target)
@@ -2782,4 +2897,15 @@ pub fn extension_contributions(point: &str) -> Result<Vec<crate::Contribution>, 
 /// recording as the agent's own fork. Needs `engines.openidea = "^1.18"`.
 pub fn fork_agent_session(agent: &str, session_id: &str, cwd: &str) -> Result<String, Error> {
     imp::fork_agent_session(agent, session_id, cwd)
+}
+/// Start a new agent task in the invoking window's project, returning its id (API 1.21).
+/// Requires the `agents` capability and an invoking window. The host does NOT send the
+/// prompt: the task opens in the Agents window with the provider selected and the prompt
+/// in its message field, focused, for the user to review and send. With `fork`, the
+/// recorded session is validated and continued exactly as [`fork_agent_session`] does;
+/// the host builds the invocation, so a plugin never supplies the agent's command line.
+/// Without `fork`, the prompt must be non-empty.
+/// Needs `engines.openidea = "^1.21"`.
+pub fn start_agent_task(task: &NewTask) -> Result<String, Error> {
+    imp::start_agent_task(task)
 }
