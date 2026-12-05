@@ -16,6 +16,12 @@ allow = [
     "MPL-2.0",
     "Unicode-3.0", "Unicode-DFS-2016", "CDLA-Permissive-2.0", "OpenSSL",
 ]
+# xxhash-rust is Boost Software License 1.0, a permissive licence equivalent to
+# BSD/MIT with a nominal attribution notice. Only the vendored gpui-component
+# pulls it (via notify); scoped so a new BSL crate cannot slip in unnoticed.
+exceptions = [
+    { allow = ["BSL-1.0"], name = "xxhash-rust", version = "*" },
+]
 
 [bans]
 multiple-versions = "warn"
