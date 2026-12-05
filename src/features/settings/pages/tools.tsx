@@ -1038,6 +1038,21 @@ export const TOOLS_PAGES: PageSpec[] = [
         ],
       },
       {
+        title: "Navigation",
+        options: [
+          {
+            kind: "select",
+            key: "agents.navigation.click",
+            label: "Clicking a task in another project",
+            hint: "Focus the window already showing it, or switch this window to its project.",
+            options: [
+              { value: "window", label: "Focus its window" },
+              { value: "project", label: "Switch this window to its project" },
+            ],
+          },
+        ],
+      },
+      {
         title: "Status Bar",
         options: [
           {
@@ -1055,6 +1070,20 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "select",
             key: "agents.statusBar.scope",
             label: "Count tasks from",
+            options: [
+              { value: "current", label: "This project" },
+              { value: "all", label: "All projects" },
+            ],
+          },
+        ],
+      },
+      {
+        title: "Panel",
+        options: [
+          {
+            kind: "select",
+            key: "agents.panel.scope",
+            label: "Agents panel lists tasks from",
             options: [
               { value: "current", label: "This project" },
               { value: "all", label: "All projects" },
