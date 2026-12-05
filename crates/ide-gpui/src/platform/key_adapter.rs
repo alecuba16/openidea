@@ -115,6 +115,32 @@ pub fn disable(cx: &App) {
     }
 }
 
+/// Runs `f` against the live dispatcher through its lock (the runner's
+/// `preset_switch`/`dispatch_suspend` reach, the same try_global pattern as
+/// `live`/`enable`). The closure gets `&mut KeyDispatcher` because
+/// `set_table` swaps in place; the lock serializes against `key_down`.
+/// `None` when the keymap was never initialized (the runner's honest
+/// "no live dispatcher" diagnostic).
+pub fn with_dispatcher<T>(cx: &App, f: impl FnOnce(&mut KeyDispatcher) -> T) -> Option<T> {
+    cx.try_global::<KeymapGlobal>().map(|g| f(&mut g.dispatcher.lock()))
+}
+
+/// Runs `f` against the live context (the runner's `expect_context` read,
+/// the same resolution path a binding's when-clause takes: snapshot then
+/// `get_context`). The closure receives the [`LiveContext`] itself so
+/// `snapshot()` sees the publishers' latest facts. `None` when the keymap
+/// was never initialized.
+///
+/// Matching contract: the caller's comparison is exact-kind —
+/// `Bool(true)` matches only a published `Bool(true)`, never `Num(1.0)`
+/// or `Str("true")`; `Absent` matches a missing key only. That mirrors
+/// `get_context`'s `Option<&ContextValue>` shape, which keeps the type the
+/// publisher set (context.rs:47-51): the arm compares `Option<&ContextValue>`
+/// pairs, it does not truthy-coerce like a `when` clause's bare key.
+pub fn with_context<T>(cx: &App, f: impl FnOnce(&LiveContext) -> T) -> Option<T> {
+    cx.try_global::<KeymapGlobal>().map(|g| f(&g.live))
+}
+
 /// The `onKeyDown` capture listener of `installKeyboardDispatcher`
 /// (keymap.ts:966-1085, capture at :1200-1209): feed every keydown; a
 /// consumed outcome stops propagation so the shell's own handlers never see

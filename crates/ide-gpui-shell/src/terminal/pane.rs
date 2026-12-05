@@ -26,7 +26,9 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Task, TextAlign, TextRun, Window, canvas, div, font, point, px,
 };
 use ide_core::{IdeEvent, TerminalId};
+use ide_gpui::platform::context::ContextValue;
 use ide_gpui::platform::ipc;
+use ide_gpui::platform::key_adapter;
 use ide_host::ops::project::settings_get;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -96,6 +98,9 @@ pub struct TerminalPane {
     /// Toolbar buttons, the stripe-button focus pattern.
     new_focus_handle: FocusHandle,
     kill_focus_handle: FocusHandle,
+    /// The last terminalFocus value published, so render publishes
+    /// transitions only (see Render::render).
+    published_focus: bool,
 }
 
 /// Drag-select range in absolute grid coords: anchor where the button went
@@ -165,6 +170,7 @@ impl TerminalPane {
             // body has no tabIndex).
             new_focus_handle: tabbable(cx),
             kill_focus_handle: tabbable(cx),
+            published_focus: false,
         };
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|pane, cx| {
@@ -1176,8 +1182,20 @@ fn geometry_from_bounds(bounds: Bounds<Pixels>, row_height: f32) -> Geometry {
 }
 
 impl Render for TerminalPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
+        // The terminalFocus publisher (keymap.ts:989's `.xterm` exemption,
+        // D3): focus transitions observed at render, published into the
+        // live context so dispatch's native-delete rule keeps the
+        // terminal's own Backspace. The cached flag keeps the no-op
+        // set_context guard from churning on every frame.
+        let focused = self.is_focused(window, cx);
+        if focused != self.published_focus {
+            if let Some(live) = key_adapter::live(cx) {
+                live.set("terminalFocus", ContextValue::Bool(focused));
+            }
+            self.published_focus = focused;
+        }
         div()
             .id("terminal-tool-window")
             .track_focus(&self.focus_handle)

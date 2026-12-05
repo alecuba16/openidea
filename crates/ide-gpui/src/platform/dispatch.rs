@@ -451,6 +451,19 @@ impl KeyDispatcher {
         !self.pending.is_empty()
     }
 
+    /// Swap the binding table in place, keeping chord, gesture, claim and
+    /// suspension state intact (the runner's preset_switch; a re-init
+    /// would hide stale-state bugs). Refuses mid-chord: the pending
+    /// strokes were matched against the OLD table, resolving the rest
+    /// against a new one would misbind.
+    pub fn set_table(&mut self, table: BindingTable) -> Result<(), String> {
+        if self.chord_pending() {
+            return Err("preset_switch: a chord is in progress".into());
+        }
+        self.table = table;
+        Ok(())
+    }
+
     /// `onKeyDown` (keymap.ts:966-1085). Callers feed every keydown; the
     /// returned [`Outcome`] decides whether to stop propagation (everything
     /// but [`Outcome::PassThrough`] consumed the key, matching the
