@@ -80,6 +80,8 @@ fn client_capabilities() -> Value {
         "subagents": {},
         // Forms the agent asks the user to fill in (`elicitation/create`); not URL mode.
         "elicitation": { "form": {} },
+        // Notices the agent sends as `session/update` `notice`s (jcode's memory publishing).
+        "session": { "notices": {} },
         // Cursor exposes model parameters (e.g. Composer `fast`) as separate config options
         // only when the client advertises this flag (undocumented Cursor ACP extension).
         "_meta": { "parameterizedModelPicker": true },
