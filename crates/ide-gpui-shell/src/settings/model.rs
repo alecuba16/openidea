@@ -91,6 +91,7 @@ impl SettingsRow {
             "appearance.uiFontSize" => trim_float(settings.appearance.ui_font_size),
             "appearance.preferredLightTheme" => settings.appearance.preferred_light_theme.clone(),
             "appearance.preferredDarkTheme" => settings.appearance.preferred_dark_theme.clone(),
+            "appearance.locale" => settings.appearance.locale.clone(),
             "editor.fontFamily" => settings.editor.font_family.clone(),
             "editor.fallbackFont" => settings.editor.fallback_font.clone(),
             "editor.fontWeight" => settings.editor.font_weight.to_string(),
@@ -198,6 +199,11 @@ pub const THEME_MODES: &[&str] = &["light", "dark", "system"];
 pub fn theme_mode_of(theme: &str) -> String {
     if THEME_MODES.contains(&theme) { theme.to_string() } else { "light".to_string() }
 }
+
+/// The `appearance.locale` choices, `SUPPORTED_LOCALES` in i18n.ts:41 (same
+/// list as ide-gpui's `i18n::SUPPORTED_LOCALES`; a const so `RowKind::Enum`
+/// can hold it).
+pub const LOCALES: &[&str] = &["en", "zh", "zh-TW", "ko", "fr", "pl", "pt", "es", "tr", "ru"];
 
 /// The Appearance page rows, Global scope like the React page.
 pub fn appearance_rows() -> Vec<SettingsRow> {
@@ -461,6 +467,13 @@ pub fn behavior_rows() -> Vec<SettingsRow> {
             scope: SettingsScope::Global,
         },
         SettingsRow {
+            key: "appearance.locale",
+            label: "Language",
+            hint: "Language of menus and dialogs; untranslated text stays in English.",
+            kind: RowKind::Enum(LOCALES),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
             key: "files.autoSave",
             label: "Autosave",
             hint: "save files on focus loss and tab switch",
@@ -700,6 +713,22 @@ pub fn mcp_server_rows() -> Vec<SettingsRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locale_row_on_behavior_page_with_supported_locales() {
+        // behavior.tsx:1234-1250: the `general.language` section's select,
+        // key `appearance.locale`, options = SUPPORTED_LOCALES.
+        let rows = active_page_rows(PageId::Behavior);
+        let row = rows.iter().find(|r| r.key == "appearance.locale").expect("locale row");
+        assert_eq!(row.label, "Language");
+        assert_eq!(row.hint, "Language of menus and dialogs; untranslated text stays in English.");
+        assert_eq!(row.scope, SettingsScope::Global);
+        assert!(matches!(row.kind, RowKind::Enum(LOCALES)));
+        assert_eq!(LOCALES, ide_gpui::platform::i18n::SUPPORTED_LOCALES);
+        let mut settings = Settings::default();
+        settings.appearance.locale = "ko".into();
+        assert_eq!(row.display_value(&settings), "ko");
+    }
 
     #[test]
     fn page_list_builds_every_page_in_order_and_search_filters_by_title() {

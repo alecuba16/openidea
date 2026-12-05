@@ -811,12 +811,29 @@ impl Shell {
         cx.notify();
     }
 
+    /// Swaps the active text catalog and re-localizes action titles
+    /// (`installLocaleSync`, locale.ts, minus its Tauri-only plugin half).
+    /// Rendered strings resolve `tx` per frame, so a notify refreshes them;
+    /// action titles live in the registry and re-localize explicitly.
+    fn apply_locale(&mut self, locale: String, cx: &mut Context<Self>) {
+        let catalogs = i18n::text_catalogs(cx);
+        let system_language =
+            std::env::var("LANG").unwrap_or_else(|_| "en".to_string()).split('.').next().unwrap_or("en").to_string();
+        if let Err(e) = catalogs.set_locale(Some(&locale), &system_language) {
+            tracing::warn!("cannot switch locale to {locale}: {e}");
+            return;
+        }
+        ide_gpui::platform::actions::relocalize(cx);
+        cx.notify();
+    }
+
     /// Opens the settings overlay. The window entity owns Escape/Close; the
     /// shell only listens for the theme swap and the close.
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = cx.new(|cx| SettingsWindow::new(window, cx));
         cx.subscribe_in(&settings, window, |shell, _, event: &SettingsWindowEvent, window, cx| match event {
             SettingsWindowEvent::ThemeModeChanged(mode) => shell.apply_theme(mode.clone(), cx),
+            SettingsWindowEvent::LocaleChanged(locale) => shell.apply_locale(locale.clone(), cx),
             SettingsWindowEvent::Closed => {
                 shell.settings_window = None;
                 shell.focus_tree_after_overlay(window, cx);

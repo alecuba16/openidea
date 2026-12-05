@@ -1378,6 +1378,8 @@
   "Language level": "Language level",
   "Java source and bytecode compliance level when no build descriptor overrides it.": "Java source and bytecode compliance level when no build descriptor overrides it.",
   "Java language level": "Java language level",
+  "Language": "Language",
+  "Language of menus and dialogs; untranslated text stays in English.": "Language of menus and dialogs; untranslated text stays in English.",
   "Libraries": "Libraries",
   "Facets": "Facets",
   "Artifacts": "Artifacts",

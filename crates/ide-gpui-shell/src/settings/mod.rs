@@ -36,6 +36,10 @@ pub enum SettingsWindowEvent {
     /// The user committed a theme mode ("light"/"dark"/"system"); the shell
     /// swaps the whole-app theme. The overlay already shows the value.
     ThemeModeChanged(String),
+    /// The user committed a UI locale (`appearance.locale`); the shell swaps
+    /// the active text catalog and re-localizes action titles
+    /// (`installLocaleSync`, locale.ts). The overlay already shows the value.
+    LocaleChanged(String),
     /// The user asked to close the window (Escape or the close button).
     Closed,
 }
@@ -162,6 +166,7 @@ impl SettingsWindow {
         let key = row.key.to_string();
         let scope = row.scope;
         let theme_key = row.key == "appearance.theme";
+        let locale_key = row.key == "appearance.locale";
         let row_key = row.key;
         let commit_idx = row_idx;
         let result = runtime.spawn_blocking(move || settings_set(&host, WindowRegistry::MAIN, scope, key, raw));
@@ -176,6 +181,9 @@ impl SettingsWindow {
                             cx.emit(SettingsWindowEvent::ThemeModeChanged(theme_mode_of(
                                 this.settings.appearance.theme.as_str(),
                             )));
+                        }
+                        if locale_key {
+                            cx.emit(SettingsWindowEvent::LocaleChanged(this.settings.appearance.locale.clone()));
                         }
                     }
                     Err(message) => this.error = Some((row_key, message)),
@@ -535,5 +543,26 @@ impl Render for SettingsWindow {
             .justify_center()
             .bg(theme.frame().opacity(0.5))
             .child(panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The event surface of `commit_row`'s outcome branches: theme commits
+    /// report the mode, locale commits the tag, both with the committed
+    /// value (the overlay is its own preview). A unit test over the enum
+    /// wiring; the commit path needs the host runtime, which its
+    /// integration suites cover.
+    #[test]
+    fn locale_commit_event_carries_the_committed_tag() {
+        let event = SettingsWindowEvent::LocaleChanged("zh".to_string());
+        assert_eq!(event, SettingsWindowEvent::LocaleChanged("zh".to_string()));
+        assert_ne!(event, SettingsWindowEvent::ThemeModeChanged("zh".to_string()));
+        // The enum stays Debug/Clone/Eq for the shell's subscription match.
+        let clone = event.clone();
+        assert!(format!("{event:?}").contains("zh"));
+        assert_eq!(clone, event);
     }
 }
