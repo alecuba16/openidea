@@ -950,6 +950,23 @@ impl Shell {
             Action::Key(_) | Action::DumpPng(_) | Action::WaitMs(_) => {
                 Err(format!("{}: dispatched outside the shell update by the runner", action.name()))
             }
+            Action::ExpectOverlay(_) | Action::ExpectOverlayNot(_) => {
+                // Polled by the runner loop (~2s cap, host round-trip), never
+                // read here: kit popovers arrive async.
+                Err(format!("{}: polled by the runner, not run in-shell", action.name()))
+            }
+            Action::PressModifier(_) | Action::ReleaseModifier(_) => {
+                Err(format!("{}: dispatched by the runner (shell update for the detector feed)", action.name()))
+            }
+            Action::ExpectDispatchInert(_) => {
+                Err(format!("{}: dispatched outside the shell update by the runner", action.name()))
+            }
+            Action::PresetSwitch(_) | Action::DispatchSuspend | Action::DispatchResume => {
+                Err(format!("{}: COMMIT-B arm, needs the live dispatcher", action.name()))
+            }
+            Action::ExpectContext(_, _) => {
+                Err(format!("{}: reads platform state, dispatched by the runner", action.name()))
+            }
             Action::SeOpen => {
                 self.open_search_everywhere(window, cx);
                 Ok(())
@@ -1014,6 +1031,29 @@ impl Shell {
     /// The open editor pane, if any.
     fn uitest_editor(&self) -> Option<Entity<EditorPane>> {
         if let ShellState::Ready { editor, .. } = &self.state { editor.clone() } else { None }
+    }
+
+    /// Whether the named overlay surface is rendered right now. Shell-owned
+    /// overlays are `Option<Entity<..>>` presence reads (they render when
+    /// Some); the two kit popovers go through the editor's public accessors
+    /// (gpui-base lsp/overlay.rs:200/209 — completion_menu_state().open,
+    /// hover_popover().is_some). Presence only, no geometry (wave 6b's
+    /// dump_ui owns geometry).
+    fn uitest_overlay_open(&self, name: &str, cx: &Context<Self>) -> bool {
+        match name {
+            "gotoLine" => self.goto_dialog.is_some(),
+            "definitionChooser" => self.definition_chooser.is_some(),
+            "settings" => self.settings_window.is_some(),
+            "searchEverywhere" => self.search_everywhere.is_some(),
+            "diff" => self.diff_view.is_some(),
+            "quickDocumentation" => self
+                .uitest_editor()
+                .is_some_and(|pane| pane.read(cx).kit_editor().is_some_and(|e| e.read(cx).hover_popover().is_some())),
+            "completion" => self
+                .uitest_editor()
+                .is_some_and(|pane| pane.read(cx).kit_editor().is_some_and(|e| e.read(cx).completion_menu_state().open)),
+            _ => false, // parse validated; unreachable arm for safety
+        }
     }
 
     /// The status bar's rendered text: the labels of widgets the bar would
@@ -2279,6 +2319,10 @@ fn main() {
                         cx.update(|cx| cx.quit());
                         return;
                     }
+                    // Per-script modifier state, the no-leak invariant: the
+                    // runner owns it, never the Shell. Constructed here,
+                    // dropped when the script ends.
+                    let mut held = ide_gpui_shell::uitest::HeldModifiers::default();
                     for action in actions {
                         // A10-f1: `wait <ms>` is its own action — a plain
                         // sleep before the next line runs, on top of the 1ms
@@ -2392,6 +2436,42 @@ fn main() {
                             }
                             _ = shell.update_in(cx, |shell, _window, cx| shell.uitest_refresh_caret(cx));
                         }
+                        if matches!(action, Action::ExpectOverlay(_) | Action::ExpectOverlayNot(_)) {
+                            let want_open = matches!(action, Action::ExpectOverlay(_));
+                            let name = match &action {
+                                Action::ExpectOverlay(n) | Action::ExpectOverlayNot(n) => n.clone(),
+                                _ => unreachable!(),
+                            };
+                            // ~2s cap (40 × 50ms), the editor-wait precedent
+                            // scaled down: kit popovers arrive after a host
+                            // round-trip. expect_overlay_not allows the close
+                            // to settle: it polls for NOT-open the same window,
+                            // so a popover still animating closed at the first
+                            // tick fails only if it genuinely stays up past
+                            // the cap.
+                            let mut waited = 0u32;
+                            let found = loop {
+                                let ok = matches!(
+                                    shell.update_in(cx, |shell, _window, cx| shell.uitest_overlay_open(&name, cx)),
+                                    Ok(true)
+                                );
+                                if ok == want_open {
+                                    break true;
+                                }
+                                waited += 1;
+                                if waited > 40 {
+                                    break false;
+                                }
+                                _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                            };
+                            if !found {
+                                let verb = if want_open { "expect_overlay" } else { "expect_overlay_not" };
+                                eprintln!("uitest: {verb} {name}: {} within 2s",
+                                    if want_open { "not rendered" } else { "still rendered" });
+                                std::process::exit(1);
+                            }
+                            continue;
+                        }
                         let result = match &action {
                             // R9: key and dump_png run outside the shell update.
                             // Dispatching a keystroke from inside `shell.update_in`
@@ -2414,6 +2494,66 @@ fn main() {
                             Action::DumpPng(name) => {
                                 let name = name.clone();
                                 Ok(cx.update(|cx| Shell::uitest_dump_png(window_handle, &project_root, &name, cx)))
+                            }
+                            Action::PressModifier(name) | Action::ReleaseModifier(name) => {
+                                let pressing = matches!(action, Action::PressModifier(_));
+                                let res = held.update(&name, pressing);
+                                let res = res.and_then(|word| {
+                                    if word != "shift" {
+                                        // ctrl/alt/cmd: tracked for pairing; the
+                                        // shell's detector only consumes
+                                        // shift, the platform event would carry
+                                        // the rest.
+                                        return Ok(());
+                                    }
+                                    // Feed the shell's own detector inside a
+                                    // shell update, the same call
+                                    // on_modifiers_changed's listener makes: the
+                                    // DoubleShift state machine is exercised,
+                                    // and a detected gesture opens SE through
+                                    // the shell's real path.
+                                    shell.update_in(cx, |shell, window, cx| {
+                                        let fired = shell
+                                            .double_shift
+                                            .modifiers_changed(pressing, std::time::Instant::now());
+                                        if fired {
+                                            shell.open_search_everywhere(window, cx);
+                                        }
+                                        Ok::<(), String>(())
+                                    })
+                                    .map_err(|e| format!("window gone: {e}"))
+                                    .and_then(|r| r)
+                                });
+                                match res {
+                                    Ok(()) => Ok(Ok(())),
+                                    Err(e) => Ok(Err(e)),
+                                }
+                            }
+                            Action::ExpectDispatchInert(name) => {
+                                let name = name.clone();
+                                Ok(cx.update(|cx| {
+                                    // Same dispatch path as uitest_key (parse +
+                                    // normalization); the arm only needs the
+                                    // keystroke, never the handled==true
+                                    // expectation uitest_key enforces.
+                                    let normalized = name.replace('+', "-");
+                                    let normalized = if normalized == "esc" { "escape".to_string() } else { normalized };
+                                    let keystroke = gpui_kit::gpui::Keystroke::parse_with_os(
+                                        &normalized, gpui_kit::gpui::OperatingSystem::Mac)
+                                        .map_err(|e| format!("expect_dispatch_inert {name}: {e}"))?;
+                                    window_handle
+                                        .update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx))
+                                        .map_err(|e| format!("expect_dispatch_inert {name}: window gone: {e}"))
+                                        .and_then(|handled| {
+                                            if handled {
+                                                Err(format!(
+                                                    "expect_dispatch_inert {name}: handled, but dispatch must be inert (commit-A gate)"
+                                                ))
+                                            } else {
+                                                Ok(())
+                                            }
+                                        })
+                                }))
                             }
                             // Every other action goes through the shell's own
                             // method, the r8 path unchanged.
@@ -2438,6 +2578,10 @@ fn main() {
                                 return;
                             }
                         }
+                    }
+                    if let Err(e) = held.finish() {
+                        eprintln!("uitest: {e}");
+                        std::process::exit(1);
                     }
                     println!("uitest: all actions completed");
                     cx.update(|cx| cx.quit());

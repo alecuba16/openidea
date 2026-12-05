@@ -13,7 +13,7 @@
 //! editor_type <text>          insert text at the editor caret (one line)
 //! key <name>                  dispatch a key through the shell's own key path;
 //!                             bare names: up down left right enter esc backspace
-//!                             tab home end pageup pagedown, or a literal char;
+//!                             tab home end pageup pagedown space, or a literal char;
 //!                             modifiers: `key cmd+f`, `key ctrl+shift+p`,
 //!                             `key secondary+d` (mac cmd), `-` also works
 //!                             (gpui's native separator, same parse).
@@ -33,6 +33,42 @@
 //!                             UI guards like the picker's 250ms window)
 //! expect_status_bar <substr>  assert the status bar contains <substr>
 //! expect_status_bar_not <sub> assert it does not contain <substr>
+//! expect_overlay <name>       assert an overlay surface is rendered; polls
+//!                             up to ~2s (kit popovers arrive after a host
+//!                             round-trip), fails with a timeout diagnostic
+//! expect_overlay_not <name>    assert it is not rendered
+//!                             names: gotoLine definitionChooser settings
+//!                             searchEverywhere diff (shell overlays),
+//!                             quickDocumentation completion (kit popovers)
+//! press_modifier <name>        synthesize a modifiers-changed transition for
+//!                             shift|ctrl|alt|cmd, the only route a bare
+//!                             modifier can take (no key-down exists for it);
+//!                             runner tracks held state per script, a press
+//!                             while held or an unreleased modifier at script
+//!                             end is a failure
+//! release_modifier <name>     release a held modifier (same pairing rule)
+//! preset_switch <name>        swap the live keymap preset in place
+//!                             (intellij-macos, vscode-windows, …, the eight
+//!                             bundled presets); COMMIT-B arm: inert until the
+//!                             dispatcher wiring lands, the verb parses now
+//! dispatch_suspend             +1 the dispatch suspension count; keys pass
+//!                             through while held — COMMIT-B arm, pairs with
+//!                             dispatch_resume, an unbalanced suspend at
+//!                             script end fails the run
+//! dispatch_resume              -1 the suspension count
+//! expect_dispatch_inert <key>  dispatch <key> and require it to be a
+//!                             no-op at the dispatch layer: PASS when the
+//!                             keystroke comes back unhandled, FAIL when a
+//!                             dispatcher that should be inert consumed it.
+//!                             The commit-A gate's inertness probe (the
+//!                             runbook's hand-check, scripted)
+//! expect_context <key> <value>  assert a published context key's current
+//!                             value (plainInputFocus true, …); the value
+//!                             is bool|number|string|null or absent (a
+//!                             missing key's assert). COMMIT-B arm: the
+//!                             publishers are what it reads, so it is
+//!                             expected-red until the publisher wiring
+//!                             lands (runbook Step 9's scripted form)
 //! dump_png <name>             write <name>.png under the uitest dump dir
 //! ```
 //!
@@ -46,7 +82,10 @@ use std::path::PathBuf;
 
 /// One parsed script line. Paths stay strings until the runner resolves them
 /// against the project root, so the parser needs no filesystem access.
-#[derive(Clone, Debug, PartialEq, Eq)]
+// PartialEq only: ContextExpectation::Num(f64) makes Eq unimplementable, and
+// nothing keys Action or its payloads in an Eq-bound container (Vec storage,
+// assert_eq! checks — PartialEq covers both).
+#[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     OpenFile(String),
     ClickTree(String),
@@ -59,6 +98,15 @@ pub enum Action {
     WaitMs(u64),
     ExpectStatusBar(String),
     ExpectStatusBarNot(String),
+    ExpectOverlay(String),
+    ExpectOverlayNot(String),
+    PressModifier(String),
+    ReleaseModifier(String),
+    PresetSwitch(String),
+    DispatchSuspend,
+    DispatchResume,
+    ExpectDispatchInert(String),
+    ExpectContext(String, ContextExpectation),
     DumpPng(String),
 }
 
@@ -77,6 +125,15 @@ impl Action {
             Action::WaitMs(_) => "wait",
             Action::ExpectStatusBar(_) => "expect_status_bar",
             Action::ExpectStatusBarNot(_) => "expect_status_bar_not",
+            Action::ExpectOverlay(_) => "expect_overlay",
+            Action::ExpectOverlayNot(_) => "expect_overlay_not",
+            Action::PressModifier(_) => "press_modifier",
+            Action::ReleaseModifier(_) => "release_modifier",
+            Action::PresetSwitch(_) => "preset_switch",
+            Action::DispatchSuspend => "dispatch_suspend",
+            Action::DispatchResume => "dispatch_resume",
+            Action::ExpectDispatchInert(_) => "expect_dispatch_inert",
+            Action::ExpectContext(_, _) => "expect_context",
             Action::DumpPng(_) => "dump_png",
         }
     }
@@ -131,6 +188,83 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
             }
             "expect_status_bar" => Action::ExpectStatusBar(arg(verb, rest, idx)?),
             "expect_status_bar_not" => Action::ExpectStatusBarNot(arg(verb, rest, idx)?),
+            "expect_overlay" => {
+                let name = arg(verb, rest, idx)?;
+                if !known_overlay(&name) {
+                    return Err(format!(
+                        "line {}: expect_overlay needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion, got '{}'",
+                        idx + 1,
+                        name
+                    ));
+                }
+                Action::ExpectOverlay(name)
+            }
+            "expect_overlay_not" => {
+                let name = arg(verb, rest, idx)?;
+                if !known_overlay(&name) {
+                    return Err(format!(
+                        "line {}: expect_overlay_not needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion, got '{}'",
+                        idx + 1,
+                        name
+                    ));
+                }
+                Action::ExpectOverlayNot(name)
+            }
+            "press_modifier" => {
+                let name = arg(verb, rest, idx)?;
+                if !known_modifier(&name) {
+                    return Err(format!("line {}: press_modifier needs shift|ctrl|alt|cmd, got '{}'", idx + 1, name));
+                }
+                Action::PressModifier(name)
+            }
+            "release_modifier" => {
+                let name = arg(verb, rest, idx)?;
+                if !known_modifier(&name) {
+                    return Err(format!("line {}: release_modifier needs shift|ctrl|alt|cmd, got '{}'", idx + 1, name));
+                }
+                Action::ReleaseModifier(name)
+            }
+            "preset_switch" => {
+                let name = arg(verb, rest, idx)?;
+                if !ide_gpui::platform::keymaps::preset_names().contains(&name.as_str()) {
+                    return Err(format!(
+                        "line {}: preset_switch needs one of the bundled presets ({}), got '{}'",
+                        idx + 1,
+                        ide_gpui::platform::keymaps::preset_names().join("|"),
+                        name
+                    ));
+                }
+                Action::PresetSwitch(name)
+            }
+            "dispatch_suspend" => {
+                no_arg(verb, rest, idx)?;
+                Action::DispatchSuspend
+            }
+            "dispatch_resume" => {
+                no_arg(verb, rest, idx)?;
+                Action::DispatchResume
+            }
+            "expect_dispatch_inert" => {
+                // The probe key takes the same `key` grammar: what parses
+                // here is dispatchable there.
+                let key = arg(verb, rest, idx)?;
+                if !known_key(&key) {
+                    return Err(format!("line {}: expect_dispatch_inert: unknown key '{}'", idx + 1, key));
+                }
+                Action::ExpectDispatchInert(key)
+            }
+            "expect_context" => {
+                // `<key> <value>`: one-word key name, one value token. A
+                // missing value token is `absent` (asserting the key is
+                // NOT published — a cleared publisher is as observable as a
+                // set one).
+                let rest = arg(verb, rest, idx)?;
+                let (key, value) = match rest.split_once(' ') {
+                    Some((key, value)) => (key.to_string(), parse_context_value(value)),
+                    None => (rest, ContextExpectation::Absent),
+                };
+                Action::ExpectContext(key, value)
+            }
             "dump_png" => Action::DumpPng(arg(verb, rest, idx)?),
             _ => return Err(format!("line {}: unknown action '{}'", idx + 1, verb)),
         };
@@ -204,6 +338,7 @@ pub fn known_key(name: &str) -> bool {
                         | "end"
                         | "pageup"
                         | "pagedown"
+                        | "space"
                 ) || mac_function_key(k)
             } else {
                 !k.chars().next().is_some_and(|c| c.is_whitespace() || c.is_control())
@@ -214,6 +349,185 @@ pub fn known_key(name: &str) -> bool {
         None => false,
     }
 }
+/// Whether `expect_overlay` knows `name`. The shell-owned overlays are
+/// `Option<Entity<..>>` presence reads (main.rs's overlay fields); the two
+/// kit popovers go through the editor's public accessors
+/// (hover_popover / completion_menu_state, gpui-base lsp/overlay.rs).
+/// Unknown names are parse-time errors, the `known_key` discipline.
+pub fn known_overlay(name: &str) -> bool {
+    matches!(
+        name,
+        "gotoLine" | "definitionChooser" | "settings" | "searchEverywhere" | "diff" | "quickDocumentation" | "completion"
+    )
+}
+
+/// Whether a modifier verb accepts `name`. Exactly the four words a
+/// `ModifiersChangedEvent` can carry a transition for on mac; `known_key`
+/// still refuses bare modifiers as keystrokes, these verbs are the only
+/// route.
+pub fn known_modifier(name: &str) -> bool {
+    matches!(name, "shift" | "ctrl" | "alt" | "cmd")
+}
+
+/// Per-script held-modifier state for the modifier verbs. The runner owns
+/// it (never the Shell, the no-leak invariant): it exists only to build the
+/// press/release transitions and to catch a stuck modifier before the
+/// process exits, where a leaked Shift would silently disable later
+/// scripts. Subsequent `key` actions do NOT read it — gpui keystrokes carry
+/// their own modifiers, and injecting held state into `key x` would make
+/// typing-after-press fire cmd-key bindings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldModifiers {
+    held: Vec<&'static str>,
+}
+
+impl HeldModifiers {
+    /// Record a press and return the modifier word, or fail when it is
+    /// already down: a second press without a release is a script bug, not
+    /// a re-press (the platform would not deliver one either).
+    pub fn press(&mut self, name: &str) -> Result<&'static str, String> {
+        let word = self.word(name)?;
+        if self.held.contains(&word) {
+            return Err(format!("press_modifier {name}: already held"));
+        }
+        self.held.push(word);
+        Ok(word)
+    }
+
+    /// Record a release, or fail when the modifier was not down: releasing
+    /// an unheld modifier is the paired half of the same script bug.
+    pub fn release(&mut self, name: &str) -> Result<&'static str, String> {
+        let word = self.word(name)?;
+        match self.held.iter().position(|m| *m == word) {
+            Some(i) => {
+                self.held.remove(i);
+                Ok(word)
+            }
+            None => Err(format!("release_modifier {name}: not held")),
+        }
+    }
+
+    /// Apply one modifier verb (press or release) and return the word, the
+    /// runner arm's single entry point.
+    pub fn update(&mut self, name: &str, press: bool) -> Result<&'static str, String> {
+        if press { self.press(name) } else { self.release(name) }
+    }
+
+    /// The script end check: every press must have been released. The
+    /// runner calls this after the last action; a non-empty set fails the
+    /// run instead of leaking into the next script.
+    pub fn finish(&self) -> Result<(), String> {
+        if self.held.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("script ended holding {}", self.held.join(", ")))
+        }
+    }
+
+    fn word(&self, name: &str) -> Result<&'static str, String> {
+        // The parser already validated the word; re-checking keeps this
+        // usable from the runner without trusting the caller.
+        match name {
+            "shift" | "ctrl" | "alt" | "cmd" => Ok(match name {
+                "shift" => "shift",
+                "ctrl" => "ctrl",
+                "alt" => "alt",
+                _ => "cmd",
+            }),
+            _ => Err(format!("unknown modifier '{name}'")),
+        }
+    }
+}
+
+/// Per-script dispatch-suspension pairing. The runner owns the count (never
+/// the Shell, the no-leak invariant): the actual `SuspendGuard` lives in
+/// the COMMIT-B arm, this tracker only proves the script balanced its
+/// suspends so a leaked one cannot silently disable later scripts' key
+/// bindings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SuspendDepth {
+    depth: u32,
+}
+
+impl SuspendDepth {
+    /// Record a suspend. Nested suspends are legal (the dispatcher's counter
+    /// is counting + nested, dispatch.rs), so no pairing error here.
+    pub fn suspend(&mut self) {
+        self.depth += 1;
+    }
+
+    /// Record a resume, or fail when nothing is suspended: resuming an
+    /// unheld suspension is the script bug the pairing rule exists to catch.
+    pub fn resume(&mut self) -> Result<(), String> {
+        if self.depth == 0 {
+            Err("dispatch_resume without a matching dispatch_suspend".into())
+        } else {
+            self.depth -= 1;
+            Ok(())
+        }
+    }
+
+    /// The script end check: the count must be back at zero. The runner
+    /// calls this after the last action; a leaked guard would silently
+    /// pass-through every later script's keys, so it fails the run.
+    pub fn finish(&self) -> Result<(), String> {
+        if self.depth == 0 {
+            Ok(())
+        } else {
+            Err(format!("script ended with {count} dispatch suspension(s) held", count = self.depth))
+        }
+    }
+}
+
+/// The value half of `expect_context`: what the script expects the
+/// published key to hold. `Absent` asserts the key is NOT published (a
+/// cleared publisher is as observable as a set one, LiveContext::clear).
+/// `true` does not match the string "true", same as ContextValue's own
+/// PartialEq (context.rs:19). PartialEq only: the Num(f64) variant bars Eq
+/// (nothing stores ContextExpectation in an Eq-bound container).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContextExpectation {
+    Absent,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Null,
+}
+
+/// Parse one `expect_context` value token. `true`/`false` → Bool, `null`
+/// → Null, a numeric literal → Num, anything else → Str verbatim (keys may
+/// publish arbitrary string values; the script writes them as-is).
+fn parse_context_value(token: &str) -> ContextExpectation {
+    match token {
+        "true" => ContextExpectation::Bool(true),
+        "false" => ContextExpectation::Bool(false),
+        "null" => ContextExpectation::Null,
+        _ => match token.parse::<f64>() {
+            Ok(n) => ContextExpectation::Num(n),
+            Err(_) => ContextExpectation::Str(token.to_string()),
+        },
+    }
+}
+
+/// Whether a published `ContextValue` satisfies the script's expectation.
+/// Missing keys only match `Absent`. The comparison is exact per kind —
+/// `true` does not match the string "true", same as ContextValue's own
+/// PartialEq (context.rs:19).
+pub fn context_matches(expectation: &ContextExpectation, published: Option<&ide_gpui::platform::context::ContextValue>) -> bool {
+    match (expectation, published) {
+        (ContextExpectation::Absent, None) => true,
+        (ContextExpectation::Absent, Some(_)) => false,
+        (_, None) => false,
+        (ContextExpectation::Bool(b), Some(ide_gpui::platform::context::ContextValue::Bool(p))) => b == p,
+        (ContextExpectation::Num(n), Some(ide_gpui::platform::context::ContextValue::Num(p))) => n == p,
+        (ContextExpectation::Str(s), Some(ide_gpui::platform::context::ContextValue::Str(p))) => s == p,
+        (ContextExpectation::Null, Some(ide_gpui::platform::context::ContextValue::Null)) => true,
+        // Kind mismatch: an expectation never matches across ContextValue
+        // kinds (the script names the exact published shape).
+        _ => false,
+    }
+}
+
 /// The mac function keys a script may press. gpui's parser takes the
 /// whole f1..f35 set (keystroke.rs is_printable_key) but the reference
 /// keymap binds through f12 only (intellij-macos.ts, e.g. alt-f12
@@ -329,6 +643,8 @@ mod tests {
         assert!(known_key("a"));
         assert!(known_key("="));
         assert!(known_key("alt+f12"));
+        assert!(known_key("space"));
+        assert!(known_key("ctrl+space"));
         assert!(!known_key("ctrl x"));
         assert!(!known_key(""));
         assert!(!known_key("f13"));
@@ -403,5 +719,211 @@ mod tests {
     #[test]
     fn dump_dir_is_inside_the_project() {
         assert_eq!(dump_dir(std::path::Path::new("/proj")), PathBuf::from("/proj/.uitest-dumps"));
+    }
+
+    #[test]
+    fn expect_overlay_parses_known_names() {
+        for name in ["gotoLine", "definitionChooser", "settings", "searchEverywhere", "diff", "quickDocumentation", "completion"] {
+            assert_eq!(parse(&format!("expect_overlay {name}\n")).unwrap(), vec![Action::ExpectOverlay(name.into())]);
+            assert_eq!(parse(&format!("expect_overlay_not {name}\n")).unwrap(), vec![Action::ExpectOverlayNot(name.into())]);
+        }
+    }
+
+    #[test]
+    fn expect_overlay_rejects_unknown_names() {
+        assert_eq!(
+            parse("expect_overlay hoverCard\n").unwrap_err(),
+            "line 1: expect_overlay needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion, got 'hoverCard'"
+        );
+        assert_eq!(
+            parse("expect_overlay_not menu\n").unwrap_err(),
+            "line 1: expect_overlay_not needs gotoLine|definitionChooser|settings|searchEverywhere|diff|quickDocumentation|completion, got 'menu'"
+        );
+    }
+
+    #[test]
+    fn modifier_verbs_parse_the_four_words() {
+        for name in ["shift", "ctrl", "alt", "cmd"] {
+            assert_eq!(parse(&format!("press_modifier {name}\n")).unwrap(), vec![Action::PressModifier(name.into())]);
+            assert_eq!(parse(&format!("release_modifier {name}\n")).unwrap(), vec![Action::ReleaseModifier(name.into())]);
+        }
+    }
+
+    #[test]
+    fn modifier_verbs_reject_unknown_words() {
+        assert_eq!(parse("press_modifier meta\n").unwrap_err(), "line 1: press_modifier needs shift|ctrl|alt|cmd, got 'meta'");
+        assert_eq!(parse("release_modifier super\n").unwrap_err(), "line 1: release_modifier needs shift|ctrl|alt|cmd, got 'super'");
+    }
+
+    #[test]
+    fn held_modifiers_pair_press_and_release() {
+        let mut held = HeldModifiers::default();
+        held.press("shift").unwrap();
+        // A re-press without a release is a script bug, not a re-press.
+        assert_eq!(held.press("shift").unwrap_err(), "press_modifier shift: already held");
+        assert_eq!(held.release("shift").unwrap(), "shift");
+        assert_eq!(held.release("shift").unwrap_err(), "release_modifier shift: not held");
+        held.finish().unwrap();
+    }
+
+    #[test]
+    fn held_modifiers_finish_fails_on_leak() {
+        let mut held = HeldModifiers::default();
+        held.press("shift").unwrap();
+        held.press("cmd").unwrap();
+        held.release("shift").unwrap();
+        assert_eq!(held.finish().unwrap_err(), "script ended holding cmd");
+    }
+
+    #[test]
+    fn held_modifiers_reject_unknown_words() {
+        let mut held = HeldModifiers::default();
+        assert_eq!(held.press("meta").unwrap_err(), "unknown modifier 'meta'");
+    }
+
+    #[test]
+    fn modifier_verbs_do_not_touch_known_key() {
+        // Bare modifiers stay refused as keystrokes; the verbs are a separate
+        // route, so the existing 12 scripts parse unchanged either way.
+        assert!(!known_key("shift"));
+        assert!(!known_key("cmd"));
+    }
+
+    #[test]
+    fn preset_switch_parses_every_bundled_preset() {
+        // Validated against the same source the COMMIT-B arm will build its
+        // BindingTable from, so a parse-passing name always swaps.
+        for name in ide_gpui::platform::keymaps::preset_names() {
+            assert_eq!(parse(&format!("preset_switch {name}\n")).unwrap(), vec![Action::PresetSwitch((*name).into())]);
+        }
+    }
+
+    #[test]
+    fn preset_switch_rejects_unknown_names() {
+        let err = parse("preset_switch emacs\n").unwrap_err();
+        assert!(err.starts_with("line 1: preset_switch needs one of the bundled presets ("));
+        assert!(err.ends_with(", got 'emacs'"));
+        assert!(err.contains("intellij-macos"));
+        assert!(err.contains("netbeans-windows"));
+    }
+
+    #[test]
+    fn suspend_resume_parse_no_arg_forms() {
+        let actions = parse("dispatch_suspend\ndispatch_resume\n").unwrap();
+        assert_eq!(actions, vec![Action::DispatchSuspend, Action::DispatchResume]);
+    }
+
+    #[test]
+    fn suspend_resume_reject_arguments() {
+        assert_eq!(parse("dispatch_suspend now\n").unwrap_err(), "line 1: dispatch_suspend takes no argument");
+        assert_eq!(parse("dispatch_resume 1\n").unwrap_err(), "line 1: dispatch_resume takes no argument");
+    }
+
+    #[test]
+    fn suspend_depth_pairs_and_enforces_balance() {
+        let mut depth = SuspendDepth::default();
+        depth.suspend();
+        depth.suspend(); // nested suspends are legal (counting + nested)
+        depth.resume().unwrap();
+        depth.resume().unwrap();
+        depth.finish().unwrap();
+    }
+
+    #[test]
+    fn suspend_depth_resume_without_suspend_fails() {
+        let mut depth = SuspendDepth::default();
+        assert_eq!(depth.resume().unwrap_err(), "dispatch_resume without a matching dispatch_suspend");
+    }
+
+    #[test]
+    fn suspend_depth_finish_fails_on_leak() {
+        let mut depth = SuspendDepth::default();
+        depth.suspend();
+        assert_eq!(depth.finish().unwrap_err(), "script ended with 1 dispatch suspension(s) held");
+    }
+
+    #[test]
+    fn existing_grammar_parses_unchanged_alongside_new_verbs() {
+        // The pre-verb vocabulary in one script: nothing the additions did
+        // moved a parse result.
+        let script = "open_file a.rs\nkey cmd+f\nwait 100\nexpect_status_bar Ln\nse_open\n";
+        let actions = parse(script).unwrap();
+        assert_eq!(
+            actions,
+            vec![
+                Action::OpenFile("a.rs".into()),
+                Action::Key("cmd+f".into()),
+                Action::WaitMs(100),
+                Action::ExpectStatusBar("Ln".into()),
+                Action::SeOpen,
+            ]
+        );
+    }
+
+    #[test]
+    fn expect_dispatch_inert_parses_the_key_grammar() {
+        // The probe key is a `key`-shaped argument: anything key accepts,
+        // the inertness probe accepts.
+        assert_eq!(parse("expect_dispatch_inert cmd+1\n").unwrap(), vec![Action::ExpectDispatchInert("cmd+1".into())]);
+        assert_eq!(parse("expect_dispatch_inert f1\n").unwrap(), vec![Action::ExpectDispatchInert("f1".into())]);
+        assert_eq!(parse("expect_dispatch_inert ctrl+space\n").unwrap(), vec![Action::ExpectDispatchInert("ctrl+space".into())]);
+    }
+
+    #[test]
+    fn expect_dispatch_inert_rejects_unknown_keys_and_missing_args() {
+        assert_eq!(
+            parse("expect_dispatch_inert meta+d\n").unwrap_err(),
+            "line 1: expect_dispatch_inert: unknown key 'meta+d'"
+        );
+        assert_eq!(parse("expect_dispatch_inert\n").unwrap_err(), "line 1: expect_dispatch_inert needs an argument");
+    }
+
+    #[test]
+    fn expect_context_parses_all_value_kinds() {
+        assert_eq!(
+            parse("expect_context plainInputFocus true\n").unwrap(),
+            vec![Action::ExpectContext("plainInputFocus".into(), ContextExpectation::Bool(true))]
+        );
+        assert_eq!(
+            parse("expect_context popupOpen false\n").unwrap(),
+            vec![Action::ExpectContext("popupOpen".into(), ContextExpectation::Bool(false))]
+        );
+        assert_eq!(
+            parse("expect_context someCount 2\n").unwrap(),
+            vec![Action::ExpectContext("someCount".into(), ContextExpectation::Num(2.0))]
+        );
+        assert_eq!(
+            parse("expect_context mode editing\n").unwrap(),
+            vec![Action::ExpectContext("mode".into(), ContextExpectation::Str("editing".into()))]
+        );
+        assert_eq!(
+            parse("expect_context staleKey null\n").unwrap(),
+            vec![Action::ExpectContext("staleKey".into(), ContextExpectation::Null)]
+        );
+    }
+
+    #[test]
+    fn expect_context_bare_key_asserts_absent() {
+        // No value token: the assert is that the key is NOT published
+        // (a cleared publisher is as observable as a set one).
+        assert_eq!(
+            parse("expect_context plainInputFocus\n").unwrap(),
+            vec![Action::ExpectContext("plainInputFocus".into(), ContextExpectation::Absent)]
+        );
+    }
+
+    #[test]
+    fn context_matches_exact_per_kind() {
+        use ide_gpui::platform::context::ContextValue;
+        assert!(context_matches(&ContextExpectation::Bool(true), Some(&ContextValue::Bool(true))));
+        assert!(!context_matches(&ContextExpectation::Bool(true), Some(&ContextValue::Bool(false))));
+        // Kind mismatch: bool true never matches the string "true".
+        assert!(!context_matches(&ContextExpectation::Bool(true), Some(&ContextValue::Str("true".into()))));
+        assert!(context_matches(&ContextExpectation::Num(2.0), Some(&ContextValue::Num(2.0))));
+        assert!(context_matches(&ContextExpectation::Str("editing".into()), Some(&ContextValue::Str("editing".into()))));
+        assert!(context_matches(&ContextExpectation::Null, Some(&ContextValue::Null)));
+        assert!(context_matches(&ContextExpectation::Absent, None));
+        assert!(!context_matches(&ContextExpectation::Absent, Some(&ContextValue::Bool(false))));
+        assert!(!context_matches(&ContextExpectation::Bool(false), None));
     }
 }
