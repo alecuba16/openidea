@@ -16,9 +16,10 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::{AnyElement, FocusHandle, ScrollHandle, SharedString, Task};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, EventEmitter, InteractiveElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
+    App, Context, EventEmitter, InteractiveElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
     Window, div, px, relative,
 };
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::project::{settings_get_global, settings_set};
@@ -70,6 +71,37 @@ impl DiffInput {
         Self::CompareTexts { before, after, initial_line, title: Some(title) }
     }
 
+    /// The title's (key, params) pair (diffTitle, diffInput.ts:193-199):
+    /// the staged suffix key for a staged Git source, the bare file name
+    /// otherwise, the compare pair's caller title or the replace preview
+    /// label. Pure data, unit-testable without a catalog.
+    pub fn title_parts(&self) -> (String, Vec<(&'static str, String)>) {
+        match self {
+            Self::Source(DiffSource { path, staged }) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                if *staged {
+                    ("{name} (staged)".into(), vec![("name", name)])
+                } else {
+                    (name, Vec::new())
+                }
+            }
+            Self::CompareTexts { title, .. } => match title {
+                Some(caller) => ("{caller}".into(), vec![("caller", caller.clone())]),
+                None => ("Replace preview".into(), Vec::new()),
+            },
+        }
+    }
+
+    /// The title the view shows (diffTitle, diffInput.ts:193-199), through
+    /// the active catalogs.
+    pub fn title(&self, cx: &App) -> Option<String> {
+        let (key, params) = self.title_parts();
+        Some(tx(cx, &key, &params))
+    }
+
     /// The Git pair's file name when the input has a path; a compare pair
     /// has none, the caller's tab title carries it.
     pub fn file_name(&self) -> Option<String> {
@@ -80,16 +112,6 @@ impl DiffInput {
                 .map(|n| n.to_string_lossy().into_owned())
                 .or_else(|| Some(source.path.to_string_lossy().into_owned())),
             Self::CompareTexts { .. } => None,
-        }
-    }
-
-    /// The title the view shows (diffTitle, diffInput.ts:193-199): the
-    /// compare pair's caller title, else its default label. Git sources
-    /// carry no title here, the view composes their staged/local suffix.
-    pub fn title_str(&self) -> Option<String> {
-        match self {
-            Self::CompareTexts { title, .. } => Some(title.clone().unwrap_or_else(|| "Replace preview".into())),
-            Self::Source(_) => None,
         }
     }
 }
@@ -106,17 +128,35 @@ pub enum DiffState {
     Failed(String),
 }
 
+/// The catalog lookup the diff surfaces share: (key, params) through the
+/// active catalogs. The first argument stays a literal at the call sites,
+/// so the TS-side stale scan keeps counting the key as used.
+fn tx(cx: &App, key: &str, params: &[(&str, String)]) -> String {
+    let borrowed: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    i18n::text_catalogs(cx).tx(key, &borrowed)
+}
+
 impl DiffState {
-    /// The note the body shows when there are no rows to render.
-    pub fn empty_note(&self) -> Option<String> {
+    /// The note's (key, params) pair, what the body renders when there are
+    /// no rows to show. Pure data, unit-testable without a catalog.
+    pub fn empty_note_parts(&self) -> Option<(&'static str, Vec<(&'static str, String)>)> {
         match self {
-            Self::NoFile => Some("No file selected".into()),
-            Self::Loading => Some("Loading diff…".into()),
-            Self::Diff(diff) if diff.rows.is_empty() && !diff.truncated => Some("No changes".into()),
-            Self::Diff(diff) if diff.truncated => Some(format!("Diff truncated after {MAX_ROWS} rows")),
-            Self::Failed(message) => Some(format!("Diff could not be read: {message}")),
+            Self::NoFile => Some(("No file selected", Vec::new())),
+            Self::Loading => Some(("Loading diff…", Vec::new())),
+            Self::Diff(diff) if diff.rows.is_empty() && !diff.truncated => Some(("No changes", Vec::new())),
+            Self::Diff(diff) if diff.truncated => {
+                Some(("Diff truncated after {rows} rows", vec![("rows", MAX_ROWS.to_string())]))
+            }
+            Self::Failed(message) => {
+                Some(("Diff could not be read: {message}", vec![("message", message.clone())]))
+            }
             Self::Diff(_) => None,
         }
+    }
+
+    /// The note through the active catalogs.
+    pub fn empty_note(&self, cx: &App) -> Option<String> {
+        self.empty_note_parts().map(|(key, params)| tx(cx, key, &params))
     }
 
     /// The rows when a diff is loaded.
@@ -290,20 +330,11 @@ impl DiffView {
         }
     }
 
-    /// The view's title, the reference's diffTitle: the file name and the
-    /// staged/local suffix; a compare pair is titled by its after state's
-    /// name-less label.
-    pub fn title(&self) -> Option<String> {
-        self.source.as_ref().map(|source| match source {
-            DiffInput::Source(DiffSource { path, staged }) => {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
-                if *staged { format!("{name} (staged)") } else { name }
-            }
-            DiffInput::CompareTexts { title, .. } => title.clone().unwrap_or_else(|| "Replace preview".into()),
-        })
+    /// The view's title, the reference's diffTitle (diffInput.ts:193-199)
+    /// through the active catalogs: the file name and the staged suffix; a
+    /// compare pair is titled by its after state's name-less label.
+    pub fn title(&self, cx: &App) -> Option<String> {
+        self.source.as_ref().map(|source| source.title(cx).unwrap_or_default())
     }
 
     /// Loads the source's diff. Git runs `vcs_diff_text` on the host runtime
@@ -709,7 +740,7 @@ impl DiffView {
                 ))
             })
             .child(
-                Label::new("Stage hunk")
+                Label::new(tx(cx, "Stage hunk", &[]))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_tiny))
                     .text_color(theme.ink_muted()),
@@ -918,7 +949,7 @@ impl DiffView {
                 }))
                 .into_any_element(),
             _ => {
-                let note = self.state.empty_note().unwrap_or_else(|| "No changes".to_string());
+                let note = self.state.empty_note(cx).unwrap_or_else(|| tx(cx, "No changes", &[]));
                 let color = match self.state {
                     DiffState::Failed(_) => theme.danger(),
                     _ => theme.ink_muted(),
@@ -1129,7 +1160,7 @@ fn mode_button(
 impl Render for DiffView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
-        let title = self.title().unwrap_or_else(|| "Diff".to_string());
+        let title = self.title(cx).unwrap_or_else(|| tx(cx, "Diff", &[]));
         let counter = self.chunk_counter();
         // hunk_popup doubles as the gear-menu flag: Some(usize::MAX) means the
         // whitespace menu is open, the row popups never reach MAX_ROWS.
@@ -1260,14 +1291,17 @@ mod tests {
 
     #[test]
     fn no_file_and_loading_have_honest_notes() {
-        assert_eq!(DiffState::NoFile.empty_note().as_deref(), Some("No file selected"));
-        assert_eq!(DiffState::Loading.empty_note().as_deref(), Some("Loading diff…"));
+        assert_eq!(DiffState::NoFile.empty_note_parts(), Some(("No file selected", vec![])));
+        assert_eq!(DiffState::Loading.empty_note_parts(), Some(("Loading diff…", vec![])));
     }
 
     #[test]
     fn empty_diff_and_failure_read_honestly() {
-        assert_eq!(DiffState::Diff(ParsedDiff::default()).empty_note().as_deref(), Some("No changes"));
-        assert_eq!(DiffState::Failed("boom".into()).empty_note().as_deref(), Some("Diff could not be read: boom"));
+        assert_eq!(DiffState::Diff(ParsedDiff::default()).empty_note_parts(), Some(("No changes", vec![])));
+        assert_eq!(
+            DiffState::Failed("boom".into()).empty_note_parts(),
+            Some(("Diff could not be read: {message}", vec![("message", "boom".into())]))
+        );
     }
 
     #[test]
@@ -1376,22 +1410,21 @@ index 111..222 100644
         assert_eq!(parsed.rows.len(), MAX_ROWS);
         assert!(parsed.truncated);
         assert_eq!(
-            DiffState::Diff(parsed).empty_note().as_deref(),
-            Some(format!("Diff truncated after {MAX_ROWS} rows").as_str())
+            DiffState::Diff(parsed).empty_note_parts(),
+            Some(("Diff truncated after {rows} rows", vec![("rows", MAX_ROWS.to_string())]))
         );
     }
 
     #[test]
     fn a_staged_and_untracked_source_title_the_reference_way() {
-        // The pure title rule, the same body the view's title() runs.
+        // The pure title rule, the same pair the view's title() renders:
+        // the staged suffix key for a staged source, the caller's title or
+        // the replace preview label for a compare pair.
         let source = DiffSource { path: PathBuf::from("/repo/src/mod.rs"), staged: false };
         let staged = DiffSource { path: PathBuf::from("/repo/src/mod.rs"), staged: true };
-        let title = |s: &DiffSource| {
-            let name = s.path.file_name().unwrap().to_string_lossy().into_owned();
-            if s.staged { format!("{name} (staged)") } else { name }
-        };
-        assert_eq!(title(&source), "mod.rs");
-        assert_eq!(title(&staged), "mod.rs (staged)");
+        let title_parts = |s: &DiffSource| DiffInput::Source(s.clone()).title_parts();
+        assert_eq!(title_parts(&source), ("mod.rs", vec![]));
+        assert_eq!(title_parts(&staged), ("{name} (staged)", vec![("name", "mod.rs".into())]));
         // The compare pair's label (load_input's title branch).
         assert_eq!(
             DiffInput::compare_texts(String::new(), String::new(), None).file_name(),
@@ -1400,20 +1433,19 @@ index 111..222 100644
         );
         // The titled variant wins the title, the untitled one the default
         // (diffTitle's data.title branch, diffInput.ts:195).
-        let title_of = |input: &DiffInput| input.clone().title_str();
+        let title_parts_of = |input: &DiffInput| input.title_parts();
         assert_eq!(
-            title_of(&DiffInput::compare_texts(String::new(), String::new(), None)).as_deref(),
-            Some("Replace preview")
+            title_parts_of(&DiffInput::compare_texts(String::new(), String::new(), None)),
+            ("Replace preview", vec![])
         );
         assert_eq!(
-            title_of(&DiffInput::compare_texts_titled(
+            title_parts_of(&DiffInput::compare_texts_titled(
                 String::new(),
                 String::new(),
                 None,
                 "mod.rs (12345678 <-> abc1234)".into()
-            ))
-            .as_deref(),
-            Some("mod.rs (12345678 <-> abc1234)")
+            )),
+            ("mod.rs (12345678 <-> abc1234)", vec![])
         );
     }
 

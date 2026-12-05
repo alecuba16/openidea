@@ -225,16 +225,39 @@ pub fn amend_message_swap(on: bool, draft: &str, amend_message: &str, edited_ame
     }
 }
 
+/// The built-in checks, the reference's builtinChecks ids (commitChecks.tsx
+/// :526-623); the render site turns the id into the catalog title key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckTitle {
+    Rebase,
+    DetachedHead,
+    FileNames,
+    LargeFiles,
+    LineSeparators,
+}
+
+/// The check's title key (the builtinChecks titles, commitChecks.tsx:526-623);
+/// the render site applies the active catalogs through tx().
+pub fn title_key(id: CheckTitle) -> &'static str {
+    match id {
+        CheckTitle::Rebase => "Commit during rebase",
+        CheckTitle::DetachedHead => "Commit in detached HEAD",
+        CheckTitle::FileNames => "File names",
+        CheckTitle::LargeFiles => "Large files",
+        CheckTitle::LineSeparators => "Line separators",
+    }
+}
+
 /// One before-commit problem the panel shows (CommitProblem,
 /// commitChecks.tsx:458-465): errors hold the commit back, warnings show
 /// without stopping it (the Commit button keeps working for warnings).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CommitProblem {
-    /// The check's name (vcs.rebase, vcs.detachedHead, vcs.fileNames,
-    /// vcs.largeFiles, vcs.crlf).
-    pub title: &'static str,
-    /// The message body, already formatted.
-    pub text: String,
+    /// The check that found it; title_key renders its name.
+    pub title: CheckTitle,
+    /// The message's catalog key with its params; the render site applies
+    /// the active catalogs (Pure data, unit-testable without a catalog).
+    pub text: (&'static str, Vec<(&'static str, String)>),
     /// An error holds the commit back; the panel's Commit turns into the
     /// reference's "Commit Anyway" path on the next press.
     pub severity: CheckSeverity,
@@ -331,15 +354,17 @@ pub fn run_commit_checks(
     let mut problems = Vec::new();
     if repo.operation.as_deref() == Some("rebase") {
         problems.push(CommitProblem {
-            title: "Commit during rebase",
-            text: "A rebase is in progress. A commit created during this rebase may be lost.".into(),
+            title: CheckTitle::Rebase,
+            text: ("A rebase is in progress in {repo}. A commit created during this rebase may be lost.",
+                vec![("repo", root.to_string())]),
             severity: CheckSeverity::Error,
         });
     }
     if repo.head_branch.is_none() && repo.operation.is_none() {
         problems.push(CommitProblem {
-            title: "Commit in detached HEAD",
-            text: "The repository is in detached HEAD. Create a branch to keep new commits.".into(),
+            title: CheckTitle::DetachedHead,
+            text: ("{repo} is in detached HEAD. Create a branch to keep new commits.",
+                vec![("repo", root.to_string())]),
             severity: CheckSeverity::Error,
         });
     }
@@ -349,13 +374,14 @@ pub fn run_commit_checks(
         .map(|f| f.rel_path.clone())
         .collect();
     if let Some((name, reserved)) = bad_file_name(&added, root) {
+        let key = if reserved {
+            "Some files use reserved names that are not allowed on Windows: '{name}'. If you commit, it will not be possible to check out the Git repository on Windows."
+        } else {
+            "Some of the file names contain characters that are not allowed on Windows: '{name}'. If you commit, it might not be possible to check out the Git repository on Windows."
+        };
         problems.push(CommitProblem {
-            title: "File names",
-            text: if reserved {
-                format!("Some files use reserved names that are not allowed on Windows: '{name}'.")
-            } else {
-                format!("Some of the file names contain characters that are not allowed on Windows: '{name}'.")
-            },
+            title: CheckTitle::FileNames,
+            text: (key, vec![("name", name)]),
             severity: CheckSeverity::Error,
         });
     }
@@ -363,14 +389,17 @@ pub fn run_commit_checks(
     let large: Vec<&CheckFile> = files.iter().filter(|f| f.size > limit).collect();
     if !large.is_empty() {
         let mb = large.iter().map(|f| f.size).sum::<u64>() / (1024 * 1024);
+        let name = large[0].rel_path.rsplit('/').next().unwrap_or(&large[0].rel_path);
+        let (key, params) = if large.len() == 1 {
+            ("You are about to commit a large file into the repository: {name} ({size} MB). It is not recommended to store large files in a Git repository. Consider using Git LFS.",
+                vec![("name", name.to_string()), ("size", mb.to_string())])
+        } else {
+            ("You are about to commit {count} large files into the repository with the total size of {size} MB. It is not recommended to store large files in a Git repository. Consider using Git LFS.",
+                vec![("count", large.len().to_string()), ("size", mb.to_string())])
+        };
         problems.push(CommitProblem {
-            title: "Large files",
-            text: if large.len() == 1 {
-                let name = large[0].rel_path.rsplit('/').next().unwrap_or(&large[0].rel_path);
-                format!("You are about to commit a large file into the repository: {name} ({mb} MB). Consider using Git LFS.")
-            } else {
-                format!("You are about to commit {} large files into the repository with the total size of {mb} MB.", large.len())
-            },
+            title: CheckTitle::LargeFiles,
+            text: (key, params),
             severity: CheckSeverity::Error,
         });
     }
@@ -382,13 +411,14 @@ pub fn run_commit_checks(
         if crlf.len() > 5 {
             list.push_str(", …");
         }
+        let key = if crlf.len() == 1 {
+            "{count} selected file has CRLF ({names})."
+        } else {
+            "{count} selected files have CRLF ({names})."
+        };
         problems.push(CommitProblem {
-            title: "Line separators",
-            text: if crlf.len() == 1 {
-                format!("1 selected file has CRLF ({list}).")
-            } else {
-                format!("{} selected files have CRLF ({list}).", crlf.len())
-            },
+            title: CheckTitle::LineSeparators,
+            text: (key, vec![("count", crlf.len().to_string()), ("names", list)]),
             severity: CheckSeverity::Error,
         });
     }
@@ -587,10 +617,10 @@ mod tests {
             check_file("src/crlf.txt", 10, ChangeKind::Modified, true),
         ];
         let problems = run_commit_checks(&files, "/repo", &repo, DEFAULTS);
-        let titles: Vec<&str> = problems.iter().map(|p| p.title).collect();
+        let titles: Vec<CheckTitle> = problems.iter().map(|p| p.title).collect();
         // builtinChecks order (commitChecks.tsx:523): rebase first, detached
         // HEAD is suppressed while a rebase runs (commitHeadProblem :505-516).
-        assert_eq!(titles, ["Commit during rebase", "Large files", "Line separators"]);
+        assert_eq!(titles, [CheckTitle::Rebase, CheckTitle::LargeFiles, CheckTitle::LineSeparators]);
     }
 
     #[test]
@@ -603,24 +633,42 @@ mod tests {
             check_file("fine.rs", 10, ChangeKind::Modified, false),
         ];
         let problems = run_commit_checks(&files, "/repo", &repo, DEFAULTS);
-        let titles: Vec<&str> = problems.iter().map(|p| p.title).collect();
-        assert_eq!(titles, ["File names", "Large files", "Line separators"]);
+        let titles: Vec<CheckTitle> = problems.iter().map(|p| p.title).collect();
+        assert_eq!(titles, [CheckTitle::FileNames, CheckTitle::LargeFiles, CheckTitle::LineSeparators]);
         assert!(checks_block(&problems), "all built-ins are errors");
-        let large = problems.iter().find(|p| p.title == "Large files").unwrap();
+        let large = problems.iter().find(|p| p.title == CheckTitle::LargeFiles).unwrap();
+        assert_eq!(large.text.0, "You are about to commit a large file into the repository: {name} ({size} MB). It is not recommended to store large files in a Git repository. Consider using Git LFS.");
         assert_eq!(
-            large.text,
-            "You are about to commit a large file into the repository: big.bin (51 MB). Consider using Git LFS."
+            render(large),
+            "You are about to commit a large file into the repository: big.bin (51 MB). It is not recommended to store large files in a Git repository. Consider using Git LFS."
         );
-        let crlf = problems.iter().find(|p| p.title == "Line separators").unwrap();
-        assert_eq!(crlf.text, "1 selected file has CRLF (crlf.txt).");
+        let crlf = problems.iter().find(|p| p.title == CheckTitle::LineSeparators).unwrap();
+        assert_eq!(render(crlf), "1 selected file has CRLF (crlf.txt).");
     }
 
     #[test]
     fn detached_head_reports_when_no_rebase_runs() {
         let repo = CheckRepo { head_branch: None, operation: None };
         let problems = run_commit_checks(&[], "/repo", &repo, DEFAULTS);
-        let titles: Vec<&str> = problems.iter().map(|p| p.title).collect();
-        assert_eq!(titles, ["Commit in detached HEAD"]);
+        let titles: Vec<CheckTitle> = problems.iter().map(|p| p.title).collect();
+        assert_eq!(titles, [CheckTitle::DetachedHead]);
+        assert_eq!(
+            render(&problems[0]),
+            "/repo is in detached HEAD. Create a branch to keep new commits."
+        );
+    }
+
+    /// The problem body through the English catalog, the render the panel
+    /// paints (i18n.rs's own test pattern).
+    fn render(problem: &CommitProblem) -> String {
+        let catalog = ide_gpui::platform::i18n::TextCatalog::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+            "en",
+        )
+        .expect("English catalog loads");
+        let params: Vec<(&str, &str)> =
+            problem.text.1.iter().map(|(name, value)| (*name, value.as_str())).collect();
+        catalog.tx(problem.text.0, &params)
     }
 
     #[test]

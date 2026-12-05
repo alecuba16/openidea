@@ -22,6 +22,7 @@ use gpui_kit::{
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::IdeEvent;
+use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use std::collections::HashMap;
@@ -170,9 +171,18 @@ impl FileRow {
         }
     }
 
-    /// The rename detail: `old -> new` (CommitView's moved-file line).
-    pub fn rename_detail(&self) -> Option<String> {
-        self.renamed_from.as_ref().map(|old| format!("{old} -> {}", self.rel_path))
+    /// The rename detail: `old -> new` (CommitView's moved-file line; the
+    /// port-only shape, the reference's is `← old`). Key and params only,
+    /// so tests render them through any catalog (`TextCatalog::load`).
+    pub fn rename_parts(&self) -> Option<(&'static str, Vec<(&'static str, String)>)> {
+        self.renamed_from.as_ref().map(|old| {
+            ("{old} -> {new}", vec![("old", old.clone()), ("new", self.rel_path.clone())])
+        })
+    }
+
+    /// The rename detail through the active catalogs.
+    pub fn rename_detail(&self, cx: &App) -> Option<String> {
+        self.rename_parts().map(|(key, params)| tx(cx, key, &params))
     }
 }
 
@@ -187,13 +197,21 @@ pub enum Group {
 impl Group {
     pub const ALL: [Self; 3] = [Self::Conflicts, Self::Changes, Self::Unversioned];
 
-    /// The group header label (GROUP_LABEL, changes.ts).
-    pub fn label(self) -> &'static str {
+    /// The group's catalog key, the reference's GROUP_LABEL values
+    /// (changes.ts): already the user-visible text, so tx() passes it
+    /// through untranslated catalogs and translates it in zh.
+    pub fn label_key(self) -> &'static str {
         match self {
             Self::Conflicts => "Conflicts",
             Self::Changes => "Changes",
             Self::Unversioned => "Unversioned Files",
         }
+    }
+
+    /// The group's label, tx(label_key())'s English shape; tests and ids
+    /// keep the key form.
+    pub fn label(self) -> &'static str {
+        self.label_key()
     }
 }
 
@@ -239,15 +257,24 @@ pub enum VcsState {
 }
 
 impl VcsState {
-    /// What the status body renders when there are no rows to show.
-    pub fn empty_note(&self) -> Option<String> {
+    /// What the status body renders when there are no rows to show: the
+    /// note's (key, params) pair, rendered by the caller through the active
+    /// catalogs (Pure, unit-testable without a catalog).
+    pub fn empty_note_parts(&self) -> Option<(&'static str, Vec<(&'static str, String)>)> {
         match self {
-            Self::Loading => Some("Loading changes…".into()),
-            Self::Loaded(groups) if groups.is_empty() => Some("No changes".into()),
-            Self::NotRepository => Some("Not a repository".into()),
-            Self::Failed(message) => Some(format!("Changes could not be read: {message}")),
+            Self::Loading => Some(("Loading changes…", Vec::new())),
+            Self::Loaded(groups) if groups.is_empty() => Some(("No changes", Vec::new())),
+            Self::NotRepository => Some(("Not a repository", Vec::new())),
+            Self::Failed(message) => {
+                Some(("Changes could not be read: {message}", vec![("message", message.clone())]))
+            }
             Self::Loaded(_) => None,
         }
+    }
+
+    /// The note through the active catalogs.
+    pub fn empty_note(&self, cx: &App) -> Option<String> {
+        self.empty_note_parts().map(|(key, params)| tx(cx, key, &params))
     }
 
     /// The groups when the status answered, for the commit plan's row walk.
@@ -406,9 +433,22 @@ pub struct VcsToolWindow {
     _amend_load: Option<Task<()>>,
 }
 
-/// The reference's post-commit note (changeOps: "N files committed").
-fn commit_success_note(files: usize) -> String {
-    format!("{files} files committed")
+/// The reference's post-commit note (changeOps.tsx:462-469): one key per
+/// plural variant, key and params so tests render through any catalog.
+pub fn commit_success_parts(files: usize) -> (&'static str, Vec<(&'static str, String)>) {
+    if files == 1 {
+        ("1 file committed", Vec::new())
+    } else {
+        ("{n} files committed", vec![("n", files.to_string())])
+    }
+}
+
+/// The catalog lookup the vcs surfaces share: (key, params) through the
+/// active catalogs. The first argument stays a literal at the call sites,
+/// so the TS-side stale scan keeps counting the key as used.
+pub(super) fn tx(cx: &App, key: &str, params: &[(&str, String)]) -> String {
+    let borrowed: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    i18n::text_catalogs(cx).tx(key, &borrowed)
 }
 
 impl VcsToolWindow {
@@ -417,7 +457,7 @@ impl VcsToolWindow {
         // keys stay the explicit submit gestures this round.
         let message = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx);
-            state.set_placeholder("Commit Message", window, cx);
+            state.set_placeholder(&i18n::text_catalogs(cx).tx("Commit Message", &[]), window, cx);
             state
         });
         cx.subscribe(&message, |_this, _, event: &InputEvent, cx| {
@@ -428,11 +468,15 @@ impl VcsToolWindow {
         .detach();
         // CommitAuthorFields' two inputs (CommitAuthorFields.tsx:36-80): the
         // author "Name <email>" and an ISO-8601 date; both read at commit time,
-        // blank keeps Git's configured user.
-        let author_input =
-            cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Name <mail@example.com>"));
-        let author_date_input =
-            cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Author date"));
+        // blank keeps Git's configured user. The name placeholder is the
+        // format example, TS keeps it untranslated.
+        let author_input = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx).placeholder("Name <mail@example.com>")
+        });
+        let author_date_input = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .placeholder(&i18n::text_catalogs(cx).tx("Author date", &[]))
+        });
         let pending: Arc<std::sync::Mutex<u32>> = Arc::new(std::sync::Mutex::new(0));
         let notify = Arc::new(tokio::sync::Notify::new());
         let handler_pending = pending.clone();
@@ -722,7 +766,8 @@ impl VcsToolWindow {
                         vcs.message.update(cx, |state, cx| {
                             state.set_value("", _window, cx);
                         });
-                        vcs.commit_note = Some(commit_success_note(files));
+                        let (key, params) = commit_success_parts(files);
+                        vcs.commit_note = Some(tx(cx, key, &params));
                         vcs.commit_failed = false;
                         vcs.checks_result = None;
                         vcs.committed_anyway = false;
@@ -861,7 +906,7 @@ impl VcsToolWindow {
             Some(BranchState::On(name)) => name.clone(),
             // Detached HEAD or no repository: no branch label, never faked
             // (statusbar's branch_label rules).
-            _ => "Changes".to_string(),
+            _ => tx(cx, "Changes", &[]),
         };
         let refresh_focus = self.refresh_focus_handle.clone();
         div()
@@ -885,7 +930,7 @@ impl VcsToolWindow {
                 div()
                     .id("vcs-refresh")
                     .role(Role::Button)
-                    .aria_label("Refresh changes")
+                    .aria_label(tx(cx, "Refresh changes", &[]))
                     .track_focus(&refresh_focus)
                     .tab_index(0)
                     .h(px(SUMMARY_HEIGHT))
@@ -902,7 +947,11 @@ impl VcsToolWindow {
                         }
                     }))
                     .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
-                    .child(Label::new("Refresh").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+                    .child(
+                        Label::new(tx(cx, "Refresh", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
             )
     }
 
@@ -910,7 +959,7 @@ impl VcsToolWindow {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
-        let id: gpui_kit::gpui::SharedString = format!("vcs-group-{}", group.label()).into();
+        let id: gpui_kit::gpui::SharedString = format!("vcs-group-{}", group.label_key()).into();
         let checks: Vec<Check> = files.iter().map(|row| self.check_of(row)).collect();
         let (checked, indeterminate) = commit::aggregate_check(&checks);
         let move_group = group;
@@ -924,16 +973,16 @@ impl VcsToolWindow {
             .gap(px(spacing.one_half))
             .overflow_hidden()
             .child(
-                Checkbox::new(SharedString::from(format!("vcs-group-check-{}", group.label())))
+                Checkbox::new(SharedString::from(format!("vcs-group-check-{}", group.label_key())))
                     .checked(checked)
                     .indeterminate(indeterminate)
-                    .accessibility_label(group.label())
+                    .accessibility_label(tx(cx, group.label_key(), &[]))
                     // The reference's 14px check (CommitView.module.css:61-73).
                     .with_size(px(14.))
                     .on_click(cx.listener(move |vcs, _: &bool, _, cx| vcs.toggle_group(move_group, cx))),
             )
             .child(
-                Label::new(group.label())
+                Label::new(tx(cx, group.label_key(), &[]))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))
                     .text_color(theme.ink_secondary()),
@@ -955,7 +1004,8 @@ impl VcsToolWindow {
         let kind = row.effective_kind();
         let click_row = row.clone();
         let key_row = row.clone();
-        let detail = row.rename_detail().unwrap_or_else(|| row.directory().to_string());
+        let detail =
+            row.rename_detail(cx).unwrap_or_else(|| row.directory().to_string());
         let focus = self.row_focus_handles.get(index).cloned();
         // Deleted files keep the React UI's muted file-name treatment; every
         // other kind keeps the normal ink, the badge carries the colour.
@@ -1093,7 +1143,7 @@ impl VcsToolWindow {
                     .into_any_element()
             }
             state => {
-                let note = state.empty_note().unwrap_or_else(|| "No changes".to_string());
+                let note = state.empty_note(cx).unwrap_or_else(|| tx(cx, "No changes", &[]));
                 let color = match state {
                     VcsState::Failed(_) => theme.danger(),
                     _ => theme.ink_muted(),
@@ -1144,7 +1194,7 @@ impl VcsToolWindow {
                         .items_center()
                         .gap(px(spacing.one))
                         .child(
-                            Label::new(format!("Amend: {}", preview.summary))
+                            Label::new(format!("{}: {}", tx(cx, "Amend", &[]), preview.summary))
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_small))
                                 .text_color(theme.ink_secondary()),
@@ -1170,13 +1220,13 @@ impl VcsToolWindow {
                     .child(
                         Checkbox::new(SharedString::from("vcs-amend-check"))
                             .checked(self.settings.amend)
-                            .accessibility_label("Amend")
+                            .accessibility_label(tx(cx, "Amend", &[]))
                             // The reference's 14px check (CommitView.module.css:61-73).
                             .with_size(px(14.))
                             .on_click(cx.listener(|vcs, on: &bool, window, cx| vcs.toggle_amend(*on, window, cx))),
                     )
                     .child(
-                        Label::new("Amend")
+                        Label::new(tx(cx, "Amend", &[]))
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small))
                             .text_color(theme.ink_secondary()),
@@ -1184,7 +1234,7 @@ impl VcsToolWindow {
                     .child(
                         Checkbox::new(SharedString::from("vcs-signoff-check"))
                             .checked(self.settings.sign_off)
-                            .accessibility_label("Sign-off commit")
+                            .accessibility_label(tx(cx, "Sign-off commit", &[]))
                             .with_size(px(14.))
                             .on_click(cx.listener(|vcs, on: &bool, _, cx| {
                                 vcs.settings.sign_off = *on;
@@ -1192,14 +1242,23 @@ impl VcsToolWindow {
                             })),
                     )
                     .child(
-                        Label::new("Sign-off")
+                        Label::new(tx(cx, "Sign-off", &[]))
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small))
                             .text_color(theme.ink_secondary()),
                     )
-                    .child(Input::new(&self.author_input).aria_label("Author").h(px(SUMMARY_HEIGHT)).flex_1().min_w_0())
                     .child(
-                        Input::new(&self.author_date_input).aria_label("Author date").h(px(SUMMARY_HEIGHT)).w(px(150.)),
+                        Input::new(&self.author_input)
+                            .aria_label(tx(cx, "Author", &[]))
+                            .h(px(SUMMARY_HEIGHT))
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(
+                        Input::new(&self.author_date_input)
+                            .aria_label(tx(cx, "Author date", &[]))
+                            .h(px(SUMMARY_HEIGHT))
+                            .w(px(150.)),
                     ),
             )
             // The checks summary strip (CommitCheckSummary.tsx:11-18): the
@@ -1208,9 +1267,20 @@ impl VcsToolWindow {
                 let blocked = commit::checks_block(&problems);
                 let color = if blocked { theme.danger() } else { theme.warning() };
                 let lines = if problems.is_empty() {
-                    vec!["Commit checks passed".to_string()]
+                    vec![tx(cx, "Commit checks passed", &[])]
                 } else {
-                    problems.iter().map(|p| format!("{} · {}", p.title, p.text)).collect()
+                    problems
+                        .iter()
+                        .map(|p| {
+                            let params: Vec<(&str, &str)> =
+                                p.text.1.iter().map(|(n, v)| (*n, v.as_str())).collect();
+                            format!(
+                                "{} · {}",
+                                i18n::text_catalogs(cx).tx(commit::title_key(p.title), &[]),
+                                i18n::text_catalogs(cx).tx(p.text.0, &params)
+                            )
+                        })
+                        .collect()
                 };
                 this.child(
                     div().id("vcs-check-summary").role(Role::Status).flex().flex_col().gap(px(spacing.half)).children(
@@ -1238,7 +1308,7 @@ impl VcsToolWindow {
                 div()
                     .id("vcs-commit-button")
                     .role(Role::Button)
-                    .aria_label("Commit")
+                    .aria_label(tx(cx, "Commit", &[]))
                     // DOM Button => tab stop (CommitView.tsx:1789-1791).
                     .track_focus(&self.commit_focus_handle)
                     .tab_index(0)
@@ -1264,11 +1334,11 @@ impl VcsToolWindow {
                     }))
                     .child(
                         Label::new(if busy {
-                            "Committing…"
+                            tx(cx, "Committing…", &[])
                         } else if self.committed_anyway {
-                            "Commit Anyway"
+                            tx(cx, "Commit Anyway", &[])
                         } else {
-                            "Commit"
+                            tx(cx, "Commit", &[])
                         })
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_small)),
@@ -1420,11 +1490,14 @@ mod tests {
         let file = row("src/vcs/mod.rs", Some(ChangeKind::Renamed), None);
         assert_eq!(file.name(), "mod.rs");
         assert_eq!(file.directory(), "src/vcs");
-        assert_eq!(file.rename_detail(), None);
+        assert_eq!(file.rename_parts(), None);
 
         let mut moved = row("src/new.rs", Some(ChangeKind::Renamed), None);
         moved.renamed_from = Some("src/old.rs".into());
-        assert_eq!(moved.rename_detail().as_deref(), Some("src/old.rs -> src/new.rs"));
+        assert_eq!(
+            moved.rename_parts(),
+            Some(("{old} -> {new}", vec![("old", "src/old.rs".into()), ("new", "src/new.rs".into())]))
+        );
         assert_eq!(moved.directory(), "src");
 
         let root = row("README.md", None, Some(ChangeKind::Untracked));
@@ -1434,12 +1507,18 @@ mod tests {
 
     #[test]
     fn state_notes_are_honest_per_state() {
-        assert_eq!(VcsState::Loading.empty_note().as_deref(), Some("Loading changes…"));
-        assert_eq!(VcsState::Loaded(ChangeGroups::default()).empty_note().as_deref(), Some("No changes"));
-        assert_eq!(VcsState::NotRepository.empty_note().as_deref(), Some("Not a repository"));
-        assert_eq!(VcsState::Failed("boom".into()).empty_note().as_deref(), Some("Changes could not be read: boom"));
+        assert_eq!(VcsState::Loading.empty_note_parts(), Some(("Loading changes…", Vec::new())));
+        assert_eq!(
+            VcsState::Loaded(ChangeGroups::default()).empty_note_parts(),
+            Some(("No changes", Vec::new()))
+        );
+        assert_eq!(VcsState::NotRepository.empty_note_parts(), Some(("Not a repository", Vec::new())));
+        assert_eq!(
+            VcsState::Failed("boom".into()).empty_note_parts(),
+            Some(("Changes could not be read: {message}", vec![("message", "boom".into())]))
+        );
         let populated = VcsState::Loaded(ChangeGroups::from_rows(&[row("a", Some(ChangeKind::Modified), None)]));
-        assert_eq!(populated.empty_note(), None, "a populated list shows rows, not a note");
+        assert_eq!(populated.empty_note_parts(), None, "a populated list shows rows, not a note");
     }
 
     pub(super) fn temp_repo() -> (tempfile::TempDir, std::path::PathBuf) {
