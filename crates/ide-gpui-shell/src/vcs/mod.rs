@@ -573,6 +573,13 @@ impl VcsToolWindow {
         diff_source_of(self.selected_row.as_ref())
     }
 
+    /// Whether the project has a repository: the probe that gates the status
+    /// call (load_changes) answered yes. The shell publishes it as the
+    /// vcsAvailable context key (TS's project.isGit, store.ts:724).
+    pub fn repository_present(&self) -> bool {
+        matches!(self.state, VcsState::Loaded(_) | VcsState::Failed(_))
+    }
+
     /// Every diffable row in display order, for the shell's diff chain
     /// (set_chain takes the whole group's files): delegates to the state's
     /// diff_sources, the loaded groups' rows in display order through the

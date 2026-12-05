@@ -171,6 +171,19 @@ enum LeftWindow {
     Commit,
 }
 
+impl LeftWindow {
+    /// The reference tool-window id, the string setFocusedToolWindow
+    /// publishes as activeToolWindow (store.ts:869): project's registration
+    /// id (layouts.test.ts:37) and vcs/index.ts:168's "commit".
+    fn context_id(self) -> String {
+        match self {
+            Self::Project => "project",
+            Self::Commit => "commit",
+        }
+        .to_string()
+    }
+}
+
 /// The bottom slot's visible window, `visible.bottom` in the
 /// reference's layout store. None while no bottom window is open
 /// (DEFAULT_VISIBLE, store.ts:41-49); showing a window sets it,
@@ -182,6 +195,23 @@ enum BottomWindow {
     Terminal,
     Problems,
     Git,
+}
+
+impl BottomWindow {
+    /// The reference tool-window ids, the strings setFocusedToolWindow
+    /// publishes as activeToolWindow (store.ts:869): search/index.ts:274
+    /// "find", run/index.ts:576 "run", terminal/index.ts:43 "terminal",
+    /// code-insight/index.ts:72 "problems", vcsToolWindow.ts:36 "git".
+    fn context_id(self) -> String {
+        match self {
+            Self::Find => "find",
+            Self::Run => "run",
+            Self::Terminal => "terminal",
+            Self::Problems => "problems",
+            Self::Git => "git",
+        }
+        .to_string()
+    }
 }
 
 /// Tool window column widths: the Project stripe is narrow, the editor takes
@@ -250,6 +280,73 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// The when-clause keys commit B's registrations read (diff-plan B4.3,
+    /// the TS publishers: publishContext for the tab/editor facts
+    /// (controller.ts:1218-1223), setFocusedToolWindow for the tool-window
+    /// pair (store.ts:868-869), activate.ts:59 for projectOpen, the vcs
+    /// store for vcsAvailable). One render-top publish: LiveContext::set
+    /// skips unchanged values, and every fact the keys read moves focus or
+    /// state, both of which redraw the window (Window::focus -> refresh,
+    /// gpui-pre window.rs) before the next keystroke's when-evaluation —
+    /// the same render-observed shape terminalFocus and editorTextFocus
+    /// use. Opening/Failed publish the closed-workbench values so a stale
+    /// projectOpen cannot keep gating dispatch after a project closes.
+    fn publish_context_keys(&self, window: &Window, cx: &Context<Self>) {
+        let Some(live) = key_adapter::live(cx) else { return };
+        live.project_open(matches!(self.state, ShellState::Ready { .. }));
+        let (tabs_open, text_editor_active, editor_focus, tool_window_focus, active_tool_window, vcs_available) =
+            match &self.state {
+                ShellState::Ready { tabs, editor, vcs, structure, .. } => (
+                    // The diff surface stands in for TS's preview tab
+                    // (openDiff routes through openInput, diffInput.ts:203-207):
+                    // it counts as an open tab and an active text surface when
+                    // no file editor sits behind it.
+                    !tabs.is_empty() || self.diff_view.is_some(),
+                    editor.is_some() || self.diff_view.is_some(),
+                    editor.as_ref().is_some_and(|pane| {
+                        pane.read(cx)
+                            .kit_editor()
+                            .is_some_and(|kit| kit.read(cx).focus_handle(cx).contains_focused(window, cx))
+                    }),
+                    {
+                        let bottom = self.bottom_window.is_some_and(|w| self.bottom_window_focused(w, window, cx));
+                        let left = self.left_window_focused(self.left_window, window, cx);
+                        // Structure is a real tool window in the reference
+                        // (id "structure", search/index.ts:248) whose split
+                        // slot holds focus like the dock's other windows.
+                        let structure_focused =
+                            self.structure_visible && structure.read(cx).focus_handle().contains_focused(window, cx);
+                        bottom || left || structure_focused
+                    },
+                    {
+                        // The focused tool window's id, TS's setFocusedToolWindow
+                        // publish (store.ts:869): "" while focus sits elsewhere.
+                        // Structure joins the ids when its split slot holds focus.
+                        let bottom = self
+                            .bottom_window
+                            .filter(|w| self.bottom_window_focused(*w, window, cx))
+                            .map(BottomWindow::context_id);
+                        let left = self
+                            .left_window_focused(self.left_window, window, cx)
+                            .then(|| self.left_window.context_id());
+                        let structure = (self.structure_visible
+                            && structure.read(cx).focus_handle().contains_focused(window, cx))
+                        .then(|| "structure".to_string());
+                        bottom.or(left).or(structure).unwrap_or_default()
+                    },
+                    vcs.read(cx).repository_present(),
+                ),
+                ShellState::Opening | ShellState::Failed(_) => (false, false, false, false, String::new(), false),
+            };
+        live.set("editorTabsOpen", ide_gpui::platform::context::ContextValue::Bool(tabs_open));
+        live.set("editorSplit", ide_gpui::platform::context::ContextValue::Bool(false));
+        live.set("textEditorActive", ide_gpui::platform::context::ContextValue::Bool(text_editor_active));
+        live.set("editorFocus", ide_gpui::platform::context::ContextValue::Bool(editor_focus));
+        live.set("toolWindowFocus", ide_gpui::platform::context::ContextValue::Bool(tool_window_focus));
+        live.set("activeToolWindow", ide_gpui::platform::context::ContextValue::Str(active_tool_window));
+        live.set("vcsAvailable", ide_gpui::platform::context::ContextValue::Bool(vcs_available));
     }
 
     /// Shows a bottom window, showToolWindow (store.ts:578-604): the slot
@@ -1517,6 +1614,11 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The B4.3 publishers: the when-clause keys the commit-B
+        // registrations gate on, refreshed before the drain so a
+        // dispatch's intent renders in a frame whose context already
+        // reflects the state it read at keystroke time.
+        self.publish_context_keys(window, cx);
         // Commit-B intent channel: RunFn handlers push synchronously on the
         // dispatch thread, and a dispatch already schedules this render, so
         // the queue holds the intent by the time the body runs — apply it
