@@ -1376,6 +1376,10 @@ impl Shell {
     fn on_welcome_event(&mut self, event: WelcomeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             WelcomeEvent::OpenRecent { path } => self.open_from_welcome(path, window, cx),
+            // The Customize page's theme commit: the settings-window route.
+            WelcomeEvent::ThemeModeChanged(mode) => self.apply_theme(mode, cx),
+            // The Configure… / All settings… links open the settings overlay.
+            WelcomeEvent::OpenSettings => self.open_settings(window, cx),
             WelcomeEvent::RemoveRecent { path: _, name } => {
                 if self.welcome_remove_dialog.is_some() {
                     return;

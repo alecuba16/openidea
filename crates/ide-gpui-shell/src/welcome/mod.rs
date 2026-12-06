@@ -1,19 +1,25 @@
 //! The Welcome screen (workbench/Welcome.tsx's no-project window): Projects
-//! page with the searchable recent-projects list. Rows open (through the
-//! trust prompt) and delete removes them after the confirmation; the
-//! Customize fields are a later slice.
+//! page with the searchable recent-projects list, Customize with the
+//! quick settings (theme, accent, IDE font, keymap, startup). Rows open
+//! (through the trust prompt) and delete removes them after the confirmation.
 
+use crate::settings::model::theme_mode_of;
 use crate::theme::IslandsTheme;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
+use gpui_kit::gpui::rgba;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, MouseButton,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement, KeyDownEvent, MouseButton,
     MouseDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use ide_core::settings::Settings;
 use ide_gpui::platform::i18n;
+use ide_host::ops::project::{settings_get, settings_set};
 use ide_workspace::RecentProject;
 use std::path::{Path, PathBuf};
 
@@ -254,9 +260,120 @@ fn format_day(days: i64) -> String {
     format!("{y}-{m:02}-{d:02}")
 }
 
-/// The Welcome surface. Welcome.tsx's host (minimal titlebar, main) plus
-/// WelcomeView's Projects page; the Customize tab renders disabled (the
-/// page exists but slice 1 carries none of its fields).
+/// CustomizePage.tsx's DEFAULT_UI_FONT_SIZE (13) and UI_FONT_SIZES.
+pub const DEFAULT_UI_FONT_SIZE: i32 = 13;
+pub const UI_FONT_SIZES: [i32; 9] = [10, 11, 12, 13, 14, 15, 16, 17, 18];
+
+/// ACCENT_PRESETS (workbench/theme.ts:27): value + label.
+pub const ACCENT_PRESETS: [(&str, &str); 4] =
+    [("#3871e1", "Blue"), ("#24a394", "Teal"), ("#955ae0", "Purple"), ("#e08855", "Orange")];
+
+/// defaultPreset (keymap.ts) on the OS.
+pub fn default_keymap() -> &'static str {
+    if cfg!(target_os = "macos") { "intellij-macos" } else { "intellij-windows" }
+}
+
+/// A `#rrggbb` string to a color; None when the shape is wrong.
+pub fn accent_color(hex: &str) -> Option<Hsla> {
+    let hex = hex.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    Some(rgba(value << 8 | 0xff).into())
+}
+
+/// The values Customize shows (customizeView): the settings struct's
+/// equivalents, kept honest for absent data instead of inventing values.
+pub struct CustomizeView {
+    pub theme: String,
+    pub sync_with_os: bool,
+    pub accent: String,
+    pub font_size: i32,
+    pub keymap: String,
+    pub reopen: bool,
+}
+
+pub fn customize_view(settings: &Settings) -> CustomizeView {
+    let a = &settings.appearance;
+    CustomizeView {
+        theme: theme_mode_of(a.theme.as_str()),
+        sync_with_os: a.sync_with_os || a.theme == "system",
+        accent: if a.accent.is_empty() { "#3871e1".to_string() } else { a.accent.to_lowercase() },
+        font_size: a.ui_font_size.round() as i32,
+        keymap: if settings.keymap.is_empty() { default_keymap().to_string() } else { settings.keymap.clone() },
+        reopen: settings.general.reopen_last_project,
+    }
+}
+
+/// PRESET_TITLES' menu labels (keymap.ts:61), verbatim: the titles are the
+/// presets' product names.
+fn preset_titles() -> Vec<String> {
+    vec![
+        "macOS".to_string(),
+        "Windows".to_string(),
+        "VS Code (macOS)".to_string(),
+        "VS Code (Windows)".to_string(),
+        "Eclipse (macOS)".to_string(),
+        "Eclipse".to_string(),
+        "NetBeans (macOS)".to_string(),
+        "NetBeans".to_string(),
+    ]
+}
+
+/// The Select options for the keymap (CustomizePage's `keymaps` memo):
+/// bundled presets by title, then the user's named keymaps, plus the
+/// current value when nothing lists it.
+pub fn keymap_options(settings: &Settings) -> Vec<String> {
+    let mut options = preset_titles();
+    for (id, k) in &settings.custom_keymaps {
+        let name = if k.name.is_empty() { id.clone() } else { k.name.clone() };
+        if !options.contains(&name) {
+            options.push(name);
+        }
+    }
+    let shown = customize_view(settings).keymap;
+    let listed = settings.custom_keymaps.get(&shown).map(|k| k.name.clone()).unwrap_or(shown.clone());
+    if !options.contains(&listed) {
+        options.push(listed);
+    }
+    options
+}
+
+/// Writes one global settings key (setGlobalSetting): `settings_set` on the
+/// host runtime; `on_settings` folds the returned effective settings back
+/// on the UI thread, and the error path only logs (the reference notifies;
+/// the shell's notification surface is a later slice).
+pub fn set_global_setting(
+    on_settings: impl FnOnce(&mut App, Settings) + 'static,
+    key: &'static str,
+    raw: String,
+    cx: &mut App,
+) {
+    let host = ide_gpui::platform::ipc::host(cx);
+    let runtime = host.runtime.clone();
+    let key = key.to_string();
+    let logged_key = key.clone();
+    let result = runtime.spawn_blocking(move || {
+        settings_set(
+            &host,
+            ide_gpui::platform::window::WindowRegistry::MAIN,
+            ide_workspace::settings::SettingsScope::Global,
+            key,
+            raw,
+        )
+    });
+    cx.spawn(async move |cx| {
+        let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+        cx.update(move |cx| match outcome {
+            Ok(settings) => on_settings(cx, settings),
+            Err(message) => tracing::warn!(key = logged_key, message, "cannot save setting"),
+        });
+    })
+    .detach();
+}
+
+/// The Welcome surface.
 pub struct WelcomePane {
     theme: IslandsTheme,
     projects: Vec<RecentProject>,
@@ -277,6 +394,9 @@ pub struct WelcomePane {
     /// The store's directory, so the confirmed removal persists without
     /// the shell threading a path through the event.
     config_dir: PathBuf,
+    /// The Customize page's pane, built on first entry (the reference
+    /// mounts CustomizePage when the route shows it).
+    customize: Option<Entity<CustomizePane>>,
 }
 
 /// WelcomeView.tsx's pages; plugins is not contributed in the shell.
@@ -294,8 +414,19 @@ pub enum WelcomePage {
 /// closer, RecentList.tsx:58).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WelcomeEvent {
-    OpenRecent { path: PathBuf },
-    RemoveRecent { path: PathBuf, name: String },
+    OpenRecent {
+        path: PathBuf,
+    },
+    RemoveRecent {
+        path: PathBuf,
+        name: String,
+    },
+    /// The Customize page committed a theme mode (the shell swaps the
+    /// app theme, the same SettingsWindowEvent route).
+    ThemeModeChanged(String),
+    /// The Customize page's Configure… / All settings… links
+    /// (executeAction `file.settings`).
+    OpenSettings,
 }
 
 impl EventEmitter<WelcomeEvent> for WelcomePane {}
@@ -717,6 +848,390 @@ impl Render for RemoveDialog {
     }
 }
 
+/// What the Customize pane asks the shell to do: `ThemeModeChanged`
+/// mirrors SettingsWindowEvent's theme swap (a shell-side apply, the same
+/// settings-key write the settings window commits), `OpenSettings` is the
+/// All settings / Configure links (executeAction's `file.settings`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CustomizeEvent {
+    ThemeModeChanged(String),
+    OpenSettings,
+}
+
+impl EventEmitter<CustomizeEvent> for CustomizePane {}
+
+/// Welcome › Customize (CustomizePage.tsx): colour theme, IDE font size,
+/// keymap and startup behaviour, each writing straight to the global
+/// settings keys the Settings dialog edits.
+pub struct CustomizePane {
+    theme: IslandsTheme,
+    /// Effective settings, read at open and updated after each write (the
+    /// reference's optimistic `pending` halves are one control-wide update
+    /// here: the write lands before another control can disagree).
+    settings: Settings,
+    theme_select: Entity<SelectState<Vec<String>>>,
+    font_select: Entity<SelectState<Vec<String>>>,
+    keymap_select: Entity<SelectState<Vec<String>>>,
+    /// One per accent swatch plus the two links: the radio group's tab stops.
+    swatch_focuses: Vec<FocusHandle>,
+    configure_link_focus: FocusHandle,
+    all_settings_focus: FocusHandle,
+    focus_handle: FocusHandle,
+}
+
+impl CustomizePane {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
+        let settings =
+            settings_get(&ide_gpui::platform::ipc::host(cx), ide_gpui::platform::window::WindowRegistry::MAIN);
+        let view = customize_view(&settings);
+        let mode_options = vec!["light".to_string(), "dark".to_string(), "system".to_string()];
+        let theme_select = cx.new(|cx| {
+            let mut state =
+                SelectState::new(mode_options, Some(gpui_kit::base::IndexPath::default().row(0)), window, cx);
+            state.set_selected_value(&view.theme, window, cx);
+            state
+        });
+        let font_select = cx.new(|cx| {
+            let mut state = SelectState::new(
+                UI_FONT_SIZES.iter().map(|n| n.to_string()).collect(),
+                Some(gpui_kit::base::IndexPath::default().row(3)),
+                window,
+                cx,
+            );
+            state.set_selected_value(&view.font_size.to_string(), window, cx);
+            state
+        });
+        let keymap_select = cx.new(|cx| {
+            let mut state = SelectState::new(
+                keymap_options(&settings),
+                Some(gpui_kit::base::IndexPath::default().row(0)),
+                window,
+                cx,
+            );
+            state.set_selected_value(&view.keymap, window, cx);
+            state
+        });
+        cx.subscribe(&theme_select, |this, _, event: &SelectEvent<Vec<String>>, cx| {
+            if let SelectEvent::Confirm(Some(mode)) = event {
+                this.commit("appearance.theme", serde_json::Value::from(mode.clone()), cx);
+                cx.emit(CustomizeEvent::ThemeModeChanged(theme_mode_of(mode)));
+            }
+        })
+        .detach();
+        cx.subscribe(&font_select, |this, _, event: &SelectEvent<Vec<String>>, cx| {
+            if let SelectEvent::Confirm(Some(size)) = event {
+                let Ok(size) = size.parse::<i32>() else { return };
+                this.commit_font_size(size, cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&keymap_select, |this, _, event: &SelectEvent<Vec<String>>, cx| {
+            if let SelectEvent::Confirm(Some(keymap)) = event {
+                this.commit("keymap", serde_json::Value::from(keymap.clone()), cx);
+            }
+        })
+        .detach();
+        cx.observe_global::<ide_gpui::platform::theme::Theme>(|this, cx| {
+            this.theme = ide_gpui::platform::theme::theme(cx).clone();
+            cx.notify();
+        })
+        .detach();
+        Self {
+            theme,
+            settings,
+            theme_select,
+            font_select,
+            keymap_select,
+            swatch_focuses: ACCENT_PRESETS.iter().map(|_| cx.focus_handle()).collect(),
+            configure_link_focus: crate::tabbable(cx),
+            all_settings_focus: crate::tabbable(cx),
+            focus_handle: cx.focus_handle(),
+        }
+    }
+
+    /// setGlobalSetting for one key: commit, fold the returned effective
+    /// settings back. The Selects already show the committed value (their
+    /// own honest preview).
+    fn commit(&mut self, key: &'static str, value: serde_json::Value, cx: &mut Context<Self>) {
+        let pane = cx.weak_entity();
+        set_global_setting(
+            move |cx: &mut App, settings: Settings| {
+                pane.update(cx, |pane, _| pane.settings = settings).ok();
+            },
+            key,
+            value.to_string(),
+            cx,
+        );
+    }
+
+    /// The IDE font's double write (CustomizePage.tsx:158-167): the size
+    /// only applies with "Use custom font" (Settings › Appearance).
+    fn commit_font_size(&mut self, size: i32, cx: &mut Context<Self>) {
+        let keep_family =
+            self.settings.appearance.use_custom_font && self.settings.appearance.ui_font_family != "Inter";
+        let value = serde_json::Value::from(size);
+        self.commit("appearance.uiFontSize", value.clone(), cx);
+        let keep = (size != DEFAULT_UI_FONT_SIZE || keep_family).to_string();
+        self.commit("appearance.useCustomFont", serde_json::Value::from(keep), cx);
+    }
+
+    /// Sync-with-OS (CustomizePage.tsx:123-129): the checkbox writes
+    /// `appearance.syncWithOs`, and a legacy "system" theme turns into
+    /// the concrete "light" when it comes off.
+    fn commit_sync(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.commit("appearance.syncWithOs", serde_json::Value::from(on), cx);
+        if !on && self.settings.appearance.theme == "system" {
+            self.commit("appearance.theme", serde_json::Value::from("light"), cx);
+            cx.emit(CustomizeEvent::ThemeModeChanged("light".to_string()));
+        }
+    }
+
+    /// The Startup checkbox: `general.reopenLastProject` (the TS pref's
+    /// local half has no shell equivalent; the persisted key is what the
+    /// boot path reads).
+    fn commit_reopen(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.commit("general.reopenLastProject", serde_json::Value::from(on), cx);
+    }
+
+    /// One section (CustomizePage's Section): heading + rows.
+    fn section(&self, id: &'static str, title: String, rows: Vec<gpui_kit::AnyElement>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        div()
+            .id(id)
+            .role(Role::Group)
+            .aria_label(title.clone())
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div().id(SharedString::from(format!("{id}-title"))).mb(px(2.0)).child(
+                    Label::new(title.to_string())
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink()),
+                ),
+            )
+            .children(rows)
+    }
+
+    /// One field (CustomizePage's Field): the fixed 96px label column and
+    /// the control row (Welcome.module.css .field/.fieldLabel/.fieldControl).
+    fn field(&self, id: &'static str, label: String, control: impl IntoElement) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.three))
+            .min_h(px(28.0))
+            .child(
+                div().w(px(96.0)).child(
+                    Label::new(label)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink()),
+                ),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-control")))
+                    .flex()
+                    .items_center()
+                    .gap(px(14.0))
+                    .child(control),
+            )
+    }
+
+    /// The Configure… / All settings… link (Welcome.module.css .link),
+    /// executeAction's `file.settings` (the shell's settings overlay).
+    fn settings_link(
+        &self,
+        id: &'static str,
+        label: String,
+        focus: Option<FocusHandle>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        div()
+            .id(id)
+            .role(Role::Button)
+            .tab_index(0)
+            .when_some(focus, |el, f| el.track_focus(&f))
+            .flex()
+            .items_center()
+            .h(px(28.0))
+            .px(px(2.0))
+            .rounded(px(IslandsTheme::RADIUS.small))
+            .text_color(theme.link())
+            .hover(|el| el.underline())
+            .focus_visible(|el| el.border_1().border_color(theme.focus_ring()))
+            .child(Label::new(label).font_family(typography.font_ui).text_size(px(typography.fs_ui)))
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(CustomizeEvent::OpenSettings)))
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_ref(), "enter" | "space") {
+                    cx.emit(CustomizeEvent::OpenSettings);
+                }
+            }))
+    }
+}
+
+impl Render for CustomizePane {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let tx = i18n::text_catalogs(cx);
+        let view = customize_view(&self.settings);
+
+        let theme_control = div()
+            .id("customize-theme-control")
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.one_half))
+            .child(
+                Select::new(&self.theme_select)
+                    .id("customize-theme-select")
+                    .accessibility_label(tx.tx("Color theme", &[]))
+                    .appearance(true)
+                    .disabled(view.sync_with_os)
+                    .w(px(160.0)),
+            )
+            .child(
+                Checkbox::new("customize-sync-os")
+                    .checked(view.sync_with_os)
+                    .label(tx.tx("Sync with OS", &[]))
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| this.commit_sync(*checked, cx))),
+            );
+        let color_theme_section = self.section(
+            "customize-color-theme",
+            tx.tx("Color theme", &[]),
+            vec![self.field("customize-theme", tx.tx("Theme", &[]), theme_control).into_any_element(), {
+                let mut swatches = div()
+                    .id("customize-swatches")
+                    .role(Role::RadioGroup)
+                    .aria_label(tx.tx("Accent color", &[]))
+                    .flex()
+                    .gap(px(IslandsTheme::SPACING.two));
+                for (idx, (value, label)) in ACCENT_PRESETS.iter().enumerate() {
+                    let selected = view.accent == *value;
+                    let color = accent_color(value).unwrap_or(theme.accent());
+                    let swatch_focus = self.swatch_focuses[idx].clone();
+                    let swatch = div()
+                        .id(SharedString::from(format!("customize-swatch-{value}")))
+                        .role(Role::RadioButton)
+                        .aria_label(tx.tx(label, &[]))
+                        .aria_toggled(gpui_kit::gpui::accesskit::Toggled::from(selected))
+                        .track_focus(&swatch_focus)
+                        .tab_index(0)
+                        .size(px(20.0))
+                        .rounded_full()
+                        .bg(color)
+                        // The reference's selected ring (box-shadow
+                        // 0 0 0 4px swatch).
+                        .when(selected, |el| el.border_2().border_color(color))
+                        .focus_visible(|el| el.border_2().border_color(theme.focus_ring()))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.commit("appearance.accent", serde_json::Value::from(*value), cx);
+                        }))
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_ref(), "enter" | "space") {
+                                this.commit("appearance.accent", serde_json::Value::from(*value), cx);
+                            }
+                        }));
+                    swatches = swatches.child(swatch);
+                }
+                self.field("customize-accent", tx.tx("Accent color", &[]), swatches).into_any_element()
+            }],
+        );
+
+        let accessibility_section = self.section(
+            "customize-accessibility",
+            tx.tx("Accessibility", &[]),
+            vec![
+                self.field(
+                    "customize-font",
+                    tx.tx("IDE font", &[]),
+                    Select::new(&self.font_select)
+                        .id("customize-font-select")
+                        .accessibility_label(tx.tx("IDE font size", &[]))
+                        .appearance(true)
+                        .w(px(160.0)),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        let keymap_control = div()
+            .id("customize-keymap-control")
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .child(
+                Select::new(&self.keymap_select)
+                    .id("customize-keymap-select")
+                    .accessibility_label(tx.tx("Keymap", &[]))
+                    .appearance(true)
+                    .w(px(160.0)),
+            )
+            .child(self.settings_link(
+                "customize-keymap-configure",
+                tx.tx("Configure…", &[]),
+                Some(self.configure_link_focus.clone()),
+                cx,
+            ));
+        let keymap_section = self.section(
+            "customize-keymap",
+            tx.tx("Keymap", &[]),
+            vec![self.field("customize-keymap-field", tx.tx("Keymap", &[]), keymap_control).into_any_element()],
+        );
+
+        let startup_section = self.section(
+            "customize-startup",
+            tx.tx("Startup", &[]),
+            vec![
+                div()
+                    .id("customize-reopen-row")
+                    .min_h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .child(
+                        Checkbox::new("customize-reopen")
+                            .checked(view.reopen)
+                            .label(tx.tx("Reopen last project on startup", &[]))
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| this.commit_reopen(*checked, cx))),
+                    )
+                    .into_any_element(),
+            ],
+        );
+
+        div()
+            .id("customize-root")
+            .track_focus(&self.focus_handle)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(24.0))
+            .px(px(32.0))
+            .py(px(28.0))
+            .child(color_theme_section)
+            .child(accessibility_section)
+            .child(keymap_section)
+            .child(startup_section)
+            .child(self.settings_link(
+                "customize-all-settings",
+                tx.tx("All settings…", &[]),
+                Some(self.all_settings_focus.clone()),
+                cx,
+            ))
+    }
+}
+
 impl WelcomePane {
     /// loadRecent's data halves: recentProjects() + appInfo(); the branch
     /// refresh is list_live's job at the caller.
@@ -754,6 +1269,7 @@ impl WelcomePane {
             opening: None,
             pending_remove: None,
             config_dir,
+            customize: None,
         };
         pane.focus_input(window, cx);
         pane
@@ -772,6 +1288,32 @@ impl WelcomePane {
 
     pub fn set_opening(&mut self, path: Option<PathBuf>) {
         self.opening = path;
+    }
+
+    /// The Customize page switch (WelcomeView's setPage): the pane builds
+    /// on first entry (effective settings at open) and keeps it across
+    /// switches, like the React state that survives the route.
+    pub fn select_page(&mut self, page: WelcomePage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.page = page;
+            match page {
+                WelcomePage::Projects => self.focus_input(window, cx),
+                WelcomePage::Customize => {
+                    if self.customize.is_none() {
+                        let pane = cx.new(|cx| CustomizePane::new(window, cx));
+                        cx.subscribe(&pane, |_, _, event: &CustomizeEvent, cx| match event {
+                            CustomizeEvent::ThemeModeChanged(mode) => {
+                                cx.emit(WelcomeEvent::ThemeModeChanged(mode.clone()));
+                            }
+                            CustomizeEvent::OpenSettings => cx.emit(WelcomeEvent::OpenSettings),
+                        })
+                        .detach();
+                        self.customize = Some(pane);
+                    }
+                }
+            }
+            cx.notify();
+        }
     }
 
     /// The row whose remove confirmation is up; the shell's dialog OK
@@ -842,9 +1384,9 @@ impl WelcomePane {
         range.start == range.end && range.end == len
     }
 
-    /// The nav list: WelcomeView.tsx's two NavItems. The Customize page's
-    /// fields are slice 4; the tab stays present-but-disabled like the
-    /// reference's feature-less page would be dead UI.
+    /// The nav list: WelcomeView.tsx's two NavItems, each switching the
+    /// page (setPage). The Customize tab is a plain tab stop like the
+    /// reference's NavItem button.
     fn nav(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -868,12 +1410,9 @@ impl WelcomePane {
                 .rounded(px(IslandsTheme::RADIUS.small))
                 .text_color(if active { theme.ink() } else { theme.ink_secondary() })
                 .when(active, |el| el.bg(theme.palette.bg_tab_selected))
-                .when(page == WelcomePage::Projects, |el| {
-                    el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.page = WelcomePage::Projects;
-                        cx.notify();
-                    }))
-                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.select_page(page, window, cx);
+                }))
                 .child(Label::new(tx.tx(label, &[])).font_family(typography.font_ui).text_size(px(typography.fs_ui)));
             nav = nav.child(tab);
         }
@@ -1012,9 +1551,12 @@ impl Render for WelcomePane {
         // catalog borrow would overlap it.
         let page = match self.page {
             WelcomePage::Projects => self.projects_page(cx).into_any_element(),
-            // The Customize page's fields are a later slice; the tab renders
-            // disabled and cannot select it.
-            WelcomePage::Customize => div().id("welcome-customize").into_any_element(),
+            // The Customize pane keeps its own entity; the shell subscribes
+            // when it builds it (select_page), rendering is direct here.
+            WelcomePage::Customize => match &self.customize {
+                Some(pane) => pane.clone().into_any_element(),
+                None => div().id("welcome-customize").into_any_element(),
+            },
         };
         let tx = i18n::text_catalogs(cx);
         div()
@@ -1207,5 +1749,75 @@ mod tests {
         // Beyond 30 days: the date bucket (ISO form of toLocaleDateString).
         let far = now + 40.0 * 86_400_000.0;
         assert_eq!(relative_time(Some(0.0), far), Some("1970-01-01".to_string()));
+    }
+
+    #[test]
+    fn accent_color_parses_presets_and_rejects_junk() {
+        for (hex, _) in ACCENT_PRESETS {
+            assert!(accent_color(hex).is_some(), "{hex} should parse");
+        }
+        assert!(accent_color("#3871E1").is_some());
+        assert!(accent_color("3871e1").is_none());
+        assert!(accent_color("#3871e").is_none());
+        assert!(accent_color("#zzzzzz").is_none());
+        assert!(accent_color("").is_none());
+    }
+
+    #[test]
+    fn customize_view_derives_from_the_settings_struct() {
+        let mut settings = Settings::default();
+        assert_eq!(customize_view(&settings).font_size, DEFAULT_UI_FONT_SIZE);
+        assert_eq!(customize_view(&settings).keymap, default_keymap());
+        assert!(customize_view(&settings).reopen);
+        assert_eq!(customize_view(&settings).accent, "#3871e1");
+        settings.appearance.theme = "system".into();
+        // The legacy "system" id reads as sync-with-OS.
+        assert!(customize_view(&settings).sync_with_os);
+        assert_eq!(customize_view(&settings).theme, "system");
+        settings.appearance.sync_with_os = true;
+        settings.appearance.accent = "#24A394".into();
+        let view = customize_view(&settings);
+        // The accent compares lowercase, like the reference's toLowerCase.
+        assert_eq!(view.accent, "#24a394");
+        assert!(view.sync_with_os);
+    }
+
+    #[test]
+    fn keymap_options_list_presets_custom_and_the_current_value() {
+        let mut settings = Settings::default();
+        let options = keymap_options(&settings);
+        // The eight preset titles plus the current value: the default keymap
+        // id (intellij-macos) is not a preset title, so it rides along
+        // verbatim, like any unknown selection.
+        assert_eq!(options.len(), 9);
+        assert_eq!(options[0], "macOS");
+        assert!(options.contains(&default_keymap().to_string()));
+        // A named custom keymap joins the list; an unnamed one uses its id.
+        settings.custom_keymaps.insert(
+            "mine".into(),
+            ide_core::settings::CustomKeymap {
+                name: "Mine".into(),
+                parent: default_keymap().into(),
+                overrides: Default::default(),
+            },
+        );
+        settings.custom_keymaps.insert(
+            "anon".into(),
+            ide_core::settings::CustomKeymap {
+                name: String::new(),
+                parent: default_keymap().into(),
+                overrides: Default::default(),
+            },
+        );
+        settings.keymap = "mine".into();
+        let options = keymap_options(&settings);
+        assert!(options.contains(&"Mine".to_string()));
+        assert!(options.contains(&"anon".to_string()));
+        // The selected custom keymap is listed once, by name.
+        assert_eq!(options.iter().filter(|o| *o == "Mine").count(), 1);
+        // An unknown current value stays listed (the reference's verbatim
+        // tail option).
+        settings.keymap = "mystery".into();
+        assert!(keymap_options(&settings).contains(&"mystery".to_string()));
     }
 }
