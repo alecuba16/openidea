@@ -12,6 +12,7 @@ pub mod goto_definition;
 pub mod goto_dialog;
 pub mod highlighting_level;
 pub mod hover;
+pub mod large_file;
 pub mod merge;
 pub mod merge_toolbar;
 pub mod motions;
@@ -60,16 +61,22 @@ pub struct DocHandle {
     pub base_version: u32,
     pub language: LanguageId,
     pub read_only: bool,
+    /// large_file.rs: false for documents without code insight or editing
+    /// (large / too-large banners, document.ts bannerFor), which skip live
+    /// sync and the LSP providers.
+    pub syncs: bool,
 }
 
 impl DocHandle {
     pub fn new(info: DocumentInfo) -> Self {
+        let syncs = large_file::starts_live_sync(&info);
         Self {
             id: info.id,
             text: info.text,
             base_version: info.version,
             language: info.language,
             read_only: info.read_only,
+            syncs,
         }
     }
 
@@ -741,8 +748,17 @@ impl EditorPane {
             Ok(doc) => {
                 let language = kit_language(&doc.language);
                 let read_only = doc.read_only;
-                let sync =
-                    DocSync::start(self.host.clone(), self.runtime.clone(), doc.id, doc.base_version, doc.text.clone());
+                let sync = if doc.syncs {
+                    Some(DocSync::start(
+                        self.host.clone(),
+                        self.runtime.clone(),
+                        doc.id,
+                        doc.base_version,
+                        doc.text.clone(),
+                    ))
+                } else {
+                    None
+                };
                 let editor = cx.new(|cx| {
                     let mut state = EditorState::new(window, cx)
                         .language(language)
@@ -758,8 +774,10 @@ impl EditorPane {
                     // hover.ts: the hover docs the kit popover asks for. With
                     // no provider the kit skips the request entirely; the
                     // provider only translates between the kit and the host op.
-                    state.lsp_mut().hover_provider =
-                        Some(hover::HostHoverProvider::new(self.host.clone(), self.runtime.clone(), doc.id));
+                    if doc.syncs {
+                        state.lsp_mut().hover_provider =
+                            Some(hover::HostHoverProvider::new(self.host.clone(), self.runtime.clone(), doc.id));
+                    }
                     // completion.ts: typed-trigger + cmd+space completions.
                     // The kit owns the trigger gate, the popup and accept/esc;
                     // the provider only runs the host op and translates items.
@@ -860,7 +878,7 @@ impl EditorPane {
                 // search navigation's highlight changes repaint the
                 // strip's counter too.
                 cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-                self.sync = Some(sync);
+                self.sync = sync;
                 // openTab focuses the opened editor (controller.ts:1692-1694:
                 // `slot.focus()` once the view exists, `wantsFocus` when it
                 // does not yet). The load is async, so the shell's open-time
