@@ -51,6 +51,7 @@ pub enum ShellAction {
     ActivateFind,
     ActivateRun,
     ActivateProblems,
+    ActivateTodo,
     ActivateStructure,
     ActivateCommit,
     ActivateGit,
@@ -135,6 +136,12 @@ pub enum ShellAction {
     /// popup; the drain owns the overlay, the run pane and the command
     /// history.
     OpenRunAnything,
+    /// `file.newScratchFile` (scratch/index.ts:110-119): opens the language
+    /// chooser; the drain owns the overlay and the host fs calls.
+    OpenScratchChooser,
+    /// `file.newScratchBuffer` (scratch/index.ts:120-130): cycles the next
+    /// plain-text buffer and opens it.
+    NewScratchBuffer,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -212,6 +219,7 @@ fn install_toolwindows(cx: &App) {
         ),
     );
     register(cx, spec("toolwindow.problems", "Problems", None, None, ShellAction::ActivateProblems));
+    register(cx, spec("toolwindow.todo", "TODO", None, None, ShellAction::ActivateTodo));
     register(cx, spec("toolwindow.structure", "Structure", None, None, ShellAction::ActivateStructure));
     register(cx, spec("toolwindow.commit", "Commit", None, None, ShellAction::ActivateCommit));
     register(cx, spec("toolwindow.git", "Git", None, None, ShellAction::ActivateGit));
@@ -450,9 +458,18 @@ fn install_vcs(cx: &App) {
 
 /// file.* rows beyond the editor's save (diff-plan §1a: file.settings sits
 /// in install_toolwindows with its Meta+, binding). Kept as its own group
-/// for the registrations plan's symmetry; no rows today.
+/// for the registrations plan's symmetry; scratch's two rows
+/// (scratch/index.ts:110-130, ⇧⌘N on intellij-macos) ride the preset
+/// keymap's file.newScratchFile binding.
 fn install_file(cx: &App) {
-    let _ = cx;
+    register(
+        cx,
+        spec("file.newScratchFile", "New Scratch File…", Some("projectOpen"), None, ShellAction::OpenScratchChooser),
+    );
+    register(
+        cx,
+        spec("file.newScratchBuffer", "New Scratch Buffer", Some("projectOpen"), None, ShellAction::NewScratchBuffer),
+    );
 }
 
 /// debug.* line-breakpoint rows (features/debugger/actions.ts:1286-1420,

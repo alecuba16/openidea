@@ -2656,6 +2656,8 @@
   "New Scratch File": "新建临时文件",
   "Create new scratch file from selection": "从所选内容创建新的临时文件",
   "New Scratch File…": "新建临时文件…",
+  "Select a language": "选择一种语言",
+  "No languages match": "没有匹配的语言",
   "New Tab": "新建标签页",
   "New Tag…": "新建标签…",
   "New Terminal Tab": "新建终端标签页",

@@ -33,12 +33,14 @@ use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
 use ide_gpui_shell::project_trust::{TrustEvent, TrustOverlay, needs_prompt};
 use ide_gpui_shell::run::{RunPane, default_selection};
 use ide_gpui_shell::run_anything::{RunAnythingEvent, RunAnythingOverlay, RunTarget, push_history, shell_run_config};
+use ide_gpui_shell::scratch::{ScratchChooserOverlay, ScratchEvent, create_buffer, create_scratch, scratch_languages};
 use ide_gpui_shell::search_everywhere::{DoubleShift, SeCategory, SearchEverywhereEvent, SearchEverywhereOverlay};
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
 use ide_gpui_shell::structure::{StructureToolWindow, StructureToolWindowEvent};
 use ide_gpui_shell::tabs::{TabKind, TabsList, close_x_visible, tab_label};
 use ide_gpui_shell::terminal::TerminalPane;
 use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
+use ide_gpui_shell::todo::{TodoToolWindow, TodoToolWindowEvent};
 use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
 use ide_gpui_shell::uitest::{self, Action};
 use ide_gpui_shell::vcs::{VcsToolWindow, VcsToolWindowEvent};
@@ -77,6 +79,13 @@ struct Shell {
     /// The trust dialog (project-trust/index.tsx TrustDialog), shown over
     /// the workbench when the boot project is undecided.
     trust_overlay: Option<Entity<TrustOverlay>>,
+    /// The New Scratch File language chooser (ScratchChooser.tsx).
+    scratch_chooser: Option<Entity<ScratchChooserOverlay>>,
+    /// The recently used scratch languages, store.ts recent (in-memory; TS
+    /// persists to browser localStorage, which the shell lacks).
+    scratch_recent: Vec<String>,
+    /// The plain-text buffer counter, scratches.ts currentBuffer.
+    scratch_buffer: usize,
     /// The Run Anything command history, model.ts readHistory/pushHistory's
     /// scope (the project root). In-memory for now; persistence follows the
     /// recents lane.
@@ -186,6 +195,7 @@ enum ShellState {
         find: Entity<FindToolWindow>,
         vcs: Entity<VcsToolWindow>,
         problems: Entity<ProblemsToolWindow>,
+        todo: Entity<TodoToolWindow>,
         history: Entity<HistoryToolWindow>,
         structure: Entity<StructureToolWindow>,
         run: Entity<RunPane>,
@@ -280,6 +290,7 @@ enum BottomWindow {
     Problems,
     Git,
     Debug,
+    Todo,
 }
 
 impl BottomWindow {
@@ -296,6 +307,7 @@ impl BottomWindow {
             Self::Problems => "problems",
             Self::Git => "git",
             Self::Debug => "debug",
+            Self::Todo => "todo",
         }
         .to_string()
     }
@@ -511,12 +523,15 @@ impl Shell {
     /// Whether the dock's pane subtree holds focus: the pane root or any of
     /// its controls (isFocusWithinToolWindow, store.ts:607-612).
     fn bottom_window_focused(&self, window_id: BottomWindow, window: &Window, cx: &App) -> bool {
-        let ShellState::Ready { find, run, terminal, problems, history, debug, .. } = &self.state else { return false };
+        let ShellState::Ready { find, run, terminal, problems, todo, history, debug, .. } = &self.state else {
+            return false;
+        };
         match window_id {
             BottomWindow::Find => find.read(cx).is_focused(window, cx),
             BottomWindow::Run => run.read(cx).is_focused(window, cx),
             BottomWindow::Terminal => terminal.read(cx).is_focused(window, cx),
             BottomWindow::Problems => problems.read(cx).is_focused(window, cx),
+            BottomWindow::Todo => todo.read(cx).is_focused(window, cx),
             BottomWindow::Git => history.read(cx).is_focused(window, cx),
             BottomWindow::Debug => debug.read(cx).is_focused(window, cx),
         }
@@ -531,12 +546,13 @@ impl Shell {
     /// already models; Problems/History expose no autofocus and no
     /// non-button focusable either, so they fall to the body/root too.
     fn focus_bottom_window(&mut self, window_id: BottomWindow, window: &mut Window, cx: &mut Context<Self>) {
-        let ShellState::Ready { find, run, terminal, problems, history, debug, .. } = &self.state else { return };
+        let ShellState::Ready { find, run, terminal, problems, todo, history, debug, .. } = &self.state else { return };
         let focus = match window_id {
             BottomWindow::Find => find.read(cx).autofocus_handle(cx),
             BottomWindow::Run => run.read(cx).focus_handle(),
             BottomWindow::Terminal => terminal.read(cx).focus_handle(),
             BottomWindow::Problems => problems.read(cx).focus_handle(),
+            BottomWindow::Todo => todo.read(cx).focus_handle(),
             BottomWindow::Git => history.read(cx).focus_handle(),
             BottomWindow::Debug => debug.read(cx).focus_handle(),
         };
@@ -984,6 +1000,77 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// Opens the New Scratch File language chooser (newScratchFile ->
+    /// openChooser). Languages come from the host registry (the desktop
+    /// `languages` command's source), recent ids from the shell's list.
+    fn open_scratch_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scratch_chooser.is_some() {
+            return;
+        }
+        let languages = scratch_languages(&ipc::host(cx).languages.all());
+        let recent = self.scratch_recent.clone();
+        let overlay = cx.new(|cx| ScratchChooserOverlay::new(languages, recent, window, cx));
+        cx.subscribe_in(&overlay, window, |shell, _, event, window, cx| {
+            shell.on_scratch_event(event.clone(), window, cx);
+        })
+        .detach();
+        overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
+        self.scratch_chooser = Some(overlay);
+        cx.notify();
+    }
+
+    /// The chooser's pick (ScratchChooser.tsx pick -> createScratch):
+    /// create `scratch[_n].<ext>` from the template on the host and open it
+    /// as a normal document; the editor's ordinary save path covers it.
+    fn on_scratch_event(&mut self, event: ScratchEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chooser) = self.scratch_chooser.take() else { return };
+        self.scratch_recent = chooser.read(cx).recent().to_vec();
+        match event {
+            ScratchEvent::Accepted { language } => {
+                let host = ipc::host(cx);
+                cx.spawn(async move |this, cx| {
+                    let outcome = create_scratch(&host, &language).await;
+                    let _ = this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx| {
+                        match outcome {
+                            Ok((path, caret)) => {
+                                if let Some((line, col)) = caret {
+                                    shell.open_editor_at(path, line, col, window, cx);
+                                } else {
+                                    shell.open_editor(path, window, cx);
+                                }
+                            }
+                            // notifications().notify, the shell has no
+                            // toast surface yet; the failure lands in the
+                            // log like other host-op errors.
+                            Err(e) => tracing::warn!("cannot create scratch file: {e}"),
+                        }
+                    });
+                })
+                .detach();
+            }
+            ScratchEvent::Closed => {
+                self.focus_editor_after_overlay(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// New Scratch Buffer (newScratchBuffer): advance the counter, create
+    /// `buffer<n>.txt` when missing, open it.
+    fn new_scratch_buffer(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.scratch_buffer = ide_gpui_shell::scratch::next_buffer(self.scratch_buffer);
+        let current = self.scratch_buffer;
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let outcome = create_buffer(&host, current).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx| match outcome {
+                Ok(path) => shell.open_editor(path, window, cx),
+                Err(e) => tracing::warn!("cannot create scratch buffer: {e}"),
+            });
+        })
+        .detach();
     }
 
     /// "light"/"dark"/"system" -> the mode the theme switch understands.
@@ -2306,6 +2393,7 @@ impl Shell {
             A::ActivateFind => self.activate_bottom_window(BottomWindow::Find, window, cx),
             A::ActivateRun => self.activate_bottom_window(BottomWindow::Run, window, cx),
             A::ActivateProblems => self.activate_bottom_window(BottomWindow::Problems, window, cx),
+            A::ActivateTodo => self.activate_bottom_window(BottomWindow::Todo, window, cx),
             A::ActivateStructure => self.activate_structure(window, cx),
             A::ActivateCommit => self.activate_left_window(LeftWindow::Commit, window, cx),
             A::ActivateGit => self.activate_bottom_window(BottomWindow::Git, window, cx),
@@ -2632,6 +2720,10 @@ impl Shell {
             // runAnything.show (run-anything/index.ts): opens the Run
             // Anything popup over the workbench.
             A::OpenRunAnything => self.open_run_anything("", window, cx),
+            // file.newScratchFile (scratch/index.ts): opens the language
+            // chooser; file.newScratchBuffer cycles the plain-text buffers.
+            A::OpenScratchChooser => self.open_scratch_chooser(window, cx),
+            A::NewScratchBuffer => self.new_scratch_buffer(window, cx),
         }
     }
 
@@ -2675,6 +2767,7 @@ impl Render for Shell {
                 find,
                 vcs,
                 problems,
+                todo,
                 history,
                 structure,
                 run,
@@ -2793,6 +2886,7 @@ impl Render for Shell {
                         BottomWindow::Run => run.clone().into_any_element(),
                         BottomWindow::Terminal => terminal.clone().into_any_element(),
                         BottomWindow::Problems => problems.clone().into_any_element(),
+                        BottomWindow::Todo => todo.clone().into_any_element(),
                         BottomWindow::Git => history.clone().into_any_element(),
                         BottomWindow::Debug => debug.clone().into_any_element(),
                     };
@@ -2968,6 +3062,11 @@ impl Render for Shell {
             )
             .children(
                 self.trust_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
+                self.scratch_chooser
+                    .clone()
+                    .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
                 self.definition_chooser
@@ -3302,6 +3401,16 @@ fn main() {
                                         shell.open_editor_at(path.clone(), *line, *col, window, cx);
                                     })
                                     .detach();
+                                    // TODO window, features/todo/index.ts:33's
+                                    // registerToolWindow (id "todo", anchor
+                                    // bottom); a row opens its item's line.
+                                    let todo: Entity<TodoToolWindow> =
+                                        cx.new(|cx| TodoToolWindow::new(root.clone(), window, cx));
+                                    cx.subscribe_in(&todo, window, move |shell, _, event, window, cx| {
+                                        let TodoToolWindowEvent { path, line, col } = event;
+                                        shell.open_editor_at(path.clone(), *line, *col, window, cx);
+                                    })
+                                    .detach();
                                     // History window, GitLog's log list: loads the
                                     // first page itself on open, rows expand their
                                     // changed files in place. A changed-file row's
@@ -3512,6 +3621,7 @@ fn main() {
                                         find,
                                         vcs,
                                         problems,
+                                        todo,
                                         history,
                                         structure,
                                         run,
@@ -3613,6 +3723,9 @@ fn main() {
                         settings_window: None,
                         search_everywhere: None,
                         run_anything: None,
+                        scratch_chooser: None,
+                        scratch_recent: Vec::new(),
+                        scratch_buffer: 0,
                         trust_overlay: None,
                         run_anything_history: Vec::new(),
                         diff_view: None,
@@ -4257,6 +4370,9 @@ mod tests {
             search_everywhere: None,
             run_anything: None,
             trust_overlay: None,
+            scratch_chooser: None,
+            scratch_recent: Vec::new(),
+            scratch_buffer: 0,
             run_anything_history: Vec::new(),
             diff_view: None,
             double_shift: DoubleShift::default(),

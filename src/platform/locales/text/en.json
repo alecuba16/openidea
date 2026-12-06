@@ -6388,5 +6388,11 @@
   "Don't Open": "Don't Open",
   "Loading, running or building a project may execute potentially malicious code from its build scripts.": "Loading, running or building a project may execute potentially malicious code from its build scripts.",
   "If you don't trust the source, preview the project in Restricted Mode, where project commands and tools can't run.": "If you don't trust the source, preview the project in Restricted Mode, where project commands and tools can't run.",
-  "Trust projects in": "Trust projects in"
+  "Trust projects in": "Trust projects in",
+  "TODO": "TODO",
+  "Refresh TODO Items": "Refresh TODO Items",
+  "Show TODO Items in Current File": "Show TODO Items in Current File",
+  "New Scratch File…": "New Scratch File…",
+  "Select a language": "Select a language",
+  "No languages match": "No languages match"
 }

@@ -13,6 +13,7 @@ pub mod problems;
 pub mod project_trust;
 pub mod run;
 pub mod run_anything;
+pub mod scratch;
 pub mod search_everywhere;
 pub mod settings;
 pub mod structure;
