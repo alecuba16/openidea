@@ -7,6 +7,7 @@
 
 use crate::theme::IslandsTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{IconName, Sizable as _};
@@ -16,7 +17,10 @@ use gpui_kit::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use ide_agent::{AgentSkillMode, AgentSkillSource, AgentSkillState, McpScope};
+use ide_agent::{
+    AgentSkillMode, AgentSkillSource, AgentSkillState, InstallRemoteSkillRequest, McpScope, RemoteSkillBrowseResult,
+    RemoteSkillPreview, SkillScanWarningKind,
+};
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
@@ -115,6 +119,111 @@ pub struct SkillsModel {
     pub filter: SkillSourceFilter,
     pub query: String,
     pub selected: Option<(AgentSkillSource, String)>,
+}
+
+/// `formatBytes` (InstallSkillDialog.tsx:22-24): the file list's sizes.
+pub fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// `WARNING_KIND_LABELS` (InstallSkillDialog.tsx:27-32). The en.json values.
+fn skill_scan_warning_label(kind: SkillScanWarningKind) -> &'static str {
+    match kind {
+        SkillScanWarningKind::HiddenUnicode => "Hidden Unicode",
+        SkillScanWarningKind::OutOfRootSymlink => "Out-of-root symlink",
+        SkillScanWarningKind::ExecutableScript => "Executable script",
+        SkillScanWarningKind::AllowedToolsShell => "Shell tool grant",
+    }
+}
+
+/// The Install Skill dialog state (InstallSkillDialog.tsx:34-68).
+pub struct SkillInstallModel {
+    /// The dialog is open.
+    pub open: bool,
+    /// `source` (:48), parsed by the backend from `owner/repo`,
+    /// `owner/repo@skill`, or a GitHub URL (:213-215).
+    pub source: String,
+    /// The dialog's install location; user unless a project is open
+    /// (`useSettingsMcpScope`, AgentMasterDetail.tsx:38).
+    pub scope: McpScope,
+    /// The resolved source's candidate skills (repo, :58).
+    pub browse: Option<RemoteSkillBrowseResult>,
+    /// The selected candidate's subpath (skill, :59).
+    pub selected_subpath: Option<String>,
+    /// The scanned SKILL.md and its files (preview, :60).
+    pub preview: Option<RemoteSkillPreview>,
+    pub loading: bool,
+    pub installing: bool,
+    pub error: Option<String>,
+    /// The scan-warnings confirmation checkbox (confirmWarnings, :52).
+    pub confirmed_warnings: bool,
+    /// The already-installed overwrite checkbox (allowOverwrite, :53).
+    pub overwrite: bool,
+}
+
+impl Default for SkillInstallModel {
+    fn default() -> Self {
+        Self {
+            open: false,
+            source: String::new(),
+            scope: McpScope::User,
+            browse: None,
+            selected_subpath: None,
+            preview: None,
+            loading: false,
+            installing: false,
+            error: None,
+            confirmed_warnings: false,
+            overwrite: false,
+        }
+    }
+}
+
+impl SkillInstallModel {
+    /// `canInstall` (InstallSkillDialog.tsx:132-139): a preview loaded,
+    /// scan warnings confirmed, and no same-name collision without
+    /// overwrite. Loading or installing disables the button.
+    pub fn can_install(&self) -> bool {
+        if self.loading || self.installing {
+            return false;
+        }
+        let Some(preview) = self.preview.as_ref() else { return false };
+        if !preview.scan_warnings.is_empty() && !self.confirmed_warnings {
+            return false;
+        }
+        !self.already_exists() || self.overwrite
+    }
+
+    /// `alreadyExists` (InstallSkillDialog.tsx:127-130).
+    pub fn already_exists(&self) -> bool {
+        match (self.scope, self.preview.as_ref()) {
+            (McpScope::User, Some(preview)) => preview.already_installed_user,
+            (McpScope::Workspace, Some(preview)) => preview.already_installed_workspace,
+            (_, None) => false,
+        }
+    }
+
+    /// The install input built from the preview (handleInstall, :142-166):
+    /// the previewed `tree_sha` pins the exact reviewed tree.
+    pub fn install_request(&self) -> Option<InstallRemoteSkillRequest> {
+        let preview = self.preview.as_ref()?;
+        Some(InstallRemoteSkillRequest {
+            owner: preview.owner.clone(),
+            repo: preview.repo.clone(),
+            git_ref: preview.git_ref.clone(),
+            tree_sha: preview.tree_sha.clone(),
+            subpath: preview.subpath.clone(),
+            scope: self.scope,
+            confirm_warnings: !preview.scan_warnings.is_empty() && self.confirmed_warnings,
+            overwrite: self.already_exists() && self.overwrite,
+        })
+    }
 }
 
 impl SkillsModel {
@@ -239,6 +348,11 @@ impl EventEmitter<SkillsPageEvent> for SkillsPage {}
 pub struct SkillsPage {
     theme: IslandsTheme,
     pub model: SkillsModel,
+    /// The Install Skill dialog (InstallSkillDialog.tsx:34-68).
+    pub install: SkillInstallModel,
+    install_source: Entity<InputState>,
+    /// The install dialog's in-flight request (activeReq, :63).
+    active_install_request: Option<ide_core::RequestId>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
     _load: Option<Task<()>>,
@@ -247,15 +361,24 @@ pub struct SkillsPage {
 
 /// Convenience constructor; the settings-surface registration is rhino's
 /// hunk.
-pub fn skills_page(_window: &mut Window, cx: &mut App) -> Entity<SkillsPage> {
-    cx.new(SkillsPage::new)
+pub fn skills_page(window: &mut Window, cx: &mut App) -> Entity<SkillsPage> {
+    cx.new(|cx| SkillsPage::new(window, cx))
 }
 
 impl SkillsPage {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let placeholder = i18n::text_catalogs(cx).tx("owner/repo, owner/repo@skill, or GitHub URL", &[]);
+        let install_source = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_placeholder(placeholder, window, cx);
+            state
+        });
         let page = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             model: SkillsModel::default(),
+            install: SkillInstallModel::default(),
+            install_source,
+            active_install_request: None,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _load: None,
@@ -264,6 +387,14 @@ impl SkillsPage {
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|page, cx| {
             page.theme = ide_gpui::platform::theme::theme(cx).clone();
             cx.notify();
+        })
+        .detach();
+        // The source box feeds the dialog's source state (setState, :214).
+        cx.subscribe(&page.install_source, |page, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                page.install.source = page.install_source.read(cx).value().to_string();
+                cx.notify();
+            }
         })
         .detach();
         page
@@ -335,6 +466,156 @@ impl SkillsPage {
         // AgentMasterDetail.tsx:38): user unless a project is open.
         let scope = McpScope::User;
         self.set_mode(&state.skill.name, scope, next, cx);
+    }
+
+    /// `agent_skills_browse` (`fetchRepository`, InstallSkillDialog.tsx:
+    /// 101-125): resolves the source and lists its skills, then previews
+    /// the first (loadPreview, :77-99). Cancels the in-flight request first
+    /// (cancelInFlight, :66-68).
+    pub fn install_fetch(&mut self, cx: &mut Context<Self>) {
+        let source = self.install.source.trim().to_owned();
+        if source.is_empty() {
+            return;
+        }
+        if let Some(previous) = self.active_install_request.take() {
+            ipc::host(cx).cancel_request(previous);
+        }
+        let request = ipc::next_request_id();
+        self.active_install_request = Some(request);
+        self.install.loading = true;
+        self.install.error = None;
+        self.install.browse = None;
+        self.install.preview = None;
+        self.install.selected_subpath = None;
+        self.install.confirmed_warnings = false;
+        self.install.overwrite = false;
+        cx.notify();
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move { ide_host::ops::agent::agent_skills_browse(&host, source, request).await })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            this.update(cx, |page, cx| {
+                page.active_install_request = None;
+                page.install.loading = false;
+                match result {
+                    Ok(browse) => {
+                        let first = browse.skills.first().map(|skill| {
+                            (browse.owner.clone(), browse.repo.clone(), browse.git_ref.clone(), skill.subpath.clone())
+                        });
+                        page.install.browse = Some(browse);
+                        if let Some((owner, repo, git_ref, subpath)) = first {
+                            page.install.selected_subpath = Some(subpath.clone());
+                            page.install_preview(owner, repo, git_ref, subpath, cx);
+                        }
+                    }
+                    Err(e) => page.install.error = Some(e.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// `agent_skills_preview` (`loadPreview`, InstallSkillDialog.tsx:77-99).
+    fn install_preview(
+        &mut self,
+        owner: String,
+        repo: String,
+        git_ref: String,
+        subpath: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(previous) = self.active_install_request.take() {
+            ipc::host(cx).cancel_request(previous);
+        }
+        let request = ipc::next_request_id();
+        self.active_install_request = Some(request);
+        self.install.selected_subpath = Some(subpath.clone());
+        self.install.preview = None;
+        self.install.confirmed_warnings = false;
+        self.install.overwrite = false;
+        self.install.error = None;
+        self.install.loading = true;
+        cx.notify();
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::agent::agent_skills_preview(
+                        &host,
+                        WindowRegistry::MAIN,
+                        owner,
+                        repo,
+                        git_ref,
+                        subpath,
+                        request,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            this.update(cx, |page, cx| {
+                page.active_install_request = None;
+                page.install.loading = false;
+                match result {
+                    Ok(preview) => page.install.preview = Some(preview),
+                    Err(e) => page.install.error = Some(e.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Selects a candidate row from the browse list and previews it
+    /// (the candidate list's click, InstallSkillDialog.tsx:263-286).
+    pub fn install_select(&mut self, subpath: &str, cx: &mut Context<Self>) {
+        let Some(browse) = self.install.browse.clone() else { return };
+        self.install_preview(browse.owner, browse.repo, browse.git_ref, subpath.to_owned(), cx);
+    }
+
+    /// `agent_skills_install` (`handleInstall`, InstallSkillDialog.tsx:
+    /// 142-166): the previewed tree installs and the result seeds the list.
+    pub fn install_confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = self.install.install_request() else { return };
+        if !self.install.can_install() {
+            return;
+        }
+        if let Some(previous) = self.active_install_request.take() {
+            ipc::host(cx).cancel_request(previous);
+        }
+        let request = ipc::next_request_id();
+        self.active_install_request = Some(request);
+        self.install.installing = true;
+        self.install.error = None;
+        cx.notify();
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::agent::agent_skills_install(&host, WindowRegistry::MAIN, input, request).await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            this.update(cx, |page, cx| {
+                page.active_install_request = None;
+                page.install.installing = false;
+                match result {
+                    Ok(skills) => {
+                        page.install = SkillInstallModel::default();
+                        page.model.seed(skills);
+                    }
+                    Err(e) => page.install.error = Some(e.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     fn render_row(&self, source: AgentSkillSource, row: &SkillRow, idx: usize, cx: &Context<Self>) -> AnyElement {
@@ -510,9 +791,253 @@ impl SkillsPage {
                         .text_size(px(typography.fs_ui))
                         .text_color(theme.palette.fg_strong),
                 )
-                .child(Button::new("skill-install").label(tx.tx("Install Skill…", &[])).small().primary());
+                .child(Button::new("skill-install").label(tx.tx("Install Skill…", &[])).small().primary().on_click(
+                    cx.listener(|page, _: &ClickEvent, _, cx| {
+                        page.install.open = true;
+                        cx.notify();
+                    }),
+                ));
         }
         detail.into_any_element()
+    }
+
+    /// The Install Skill dialog (InstallSkillDialog.tsx:178-393): source
+    /// plus Fetch, install location, candidate list, preview with scan
+    /// warnings, then Install or Cancel.
+    fn render_install_dialog(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let mut el = div()
+            .id("skill-install-dialog")
+            .absolute()
+            .top(px(40.0))
+            .left(px(spacing.two))
+            .w(px(560.0))
+            .p(px(spacing.two))
+            .flex()
+            .flex_col()
+            .gap(px(spacing.one))
+            .bg(theme.palette.bg_dialog)
+            .border_1()
+            .border_color(theme.hairline())
+            .rounded(px(IslandsTheme::RADIUS.island))
+            .shadow_sm()
+            .child(
+                Label::new(tx.tx("Install Agent Skill", &[])).text_size(px(typography.fs_ui)).text_color(theme.ink()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.one))
+                    .child(Input::new(&self.install_source).flex_1().bordered(true))
+                    .child(
+                        Button::new("skill-install-fetch")
+                            .label(if self.install.loading { tx.tx("Fetching…", &[]) } else { tx.tx("Fetch", &[]) })
+                            .small()
+                            .on_click(cx.listener(|page, _: &ClickEvent, _, cx| page.install_fetch(cx))),
+                    ),
+            )
+            .child(
+                Button::new("skill-install-scope")
+                    .label(format!(
+                        "{}: {}",
+                        tx.tx("Install location", &[]),
+                        if self.install.scope == McpScope::Workspace {
+                            tx.tx("Workspace (.agents/skills)", &[])
+                        } else {
+                            tx.tx("User (~/.agents/skills)", &[])
+                        }
+                    ))
+                    .small()
+                    .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                        page.install.scope = if page.install.scope == McpScope::Workspace {
+                            McpScope::User
+                        } else {
+                            McpScope::Workspace
+                        };
+                        cx.notify();
+                    })),
+            );
+        if let Some(browse) = self.install.browse.as_ref() {
+            el = el.child(
+                Label::new(tx.tx("{count} skills found", &[("count", &browse.skills.len().to_string())]))
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_muted()),
+            );
+            for (idx, skill) in browse.skills.iter().enumerate() {
+                let selected = self.install.selected_subpath.as_deref() == Some(skill.subpath.as_str());
+                let subpath = skill.subpath.clone();
+                el = el.child(
+                    div()
+                        .id(("skill-candidate", idx))
+                        .h(px(26.0))
+                        .flex()
+                        .items_center()
+                        .px(px(spacing.one))
+                        .rounded(px(5.0))
+                        .when(selected, |el| el.bg(theme.selection_wash()))
+                        .hover(|s| if selected { s } else { s.bg(theme.palette.bg_tree_hover) })
+                        .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| {
+                            page.install_select(&subpath.clone(), cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    Label::new(skill.folder_name.clone())
+                                        .text_size(px(typography.fs_ui))
+                                        .text_color(theme.palette.fg_strong),
+                                )
+                                .when(!skill.subpath.is_empty(), |el| {
+                                    el.child(
+                                        Label::new(skill.subpath.clone())
+                                            .text_size(px(typography.fs_small))
+                                            .text_color(theme.ink_faint()),
+                                    )
+                                }),
+                        )
+                        .child(
+                            Label::new(format!("{} · {}", skill.file_count, format_bytes(skill.total_bytes)))
+                                .text_size(px(typography.fs_tiny))
+                                .text_color(theme.ink_faint()),
+                        ),
+                );
+            }
+        }
+        if self.install.loading && self.install.browse.is_some() {
+            el = el.child(
+                Label::new(tx.tx("Scanning SKILL.md and bundled files…", &[]))
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_muted()),
+            );
+        }
+        if let Some(preview) = self.install.preview.as_ref() {
+            el = el.child(
+                div()
+                    .id("skill-preview-header")
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        Label::new(preview.skill_name.clone())
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.palette.fg_strong),
+                    )
+                    .child(
+                        Label::new(preview.description.clone())
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_secondary()),
+                    ),
+            );
+            if !preview.scan_warnings.is_empty() {
+                el = el.child(
+                    Label::new(tx.tx(
+                        "Static security scan found {count} warnings",
+                        &[("count", &preview.scan_warnings.len().to_string())],
+                    ))
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.danger()),
+                );
+                for warning in &preview.scan_warnings {
+                    el = el.child(
+                        Label::new(format!(
+                            "{} — {} ({})",
+                            skill_scan_warning_label(warning.kind),
+                            warning.message,
+                            warning.file
+                        ))
+                        .text_size(px(typography.fs_tiny))
+                        .text_color(theme.danger()),
+                    );
+                }
+                let confirmed = self.install.confirmed_warnings;
+                el = el.child(
+                    Button::new("skill-warning-confirm")
+                        .label(tx.tx("I reviewed these warnings and want to install this skill", &[]))
+                        .small()
+                        .when(confirmed, |el| el.primary())
+                        .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                            page.install.confirmed_warnings = !page.install.confirmed_warnings;
+                            cx.notify();
+                        })),
+                );
+            }
+            let already = self.install.already_exists();
+            if already {
+                let overwrite = self.install.overwrite;
+                el = el.child(
+                    Button::new("skill-overwrite")
+                        .label(tx.tx(
+                            "Replace existing {name} folder in the selected location",
+                            &[("name", preview.skill_name.as_str())],
+                        ))
+                        .small()
+                        .when(overwrite, |el| el.primary())
+                        .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                            page.install.overwrite = !page.install.overwrite;
+                            cx.notify();
+                        })),
+                );
+            }
+            // The Files tab's summary (Files ({count}), :358-359).
+            el = el.child(
+                Label::new(tx.tx("Files ({count})", &[("count", &preview.files.len().to_string())]))
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_muted()),
+            );
+            for file in preview.files.iter().take(12) {
+                let mut file_label = format!("{} ({})", file.path, format_bytes(file.size));
+                if file.executable {
+                    file_label = format!("{file_label} — {}", tx.tx("Executable", &[]));
+                }
+                if file.symlink {
+                    file_label = format!("{file_label} — {}", tx.tx("Symlink", &[]));
+                }
+                el = el.child(Label::new(file_label).text_size(px(typography.fs_tiny)).text_color(theme.ink_faint()));
+            }
+        }
+        if let Some(error) = self.install.error.clone() {
+            el = el.child(
+                Label::new(error)
+                    .id("skill-install-error")
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.danger()),
+            );
+        }
+        el = el.child(
+            div()
+                .id("skill-install-actions")
+                .flex()
+                .justify_end()
+                .gap(px(spacing.one))
+                .child(Button::new("skill-install-cancel").label(tx.tx("Cancel", &[])).small().on_click(cx.listener(
+                    |page, _: &ClickEvent, _, cx| {
+                        if let Some(previous) = page.active_install_request.take() {
+                            ide_gpui::platform::ipc::host(cx).cancel_request(previous);
+                        }
+                        page.install = SkillInstallModel::default();
+                        cx.notify();
+                    },
+                )))
+                .child(
+                    Button::new("skill-install-confirm")
+                        .label(if self.install.installing {
+                            tx.tx("Installing…", &[])
+                        } else {
+                            tx.tx("Install", &[])
+                        })
+                        .small()
+                        .primary()
+                        .on_click(cx.listener(|page, _: &ClickEvent, _, cx| page.install_confirm(cx))),
+                ),
+        );
+        el.into_any_element()
     }
 }
 
@@ -658,6 +1183,7 @@ impl Render for SkillsPage {
                             ),
                     )
                     .child(self.render_detail(cx))
+                    .when(self.install.open, |el| el.child(self.render_install_dialog(cx)))
                     // The footer note, SkillsPage.tsx:105.
                     .child(
                         Label::new(
@@ -776,5 +1302,75 @@ mod tests {
         assert!(!is_discovered_source(AgentSkillSource::Plugin));
         assert!(is_discovered_source(AgentSkillSource::ClaudeWorkspace));
         assert!(is_discovered_source(AgentSkillSource::CursorUser));
+    }
+
+    fn remote_preview(warnings: u32, installed_user: bool) -> RemoteSkillPreview {
+        RemoteSkillPreview {
+            owner: "o".into(),
+            repo: "r".into(),
+            git_ref: "main".into(),
+            tree_sha: "sha".into(),
+            subpath: "skills/x".into(),
+            skill_name: "x".into(),
+            description: String::new(),
+            skill_markdown: String::new(),
+            files: Vec::new(),
+            scan_warnings: (0..warnings)
+                .map(|i| ide_agent::SkillScanWarning {
+                    kind: SkillScanWarningKind::ExecutableScript,
+                    file: format!("run{i}.sh"),
+                    message: "executable script".into(),
+                })
+                .collect(),
+            already_installed_user: installed_user,
+            already_installed_workspace: false,
+        }
+    }
+
+    #[test]
+    fn install_needs_preview_and_not_loading() {
+        let mut model = SkillInstallModel::default();
+        assert!(!model.can_install(), "no preview yet");
+        model.preview = Some(remote_preview(0, false));
+        assert!(model.can_install());
+        model.loading = true;
+        assert!(!model.can_install());
+    }
+
+    #[test]
+    fn install_gates_warnings_and_overwrite() {
+        let mut model = SkillInstallModel { preview: Some(remote_preview(2, false)), ..Default::default() };
+        assert!(!model.can_install(), "unconfirmed scan warnings");
+        model.confirmed_warnings = true;
+        assert!(model.can_install());
+        model.preview = Some(remote_preview(0, true));
+        assert!(!model.can_install(), "already installed without overwrite");
+        model.overwrite = true;
+        assert!(model.can_install());
+    }
+
+    #[test]
+    fn install_request_carries_preview_tree() {
+        let model = SkillInstallModel { preview: Some(remote_preview(0, false)), ..Default::default() };
+        let request = model.install_request().expect("request");
+        assert_eq!(request.tree_sha, "sha");
+        assert_eq!(request.subpath, "skills/x");
+        assert_eq!(request.scope, McpScope::User);
+        assert!(!request.confirm_warnings);
+    }
+
+    #[test]
+    fn scan_warning_labels_ts_exact() {
+        assert_eq!(skill_scan_warning_label(SkillScanWarningKind::HiddenUnicode), "Hidden Unicode");
+        assert_eq!(skill_scan_warning_label(SkillScanWarningKind::OutOfRootSymlink), "Out-of-root symlink");
+        assert_eq!(skill_scan_warning_label(SkillScanWarningKind::ExecutableScript), "Executable script");
+        assert_eq!(skill_scan_warning_label(SkillScanWarningKind::AllowedToolsShell), "Shell tool grant");
+    }
+
+    #[test]
+    fn byte_formatting_ts_exact() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2.0 KiB");
+        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MiB");
     }
 }

@@ -5,11 +5,13 @@
 pub mod automations;
 pub mod changes;
 pub mod composer;
+pub mod custom;
 pub mod home;
 pub mod list;
 pub mod mcp;
 pub mod memory;
 pub mod model;
+pub mod plugins_market;
 pub mod registry;
 pub mod rollback;
 pub mod session;
