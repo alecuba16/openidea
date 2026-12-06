@@ -2,6 +2,7 @@
 //! then session stream, composer, settings pages, automations.
 //! B2 owns the store; see execution-plan-6b.md.
 
+pub mod assets;
 pub mod automations;
 pub mod changes;
 pub mod composer;

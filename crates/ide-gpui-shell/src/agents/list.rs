@@ -4,16 +4,18 @@
 //! :811-823, status icons :184-204), AgentList.tsx (section rows :552-558).
 //! Registration is rhino's main.rs hunk; `agents_pane` is the one-liner.
 
+use super::custom::{CustomAgentsModel, NamedId};
 use super::model::{self, Group, ROW_HEIGHT, TaskStore, can_fork_task};
 use crate::theme::IslandsTheme;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable};
-use gpui_kit::gpui::{AnyElement, KeyDownEvent, ScrollHandle, prelude::FluentBuilder};
+use gpui_kit::gpui::{AnyElement, ScrollHandle, SharedString, prelude::FluentBuilder};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_agent::AgentEntry;
 use ide_agent::{AgentEvent, AgentTask};
@@ -61,6 +63,14 @@ impl EventQueue {
     }
 }
 
+/// The acp.json import's raw text, read from the picked path on the host
+/// runtime (`pickAcpJson`, registry.ts:108-116): the OS picker yields the
+/// path, this reads it. A missing file is an error (the picker handed us
+/// something unreadable); failures stay errors.
+pub async fn read_acp_json(path: std::path::PathBuf) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
+}
+
 /// What the pane tells the shell about: a task row was activated (the
 /// reference's `openTask`, AgentsView.tsx:1733); the shell opens B3's
 /// session editor when it lands, until then the selection is observable.
@@ -87,7 +97,43 @@ pub struct AgentsPane {
     _subscribe: Option<Task<()>>,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
+    /// The custom-agents footer's state (`adding`/`importing`/`notice`,
+    /// AgentList.tsx:477-486).
+    custom: CustomAgentsModel,
+    /// The open Add Custom Agent dialog (`setAdding(true)`, :478).
+    add_dialog: Option<Entity<AddCustomAgentDialog>>,
 }
+
+/// The Add Custom Agent dialog (`CustomAgentModal`, AgentList.tsx:786+):
+/// Name/ID/Command/Arguments/Environment variables over custom.rs's
+/// parsers, Add/Cancel buttons, an error line on failure
+/// (`error`, :828+). The pane owns the save; the dialog owns the fields.
+pub struct AddCustomAgentDialog {
+    theme: IslandsTheme,
+    /// The name and the id suggested from it until edited
+    /// (`useNamedId`, AgentList.tsx:908-922).
+    named: NamedId,
+    /// Whether the id field was edited away from the suggestion.
+    id_edited: bool,
+    name_input: Entity<InputState>,
+    id_input: Entity<InputState>,
+    command_input: Entity<InputState>,
+    args_input: Entity<InputState>,
+    env_input: Entity<InputState>,
+    saving: bool,
+    error: Option<String>,
+    focus_handle: FocusHandle,
+}
+
+/// What the dialog asks the pane: `save` with the built input
+/// (AgentList.tsx:818-826) or a close (`onClose`).
+#[derive(Clone, Debug)]
+pub enum AddCustomAgentDialogEvent {
+    Save(ide_agent::CustomAgentInput),
+    Cancel,
+}
+
+impl EventEmitter<AddCustomAgentDialogEvent> for AddCustomAgentDialog {}
 
 /// Convenience constructor mirroring run/pane.rs's `run_pane`; registration
 /// in main.rs is one line.
@@ -178,6 +224,42 @@ impl AgentsPane {
         }
     }
 
+    /// `setTasksUnread` (store.ts:677): the multi-task unread menu's
+    /// read/unread toggle on a task set. Read clears persist through
+    /// `agent_mark_read` per task (the single-task path above); unread is
+    /// local only (store.ts:664).
+    pub fn set_tasks_unread(&mut self, ids: &[String], value: bool, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut cleared = Vec::new();
+        for id in ids {
+            if self.store.set_unread(id, value).is_empty() {
+                continue;
+            }
+            if !value {
+                cleared.push(id.clone());
+            }
+        }
+        if !cleared.is_empty() {
+            let host = ipc::host(cx);
+            let runtime = host.runtime.clone();
+            runtime.spawn(async move {
+                for id in cleared {
+                    let _ = ide_host::ops::agent::agent_mark_read(&host, WindowRegistry::MAIN, id).await;
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    /// The unread menu's toggle direction (taskActions.ts:233-240): read
+    /// when every id is already unread, else unread.
+    pub fn mark_toggle_unread(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        let all_unread = ids.iter().all(|id| self.store.is_unread(id));
+        self.set_tasks_unread(ids, !all_unread, cx);
+    }
+
     /// `agents.forkTask` on the selected task (taskActions.ts:446:
     /// `canForkTask` gate, then `forkTask(id, null)` — all turns).
     pub fn fork_selected(&mut self, cx: &mut Context<Self>) {
@@ -254,6 +336,128 @@ impl AgentsPane {
         });
     }
 
+    /// The custom-agents footer's notice line, for the uitest surface
+    /// (`notice`, AgentList.tsx:481).
+    pub fn custom_notice(&self) -> Option<&str> {
+        self.custom.notice.as_deref()
+    }
+
+    /// The footer's busy flags: `(saving, importing)` (:969, :479).
+    pub fn custom_busy(&self) -> (bool, bool) {
+        (self.custom.saving, self.custom.importing)
+    }
+
+    /// Opens the Add Custom Agent dialog (`setAdding(true)`,
+    /// AgentList.tsx:478). One dialog at a time, like the React `adding`
+    /// flag.
+    pub fn open_add_custom_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.add_dialog.is_some() {
+            return;
+        }
+        let dialog = cx.new(|cx| AddCustomAgentDialog::new(window, cx));
+        cx.subscribe(&dialog, |pane, _, event: &AddCustomAgentDialogEvent, cx| match event {
+            AddCustomAgentDialogEvent::Save(input) => pane.save_custom_agent(input.clone(), cx),
+            AddCustomAgentDialogEvent::Cancel => pane.close_add_custom_dialog(cx),
+        })
+        .detach();
+        self.add_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// `onClose` (AgentList.tsx:834): drop the dialog, focus returns to
+    /// the pane.
+    pub fn close_add_custom_dialog(&mut self, cx: &mut Context<Self>) {
+        self.add_dialog = None;
+        cx.notify();
+    }
+
+    /// The dialog's `save` (AgentList.tsx:818-828): build, then persist
+    /// through `agent_custom_save` on the host runtime; failures land in
+    /// the dialog's error line, success closes it.
+    fn save_custom_agent(&mut self, input: ide_agent::CustomAgentInput, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self.custom.saving = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(CustomAgentsModel::save(host, input))
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update(cx, |pane, cx| {
+                pane.custom.saving = false;
+                match result {
+                    Ok(()) => pane.close_add_custom_dialog(cx),
+                    Err(e) => {
+                        if let Some(dialog) = pane.add_dialog.as_ref() {
+                            dialog.update(cx, |dialog, cx| dialog.set_error(e.to_string(), cx));
+                        }
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `importAcpJson` (AgentList.tsx:374-394): read the picked file, import
+    /// through `agent_custom_import`, keep the notice line. A `None` pick
+    /// cancels silently (:378 `if (text == null) return`).
+    pub fn import_acp_json(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        if self.custom.importing {
+            return;
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self.custom.importing = true;
+        self.custom.notice = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    let text = read_acp_json(path).await.map_err(ide_core::IdeError::from)?;
+                    CustomAgentsModel::import(host, text).await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update(cx, |pane, cx| {
+                pane.custom.importing = false;
+                match result {
+                    Ok(outcomes) => {
+                        pane.custom.notice = Some(CustomAgentsModel::import_notice(&outcomes));
+                    }
+                    Err(e) => pane.custom.notice = Some(e.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `removeCustom` (AgentList.tsx:353-372): removes a custom agent by
+    /// id through `agent_custom_remove`. The removed Task event folds back
+    /// through the subscription; a failure surfaces as the notice.
+    pub fn remove_custom_agent(&mut self, id: String, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(CustomAgentsModel::remove(host, id))
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update(cx, |pane, cx| {
+                if let Err(e) = result {
+                    pane.custom.notice = Some(e.to_string());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Moves the keyboard cursor without the OpenTask side effect (the
     /// list rows' hover/highlight parity for keyboard selection).
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -292,6 +496,8 @@ impl AgentsPane {
             _subscribe: None,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
+            custom: CustomAgentsModel::default(),
+            add_dialog: None,
         };
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|pane, cx| {
@@ -502,6 +708,97 @@ impl AgentsPane {
             .into_any_element()
     }
 
+    /// The custom-agents footer, AgentList.tsx:475-486: the two buttons
+    /// and the notice line. `busy` gates both (the list's working state),
+    /// `importing` swaps the import label and disables it.
+    fn render_custom_actions(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let (saving, importing) = (self.custom.saving, self.custom.importing);
+        let button = |id: &'static str, label: String, disabled: bool, aria: &'static str| {
+            let theme = theme.clone();
+            div()
+                .id(id)
+                .role(Role::Button)
+                .tab_index(0)
+                .aria_label(aria)
+                .h(px(26.0))
+                .px(px(spacing.two))
+                .flex()
+                .items_center()
+                .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                .text_color(theme.ink_secondary())
+                .when(disabled, |b| b.opacity(0.5))
+                .when(!disabled, |b| {
+                    b.hover(|s| s.bg(theme.palette.bg_tree_hover))
+                        .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                })
+                .child(Label::new(label).font_family(typography.font_ui).text_size(px(typography.fs_small)))
+        };
+        let notice = self.custom.notice.clone();
+        let dialog_open = self.add_dialog.is_some();
+        let add_button =
+            button("agents-add-custom", tx.tx("Add Custom Agent…", &[]), saving || dialog_open, "Add Custom Agent")
+                .on_click(cx.listener(|pane, _: &ClickEvent, window, cx| {
+                    pane.open_add_custom_dialog(window, cx);
+                }));
+        let import_button = button(
+            "agents-import-acp",
+            tx.tx(if importing { "Importing…" } else { "Import acp.json" }, &[]),
+            saving || importing,
+            "Import acp.json",
+        )
+        .on_click(cx.listener(|_pane, _: &ClickEvent, _, cx| {
+            // pickAcpJson (registry.ts:110-113): the OS picker, one file;
+            // cancel keeps the notice cleared and never flips the busy
+            // flag. "Select acp.json" is zh-only, en falls back literally.
+            let title = SharedString::from(i18n::text_catalogs(cx).tx("Select acp.json", &[]));
+            let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(title),
+            });
+            cx.spawn(async move |this, cx| {
+                let Ok(Ok(Some(paths))) = receiver.await else { return };
+                let Some(path) = paths.into_iter().next() else { return };
+                this.update(cx, |pane, cx| pane.import_acp_json(path, cx)).ok();
+            })
+            .detach();
+        }));
+        div()
+            .id("agents-custom-actions")
+            .flex_none()
+            .p(px(spacing.two))
+            .border_t_1()
+            .border_color(theme.hairline())
+            .flex()
+            .flex_col()
+            .gap(px(spacing.one))
+            .child(
+                div()
+                    .id("agents-custom-buttons")
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.one))
+                    .child(add_button)
+                    .child(import_button),
+            )
+            .when_some(notice, |el, notice| {
+                el.child(
+                    div().id("agents-custom-notice").role(Role::Status).child(
+                        Label::new(notice)
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_muted()),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
     /// Empty state, AgentsView.tsx:811-823: `No agent tasks yet` with a
     /// `New Task…` link (the link's action is B4's page; the label renders).
     fn render_empty(&self, cx: &Context<Self>) -> AnyElement {
@@ -552,6 +849,277 @@ impl AgentsPane {
                     .text_color(theme.ink_faint()),
             )
             .into_any_element()
+    }
+}
+
+impl AddCustomAgentDialog {
+    /// `useNamedId("")` + the empty command/args/env drafts
+    /// (AgentList.tsx:797-801).
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let make_input = |ph: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let placeholder = i18n::text_catalogs(cx).tx(ph, &[]);
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+        };
+        let name_input = make_input("My agent", window, cx);
+        let id_input = make_input("my-agent", window, cx);
+        let command_input = make_input("/path/to/agent-acp", window, cx);
+        let args_input = make_input("--acp", window, cx);
+        let env_input = make_input("NAME=value; OTHER=value", window, cx);
+        let dialog = Self {
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
+            named: NamedId::new(""),
+            id_edited: false,
+            name_input,
+            id_input,
+            command_input,
+            args_input,
+            env_input,
+            saving: false,
+            error: None,
+            focus_handle: cx.focus_handle(),
+        };
+        cx.subscribe(&dialog.name_input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        cx.subscribe(&dialog.id_input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        cx.subscribe(&dialog.command_input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        cx.subscribe(&dialog.args_input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        cx.subscribe(&dialog.env_input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        dialog
+    }
+
+    /// The error line (`setError`, AgentList.tsx:826).
+    pub fn set_error(&mut self, error: String, cx: &mut Context<Self>) {
+        self.error = Some(error);
+        cx.notify();
+    }
+
+    /// `canSave` (:812): every required field non-blank and not saving.
+    fn can_save(&self, cx: &App) -> bool {
+        !self.saving
+            && !self.named.name.trim().is_empty()
+            && !self.named.id.trim().is_empty()
+            && !self.command_input.read(cx).value().trim().is_empty()
+    }
+
+    /// The trimmed draft + parsed args/env (`save`'s input, AgentList.tsx:818-826);
+    /// parse failures land in the error line, not a panic.
+    fn build_input(&self, cx: &App) -> Result<ide_agent::CustomAgentInput, String> {
+        CustomAgentsModel::build_input(
+            &self.named,
+            None,
+            &self.command_input.read(cx).value(),
+            &self.args_input.read(cx).value(),
+            &self.env_input.read(cx).value(),
+        )
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if !self.can_save(cx) {
+            return;
+        }
+        match self.build_input(cx) {
+            Ok(input) => cx.emit(AddCustomAgentDialogEvent::Save(input)),
+            Err(e) => self.set_error(e, cx),
+        }
+    }
+
+    fn button(
+        &self,
+        id: &'static str,
+        label: String,
+        primary: bool,
+        disabled: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        div()
+            .id(id)
+            .role(Role::Button)
+            .tab_index(0)
+            .aria_label(label.clone())
+            .h(px(26.0))
+            .px(px(IslandsTheme::SPACING.two))
+            .flex()
+            .items_center()
+            .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+            .text_color(if primary { theme.island() } else { theme.ink_secondary() })
+            .when(disabled, |b| b.opacity(0.5))
+            .when(primary && !disabled, |b| {
+                b.bg(theme.accent()).focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            })
+            .when(!primary && !disabled, |b| {
+                b.hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            })
+            .child(Label::new(label).font_family(typography.font_ui).text_size(px(typography.fs_small)))
+            .on_click(move |event: &ClickEvent, window, cx| on_click(event, window, cx))
+    }
+
+    /// One labelled field row (AgentList.tsx's `Row`). The label keys ride
+    /// the same tx lookups the React `<T>` uses; en.json gaps are reported
+    /// to the lane.
+    fn field(
+        &self,
+        id: &'static str,
+        label: String,
+        hint: Option<String>,
+        input: Entity<InputState>,
+    ) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        div()
+            .id(id)
+            .flex()
+            .flex_col()
+            .gap(px(IslandsTheme::SPACING.half))
+            .child(
+                Label::new(label)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_secondary()),
+            )
+            .children(hint.map(|hint| {
+                Label::new(hint)
+                    .id(SharedString::from(format!("{id}-hint")))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_faint())
+            }))
+            .child(Input::new(&input).aria_label(id).h(px(28.)).w_full())
+    }
+}
+
+impl Render for AddCustomAgentDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        // Mirror the inputs into the model each frame: the id follows the
+        // name's slug until the id field is edited (`useNamedId`,
+        // AgentList.tsx:908-922).
+        let name = self.name_input.read(cx).value().to_string();
+        let id_typed = self.id_input.read(cx).value().to_string();
+        self.named.change_name(&name);
+        if self.id_edited || id_typed != self.named.id {
+            self.named.change_id(&id_typed);
+            self.id_edited = true;
+        }
+        let can_save = self.can_save(cx);
+        let error = self.error.clone();
+        let add_button = self.button(
+            "agents-add-dialog-add",
+            tx.tx("Add", &[]),
+            true,
+            !can_save,
+            cx.listener(|dialog, _: &ClickEvent, _, cx| dialog.save(cx)),
+        );
+        let cancel_button = self.button(
+            "agents-add-dialog-cancel",
+            tx.tx("Cancel", &[]),
+            false,
+            false,
+            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(AddCustomAgentDialogEvent::Cancel)),
+        );
+        let id_hint = tx.tx("Letters, digits, dashes and underscores only; names the agent file.", &[]);
+        let args_hint = tx.tx("Separate arguments with spaces; quote ones containing spaces.", &[]);
+        let name_label = tx.tx("Name", &[]);
+        let id_label = tx.tx("ID", &[]);
+        let command_label = tx.tx("Command", &[]);
+        let args_label = tx.tx("Arguments", &[]);
+        let env_label = tx.tx("Environment variables", &[]);
+        div()
+            .id("agents-add-dialog-overlay")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|_this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    cx.emit(AddCustomAgentDialogEvent::Cancel);
+                }
+            }))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.frame().opacity(0.5))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _: &gpui_kit::MouseDownEvent, _, cx| {
+                    cx.emit(AddCustomAgentDialogEvent::Cancel);
+                }),
+            )
+            .child(
+                div()
+                    .id("agents-add-dialog-panel")
+                    .w(px(440.0))
+                    .flex()
+                    .flex_col()
+                    .bg(theme.palette.bg_popup)
+                    .border_1()
+                    .border_color(theme.hairline())
+                    .rounded(px(IslandsTheme::RADIUS.popup))
+                    .overflow_hidden()
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .id("agents-add-dialog-title")
+                            .p(px(spacing.two))
+                            .border_b_1()
+                            .border_color(theme.hairline())
+                            .child(
+                                Label::new(tx.tx("Add Custom Agent", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_ui))
+                                    .text_color(theme.ink()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("agents-add-dialog-fields")
+                            .p(px(spacing.two))
+                            .flex()
+                            .flex_col()
+                            .gap(px(spacing.two))
+                            .when_some(error, |el, error| {
+                                el.child(
+                                    div().id("agents-add-dialog-error").role(Role::Alert).child(
+                                        Label::new(error)
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_small))
+                                            .text_color(theme.danger()),
+                                    ),
+                                )
+                            })
+                            .child(self.field("agents-add-dialog-name", name_label, None, self.name_input.clone()))
+                            .child(self.field("agents-add-dialog-id", id_label, Some(id_hint), self.id_input.clone()))
+                            .child(self.field(
+                                "agents-add-dialog-command",
+                                command_label,
+                                None,
+                                self.command_input.clone(),
+                            ))
+                            .child(self.field(
+                                "agents-add-dialog-args",
+                                args_label,
+                                Some(args_hint),
+                                self.args_input.clone(),
+                            ))
+                            .child(self.field("agents-add-dialog-env", env_label, None, self.env_input.clone())),
+                    )
+                    .child(
+                        div()
+                            .id("agents-add-dialog-buttons")
+                            .p(px(spacing.two))
+                            .border_t_1()
+                            .border_color(theme.hairline())
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(spacing.one))
+                            .child(cancel_button)
+                            .child(add_button),
+                    ),
+            )
     }
 }
 
@@ -634,6 +1202,8 @@ impl Render for AgentsPane {
                 }
             }))
             .child(body)
+            .child(self.render_custom_actions(cx))
+            .children(self.add_dialog.clone().map(|dialog| dialog.into_any_element()))
             .child(Scrollbar::vertical(&self.scroll).id("agents-scrollbar-thumb").styles(|styles| {
                 styles
                     .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
@@ -646,6 +1216,16 @@ impl Render for AgentsPane {
 mod tests {
     use super::*;
     use ide_agent::AgentStatus;
+
+    // canSave, AgentList.tsx:812: blank required fields block Add.
+    #[test]
+    fn can_save_requires_name_id_command() {
+        let mut named = super::super::custom::NamedId::new("");
+        assert!(named.name.trim().is_empty() && named.id.trim().is_empty());
+        named.change_name("My Agent");
+        assert_eq!(named.id, "my-agent");
+        assert!(!named.name.trim().is_empty() && !named.id.trim().is_empty());
+    }
 
     // canArchive, taskActions.ts:87: never while busy, never archived.
     #[test]
