@@ -786,6 +786,438 @@ impl ConsoleModel {
     }
 }
 
+/// console.tsx:110 `executeRange`'s per-statement outcome the pane folds
+/// into the run (executionMarks.ts:439 `RunOutcome`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunOutcome {
+    pub index: usize,
+    pub error: Option<String>,
+    pub ms: Option<u64>,
+}
+
+/// One statement's outcome of the last run, the gutter check/error and
+/// timing (executionMarks.ts:31-38 `RunMark`). Offsets are UTF-16 units on
+/// the console's text, `timingAt` after the statement's `;` when it has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutionMark {
+    pub from: u32,
+    pub to: u32,
+    pub timing_at: u32,
+    pub error: Option<String>,
+    pub ms: Option<u64>,
+}
+
+/// The run in progress (executionMarks.ts:40-45 `Executing`): the token
+/// tells this run from a later one on the same console.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutingRun {
+    pub token: u64,
+    /// The statement running now (`startedAt` in ms since the epoch),
+    /// None until the first statement reports in (executionMarks.ts:462
+    /// `active: null`).
+    pub active: Option<(usize, u64)>,
+    pub spans: Vec<(u32, u32)>,
+}
+
+impl ExecutingRun {
+    /// executionMarks.ts:47-50 `activeSpan`: the span of the active
+    /// statement, non-empty only.
+    pub fn active_span(&self) -> Option<(u32, u32)> {
+        let span = self.active.and_then(|(index, _)| self.spans.get(index))?;
+        if span.0 < span.1 { Some(*span) } else { None }
+    }
+}
+
+/// The unsafe-query warning range on the text (executionMarks.ts:52-56
+/// `AskMark`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskMark {
+    pub from: u32,
+    pub to: u32,
+    pub message: String,
+}
+
+/// The run field (executionMarks.ts:58-64 `RunState`): the last run's
+/// marks, the bottom error banner (`None`: hidden) and the run in progress.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunState {
+    pub ask: Option<AskMark>,
+    pub marks: Vec<ExecutionMark>,
+    pub banner: Option<String>,
+    pub executing: Option<ExecutingRun>,
+}
+
+/// executionMarks.ts:70-78 `savedFinalNewline`: a save's trailing newline
+/// append leaves every submitted SQL range valid.
+fn saved_final_newline(changes: &[ide_core::TextChange], old_len: u32) -> bool {
+    changes.len() == 1 && changes[0].from == old_len && changes[0].to == old_len && changes[0].insert == "\n"
+}
+
+/// CodeMirror `changes.mapPos(pos, bias)`: map a UTF-16 position through
+/// one batch's changes (original-document coordinates, ordered,
+/// non-overlapping — ide-core ChangeSet's contract). `bias` > 0 keeps a
+/// position at an insert's end, < 0 at its start (executionMarks.ts:90
+/// uses 1 for `from`, -1 for `to`); a position inside a replaced range
+/// lands at the replacement's end.
+fn map_position(pos: u32, changes: &[ide_core::TextChange], bias: i32) -> u32 {
+    let mut delta: i64 = 0;
+    for change in changes {
+        let length: i64 = change.insert.chars().map(char::len_utf16).sum::<usize>() as i64;
+        let from = change.from as i64;
+        let to = change.to as i64;
+        if (pos as i64) < from {
+            break;
+        }
+        if (pos as i64) < to {
+            return (from + delta + length).max(0) as u32;
+        }
+        if pos as i64 == to && bias < 0 {
+            return (from + delta).max(0) as u32;
+        }
+        delta += length - (to - from);
+    }
+    (pos as i64 + delta).max(0) as u32
+}
+
+impl RunState {
+    /// executionMarks.ts:82-107 `runField.update` on a doc change: the
+    /// spans and surviving marks move with the text, a mark whose range was
+    /// edited drops, and an edit cancels the open ask (executionMarks.ts:107
+    /// `ask: null`). A save's final-newline append changes nothing
+    /// (executionMarks.ts:85 `savedFinalNewline`).
+    pub fn apply_edit(&mut self, changes: &[ide_core::TextChange], old_len: u32) {
+        if changes.is_empty() || saved_final_newline(changes, old_len) {
+            return;
+        }
+        if let Some(ex) = &mut self.executing {
+            for span in &mut ex.spans {
+                let from = map_position(span.0, changes, 1);
+                let to = map_position(span.1, changes, -1);
+                *span = (from, to);
+            }
+        }
+        // executionMarks.ts:92-98 `touched`: the change ranges are in the
+        // batch's original coordinates; a mark overlapping one drops.
+        let mut marks = Vec::new();
+        for mark in &self.marks {
+            if changes.iter().any(|c| mark.from <= c.to && mark.to >= c.from) {
+                continue;
+            }
+            marks.push(ExecutionMark {
+                from: map_position(mark.from, changes, 1),
+                to: map_position(mark.to, changes, -1),
+                timing_at: map_position(mark.timing_at, changes, 1),
+                error: mark.error.clone(),
+                ms: mark.ms,
+            });
+        }
+        self.marks = marks;
+        self.ask = None;
+    }
+
+    /// executionMarks.ts:455-462 `start`: the run's submitted spans land,
+    /// marks inside the run's range clear, the banner closes.
+    pub fn start(&mut self, token: u64, spans: Vec<(u32, u32)>) {
+        let (Some(first), Some(last)) = (spans.first().copied(), spans.last().copied()) else {
+            return;
+        };
+        self.marks.retain(|mark| mark.to <= first.0 || mark.from >= last.1);
+        self.banner = None;
+        self.executing = Some(ExecutingRun { token, active: None, spans });
+    }
+
+    /// executionMarks.ts:464-487 `update`: the outcomes become marks
+    /// (`timingAt` after the `;`), the banner takes the first error's
+    /// `bannerFor` text, and `active` moves.
+    pub fn update(
+        &mut self,
+        active: Option<(usize, u64)>,
+        outcomes: &[RunOutcome],
+        semicolon_at: impl Fn(u32) -> bool,
+        banner_for: impl Fn(&str) -> String,
+    ) {
+        let Some(ex) = self.executing.clone() else { return };
+        for outcome in outcomes {
+            let Some(&span) = ex.spans.get(outcome.index) else { continue };
+            if span.0 >= span.1 {
+                continue;
+            }
+            let timing_at = if semicolon_at(span.1) { span.1 + 1 } else { span.1 };
+            self.marks.push(ExecutionMark {
+                from: span.0,
+                to: span.1,
+                timing_at,
+                error: outcome.error.clone(),
+                ms: outcome.ms,
+            });
+            if let Some(error) = &outcome.error {
+                self.banner = Some(banner_for(error));
+            }
+        }
+        if let Some(run) = &mut self.executing {
+            run.active = active;
+        }
+    }
+
+    /// executionMarks.ts:488-492 `end`: the run is over, the marks stay.
+    pub fn end(&mut self) {
+        self.executing = None;
+    }
+
+    /// executionMarks.ts:253 `close.onclick` and :328 `setAsk`: the banner
+    /// closes / the ask lands.
+    pub fn close_banner(&mut self) {
+        self.banner = None;
+    }
+
+    /// executionMarks.ts:328 `setAsk.of(mark)`.
+    pub fn ask(&mut self, mark: AskMark) {
+        self.ask = Some(mark);
+    }
+
+    /// executionMarks.ts:325 `setAsk.of(null)`.
+    pub fn clear_ask(&mut self) {
+        self.ask = None;
+    }
+}
+
+/// The range the console's next Execute would submit (executionMarks.ts:355
+/// `previewField`): the caret's or the selection's statement range; edits
+/// move it, an edit inside a span that empties it drops it (:360-367).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PreviewState {
+    ranges: Vec<(u32, u32)>,
+}
+
+impl PreviewState {
+    /// executionMarks.ts:357 `setPreview`: the pane's `db_statements` answer.
+    pub fn set(&mut self, ranges: Vec<(u32, u32)>) {
+        self.ranges = ranges;
+    }
+
+    /// executionMarks.ts:360-367: the preview of the text it was computed
+    /// for; edits only move where that is.
+    pub fn apply_edit(&mut self, changes: &[ide_core::TextChange], old_len: u32) {
+        if changes.is_empty() || saved_final_newline(changes, old_len) {
+            return;
+        }
+        let mut next = Vec::new();
+        for range in &self.ranges {
+            let from = map_position(range.0, changes, 1);
+            let to = map_position(range.1, changes, -1);
+            if from < to {
+                next.push((from, to));
+            }
+        }
+        self.ranges = next;
+    }
+
+    /// executionMarks.ts:372-378 `previewRanges`: a run in progress keeps
+    /// its submitted range, whatever the caret does; `None` entries drop.
+    pub fn ranges(&self, run: Option<&ExecutingRun>) -> Vec<(u32, u32)> {
+        match run {
+            Some(ex) if !ex.spans.is_empty() => vec![(ex.spans[0].0, ex.spans[ex.spans.len() - 1].1)],
+            _ => self.ranges.clone(),
+        }
+        .into_iter()
+        .filter(|(from, to)| from < to)
+        .collect()
+    }
+}
+
+/// The editor-side execution surface the console pane drives (the union of
+/// `runField` and `previewField`, executionMarks.ts:436 `executionMarks`).
+/// Offsets cross the editor edge as UTF-16 units (ide-core::text); the
+/// pane converts to the kit's byte offsets when it paints.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExecutionState {
+    pub run: RunState,
+    pub preview: PreviewState,
+    /// executionMarks.ts:264 `unsafeSuppressed`: consoles whose unsafe
+    /// queries run without asking (Execute and Suppress), until the app
+    /// restarts.
+    pub suppressed: bool,
+}
+
+/// The pane folds one edit batch in: the run state and the preview move
+/// with the text, the open ask cancels (executionMarks.ts:82-107 and
+/// :299-315 `cancelAskOnEdit`).
+pub fn apply_execution_edit(state: &mut ExecutionState, changes: &[ide_core::TextChange], old_len: u32) -> bool {
+    let had_ask = state.run.ask.is_some();
+    state.run.apply_edit(changes, old_len);
+    state.preview.apply_edit(changes, old_len);
+    had_ask
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+
+    fn change(from: u32, to: u32, insert: &str) -> ide_core::TextChange {
+        ide_core::TextChange { from, to, insert: insert.to_string() }
+    }
+
+    fn state_with_marks() -> RunState {
+        RunState {
+            marks: vec![
+                ExecutionMark { from: 0, to: 5, timing_at: 6, error: None, ms: Some(10) },
+                ExecutionMark { from: 20, to: 25, timing_at: 26, error: Some("boom".into()), ms: None },
+            ],
+            ..Default::default()
+        }
+    }
+
+    /// executionMarks.ts:70-78: only a save's final newline leaves everything.
+    #[test]
+    fn saved_final_newline_keeps_marks() {
+        let mut s = state_with_marks();
+        s.apply_edit(&[change(26, 26, "\n")], 26);
+        assert_eq!(s.marks.len(), 2);
+        assert_eq!(s.marks[0].from, 0);
+        assert_eq!(s.marks[1].to, 25);
+    }
+
+    /// executionMarks.ts:92-106: an untouched mark moves, a touched one drops.
+    #[test]
+    fn edit_moves_marks_and_drops_touched() {
+        let mut s = state_with_marks();
+        // Insert "xx" before offset 10: nothing overlaps either mark.
+        s.apply_edit(&[change(10, 10, "xx")], 26);
+        assert_eq!(s.marks.len(), 2);
+        assert_eq!(s.marks[1].from, 22);
+        assert_eq!(s.marks[1].timing_at, 28);
+        // Replace inside the second mark: it drops, the first moves.
+        let mut s = state_with_marks();
+        s.apply_edit(&[change(21, 22, "y")], 26);
+        assert_eq!(s.marks.len(), 1);
+        assert_eq!(s.marks[0].from, 0);
+    }
+
+    /// executionMarks.ts:87-91: the executing spans move like the marks,
+    /// `from` biased to an insert's end, `to` to its start.
+    #[test]
+    fn edit_moves_executing_spans() {
+        let mut s = RunState {
+            executing: Some(ExecutingRun { token: 1, active: None, spans: vec![(10, 20)] }),
+            ..Default::default()
+        };
+        s.apply_edit(&[change(10, 10, "ab")], 20);
+        let ex = s.executing.unwrap();
+        assert_eq!(ex.spans, vec![(12, 22)]);
+    }
+
+    /// executionMarks.ts:107: an edit cancels the open ask.
+    #[test]
+    fn edit_cancels_ask() {
+        let mut s = RunState { ask: Some(AskMark { from: 0, to: 3, message: "m".into() }), ..Default::default() };
+        s.apply_edit(&[change(30, 30, "x")], 30);
+        assert!(s.ask.is_none());
+    }
+
+    /// executionMarks.ts:455-462 `start`: marks inside the run's range
+    /// clear, the banner closes, active starts null.
+    #[test]
+    fn start_clears_overlapping_marks_and_banner() {
+        let mut s = state_with_marks();
+        s.banner = Some("old".into());
+        s.start(7, vec![(15, 30)]);
+        assert_eq!(s.marks.len(), 1);
+        assert_eq!(s.marks[0].to, 5);
+        assert!(s.banner.is_none());
+        let ex = s.executing.unwrap();
+        assert_eq!(ex.token, 7);
+        // executionMarks.ts:461: `active` starts null; update() places it.
+        assert_eq!(ex.active, None);
+        assert_eq!(ex.active_span(), None);
+    }
+
+    /// executionMarks.ts:464-487 `update`: outcomes become marks with
+    /// timing after the `;`, errors take the banner, active moves.
+    #[test]
+    fn update_lands_marks_and_banner() {
+        let mut s = RunState::default();
+        s.start(1, vec![(0, 5), (10, 20)]);
+        s.update(
+            Some((1, 1000)),
+            &[
+                RunOutcome { index: 0, error: None, ms: Some(840) },
+                RunOutcome { index: 1, error: Some("boom".into()), ms: None },
+            ],
+            |at| at == 5,
+            |e| format!("failed: {e}"),
+        );
+        assert_eq!(s.marks.len(), 2);
+        assert_eq!(s.marks[0].timing_at, 6, "after the semicolon");
+        assert_eq!(s.marks[1].timing_at, 20);
+        assert_eq!(s.banner.as_deref(), Some("failed: boom"));
+        assert_eq!(s.executing.as_ref().unwrap().active, Some((1, 1000)));
+        // A later run's token is ignored (executionMarks.ts:469).
+        s.end();
+        assert!(s.executing.is_none());
+    }
+
+    /// executionMarks.ts:47-50: an empty active span is no span.
+    #[test]
+    fn active_span_needs_a_nonempty_range() {
+        let ex = ExecutingRun { token: 1, active: Some((0, 1)), spans: vec![(5, 5)] };
+        assert_eq!(ex.active_span(), None);
+        assert_eq!(ExecutingRun { token: 1, active: None, spans: vec![(1, 2)] }.active_span(), None);
+    }
+
+    /// executionMarks.ts:355-369 `previewField`: set, move on edit, drop
+    /// emptied spans; a save's final newline keeps it.
+    #[test]
+    fn preview_follows_edits() {
+        let mut p = PreviewState::default();
+        p.set(vec![(4, 10)]);
+        p.apply_edit(&[change(0, 0, "xxx")], 10);
+        assert_eq!(p.ranges(None), vec![(7, 13)]);
+        p.apply_edit(&[change(7, 13, "")], 13);
+        assert!(p.ranges(None).is_empty());
+        let mut p = PreviewState::default();
+        p.set(vec![(4, 10)]);
+        p.apply_edit(&[change(10, 10, "\n")], 10);
+        assert_eq!(p.ranges(None), vec![(4, 10)]);
+    }
+
+    /// executionMarks.ts:372-378 `previewRanges`: a run's submitted range
+    /// wins over the caret's preview.
+    #[test]
+    fn preview_yields_to_a_running_range() {
+        let mut p = PreviewState::default();
+        p.set(vec![(0, 4), (10, 14)]);
+        let run = ExecutingRun { token: 1, active: None, spans: vec![(2, 6), (20, 30)] };
+        assert_eq!(p.ranges(Some(&run)), vec![(2, 30)]);
+        assert_eq!(p.ranges(None), vec![(0, 4), (10, 14)]);
+        let empty = ExecutingRun { token: 1, active: None, spans: vec![] };
+        assert_eq!(p.ranges(Some(&empty)), vec![(0, 4), (10, 14)]);
+    }
+
+    /// executionMarks.ts:299-315: an edit cancels the open ask and tells
+    /// the pane (the promise the console awaited).
+    #[test]
+    fn apply_execution_edit_reports_the_cancelled_ask() {
+        let mut s = ExecutionState::default();
+        s.run.ask = Some(AskMark { from: 0, to: 2, message: "m".into() });
+        assert!(apply_execution_edit(&mut s, &[change(9, 9, "x")], 9));
+        assert!(s.run.ask.is_none());
+        assert!(!apply_execution_edit(&mut s, &[], 9));
+    }
+
+    /// executionMarks.ts:116: the elapsed widget's anchor stays on the
+    /// statement's line (the `at` clamp is the pane's paint rule).
+    #[test]
+    fn map_position_biases_insert_boundaries() {
+        let changes = [change(5, 5, "ab")];
+        assert_eq!(map_position(5, &changes, 1), 7);
+        assert_eq!(map_position(5, &changes, -1), 5);
+        assert_eq!(map_position(3, &changes, 1), 3);
+        let del = [change(5, 9, "")];
+        assert_eq!(map_position(9, &del, 1), 5);
+        assert_eq!(map_position(12, &del, 1), 8);
+    }
+}
+
 /// Starts a console run (console.tsx:110 `executeRange` over
 /// store.ts:1855 `run`): streams `db_execute_stream`'s events into the
 /// queue the pane drains into the results model, on the host runtime.

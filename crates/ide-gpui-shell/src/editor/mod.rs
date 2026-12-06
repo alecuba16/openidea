@@ -28,17 +28,21 @@ pub mod sticky;
 #[cfg(test)]
 pub mod undo;
 
+use crate::database::console::{ExecutionState, RunOutcome};
 use crate::debugger;
 use crate::debugger::breakpoints::{GutterClick, GutterClickButton};
 use crate::editor::find_strip::FindStrip;
 use crate::gutter::{BreakpointLineDecorations, GutterLineDecorations, GutterMark};
 use crate::theme::IslandsTheme;
 use gpui_kit::Focusable;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
     Editor, EditorState, GutterColumn, GutterStyle, InputEdit, InputEditsEvent, InputEvent, InputHitArea,
-    LineDecorationCollection, Position, Rope, RopeExt, TextDecorationCollection,
+    LineDecoration, LineDecorationCollection, LineDecorationProvider, Position, RangeDecoration,
+    RangeDecorationCollection, Rope, RopeExt, TextDecoration, TextDecorationCollection,
 };
 use gpui_kit::component::label::Label;
+use gpui_kit::component::{IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, Task, Window, div, px, relative};
 use ide_core::error::ErrorKind;
@@ -56,6 +60,139 @@ use tokio::sync::mpsc;
 
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
+
+/// executionMarks.ts's gutter row the execution provider paints: the
+/// 0-based buffer row plus the marker's look (ExecutingMarker :184-193,
+/// RunMarker :195-219 — the warning arm the unsafe ask owns).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutionGutterMark {
+    pub row: usize,
+    pub look: ExecutionMarkLook,
+    /// The marker's tooltip: the error text, the timing, or the unsafe
+    /// warning (:216/:208).
+    pub tooltip: String,
+}
+
+/// The gutter marker looks (executionMarks.ts:184-219).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionMarkLook {
+    /// spinnerNode, title "Executing" (:189-191).
+    Executing,
+    /// iconNode check, tooltip "Executed" (:211-216).
+    Ok,
+    /// iconNode error, tooltip the error (:216).
+    Error,
+    /// iconNode warning, tooltip the ask's message (:206-209).
+    Warning,
+}
+
+impl ExecutionMarkLook {
+    /// The marker's lucide glyph, the iconNode ids (:189, :207, :211-214).
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Executing => "icons/loader-circle.svg",
+            Self::Ok => "icons/circle-check.svg",
+            Self::Error => "icons/circle-x.svg",
+            Self::Warning => "icons/triangle-alert.svg",
+        }
+    }
+
+    /// The marker's color: the spinner accent, the check --success, the
+    /// error --danger, the warning --warning (Database.module.css:860,
+    /// :426-436).
+    fn color(self, theme: &IslandsTheme) -> gpui_kit::gpui::Hsla {
+        match self {
+            Self::Executing => theme.palette.accent,
+            Self::Ok => theme.success(),
+            Self::Error => theme.danger(),
+            Self::Warning => theme.warning(),
+        }
+    }
+
+    /// One mark as a kit line decoration: the marker in the gutter's icon
+    /// column, no row band (the reference paints only the marker).
+    fn line_decoration(self, row: usize, theme: &IslandsTheme) -> LineDecoration {
+        LineDecoration::new(row).with_gutter_icon(self.icon(), self.color(theme))
+    }
+}
+
+/// The execution provider, the pane's third gutter collection: same
+/// shape as BreakpointLineDecorations but over the console run's marks
+/// (executionMarks.ts:221-237 `runGutter`).
+struct ExecutionLineDecorations {
+    marks: Rc<RefCell<Vec<ExecutionGutterMark>>>,
+}
+
+impl ExecutionLineDecorations {
+    fn new(marks: Rc<RefCell<Vec<ExecutionGutterMark>>>) -> Self {
+        Self { marks }
+    }
+
+    fn visible_decorations(&self, rows: std::ops::Range<usize>, theme: &IslandsTheme) -> Vec<LineDecoration> {
+        self.marks
+            .borrow()
+            .iter()
+            .filter(|mark| rows.contains(&mark.row))
+            .map(|mark| mark.look.line_decoration(mark.row, theme))
+            .collect()
+    }
+}
+
+impl LineDecorationProvider for ExecutionLineDecorations {
+    fn line_decorations(&self, rows: std::ops::Range<usize>, cx: &gpui_kit::App) -> Vec<LineDecoration> {
+        self.visible_decorations(rows, ide_gpui::platform::theme::theme(cx))
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
+    }
+}
+
+/// executionMarks.ts:259 `AskChoice`: the answer the ask banner takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionAskChoice {
+    Execute,
+    Suppress,
+    Cancel,
+}
+
+/// The text-side paints (executionMarks.ts:110-129): the executing span's
+/// background, the error marks' wavy line, the ask's wavy line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExecutionWash {
+    /// cm-openidea-db-executing: --accent-soft background (:118).
+    Executing,
+    /// cm-openidea-db-error: wavy --danger underline (:122).
+    Error,
+    /// cm-openidea-db-warning: wavy --wave-warning underline (:127).
+    Warning,
+}
+
+impl ExecutionWash {
+    fn style(self, theme: &IslandsTheme) -> gpui_kit::gpui::HighlightStyle {
+        use gpui_kit::gpui::{HighlightStyle, UnderlineStyle, px};
+        match self {
+            Self::Executing => {
+                HighlightStyle { background_color: Some(theme.palette.accent_soft), ..Default::default() }
+            }
+            Self::Error | Self::Warning => HighlightStyle {
+                underline: Some(UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(if self == Self::Error { theme.danger() } else { theme.warning() }),
+                    wavy: true,
+                }),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+/// executionMarks.ts:116 `state.sliceDoc(to, to + 1) === ";"`: the char
+/// at a UTF-16 offset (NUL past the end).
+fn char_at(text: &str, at: u32) -> char {
+    let byte = utf16_offset_to_byte(text, at as usize);
+    text[byte..].chars().next().unwrap_or('\0')
+}
 
 /// Maps the kit's MouseButton onto the breakpoint decision's button
 /// half (breakpointGutter.ts's `e.button` reads: 0 left, 1 middle,
@@ -657,6 +794,31 @@ pub struct EditorPane {
     /// Edit click; the Done/Removed events apply back through the same
     /// store patch + host sync path the gutter toggle uses.
     breakpoint_dialog: Option<Entity<debugger::breakpoint_dialog::BreakpointDialog>>,
+    /// The console run state this pane paints for its file
+    /// (executionMarks.ts `runField` + `previewField`): set by the console
+    /// pane that drives the run, `None` on plain editors. Kept inline so
+    /// the pane can answer counters without a host hop.
+    execution: Option<ExecutionState>,
+    /// The execution marks the third gutter provider paints
+    /// (executionMarks.ts:221-237 `runGutter`), rebuilt from
+    /// `execution` after every run step.
+    execution_marks: Rc<RefCell<Vec<ExecutionGutterMark>>>,
+    /// The execution provider's collection (the breakpoint provider's
+    /// own-slot shape).
+    execution_collection: Option<LineDecorationCollection>,
+    /// The washes and wavy underlines (executionMarks.ts:110-129
+    /// `EditorView.decorations`): the executing span's accent-soft
+    /// background, the error marks' wavy danger line, the ask's wavy
+    /// warning line.
+    execution_washes: Option<TextDecorationCollection>,
+    /// The current-statement border (executionMarks.ts:386-425
+    /// `previewBoxes`): one frame around each range the next Execute
+    /// would submit.
+    execution_frames: Option<RangeDecorationCollection>,
+    /// The last banner answer while an unsafe-query ask is open
+    /// (executionMarks.ts:262 `askAnswers`); `take_execution_choice`
+    /// drains it.
+    execution_choice: Option<ExecutionAskChoice>,
 }
 
 /// The dialog-open uitest surface: whether the properties editor is
@@ -849,6 +1011,12 @@ impl EditorPane {
             _outline_debounce: None,
             published_focus: false,
             breakpoint_dialog: None,
+            execution: None,
+            execution_marks: Rc::new(RefCell::new(Vec::new())),
+            execution_collection: None,
+            execution_washes: None,
+            execution_frames: None,
+            execution_choice: None,
         }
     }
 
@@ -937,6 +1105,21 @@ impl EditorPane {
                         cx,
                     )
                 });
+                // executionMarks.ts `executionMarks`: a THIRD gutter
+                // provider plus the wash and frame collections, all on
+                // their own slots so the diagnostics swap sites never
+                // touch them. The collections exist for every pane (a
+                // plain editor simply never swaps marks in).
+                let execution_collection = editor.update(cx, |state, cx| {
+                    state.create_line_decorations_collection(
+                        Rc::new(ExecutionLineDecorations::new(self.execution_marks.clone())),
+                        cx,
+                    )
+                });
+                let execution_washes =
+                    editor.update(cx, |state, cx| state.create_decorations_collection(Vec::new(), cx));
+                let execution_frames =
+                    editor.update(cx, |state, cx| state.create_range_decorations_collection(Vec::new(), cx));
                 // Sticky scroll's pinned rows (C2): the kit asks the overlay
                 // renderer at prepaint with the frame's layout; the pane's
                 // sticky_lines reads decide what pins (the config's enabled
@@ -1001,6 +1184,9 @@ impl EditorPane {
                 self.rainbow_collection = rainbow_collection;
                 self.gutter_collection = Some(gutter_collection);
                 self.breakpoint_collection = Some(breakpoint_collection);
+                self.execution_collection = Some(execution_collection);
+                self.execution_washes = Some(execution_washes);
+                self.execution_frames = Some(execution_frames);
                 self.diagnostics_collection = Some(diagnostics_collection);
                 // signature.rs: the per-document fetcher. doc_generation rides
                 // the fold stamp (RefreshGuard is the pane's editor-generation
@@ -1046,6 +1232,14 @@ impl EditorPane {
             let byte = utf16_offset_to_byte(&batch.base_text, first.from as usize);
             line_start(&batch.base_text, byte)
         });
+        // executionMarks.ts:82-107 and :299-315: the run state and the
+        // preview move with the batch, and an edit cancels the open ask
+        // (the console pane reads the cancelled flag as its answer). Read
+        // before the send consumes the batch, like the rainbow offsets.
+        let execution_edit = self.execution.is_some().then(|| {
+            let old_len = utf16_len(&batch.base_text) as u32;
+            (batch.changes.changes.clone(), old_len)
+        });
         sync.send(batch);
         // The merge state follows the buffer: markers can be typed in or
         // broken by any edit, so every batch re-parses (conflicts.ts has no
@@ -1063,6 +1257,13 @@ impl EditorPane {
         self.schedule_fold_refresh(cx);
         self.schedule_outline_refresh(cx);
         self.paint_rainbow(cx);
+        // executionMarks.ts:82-107 and :299-315: the run state and the
+        // preview move with the batch, and an edit cancels the open ask
+        // (the console pane reads the cancelled flag as its answer).
+        if let (Some(execution), Some((changes, old_len))) = (&mut self.execution, execution_edit) {
+            crate::database::console::apply_execution_edit(execution, &changes, old_len);
+            self.paint_execution(cx);
+        }
         cx.notify();
     }
 
@@ -1481,6 +1682,215 @@ impl EditorPane {
     pub fn refresh_breakpoint_marks(&mut self, cx: &mut Context<Self>) {
         let marks = self.breakpoints.lock().map(|store| store.gutter_marks(&self.path)).unwrap_or_default();
         *self.breakpoint_marks.borrow_mut() = marks;
+        cx.notify();
+    }
+
+    /// executionMarks.ts `executionMarks`: the console pane binds this
+    /// file's editor to its run state (the console's editor kind). Every
+    /// later call goes through the pane's execution API.
+    pub fn bind_execution(&mut self, cx: &mut Context<Self>) {
+        self.execution = Some(ExecutionState::default());
+        self.paint_execution(cx);
+    }
+
+    /// The run's submitted spans land (executionMarks.ts:455-462 `start`).
+    pub fn execution_start(&mut self, token: u64, spans: Vec<(u32, u32)>, cx: &mut Context<Self>) {
+        if let Some(execution) = &mut self.execution {
+            execution.run.start(token, spans);
+            self.paint_execution(cx);
+        }
+    }
+
+    /// A run step's outcomes and active statement (executionMarks.ts:464-487
+    /// `update`). `banner_for` carries the first error's banner text.
+    pub fn execution_update(
+        &mut self,
+        active: Option<(usize, u64)>,
+        outcomes: Vec<RunOutcome>,
+        banner_for: impl Fn(&str) -> String + Clone,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match &self.state {
+            PaneState::Ready { doc, .. } => Some(doc.text.clone()),
+            _ => None,
+        };
+        if let Some(execution) = &mut self.execution {
+            let banner = banner_for.clone();
+            match &text {
+                Some(text) => {
+                    execution.run.update(active, &outcomes, |at| char_at(text, at) == ';', banner);
+                }
+                None => {
+                    execution.run.update(active, &outcomes, |_| false, banner);
+                }
+            }
+            self.paint_execution(cx);
+        }
+    }
+
+    /// executionMarks.ts:488-492 `end`.
+    pub fn execution_end(&mut self, cx: &mut Context<Self>) {
+        if let Some(execution) = &mut self.execution {
+            execution.run.end();
+            self.paint_execution(cx);
+        }
+    }
+
+    /// executionMarks.ts:348 `setPreview`: the range the next Execute
+    /// would submit, straight from the pane's `db_statements` answer.
+    pub fn execution_preview(&mut self, ranges: Vec<(u32, u32)>, cx: &mut Context<Self>) {
+        if let Some(execution) = &mut self.execution {
+            execution.preview.set(ranges);
+            self.paint_execution(cx);
+        }
+    }
+
+    /// executionMarks.ts:333-346 `confirmUnsafe`: the console pane asks
+    /// with the statement's unsafe range (already clamped to the text) and
+    /// the banner's message. A suppressed console never asks again
+    /// (executionMarks.ts:343 `unsafeSuppressed.add`).
+    pub fn execution_ask(&mut self, mark: crate::database::console::AskMark, cx: &mut Context<Self>) -> bool {
+        let Some(execution) = &mut self.execution else { return false };
+        if execution.suppressed {
+            return true;
+        }
+        execution.run.ask(mark);
+        self.execution_choice = None;
+        self.paint_execution(cx);
+        false
+    }
+
+    /// The ask banner's answer (executionMarks.ts:275 `answer`): Execute
+    /// and Suppress set the flag (:343), any choice closes the ask
+    /// (:325). The console pane drains this after its run decision.
+    pub fn take_execution_choice(&mut self, cx: &mut Context<Self>) -> Option<ExecutionAskChoice> {
+        let choice = self.execution_choice.take()?;
+        if let Some(execution) = &mut self.execution {
+            if choice == ExecutionAskChoice::Suppress {
+                execution.suppressed = true;
+            }
+            execution.run.clear_ask();
+        }
+        self.paint_execution(cx);
+        Some(choice)
+    }
+
+    /// The banner close button (executionMarks.ts:253 `close.onclick`; on
+    /// an ask banner the close answers Cancel, :289).
+    pub fn execution_banner_close(&mut self, cx: &mut Context<Self>) {
+        if let Some(execution) = &mut self.execution {
+            if execution.run.ask.is_some() {
+                self.execution_choice = Some(ExecutionAskChoice::Cancel);
+                execution.run.clear_ask();
+            } else {
+                execution.run.close_banner();
+            }
+        }
+        self.paint_execution(cx);
+    }
+
+    /// The uitest surface: how many execution marks the gutter paints
+    /// right now (expect_gutter_marks' shape).
+    pub fn execution_mark_count(&self) -> usize {
+        self.execution_marks.borrow().len()
+    }
+
+    /// Rebuilds every execution paint from the bound run state: the gutter
+    /// marks (executionMarks.ts:221-237 `runGutter`), the text washes
+    /// (:110-129 `EditorView.decorations`) and the current-statement frame
+    /// (:386-425 `previewBoxes`).
+    fn paint_execution(&mut self, cx: &mut Context<Self>) {
+        let Some(execution) = &self.execution else { return };
+        let PaneState::Ready { doc, .. } = &self.state else { return };
+        let text = doc.text.clone();
+        let row_of = |offset: u32| {
+            let byte = utf16_offset_to_byte(&text, offset as usize);
+            text[..byte].bytes().filter(|b| *b == b'\n').count()
+        };
+        let tx = i18n::text_catalogs(cx);
+        // The gutter rows: one RunMarker per mark on its statement's first
+        // line (:227-232), the ExecutingMarker on the active span's line
+        // (:233), the ask's warning marker on its own (:234).
+        let mut marks: Vec<ExecutionGutterMark> = execution
+            .run
+            .marks
+            .iter()
+            .map(|mark| {
+                let look = if mark.error.is_some() { ExecutionMarkLook::Error } else { ExecutionMarkLook::Ok };
+                let tooltip = match (&mark.error, mark.ms) {
+                    (Some(error), _) => error.clone(),
+                    (None, Some(ms)) => {
+                        format!("{} · {}", tx.tx("Executed", &[]), crate::database::results::format_elapsed(ms as f64))
+                    }
+                    (None, None) => tx.tx("Executed", &[]),
+                };
+                ExecutionGutterMark { row: row_of(mark.from), look, tooltip }
+            })
+            .collect();
+        if let Some((from, _)) = execution.run.executing.as_ref().and_then(|ex| ex.active_span()) {
+            marks.push(ExecutionGutterMark {
+                row: row_of(from),
+                look: ExecutionMarkLook::Executing,
+                tooltip: tx.tx("Executing", &[]),
+            });
+        }
+        if let Some(ask) = &execution.run.ask
+            && ask.from <= utf16_len(&text) as u32
+        {
+            marks.push(ExecutionGutterMark {
+                row: row_of(ask.from),
+                look: ExecutionMarkLook::Warning,
+                tooltip: ask.message.clone(),
+            });
+        }
+        marks.sort_by_key(|mark| mark.row);
+        marks.dedup_by_key(|mark| mark.row);
+        *self.execution_marks.borrow_mut() = marks;
+        // The text washes: the executing span's accent-soft background
+        // (:118, Database.module.css:832), the error marks' wavy danger
+        // line (:122, :437), the ask's wavy warning line (:127, :426).
+        if let Some(collection) = &self.execution_washes {
+            let theme = ide_gpui::platform::theme::theme(cx).clone();
+            let mut washes: Vec<(u32, u32, ExecutionWash)> = Vec::new();
+            if let Some((from, to)) = execution.run.executing.as_ref().and_then(|ex| ex.active_span()) {
+                washes.push((from, to, ExecutionWash::Executing));
+            }
+            for mark in &execution.run.marks {
+                if mark.error.is_some() {
+                    washes.push((mark.from, mark.to, ExecutionWash::Error));
+                }
+            }
+            if let Some(ask) = &execution.run.ask
+                && ask.from < ask.to
+            {
+                washes.push((ask.from, ask.to, ExecutionWash::Warning));
+            }
+            let decorations = washes
+                .iter()
+                .map(|(from, to, wash)| {
+                    let byte_from = utf16_offset_to_byte(&text, *from as usize);
+                    let byte_to = utf16_offset_to_byte(&text, *to as usize);
+                    TextDecoration::new(byte_from..byte_to, wash.style(&theme))
+                })
+                .collect();
+            collection.set(decorations, cx);
+        }
+        // The current-statement frame (:372-378 `previewRanges`: a run's
+        // submitted range wins over the caret's preview).
+        if let Some(collection) = &self.execution_frames {
+            let theme = ide_gpui::platform::theme::theme(cx).clone();
+            let frames = execution
+                .preview
+                .ranges(execution.run.executing.as_ref())
+                .into_iter()
+                .map(|(from, to)| {
+                    let byte_from = utf16_offset_to_byte(&text, from as usize);
+                    let byte_to = utf16_offset_to_byte(&text, to as usize);
+                    RangeDecoration::new(byte_from..byte_to).with_color(theme.palette.accent)
+                })
+                .collect();
+            collection.set(frames, cx);
+        }
         cx.notify();
     }
 
@@ -2637,6 +3047,91 @@ impl Render for EditorPane {
         // file name lives on the tab, cursor and dirty state on the status
         // bar, so the island is just the editor.
         let pane = div().id("editor-pane").size_full().flex().flex_col().bg(theme.island());
+        // executionMarks.ts:130/239-294 `showPanel`: the run's error banner
+        // or the unsafe-query ask below the editor, role alert, close on
+        // the end. The ask adds its Execute / Execute and Suppress actions
+        // (:290).
+        let tx = i18n::text_catalogs(cx);
+        let execution_banner = self.execution.as_ref().and_then(|execution| {
+            let ask = execution.run.ask.as_ref();
+            let message = ask.map(|ask| ask.message.clone()).or_else(|| execution.run.banner.clone())?;
+            let warning = ask.is_some();
+            let mut banner = div()
+                .id("db-execution-banner")
+                .role(gpui_kit::gpui::Role::Alert)
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(28.0))
+                .px_2()
+                .border_t_1()
+                .border_color(theme.palette.border)
+                .bg(if warning { theme.warning().opacity(0.12) } else { theme.danger().opacity(0.1) }
+                    .blend(theme.palette.bg_editor))
+                .child(
+                    div()
+                        .id("db-execution-banner-text")
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_size(px(IslandsTheme::TYPOGRAPHY.fs_ui))
+                        .text_color(theme.palette.fg_strong)
+                        .child(message.clone()),
+                );
+            if warning {
+                let execute = tx.tx("Execute", &[]);
+                let suppress = tx.tx("Execute and Suppress", &[]);
+                banner = banner
+                    .child(
+                        Button::new("db-execution-execute")
+                            .label(execute.clone())
+                            .accessibility_label(execute)
+                            .xsmall()
+                            .compact()
+                            .link()
+                            .text_color(theme.palette.link)
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.execution_choice = Some(ExecutionAskChoice::Execute);
+                                if let Some(execution) = &mut pane.execution {
+                                    execution.run.clear_ask();
+                                }
+                                pane.paint_execution(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("db-execution-suppress")
+                            .label(suppress.clone())
+                            .accessibility_label(suppress)
+                            .xsmall()
+                            .compact()
+                            .link()
+                            .text_color(theme.palette.link)
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.execution_choice = Some(ExecutionAskChoice::Suppress);
+                                if let Some(execution) = &mut pane.execution {
+                                    execution.run.clear_ask();
+                                    execution.suppressed = true;
+                                }
+                                pane.paint_execution(cx);
+                            })),
+                    );
+            }
+            let close = tx.tx("Close", &[]);
+            Some(
+                banner.child(
+                    Button::new("db-execution-banner-close")
+                        .icon(IconName::Close)
+                        .accessibility_label(close.clone())
+                        .tooltip(close)
+                        .xsmall()
+                        .compact()
+                        .ghost()
+                        .on_click(cx.listener(|pane, _, _, cx| pane.execution_banner_close(cx))),
+                ),
+            )
+        });
         // breakpointGutter.ts mousedown: the gutter's click routes through
         // the decision table (gutter_click_kind). The kit editor's own
         // handler ignores gutter clicks, so the unclaimed click bubbles to
@@ -2789,6 +3284,7 @@ impl Render for EditorPane {
                                 ),
                         )
                         .children(signature_popup)
+                        .children(execution_banner)
                         .children(
                             // The properties dialog paints above the
                             // editor island (Overlays.tsx's overlay stack).
@@ -2812,6 +3308,7 @@ mod tests {
         DocHandle, DocSync, GotoTarget, edits_to_change_set, full_replace_change_set, kit_language, sync_and_save,
     };
     use crate::test_host::TestHost;
+    use gpui_kit::component::input::LineDecorationProvider as _;
     use gpui_kit::component::input::{InputEdit, Rope};
     use ide_core::error::ErrorKind;
     use ide_core::{ChangeSet, LanguageId, TextChange};
@@ -3144,5 +3641,60 @@ mod tests {
         assert!(in_breakpoint_column(Some(GutterColumn::Icons)));
         assert!(in_breakpoint_column(Some(GutterColumn::Decorations)));
         assert!(in_breakpoint_column(None));
+    }
+
+    #[test]
+    fn execution_marks_paint_the_gutter_rows_of_their_statements() {
+        // executionMarks.ts:227-234 `runGutter` markers: a mark paints its
+        // statement's first line, the executing marker the active span's
+        // line, the ask's warning marker its own; one row keeps one marker
+        // (dedup on the line like RangeSet.of sorts).
+        let provider = super::ExecutionLineDecorations::new(std::rc::Rc::new(std::cell::RefCell::new(vec![
+            super::ExecutionGutterMark { row: 0, look: super::ExecutionMarkLook::Error, tooltip: "boom".into() },
+            super::ExecutionGutterMark {
+                row: 4,
+                look: super::ExecutionMarkLook::Executing,
+                tooltip: "Executing".into(),
+            },
+        ])));
+        assert!(provider.has_gutter_icons());
+        let theme = crate::theme::IslandsTheme::light();
+        let decorations = provider.visible_decorations(0..2, &theme);
+        assert_eq!(decorations.len(), 1);
+        assert_eq!(decorations[0].row(), 0);
+        assert_eq!(decorations[0].gutter_icon().map(|(icon, _)| icon.to_string()), Some("icons/circle-x.svg".into()));
+        let decorations = provider.visible_decorations(2..8, &theme);
+        assert_eq!(decorations.len(), 1);
+        assert_eq!(decorations[0].row(), 4);
+        assert_eq!(
+            decorations[0].gutter_icon().map(|(icon, _)| icon.to_string()),
+            Some("icons/loader-circle.svg".into())
+        );
+        assert!(provider.visible_decorations(8..20, &theme).is_empty());
+    }
+
+    #[test]
+    fn execution_washes_carry_the_reference_colours() {
+        // Database.module.css:832 (accent-soft bg), :437 (wavy danger),
+        // :426 (wavy warning): the three text paints the pane sets.
+        let theme = crate::theme::IslandsTheme::light();
+        let executing = super::ExecutionWash::Executing.style(&theme);
+        assert!(executing.background_color.is_some());
+        assert!(executing.underline.is_none());
+        let error = super::ExecutionWash::Error.style(&theme);
+        assert!(error.background_color.is_none());
+        assert!(error.underline.as_ref().is_some_and(|u| u.wavy));
+        assert!(super::ExecutionWash::Warning.style(&theme).underline.is_some());
+    }
+
+    #[test]
+    fn char_at_reads_semicolons_in_utf16_units() {
+        // executionMarks.ts:116: the char after a statement decides where
+        // the timing widget anchors; the offsets are UTF-16 units.
+        let text = "select 中; -- x";
+        // "中" is one UTF-16 unit here (BMP); offset 8 is the ";".
+        assert_eq!(super::char_at(text, 8), ';');
+        assert_eq!(super::char_at(text, 9), ' ');
+        assert_eq!(super::char_at(text, 99), '\0');
     }
 }
