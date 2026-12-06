@@ -179,6 +179,22 @@ next starts.
 | 6    | LSP surfaces completion (signature help, sticky scroll, rainbow brackets) + heavy features the shell lacks, in size order (debugger, agents, database, github; run/vcs/settings/terminal already exist in the shell and get parity checklists)                                                                                                                                         | per-feature parity checklists                                                                                                                                                   |
 | 7    | cutover review: default frontend switch, remove web-only code paths that GPUI cannot serve (webBridge decision), remote-dev verification against `openidea-server` via `CommandClient::Remote`                                                                                                                                                                                         | maintainer sign-off                                                                                                                                                             |
 
+Wave-5 progress (branch `gpui`): breadcrumbs landed early (commit 68cbabca5,
+see above). Multi-cursor landed: occurrence math ported from
+`src/editor/core/cm/editing.ts` into `editor/multi_cursor.rs`, the kit's native
+selection list carries the ranges (`add_selection`, per-range carets, edits
+apply bottom-up), actions `code.addCaretNextOccurrence`,
+`code.selectAllOccurrences`, `code.unselectOccurrence` ride the TS ids and
+presets unchanged (commit 5b6872cb3). Large-file gating landed: `document.ts`
+`bannerFor` semantics on `DocumentInfo.large/too_large` (backend thresholds
+5 MiB / 50 MiB, `ide-vfs/encoding.rs`), non-syncing docs skip edit sync and the
+LSP providers (commit a19b7cdf8). Run Anything landed: the palette from
+`src/features/run-anything/` with model.ts's filtering/groups, `runAnything.show`
+action, routing into RunPane configs and temporary shell commands, in-memory
+history for now (commit 5b71cb6d2). Remaining wave-5 work: IME,
+undo/redo depth, the too-large banner UI, project-trust, todo, scratch,
+welcome overlays, and the uitest/keyboard-walkthrough evidence round.
+
 Wave-4 progress (branch `gpui`): action-title localization landed with TS-parity
 semantics — `ActionRegistry` resolves source titles through `tx` at registration,
 `retitle` overrides localize through the catalog (verbatim raw,
