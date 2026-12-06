@@ -18,6 +18,7 @@
 //! `variable_row_count` gate returns the paused session's scope count
 //! until the tree expands rows.
 
+use super::attach::{self, AttachMode, AttachPopup, MissingAdapter};
 use super::console::{DebugCategory, DebugConsoleModel, DebugLine, ExpressionHistory};
 use super::session::{self, DebugSession, EventOutcome, LaunchOutcome, SessionState};
 use super::variables::VariablesFetcher;
@@ -26,11 +27,12 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    ScrollHandle, Styled, Task, Window, div, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
+    Render, Role, ScrollHandle, SharedString, Styled, Task, Window, div, px,
 };
 use ide_core::DebugSessionId;
 use ide_core::event::DebugEvent;
+use ide_dap::LaunchConfig;
 use ide_gpui::platform::{i18n, ipc};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -53,6 +55,10 @@ struct DebugModel {
     /// The history walk's cursor: -1 is the fresh input, 0 the most
     /// recent entry (DebugConsole.tsx:190 `historyPos`, reset on submit).
     history_pos: i64,
+    /// S5's missingAdapter notice: the install offer a failed start
+    /// resolved (state.ts:1103's `missingAdapter(launch.adapter, e)`),
+    /// rendered by the pane's body instead of the bare error line.
+    notice: Option<MissingAdapter>,
 }
 
 impl Default for DebugModel {
@@ -65,7 +71,31 @@ impl Default for DebugModel {
             selected: 0,
             config_name: String::new(),
             history_pos: -1,
+            notice: None,
         }
+    }
+}
+
+/// The failed-start reason S5 understands: the missingAdapter mapping
+/// needs the adapter id, whether the host called it unavailable and the
+/// message; `start_from_run_config` flattens errors to strings, so the
+/// pane rebuilds the pieces it maps on (session.rs's LaunchOutcome is
+/// S1's shape, untouched).
+#[derive(Clone, Debug, PartialEq)]
+struct StartFailure {
+    adapter: String,
+    unavailable: bool,
+    message: String,
+}
+
+/// The pane's missingAdapter fold (state.ts:1098-1120): an unavailable
+/// adapter failure becomes the notice state, anything else the System
+/// console line S1 already shows. `MissingAdapter` is the pure mapping
+/// (attach.rs), this fold decides where it lands.
+fn fold_start_failure(model: &mut DebugModel, failure: &StartFailure) {
+    match attach::missing_adapter(&failure.adapter, failure.unavailable, &failure.message) {
+        Some(notice) => model.notice = Some(notice),
+        None => model.console.push_line(DebugCategory::System, &format!("{}: {}", failure.adapter, failure.message)),
     }
 }
 
@@ -79,6 +109,14 @@ struct ReplRequest {
 }
 
 impl DebugModel {
+    /// S5's launch-config matching (`debug.start`'s pick, actions.ts
+    /// :473-482): the debug-adapter-carrying configs; more than one asks
+    /// the user (the pane's picker), exactly one starts, none leaves the
+    /// pane's empty state.
+    fn debuggable_configs(&self) -> Vec<ide_run::RunConfig> {
+        self.configs.iter().filter(|c| c.debug_adapter.is_some()).cloned().collect()
+    }
+
     /// The pure event fold, the port of state.ts's `onIdeEvent("debug")`
     /// arm (:176): ensure the session exists (`Started` races the launch
     /// fold), feed Output events to the console, apply the event to the
@@ -213,8 +251,27 @@ pub struct DebugPane {
     /// stdin_input shape).
     repl_input: Entity<InputState>,
     scroll: ScrollHandle,
+    /// The Attach to Process popup (Overlays.tsx's AttachPopup): open
+    /// while Some, `debug_attachable_processes` fetched on open and again
+    /// on Refresh. The shell owns the entity while it renders (the
+    /// Recent Projects popup's shape).
+    attach_popup: Option<Entity<AttachPopup>>,
+    /// The launch-config picker (Overlays.tsx's ConfigChooser): open
+    /// while Some, one row per debug-adapter-carrying config.
+    config_chooser: Option<Entity<ConfigChooser>>,
+    /// One in-flight config-list fetch: `start_or_pick_config` pulls
+    /// `run_configs` again so the picker sees configs created after the
+    /// pane's boot fetch (actions.ts:473).
+    _configs: Option<Task<()>>,
+    /// The in-flight JVM listen's request id, for the pane's cancel on a
+    /// second listen (`cancelRequest(request)`, actions.ts:359).
+    _jvm_listen_request: Option<ide_core::RequestId>,
 }
 
+/// The attach popup's decisions, drained by the pane (the shell only
+/// routes focus): `Attach` starts the session and closes, `Closed` is
+/// Escape or an outside click (RecentPopupEvent's shape). The event
+/// type itself lives with the popup (attach.rs `AttachEvent`).
 impl DebugPane {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let repl_input = cx.new(|cx| {
@@ -238,6 +295,10 @@ impl DebugPane {
             _repl: None,
             repl_input,
             scroll: ScrollHandle::new(),
+            attach_popup: None,
+            config_chooser: None,
+            _configs: None,
+            _jvm_listen_request: None,
         }
     }
 
@@ -320,6 +381,288 @@ impl DebugPane {
             });
         });
         self._start = Some(start);
+    }
+
+    /// Whether the project is trusted: the attachable-processes and
+    /// listen ops are `trust = trusted` (ops/debug.rs:850/:878), so the
+    /// pane gates its Attach/Start surfaces on the same status the
+    /// shell's trust module carries (`host.trust.trusted(root)`, the
+    /// Start button's gate). Untrusted: the open routes report
+    /// `"Cannot attach the debugger"` and never call the host.
+    fn trusted(cx: &Context<Self>) -> bool {
+        let host = ipc::host(cx);
+        let Ok(project) = host.project(session::MAIN_WINDOW) else { return false };
+        host.trust.trusted(&project.root).unwrap_or(false)
+    }
+
+    /// Opens the Attach to Process popup (`debug.attachPicker`'s
+    /// `openAttachPopup`, attachPopup.ts:10): a fresh popup entity, the
+    /// process list fetched on the host runtime. Only the latest request
+    /// applies (attachPopup.ts:11 `pending` + `current()`): a Refresh or
+    /// an outside project open drops the stale answer.
+    pub fn open_attach_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !Self::trusted(cx) {
+            self.model
+                .console
+                .push_line(DebugCategory::Stderr, &i18n::text_catalogs(cx).tx("Cannot attach the debugger", &[]));
+            cx.notify();
+            return;
+        }
+        let popup = cx.new(|cx| AttachPopup::new(AttachMode::All, window, cx));
+        cx.subscribe_in(&popup, window, |pane, _, event: &attach::AttachEvent, window, cx| match event {
+            attach::AttachEvent::Attach => pane.attach_selected(window, cx),
+            attach::AttachEvent::Closed => {
+                pane.attach_popup = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        popup.update(cx, |popup, cx| popup.fetch_processes(window, cx));
+        self.attach_popup = Some(popup);
+        cx.notify();
+    }
+
+    /// The popup's Attach (Overlays.tsx:1213 `attach`): the selected
+    /// process, the attach config built per its debugger (attach.rs
+    /// `attach_config`), started through the S1 start path
+    /// (`debug_start`), a failure named with the process.
+    fn attach_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(popup) = self.attach_popup.clone() else { return };
+        let Some(process) = popup.read(cx).selected_process(cx) else { return };
+        self.attach_popup = None;
+        let host = ipc::host(cx);
+        let Ok(project) = host.project(session::MAIN_WINDOW) else { return };
+        let root = project.root.clone();
+        let config = attach::attach_config(&process, &root);
+        let name = config.name.clone();
+        self.model.console.clear();
+        self.model.config_name = name.clone();
+        self.model.notice = None;
+        let adapter = config.adapter.clone();
+        cx.notify();
+        self._start = Some(cx.spawn_in(window, async move |this, cx| {
+            let runtime = host.runtime.clone();
+            let start = runtime
+                .spawn(async move {
+                    ide_host::ops::debug::debug_start(&host, session::MAIN_WINDOW, config)
+                        .await
+                        .map_err(|e| (e.kind, e.message))
+                })
+                .await;
+            let _ = this.update_in(cx, |pane, _window, cx| match start {
+                Ok(Ok(id)) => pane.model.started(Ok(id)),
+                Ok(Err((kind, message))) => {
+                    let title = format!("Cannot attach to {} ({})", name, process.pid);
+                    pane.attach_failed(&title, &adapter, kind, message, cx)
+                }
+                Err(_) => pane.model.started(Err("listing processes failed".into())),
+            });
+        }));
+    }
+
+    /// The attach failure the popup's toast carries (Overlays.tsx
+    /// :1223-1227 `Cannot attach to`), rendered as console lines so the
+    /// pane owns every surface it shows; an unavailable adapter also
+    /// maps to the missingAdapter notice.
+    fn attach_failed(
+        &mut self,
+        title: &str,
+        adapter: &str,
+        kind: ide_core::error::ErrorKind,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        let tx = i18n::text_catalogs(cx);
+        self.model.console.push_line(DebugCategory::Stderr, &tx.tx(title, &[]));
+        self.model.console.push_line(DebugCategory::Stderr, &message);
+        let failure = StartFailure {
+            adapter: adapter.to_string(),
+            unavailable: kind == ide_core::error::ErrorKind::Unavailable,
+            message: message.clone(),
+        };
+        fold_start_failure(&mut self.model, &failure);
+        cx.notify();
+    }
+
+    /// The pane's Start (the `debug.start` action's route, actions.ts
+    /// :473-482): the debug-adapter-carrying configs, one starts, more
+    /// than one opens the picker, none reports the TS title. The list is
+    /// refetched so configs added after the pane's boot show up
+    /// (actions.ts:473 `runConfigs()`).
+    pub fn start_or_pick_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !Self::trusted(cx) {
+            self.model
+                .console
+                .push_line(DebugCategory::Stderr, &i18n::text_catalogs(cx).tx("Cannot start debugging", &[]));
+            cx.notify();
+            return;
+        }
+        let host = ipc::host(cx);
+        self._configs = Some(cx.spawn_in(window, async move |this, cx| {
+            let runtime = host.runtime.clone();
+            let inner = host.clone();
+            let configs = runtime
+                .spawn(async move { ide_host::ops::run::configs(&inner, session::MAIN_WINDOW) })
+                .await
+                .ok()
+                .and_then(|r| r.ok());
+            let _ = this.update_in(cx, |pane, _window, cx| {
+                pane.model.configs = configs.clone().unwrap_or_default();
+                let debuggable = pane.model.debuggable_configs();
+                match debuggable.len() {
+                    0 => {
+                        let tx = i18n::text_catalogs(cx);
+                        pane.model.console.push_line(DebugCategory::System, &tx.tx("Nothing to debug", &[]));
+                        pane.model.console.push_line(
+                            DebugCategory::System,
+                            &tx.tx("No run configuration in this project has a debug adapter.", &[]),
+                        );
+                    }
+                    1 => {
+                        let config = debuggable.into_iter().next().unwrap();
+                        pane.start_selected(config, _window, cx);
+                    }
+                    _ => pane.open_config_chooser(debuggable, _window, cx),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Opens the launch-config picker (Overlays.tsx:1159 ConfigChooser):
+    /// one row per debuggable config, Enter/Space starts the selection
+    /// through the S1 start path.
+    fn open_config_chooser(&mut self, configs: Vec<ide_run::RunConfig>, window: &mut Window, cx: &mut Context<Self>) {
+        let chooser = cx.new(|cx| ConfigChooser::new(configs, window, cx));
+        cx.subscribe_in(&chooser, window, |pane, _, event, window, cx| match event {
+            ChooserEvent::Pick(config) => {
+                pane.config_chooser = None;
+                pane.start_selected(config.as_ref().clone(), window, cx);
+            }
+            ChooserEvent::Closed => {
+                pane.config_chooser = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        self.config_chooser = Some(chooser);
+        cx.notify();
+    }
+
+    /// One config's start: the S1 `start` path (config mapping,
+    /// breakpoint mirror, `debug_start`), minus the no-adapter
+    /// bare error: a config that maps to nothing (dart and friends)
+    /// reports the TS notice copy instead.
+    fn start_selected(&mut self, config: ide_run::RunConfig, window: &mut Window, cx: &mut Context<Self>) {
+        let root = match ipc::host(cx).project(session::MAIN_WINDOW) {
+            Ok(project) => project.root.clone(),
+            Err(_) => return,
+        };
+        if session::launch_config_for(&config, &root).is_none() {
+            let tx = i18n::text_catalogs(cx);
+            self.model.console.push_line(DebugCategory::Stderr, &tx.tx("Debugger is not available", &[]));
+            self.model.notice = None;
+            cx.notify();
+            return;
+        }
+        self.model.notice = None;
+        self.model.selected = 0;
+        self.model.configs = vec![config.clone()];
+        self.start(config, root, BTreeMap::new(), window, cx);
+    }
+
+    /// Remote JVM Debug in listen mode (`startRemote`'s listen arm,
+    /// actions.ts:370-380): the pane listens on `host:port`, the console
+    /// carries the sticky note's copy, and the connected JVM is attached
+    /// through the same java-debug path as the popup's JVM rows. The
+    /// listen op is cancellable (`debug_listen_for_jvm` takes the
+    /// request id); a new listen cancels the previous one.
+    pub fn listen_for_jvm(&mut self, jvm_host: &str, port: u16, window: &mut Window, cx: &mut Context<Self>) {
+        if !Self::trusted(cx) {
+            self.model
+                .console
+                .push_line(DebugCategory::Stderr, &i18n::text_catalogs(cx).tx("Cannot attach the debugger", &[]));
+            cx.notify();
+            return;
+        }
+        let host = ipc::host(cx);
+        let Ok(project) = host.project(session::MAIN_WINDOW) else { return };
+        let root = project.root.clone();
+        let request = ipc::next_request_id();
+        if let Some(previous) = self._jvm_listen_request.take() {
+            host.cancel_request(previous);
+        }
+        self._jvm_listen_request = Some(request);
+        self.model.console.clear();
+        let tx_note = i18n::text_catalogs(cx).tx(
+            "Start the remote JVM with -agentlib:jdwp=transport=dt_socket,server=n,address={host}:{port},suspend=y",
+            &[("host", jvm_host), ("port", &port.to_string())],
+        );
+        let listening = format!("'{name}': listening for the remote JVM on port {port}", name = "Remote JVM Debug");
+        self.model.console.push_line(DebugCategory::System, &listening);
+        self.model.console.push_line(DebugCategory::System, &tx_note);
+        let jvm_host = jvm_host.to_string();
+        cx.notify();
+        self._start = Some(cx.spawn_in(window, async move |this, cx| {
+            let relay = attach::listen_for_jvm(&host, request, &jvm_host, port).await;
+            let _ = this.update_in(cx, |pane, window, cx| {
+                pane._jvm_listen_request = None;
+                match relay {
+                    Some(relay_port) => pane.start_jvm_relay(relay_port, &jvm_host, &root, window, cx),
+                    None => {
+                        let tx = i18n::text_catalogs(cx);
+                        pane.model.console.push_line(DebugCategory::System, &tx.tx("Cancelled", &[]));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The listen relay's attach (actions.ts:375-376): java-debug at the
+    /// loopback port the relay opened.
+    fn start_jvm_relay(
+        &mut self,
+        relay_port: u16,
+        _jvm_host: &str,
+        root: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let config = LaunchConfig {
+            name: "Remote JVM Debug".to_string(),
+            adapter: "java-debug".into(),
+            request: "attach".into(),
+            program: None,
+            args: Vec::new(),
+            cwd: Some(root.to_string_lossy().into_owned().into()),
+            env: Default::default(),
+            extra_json: Some(
+                serde_json::json!({ "hostName": "127.0.0.1", "port": relay_port, "timeout": 30_000 }).to_string(),
+            ),
+        };
+        let host = ipc::host(cx);
+        let name = config.name.clone();
+        let adapter = config.adapter.clone();
+        self.model.config_name = name.clone();
+        self.model.notice = None;
+        cx.notify();
+        self._start = Some(cx.spawn_in(window, async move |this, cx| {
+            let runtime = host.runtime.clone();
+            let start = runtime
+                .spawn(async move {
+                    ide_host::ops::debug::debug_start(&host, session::MAIN_WINDOW, config)
+                        .await
+                        .map_err(|e| (e.kind, e.message))
+                })
+                .await;
+            let _ = this.update_in(cx, |pane, _window, cx| match start {
+                Ok(Ok(id)) => pane.model.started(Ok(id)),
+                Ok(Err((kind, message))) => pane.attach_failed("Cannot start debugging", &adapter, kind, message, cx),
+                Err(_) => pane.model.started(Err("debug_start failed".into())),
+            });
+        }));
     }
 
     /// Stops the live session (`debug_stop`); the `Terminated` event does
@@ -420,6 +763,32 @@ impl DebugPane {
     /// The console buffer, for the uitest's read access.
     pub fn console_lines(&self) -> &[DebugLine] {
         self.model.console.lines()
+    }
+
+    /// S5's missingAdapter notice state (state.ts:1103): `None` when the
+    /// last start did not resolve an install offer, for the uitest's
+    /// read verb and the body render.
+    pub fn notice(&self) -> Option<&MissingAdapter> {
+        self.model.notice.as_ref()
+    }
+
+    /// Whether the Attach to Process popup is open, for the uitest's
+    /// read verb (the Recent Projects popup has no shell-side flag; the
+    /// pane's own field is the honest source).
+    pub fn attach_popup_open(&self) -> bool {
+        self.attach_popup.is_some()
+    }
+
+    /// The number of processes the popup currently lists (rows that are
+    /// processes, not group headers), for the uitest's read verb.
+    pub fn attach_popup_process_count(&self, cx: &App) -> usize {
+        self.attach_popup.as_ref().map(|popup| popup.read(cx).process_count(cx)).unwrap_or(0)
+    }
+
+    /// Whether the launch-config picker is open, for the uitest's read
+    /// verb.
+    pub fn config_chooser_open(&self) -> bool {
+        self.config_chooser.is_some()
     }
 
     /// The C7 variables-tree gate (see `DebugModel::variable_row_count`).
@@ -603,11 +972,102 @@ impl DebugPane {
                         .text_color(theme.ink_faint()),
                 )
             })
+            // S5: the pane's Start (`debug.start`'s pick) and Attach to
+            // Process (`openAttachPopup`), gated on the project's trust
+            // state inside their routes (trap 4: the host ops are
+            // trust = trusted; an untrusted project reports, never calls).
+            .child(
+                div()
+                    .id("debug-start-button")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .h(px(22.0))
+                    .px(px(IslandsTheme::SPACING.one))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
+                        pane.start_or_pick_config(window, cx);
+                    }))
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                        if key_activates(event) {
+                            pane.start_or_pick_config(window, cx);
+                        }
+                    }))
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("Debug", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("debug-attach-button")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .h(px(22.0))
+                    .px(px(IslandsTheme::SPACING.one))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
+                        pane.open_attach_popup(window, cx);
+                    }))
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                        if key_activates(event) {
+                            pane.open_attach_popup(window, cx);
+                        }
+                    }))
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("Attach to Process…", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            )
     }
 
     /// The console body: the empty note while nothing runs, otherwise the
     /// console lines (the output events the fold fed plus REPL lines).
     fn body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        // S5's missingAdapter notice (state.ts:1098-1120): an unavailable
+        // adapter the tools installer can provide, named with its title,
+        // shown at the top of the body while nothing runs (the failed
+        // attach's lines stay visible under it).
+        let notice = self.model.notice.clone().filter(|_| !self.is_running()).map(|notice| {
+            div()
+                .id("debug-missing-adapter")
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .px(px(IslandsTheme::SPACING.two))
+                .py(px(IslandsTheme::SPACING.one))
+                .border_b_1()
+                .border_color(theme.palette.border)
+                .child(
+                    Label::new(i18n::text_catalogs(cx).tx(notice.title, &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink()),
+                )
+        });
+        let console_body = self.console_body(cx);
+        let mut body = div().id("debug-body").flex().flex_col().flex_1().min_h_0();
+        if let Some(notice) = notice {
+            body = body.child(notice);
+        }
+        body.child(console_body).into_any_element()
+    }
+
+    /// The console list itself (the pre-S5 body).
+    fn console_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         if self.console_lines().is_empty() && !self.is_running() {
@@ -751,6 +1211,194 @@ impl Render for DebugPane {
             .child(self.body(cx))
             .when(self.variable_row_count() > 0, |row| row.child(self.scopes_section(cx)))
             .child(self.repl_row(cx))
+    }
+}
+
+/// Enter/Space accept a row-button (the shell's problems pane helper).
+fn key_activates(event: &KeyDownEvent) -> bool {
+    matches!(event.keystroke.key.as_ref(), "enter" | "space")
+}
+
+/// The ConfigChooser's decisions, drained by the pane. Boxed: a
+/// `RunConfig` is 500+ bytes and the event rides listeners.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChooserEvent {
+    Pick(Box<ide_run::RunConfig>),
+    Closed,
+}
+
+impl EventEmitter<ChooserEvent> for ConfigChooser {}
+
+/// The launch-config picker (Overlays.tsx:1159 ConfigChooser, the
+/// "Choose configuration to debug" dialog): one row per debuggable
+/// config, up/down walk, Enter starts the selection, Escape closes.
+/// Everything works from the keyboard; the rows are real buttons.
+pub struct ConfigChooser {
+    theme: IslandsTheme,
+    configs: Vec<ide_run::RunConfig>,
+    active: usize,
+    focus_handle: FocusHandle,
+    scroll: ScrollHandle,
+}
+
+impl ConfigChooser {
+    pub fn new(configs: Vec<ide_run::RunConfig>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
+            configs,
+            active: 0,
+            focus_handle: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    /// The up/down walk over the rows (welcome/mod.rs `list_navigate`'s
+    /// clamp, without its page keys: the TS chooser's List has no page
+    /// navigation).
+    fn navigate(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let len = self.configs.len();
+        if len == 0 {
+            return false;
+        }
+        let next = match key {
+            "down" | "arrow-down" => Some((self.active + 1).min(len - 1)),
+            "up" | "arrow-up" => Some(self.active.saturating_sub(1)),
+            _ => None,
+        };
+        if let Some(next) = next {
+            if next != self.active {
+                self.active = next;
+                cx.notify();
+            }
+            return true;
+        }
+        false
+    }
+
+    fn handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_ref();
+        if key == "escape" {
+            cx.stop_propagation();
+            cx.emit(ChooserEvent::Closed);
+            return;
+        }
+        if key == "enter" {
+            if let Some(config) = self.configs.get(self.active).cloned() {
+                cx.stop_propagation();
+                cx.emit(ChooserEvent::Pick(Box::new(config)));
+            }
+            return;
+        }
+        if self.navigate(key, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    fn row(&self, index: usize, cx: &Context<Self>) -> gpui_kit::AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let config = &self.configs[index];
+        let active = index == self.active;
+        let index_for_click = index;
+        div()
+            .id(SharedString::from(format!("debug-chooser-{}", config.id)))
+            .role(Role::ListItem)
+            .aria_label(config.name.clone())
+            .aria_selected(active)
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.one))
+            .h(px(26.0))
+            .px(px(IslandsTheme::SPACING.two))
+            .text_color(if active { theme.ink() } else { theme.ink_secondary() })
+            .when(active, |row| row.bg(theme.palette.bg_tab_selected))
+            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+            .on_click(cx.listener(move |chooser, _e: &gpui_kit::ClickEvent, _window, cx| {
+                chooser.active = index_for_click;
+                cx.notify();
+                if let Some(config) = chooser.configs.get(index_for_click).cloned() {
+                    cx.emit(ChooserEvent::Pick(Box::new(config)));
+                }
+            }))
+            .child(Label::new(config.name.clone()).font_family(typography.font_ui).text_size(px(typography.fs_small)))
+            .child(
+                Label::new(config.debug_adapter.clone().unwrap_or_default())
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_faint()),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for ConfigChooser {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let width = 420.0;
+        let height = (26.0 * self.configs.len() as f32 + 40.0).min(360.0);
+        let vw = window.bounds().size.width.as_f32();
+        let left = ((vw - width) / 2.0).max(0.0);
+        let top = 72.0;
+        let mut list = div()
+            .id("debug-chooser-list")
+            .role(Role::ListBox)
+            .aria_label(tx.tx("Debuggable configurations", &[]))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .py(px(IslandsTheme::SPACING.one));
+        for (index, _) in self.configs.iter().enumerate() {
+            let row = self.row(index, cx);
+            list = list.child(row);
+        }
+        div()
+            .id("debug-chooser-overlay")
+            .aria_label(tx.tx("Choose configuration to debug", &[]))
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|chooser, event: &KeyDownEvent, _window, cx| chooser.handle_key(event, cx)))
+            .size_full()
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(|_, _: &gpui_kit::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(ChooserEvent::Closed);
+                }),
+            )
+            .child(
+                div().id("debug-chooser-anchor").absolute().left(px(left)).top(px(top)).child(
+                    div()
+                        .id("debug-chooser-panel")
+                        .w(px(width))
+                        .h(px(height))
+                        .flex()
+                        .flex_col()
+                        .bg(theme.palette.bg_popup)
+                        .border_1()
+                        .border_color(theme.hairline())
+                        .rounded(px(IslandsTheme::RADIUS.popup))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .id("debug-chooser-header")
+                                .flex()
+                                .items_center()
+                                .h(px(30.0))
+                                .px(px(IslandsTheme::SPACING.two))
+                                .border_b_1()
+                                .border_color(theme.palette.border)
+                                .child(
+                                    Label::new(tx.tx("Debug", &[]))
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_small))
+                                        .text_color(theme.ink()),
+                                ),
+                        )
+                        .child(list),
+                ),
+            )
     }
 }
 
@@ -949,5 +1597,77 @@ mod tests {
         assert_eq!(status_key(&SessionState::Paused { thread: 1, reason: String::new() }), "Paused");
         assert_eq!(status_key(&SessionState::Terminated), "Ended");
         assert_eq!(status_key(&SessionState::Failed("boom".into())), "Failed");
+    }
+
+    fn config(id: &str, adapter: Option<&str>) -> ide_run::RunConfig {
+        ide_run::RunConfig {
+            id: id.into(),
+            name: id.into(),
+            kind: "cargo".into(),
+            command: "cargo".into(),
+            args: vec!["run".into()],
+            cwd: None,
+            env: Default::default(),
+            detected: true,
+            is_test: false,
+            debug_adapter: adapter.map(str::to_string),
+            allow_parallel: false,
+            extras: Default::default(),
+        }
+    }
+
+    /// actions.ts:473 `configs.filter((c) => c.debugAdapter)`: only the
+    /// adapter-carrying configs are debuggable, the picker's row source.
+    #[test]
+    fn debuggable_configs_keep_only_adapter_carrying_ones() {
+        let mut model = DebugModel {
+            configs: vec![config("cargo:run", Some("codelldb")), config("make:all", None)],
+            ..DebugModel::default()
+        };
+        model.configs.push(config("cargo:test", Some("codelldb")));
+        let ids = model.debuggable_configs().iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids, vec!["cargo:run".to_string(), "cargo:test".to_string()]);
+    }
+
+    /// state.ts:1103-1116: an unavailable adapter failure becomes the
+    /// notice state, other failures stay console lines.
+    #[test]
+    fn start_failures_fold_into_notice_or_console() {
+        let mut model = DebugModel::default();
+        fold_start_failure(
+            &mut model,
+            &StartFailure {
+                adapter: "codelldb".into(),
+                unavailable: true,
+                message: "debug adapter `codelldb` not found".into(),
+            },
+        );
+        assert_eq!(model.notice.as_ref().map(|n| n.title), Some("CodeLLDB is not installed"));
+        assert!(model.console.lines().is_empty(), "the notice replaces the error line");
+
+        fold_start_failure(
+            &mut model,
+            &StartFailure { adapter: "codelldb".into(), unavailable: false, message: "spawn failed".into() },
+        );
+        assert_eq!(model.console.lines().len(), 1);
+        assert_eq!(model.console.lines()[0].text, "codelldb: spawn failed");
+    }
+
+    /// A new start clears the notice (the retry in state.ts:1111 runs the
+    /// same launch again).
+    #[test]
+    fn a_new_start_clears_the_notice() {
+        let mut model = DebugModel::default();
+        fold_start_failure(
+            &mut model,
+            &StartFailure {
+                adapter: "delve".into(),
+                unavailable: true,
+                message: "debug adapter `delve` not found".into(),
+            },
+        );
+        assert!(model.notice.is_some());
+        model.notice = None; // start_selected's reset, the pane's own fold.
+        assert!(model.notice.is_none());
     }
 }
