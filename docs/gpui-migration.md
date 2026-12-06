@@ -186,10 +186,17 @@ semantics — `ActionRegistry` resolves source titles through `tx` at registrati
 English title in `keywords` for search; the shell's `appearance.locale` settings
 row switches the language at runtime (`SettingsWindowEvent::LocaleChanged` →
 `set_locale` + `relocalize`). Commits 8c53aa153, 0186405c9, 82b77c9bd;
-fresh-context review findings addressed. Remaining wave-4 work: workbench chrome
-move (titlebar, stripes, statusbar → `ide-gpui/src/workbench/`), the shell's
-hardwired label/hint strings beyond settings rows, Light + Dark + narrow
-screenshots.
+fresh-context review findings addressed. The workbench chrome move landed:
+titlebar, stripes and statusbar live in `ide-gpui/src/workbench/`, the shell
+keeps `pub use` re-exports (commit 6db66990f). The remaining hardwired strings
+are gone: settings row labels/hints and page titles, Search-Everywhere
+category tabs and headers, the VCS author placeholder and the agents accept
+error all resolve through `tx`, with the 113 missing `en.json` keys added
+(commit 18f1f8944; 75 keys still lack a zh translation, zh falls back to
+English until a translator adds them). Editor breadcrumbs also landed early
+from wave 5 (commit 68cbabca5): the strip paints the symbol chain at the caret
+from `doc_outline`, port of `StatusItems.tsx` CodeBreadcrumbs. Remaining
+wave-4 work: Light + Dark + narrow screenshots.
 
 Web target (`webBridge`, browser mode): GPUI is desktop-only. Dropping the
 web target is a maintainer decision recorded for wave 7, not assumed here.
