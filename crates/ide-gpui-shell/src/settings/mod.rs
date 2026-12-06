@@ -226,6 +226,7 @@ impl SettingsWindow {
     /// One settings row: label, value input (Enter commits, the find window's
     /// wrapper-div key pattern), inline error or hint.
     fn row(&self, idx: usize, cx: &Context<Self>) -> impl IntoElement {
+        let tx = i18n::text_catalogs(cx);
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -242,7 +243,7 @@ impl SettingsWindow {
             .py(px(spacing.one))
             .child(
                 div().w(px(220.0)).child(
-                    Label::new(spec.label)
+                    Label::new(tx.tx(spec.label, &[]))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
                         .text_color(theme.ink()),
@@ -268,7 +269,7 @@ impl SettingsWindow {
             );
         let (note, color) = match &error {
             Some((_, message)) => (message.clone(), theme.danger()),
-            None => (spec.hint.to_string(), theme.ink_faint()),
+            None => (tx.tx(spec.hint, &[]), theme.ink_faint()),
         };
         row = row.child(
             div().id(SharedString::from(format!("{}-note", spec.key))).flex_1().min_w_0().overflow_hidden().child(
@@ -279,6 +280,7 @@ impl SettingsWindow {
     }
 
     fn page_list(&self, cx: &Context<Self>) -> impl IntoElement {
+        let tx = i18n::text_catalogs(cx);
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -292,7 +294,7 @@ impl SettingsWindow {
             let mut item = div()
                 .id(SharedString::from(*title))
                 .role(Role::Button)
-                .aria_label(*title)
+                .aria_label(tx.tx(title, &[]))
                 .track_focus(&focus)
                 .tab_index(0)
                 .h(px(PAGE_ROW_HEIGHT))
@@ -307,7 +309,7 @@ impl SettingsWindow {
                     }
                 }))
                 .child(
-                    Label::new(*title)
+                    Label::new(tx.tx(title, &[]))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
                         .text_color(if selected { theme.ink() } else { theme.ink_secondary() }),

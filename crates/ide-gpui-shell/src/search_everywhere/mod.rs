@@ -1259,7 +1259,7 @@ impl SearchEverywhereOverlay {
                     this.select_category(category, cx);
                 }))
                 .child(
-                    Label::new(category.label())
+                    Label::new(i18n::text_catalogs(cx).tx(category.label(), &[]))
                         .id(SharedString::from(format!("se-tab-label-{}", category.label())))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_small)),
@@ -1334,7 +1334,8 @@ impl SearchEverywhereOverlay {
             .border_color(theme.hairline())
     }
 
-    fn header(&self, name: &str) -> impl IntoElement {
+    fn header(&self, name: &str, cx: &Context<Self>) -> impl IntoElement {
+        let tx = i18n::text_catalogs(cx);
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -1346,7 +1347,7 @@ impl SearchEverywhereOverlay {
             .items_end()
             .pb(px(spacing.one_half))
             .child(
-                Label::new(name.to_owned())
+                Label::new(tx.tx(name, &[]))
                     .id(SharedString::from(format!("se-header-label-{name}")))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))
@@ -1469,7 +1470,7 @@ impl SearchEverywhereOverlay {
                         .flex()
                         .flex_col()
                         .children(visible.iter().enumerate().map(|(idx, row)| match row {
-                            FlatRow::Header(name) => self.header(name).into_any_element(),
+                            FlatRow::Header(name) => self.header(name, cx).into_any_element(),
                             _ => self.row(idx, &visible, cx).into_any_element(),
                         })),
                 )

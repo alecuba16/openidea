@@ -455,10 +455,12 @@ impl VcsToolWindow {
         .detach();
         // CommitAuthorFields' two inputs (CommitAuthorFields.tsx:36-80): the
         // author "Name <email>" and an ISO-8601 date; both read at commit time,
-        // blank keeps Git's configured user. The name placeholder is the
-        // format example, TS keeps it untranslated.
-        let author_input =
-            cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Name <mail@example.com>"));
+        // blank keeps Git's configured user. The name placeholder is a
+        // catalog key like any other copy.
+        let author_input = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .placeholder(i18n::text_catalogs(cx).tx("Name <mail@example.com>", &[]))
+        });
         let author_date_input = cx.new(|cx| {
             gpui_kit::component::input::InputState::new(window, cx)
                 .placeholder(i18n::text_catalogs(cx).tx("Author date", &[]))

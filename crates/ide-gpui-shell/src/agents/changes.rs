@@ -310,7 +310,7 @@ impl ChangesPane {
             }
             Err(e) => {
                 cx.emit(ChangesPaneEvent::OpFailed {
-                    title: "Cannot accept the changes".to_owned(),
+                    title: i18n::text_catalogs(cx).tx("Cannot accept the changes", &[]),
                     body: e.to_string(),
                 });
             }
