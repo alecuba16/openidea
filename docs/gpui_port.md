@@ -85,10 +85,19 @@ on user ask.
 1. **Settings keymap page** — from parity checklists. TS `settingsPages.ts` +
    pages/keymap. Files: `settings/model.rs` (page registry), new
    `settings/keymap_page.rs`. Blocks the debugger config picker breadth too.
+   Survey brief done: `~/.jcode/scratch/gpui-evidence/keymap-survey/brief.md`
+   (TS KeymapPage.tsx 577 LOC; Rust keymap parser/store already exists at
+   `ide-gpui/src/platform/keymap.rs` + presets — no blocker; open decision:
+   ship 8 Rust presets vs TS 12 before the page lane).
 2. **VCS branch ops** — BranchWidget + branch create/checkout/stash/push/pull
    via `vcs/` ops. TS branchOps.ts 1941 LOC as reference.
 3. **Terminal link detection** — OSC 8 + URL click in `terminal/grid.rs`.
-   Smallest terminal gap.
+   Smallest terminal gap. Survey brief done:
+   `~/.jcode/scratch/gpui-evidence/terminal-links-survey/brief.md`
+   (two TS systems: OSC 8 + URL regex; plain left click opens, no modifier;
+   Cell gets `link: Option<u16>` + `Grid.links` table; OSC 8 ignored today at
+   grid.rs:817; no open-URL op in shell yet — OS opener in main.rs with
+   https? gate; path links are a follow-up lane).
 4. **Run config editor** — EditConfigsDialog port. Blocks debugger launch
    picker and the producers' full parity.
 5. **Github S6 editor-inlay follow-up** — review mode's editor contribution
