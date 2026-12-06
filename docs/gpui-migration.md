@@ -335,3 +335,15 @@ web target is a maintainer decision recorded for wave 7, not assumed here.
     insert_completion; maintainer: kit PR). Related: the snippet-accept
     path that `parameter_info_or_leave` hangs off does not exist in the
     shell yet, so that pane wiring waits with it.
+15. Database export/tooling ops are desktop-only: 10 ops TS uses
+    (dump/export/tooling/server_version/external-tunnel) exist only in
+    `src-tauri/src/commands/db.rs:16-114`, not in `ide-host` — the GPUI
+    shell cannot call them. Database slices S5/S6 (export/dump, external
+    tunnel) are blocked on a port-or-scope ruling (port the ops into
+    ide-host vs mark them out of GPUI-scope; maintainer).
+16. No auxiliary-window pattern exists in the GPUI shell: TS docks
+    agent tasks into separate OS windows (taskWindowRouting.ts,
+    `auxiliaryWindow`) and `agent_set_recovery_window` semantics are
+    window-label-based. Agents slice S8 (aux task windows) needs a
+    GPUI multi-window design ruling before any port (maintainer); the
+    pane-docked flows do not depend on it.
