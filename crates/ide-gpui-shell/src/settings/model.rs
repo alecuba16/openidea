@@ -18,6 +18,7 @@ pub enum PageId {
     Editor,
     VersionControl,
     Terminal,
+    Database,
     McpServer,
 }
 
@@ -29,6 +30,7 @@ impl PageId {
             Self::Editor => "Editor",
             Self::VersionControl => "Version Control",
             Self::Terminal => "Terminal",
+            Self::Database => "Database",
             Self::McpServer => "MCP Server",
         }
     }
@@ -42,6 +44,7 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::Editor, "Editor"),
         (PageId::VersionControl, "Version Control"),
         (PageId::Terminal, "Terminal"),
+        (PageId::Database, "Database"),
         (PageId::McpServer, "MCP Server"),
     ]
 }
@@ -143,6 +146,8 @@ impl SettingsRow {
             "mcpServer.fixedPort" => bool_text(settings.mcp_server.fixed_port),
             "mcpServer.port" => settings.mcp_server.port.to_string(),
             "mcpServer.fixedToken" => bool_text(settings.mcp_server.fixed_token),
+            "database.inEditorResults" => bool_text(settings.database.in_editor_results),
+            "database.outputDestination" => database_output_text(&settings.database.output_destination),
             _ => "Default".to_string(),
         }
     }
@@ -156,6 +161,14 @@ impl SettingsRow {
 
 fn bool_text(value: bool) -> String {
     if value { "true".into() } else { "false".into() }
+}
+
+fn database_output_text(destination: &ide_core::workflow_settings::DatabaseOutputDestination) -> String {
+    use ide_core::workflow_settings::DatabaseOutputDestination::*;
+    match destination {
+        DatabaseOutput => "databaseOutput".into(),
+        Services => "services".into(),
+    }
 }
 
 /// Renders a float the way a user reads a size: no trailing `.0`.
@@ -429,8 +442,37 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
         PageId::Editor => editor_rows(),
         PageId::VersionControl => version_control_rows(),
         PageId::Terminal => terminal_rows(),
+        PageId::Database => database_rows(),
         PageId::McpServer => mcp_server_rows(),
     }
+}
+
+/// The `database.outputDestination` choices (tools.tsx:836-838).
+pub const DATABASE_OUTPUT_DESTINATIONS: &[&str] = &["databaseOutput", "services"];
+
+/// The Database page rows (tools.tsx:823-842's `tools.database` page). The
+/// Query Output select is the TS page's own row; `database.inEditorResults`
+/// rides the same group (the `db.toggleInEditorResults` action's settingsSet,
+/// store.ts:130) — the editor toolbar reads it. `resolutionScopes` is a
+/// per-path list this row model cannot edit (TS ships it as a custom page,
+/// SqlScopesPage.tsx), so it stays out.
+pub fn database_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "database.inEditorResults",
+            label: "In-Editor Results",
+            hint: "show query results in the editor, under the statements that produced them",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "database.outputDestination",
+            label: "Show query results in",
+            hint: "Database Output or Services",
+            kind: RowKind::Enum(DATABASE_OUTPUT_DESTINATIONS),
+            scope: SettingsScope::Global,
+        },
+    ]
 }
 
 /// The modes `general.openProjectIn` holds (behavior.tsx:620's enum).
@@ -741,13 +783,14 @@ mod tests {
     #[test]
     fn page_list_builds_every_page_in_order_and_search_filters_by_title() {
         let all = page_list();
-        assert_eq!(all.len(), 6, "Appearance, Behavior, Editor, Version Control, Terminal, MCP Server");
+        assert_eq!(all.len(), 7, "Appearance, Behavior, Editor, Version Control, Terminal, Database, MCP Server");
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::Behavior, "Behavior"));
         assert_eq!(all[2], (PageId::Editor, "Editor"));
         assert_eq!(all[3], (PageId::VersionControl, "Version Control"));
         assert_eq!(all[4], (PageId::Terminal, "Terminal"));
-        assert_eq!(all[5], (PageId::McpServer, "MCP Server"));
+        assert_eq!(all[5], (PageId::Database, "Database"));
+        assert_eq!(all[6], (PageId::McpServer, "MCP Server"));
 
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
@@ -768,6 +811,7 @@ mod tests {
         assert!(behavior_rows().iter().all(|row| row.scope == SettingsScope::Global));
         assert!(mcp_server_rows().iter().all(|row| row.scope == SettingsScope::Global));
         assert!(terminal_rows().iter().all(|row| row.scope == SettingsScope::Project));
+        assert!(database_rows().iter().all(|row| row.scope == SettingsScope::Global));
         for page in page_list().into_iter().map(|(id, _)| id) {
             assert!(!active_page_rows(page).is_empty(), "{} has rows", page.title());
             assert!(active_page_rows(page).iter().all(|row| !row.key.is_empty()), "every row names a settings key");
@@ -999,5 +1043,43 @@ mod tests {
         assert_eq!(theme_mode_of("dark"), "dark");
         assert_eq!(theme_mode_of("system"), "system");
         assert_eq!(theme_mode_of("plugin:acme/night"), "light", "the shell decides plugin themes");
+    }
+
+    #[test]
+    fn database_page_rows_match_the_ts_page_and_round_trip() {
+        // tools.tsx:823-842: the `tools.database` page, Query Output section.
+        // store.ts:130: `db.toggleInEditorResults` writes the boolean global.
+        let rows = active_page_rows(PageId::Database);
+        assert_eq!(rows.len(), 2);
+        let in_editor = rows.iter().find(|r| r.key == "database.inEditorResults").unwrap();
+        assert_eq!(in_editor.label, "In-Editor Results");
+        assert_eq!(in_editor.kind, RowKind::Boolean);
+        assert_eq!(in_editor.scope, SettingsScope::Global);
+        assert_eq!(in_editor.display_value(&Settings::default()), "false", "schema.ts:242 defaults false");
+        assert_eq!(in_editor.raw("true").as_deref(), Some("true"));
+        assert_eq!(in_editor.raw("false").as_deref(), Some("false"));
+        assert_eq!(in_editor.raw("on"), None);
+
+        let destination = rows.iter().find(|r| r.key == "database.outputDestination").unwrap();
+        assert_eq!(destination.label, "Show query results in");
+        assert_eq!(destination.kind, RowKind::Enum(DATABASE_OUTPUT_DESTINATIONS));
+        assert_eq!(destination.display_value(&Settings::default()), "databaseOutput");
+        assert_eq!(destination.raw("services").as_deref(), Some("\"services\""));
+        assert_eq!(destination.raw("output"), None, "only the two documented destinations");
+    }
+
+    #[test]
+    fn database_rows_read_both_struct_values() {
+        let mut settings = Settings::default();
+        settings.database.in_editor_results = true;
+        settings.database.output_destination = ide_core::workflow_settings::DatabaseOutputDestination::Services;
+        let rows = active_page_rows(PageId::Database);
+        let value_of = |key: &str| rows.iter().find(|r| r.key == key).unwrap().display_value(&settings);
+        assert_eq!(value_of("database.inEditorResults"), "true");
+        assert_eq!(value_of("database.outputDestination"), "services");
+        // The whole group round-trips through the struct the host persists.
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["database"]["inEditorResults"], serde_json::json!(true));
+        assert_eq!(saved["database"]["outputDestination"], "services");
     }
 }

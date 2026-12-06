@@ -1327,7 +1327,7 @@ mod tests {
     fn settings_page_rejects_unknown_title() {
         assert_eq!(
             parse("settings_page Plugins\n").unwrap_err(),
-            "line 1: settings_page needs a page title (Appearance|Behavior|Editor|Version Control|Terminal|MCP Server), got 'Plugins'"
+            "line 1: settings_page needs a page title (Appearance|Behavior|Editor|Version Control|Terminal|Database|MCP Server), got 'Plugins'"
         );
     }
 
