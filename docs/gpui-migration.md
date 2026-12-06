@@ -309,3 +309,18 @@ web target is a maintainer decision recorded for wave 7, not assumed here.
     jdtls on PATH (JDTLS=1.63.0, language-smoke.yml:281-287); possible
     hint polish so the error points at the missing prerequisite
     (maintainer: copy question, not a parity gap).
+12. Sticky overlay interactions are kit-blocked: vendored gpui-base's
+    `EditorOverlayRow` carries only bounds/background/line, overlay rows
+    paint under `paint_mouse_listeners`, and `EditorOverlayRenderer`
+    exposes no click callback — click-to-scroll on sticky rows
+    (stickyScroll.ts onMouseDown) and selection painting on overlay rows
+    need a kit API extension (hit-test on row.bounds or an on_row_click
+    field). Scroll follow landed shell-side via the per-frame
+    first_visible_line signal; the interaction gaps are recorded, not
+    guessed (maintainer: kit PR vs shell overlay pattern).
+13. `sticky_lines_disabled_languages` is consumed by the shell's sticky
+    config but has no settings-UI row: the settings pane's RowKind has
+    no list-kind (multi-select language list), and the TS exposes it as
+    a language picker. Needs a maintainer decision on the settings
+    pane's widget scope (add a list row kind vs skip the row and leave
+    it settings-file-only).
