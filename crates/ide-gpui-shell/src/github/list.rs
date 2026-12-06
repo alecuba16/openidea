@@ -84,6 +84,9 @@ pub struct GithubPane {
     repos: Option<AccountRepos>,
     /// A fetch or checkout is in flight.
     busy: bool,
+    /// The mounted New Pull Request panel (`github.createPullRequest`'s
+    /// tab, store.ts:51 openCreateTab — one at most).
+    create_tab: Option<Entity<super::create::CreatePanel>>,
     focus_handle: FocusHandle,
     refresh_handle: FocusHandle,
     checkout_handle: FocusHandle,
@@ -135,6 +138,7 @@ impl GithubPane {
             account: None,
             repos: None,
             busy: false,
+            create_tab: None,
             focus_handle: cx.focus_handle(),
             refresh_handle: tabbable(cx),
             checkout_handle: tabbable(cx),
@@ -461,6 +465,31 @@ impl GithubPane {
     pub fn select_opened_pull_request(&mut self, number: u32, cx: &mut Context<Self>) {
         self.selected = Some(number);
         cx.notify();
+    }
+
+    /// `github.checkoutPullRequest` (index.ts:137) on the list's selection —
+    /// the same funnel the row's checkout button takes.
+    pub fn checkout_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.is_some() {
+            self.checkout_selected(window, cx);
+        }
+    }
+
+    /// `github.createPullRequest` (open.ts:47 openCreatePullRequest) mounts
+    /// the New Pull Request tab once (store.ts:51 openCreateTab); the pane
+    /// keeps the mounted panel entity so a second invocation selects, the
+    /// create tab does not stack.
+    pub fn open_create_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.create_tab.is_none() {
+            self.create_tab = Some(super::create::create_panel(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The mounted New Pull Request panel, if any (the tab strip render
+    /// switches on its presence).
+    pub fn create_panel(&self) -> Option<&Entity<super::create::CreatePanel>> {
+        self.create_tab.as_ref()
     }
 
     /// Checkout of the selected pull request (`github.checkoutPullRequest`,

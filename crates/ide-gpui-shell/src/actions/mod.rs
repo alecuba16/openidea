@@ -161,6 +161,23 @@ pub enum ShellAction {
     JumpToLatest,
     FocusAgentInput,
     CycleAgentEffort,
+    /// taskActions.ts:457/:469/:482 — the interrupted-task recovery rows;
+    /// resumeAllInterrupted also wakes network-waiting tasks (store.ts:1935).
+    ResumeAgentTasks,
+    ResumeAllInterruptedTasks,
+    DismissInterruptedTasks,
+    /// replyActions.ts:75, hidden: the reply target resolves at the drain.
+    RollBackToMessage,
+    /// github/index.ts:128/:137/:239 (open.ts openCreatePullRequest /
+    /// the list's checkout / selectOpenedPullRequest).
+    CreatePullRequest,
+    CheckoutPullRequest,
+    SelectOpenedPullRequest,
+    /// debugger/actions.ts:1230/:1238 — the Attach to Process popup
+    /// (pane.open_attach_popup); unity's variant is arg-driven and lands
+    /// registered-inert like TS's hidden row without an argument surface.
+    AttachToProcess,
+    AttachUnityProcess,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -572,6 +589,20 @@ fn install_debug(cx: &App) {
         cx,
         spec("debug.evaluate", "Evaluate Expression…", Some("debugSessionActive"), None, ShellAction::DebugEvaluate),
     );
+    // debugger/actions.ts:1230/:1238: Attach to Process opens the pane's
+    // attach popup; the unity variant is arg-driven (run config), inert
+    // without an argument surface like TS's hidden row.
+    register(cx, spec("debug.attachToProcess", "Attach to Process…", None, None, ShellAction::AttachToProcess));
+    register(
+        cx,
+        spec(
+            "debug.attachUnity",
+            "Attach to Unity Process",
+            Some("projectOpen"),
+            None,
+            ShellAction::AttachUnityProcess,
+        ),
+    );
     register(cx, spec("toolwindow.debug", "Debug", None, None, ShellAction::ActivateDebug));
     // agents.showToolWindow (index.ts:504-511: when projectOpen, title
     // "Agents"), the right stripe's tool window.
@@ -587,6 +618,40 @@ fn install_debug(cx: &App) {
             Some("projectOpen"),
             None,
             ShellAction::ActivateGithubPullRequests,
+        ),
+    );
+    // github/index.ts:128/:137/:239. The create row opens the New Pull
+    // Request tab (open.ts:47 openCreatePullRequest); checkout runs the
+    // pane's checkout on the list selection; selectOpenedPullRequest
+    // selects the active timeline's tab.
+    register(
+        cx,
+        spec(
+            "github.createPullRequest",
+            "Create Pull Request…",
+            Some("projectOpen"),
+            None,
+            ShellAction::CreatePullRequest,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "github.checkoutPullRequest",
+            "Checkout Pull Request…",
+            Some("projectOpen"),
+            None,
+            ShellAction::CheckoutPullRequest,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "github.selectOpenedPullRequest",
+            "Select Opened Pull Request",
+            Some("projectOpen && githubConnected"),
+            None,
+            ShellAction::SelectOpenedPullRequest,
         ),
     );
     // db.showToolWindow (database/index.ts:381: when projectOpen, title
@@ -718,6 +783,36 @@ fn install_agents(cx: &App) {
             ShellAction::CycleAgentEffort,
         ),
     );
+    // taskActions.ts:457/:469/:482 — the interrupted-task recovery rows.
+    // resumeTasks is hidden and acts on the selection's interrupted or
+    // network-waiting tasks; resumeAllInterrupted is palette-visible.
+    register(
+        cx,
+        spec("agents.resumeTasks", "Resume Interrupted Agent Tasks", None, None, ShellAction::ResumeAgentTasks),
+    );
+    register(
+        cx,
+        spec(
+            "agents.resumeAllInterrupted",
+            "Resume All Interrupted Tasks",
+            Some("projectOpen"),
+            None,
+            ShellAction::ResumeAllInterruptedTasks,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "agents.dismissInterrupted",
+            "Dismiss Interrupted State",
+            None,
+            None,
+            ShellAction::DismissInterruptedTasks,
+        ),
+    );
+    // replyActions.ts:75, hidden: the reply target (task + turn) resolves
+    // at the drain from the open session's selection.
+    register(cx, spec("agents.rollBackToMessage", "Roll Back to Here", None, None, ShellAction::RollBackToMessage));
 }
 
 #[cfg(test)]
@@ -756,6 +851,15 @@ mod tests {
                 "agents.jumpToLatest",
                 "agents.focusInput",
                 "agents.cycleEffort",
+                "agents.resumeTasks",
+                "agents.resumeAllInterrupted",
+                "agents.dismissInterrupted",
+                "agents.rollBackToMessage",
+                "github.createPullRequest",
+                "github.checkoutPullRequest",
+                "github.selectOpenedPullRequest",
+                "debug.attachToProcess",
+                "debug.attachUnity",
             ] {
                 assert!(reg.with_action(id, |a| a.title()).is_some(), "missing {id}");
             }

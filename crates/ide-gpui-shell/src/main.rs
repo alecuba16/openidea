@@ -16,6 +16,8 @@ use ide_gpui::platform::ipc;
 use ide_gpui::platform::key_adapter;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_gpui_shell::agents::list::{AgentsPane, agents_pane};
+use ide_gpui_shell::agents::model;
+use ide_gpui_shell::agents::rollback;
 use ide_gpui_shell::agents::session::canned_agent_session;
 use ide_gpui_shell::agents::stream::{SessionStream, canned_session_entries, session_stream};
 use ide_gpui_shell::database::tree::{DatabaseTree, database_tree};
@@ -2584,6 +2586,14 @@ impl Shell {
             "codeActions" => self.uitest_editor().is_some_and(|pane| {
                 pane.read(cx).kit_editor().is_some_and(|e| e.read(cx).code_action_menu_state().open)
             }),
+            // The debugger surfaces: the editor's breakpoint dialog
+            // (editor/mod.rs breakpoint_dialog) and the Debug pane's attach
+            // popup (pane.rs attach popup).
+            "breakpointDialog" => self.uitest_editor().is_some_and(|pane| pane.read(cx).breakpoint_dialog_open()),
+            "attachPopup" => match &self.state {
+                ShellState::Ready { debug, .. } => debug.read(cx).attach_popup_open(),
+                _ => false,
+            },
             _ => false, // parse validated; unreachable arm for safety
         }
     }
@@ -3270,6 +3280,17 @@ impl Shell {
                 self.show_bottom_window(BottomWindow::Debug, window, cx);
                 debug.update(cx, |pane, cx| pane.focus_repl(window, cx));
             }
+            // debug.attachToProcess (actions.ts:1230 openAttachPopup): the
+            // Debug pane's attach popup over the process list.
+            A::AttachToProcess => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                self.show_bottom_window(BottomWindow::Debug, window, cx);
+                debug.update(cx, |pane, cx| pane.open_attach_popup(window, cx));
+            }
+            // debug.attachUnity (actions.ts:1238): arg-driven (a run
+            // config); without an argument surface the row is
+            // registered-inert like the hidden TS spec.
+            A::AttachUnityProcess => {}
             // toolwindow.debug: activateToolWindow's toggle shape, same as
             // every other bottom window.
             A::ActivateDebug => self.activate_bottom_window(BottomWindow::Debug, window, cx),
@@ -3299,6 +3320,46 @@ impl Shell {
                 };
                 if let Some(number) = number {
                     self.open_kind_tab(TabKind::PrTimeline { number }, window, cx);
+                }
+            }
+            // github.createPullRequest (open.ts:47 openCreatePullRequest):
+            // show the Pull Requests window; the New Pull Request tab is the
+            // pane's create tab — the port mounts the CreatePanel tab with
+            // the pane's tab surface (create.rs), so the drain activates
+            // the window and opens the create tab when the pane has one.
+            A::CreatePullRequest => {
+                self.activate_left_window(LeftWindow::Github, window, cx);
+                if let ShellState::Ready { github, .. } = &self.state {
+                    let github = github.clone();
+                    github.update(cx, |pane, cx| pane.open_create_tab(window, cx));
+                }
+            }
+            // github.checkoutPullRequest (index.ts:137): the pane's checkout
+            // on the list selection (open.ts:42's listSelection source).
+            A::CheckoutPullRequest => {
+                if let ShellState::Ready { github, .. } = &self.state {
+                    let github = github.clone();
+                    github.update(cx, |pane, cx| pane.checkout_action(window, cx));
+                }
+            }
+            // github.selectOpenedPullRequest (open.ts:52): the active
+            // timeline's PR becomes the list's selection without reopening
+            // the timeline.
+            A::SelectOpenedPullRequest => {
+                let number = if let ShellState::Ready { tabs, .. } = &self.state {
+                    tabs.entries()
+                        .iter()
+                        .find(|entry| entry.active)
+                        .and_then(|entry| TabKind::from_path(&entry.path))
+                        .and_then(|kind| match kind {
+                            TabKind::PrTimeline { number } => Some(number),
+                            _ => None,
+                        })
+                } else {
+                    None
+                };
+                if let (Some(number), ShellState::Ready { github, .. }) = (number, &self.state) {
+                    github.update(cx, |pane, cx| pane.select_opened_pull_request(number, cx));
                 }
             }
             // agents.findInConversation: registered-inert (the port has no
@@ -3332,11 +3393,23 @@ impl Shell {
                 let agents = self.ready_agents();
                 agents.update(cx, |pane, cx| pane.fork_selected(cx));
             }
-            // The reply's turn resolution arrives with the rollback slice;
-            // the whole-conversation fork matches forkTask(id, null).
+            // agents.forkReply (replyActions.ts:137): forkTask(id,
+            // reply.turn + 1) — the last reply's turn + 1 from the open
+            // session's entries (fork_reply_from, list.rs:203).
             A::ForkAgentReply => {
                 let agents = self.ready_agents();
-                agents.update(cx, |pane, cx| pane.fork_reply(None, cx));
+                let task = agents.read(cx).selected().map(str::to_owned);
+                let entries = self.open_session_stream(cx).and_then(|stream| {
+                    let task = task.as_deref()?;
+                    stream.read(cx).store().entries(task, None).map(<[ide_agent::AgentEntry]>::to_vec)
+                });
+                agents.update(cx, |pane, cx| {
+                    if let Some(entries) = entries {
+                        pane.fork_reply_from(&entries, cx);
+                    } else {
+                        pane.fork_reply(None, cx);
+                    }
+                });
             }
             A::DeleteAgentTasks => {
                 let agents = self.ready_agents();
@@ -3360,6 +3433,95 @@ impl Shell {
             }
             A::FocusAgentInput => self.focus_agent_input(window, cx),
             A::CycleAgentEffort => self.cycle_agent_effort(cx),
+            // taskActions.ts:457: the selection's interrupted/network-waiting
+            // tasks resume (store.ts:1930 resumeTask = agent_resume_task).
+            A::ResumeAgentTasks => {
+                let agents = self.ready_agents();
+                let (task, resumable) = {
+                    let pane = agents.read(cx);
+                    let id = pane.selected().map(str::to_owned);
+                    let resumable = id
+                        .as_deref()
+                        .and_then(|id| pane.store().task(id))
+                        .is_some_and(|t| model::is_interrupted(t) || model::is_waiting_for_network(t));
+                    (id, resumable)
+                };
+                if let (Some(task), true) = (task, resumable) {
+                    let host = ipc::host(cx).clone();
+                    let runtime = host.runtime.clone();
+                    runtime.spawn(async move {
+                        let _ = ide_host::ops::agent::agent_resume_task(&host, WindowRegistry::MAIN, task).await;
+                    });
+                }
+            }
+            // taskActions.ts:469 / store.ts:1935: every interrupted or
+            // network-waiting task, palette-visible and selection-free.
+            A::ResumeAllInterruptedTasks => {
+                let host = ipc::host(cx).clone();
+                let runtime = host.runtime.clone();
+                runtime.spawn(async move {
+                    let _ = ide_host::ops::agent::agent_resume_all_interrupted(&host, WindowRegistry::MAIN).await;
+                });
+            }
+            // taskActions.ts:482 (store.ts:1940 dismissInterruptedTask).
+            A::DismissInterruptedTasks => {
+                let agents = self.ready_agents();
+                let task = agents.read(cx).selected().map(str::to_owned);
+                if let Some(task) = task {
+                    let host = ipc::host(cx).clone();
+                    let runtime = host.runtime.clone();
+                    runtime.spawn(async move {
+                        let _ =
+                            ide_host::ops::agent::agent_dismiss_interrupted(&host, WindowRegistry::MAIN, task).await;
+                    });
+                }
+            }
+            // replyActions.ts:75: the open session's last reply turn.
+            // The TS confirm dialog is part of the rollback surface; the
+            // drain runs the port's flow (changes.rs:326 semantics): a busy
+            // turn stops first (store.ts:2185), agent_rollback with files,
+            // and the returned prompt restores the composer
+            // (store.ts:2188 restoreComposer).
+            A::RollBackToMessage => {
+                let Some(stream) = self.open_session_stream(cx) else { return };
+                let agents = self.ready_agents();
+                let task = agents.read(cx).selected().map(str::to_owned);
+                let Some(task) = task else { return };
+                let busy = agents.read(cx).store().task(&task).is_some_and(|t| model::is_busy(t.status));
+                let turn = stream
+                    .read(cx)
+                    .store()
+                    .entries(&task, None)
+                    .and_then(|entries| rollback::reply_turns(entries).last().map(|r| r.turn));
+                let Some(turn) = turn else { return };
+                let host = ipc::host(cx).clone();
+                stream.update(cx, |stream, cx| stream.stop_task(busy, cx));
+                let runtime = host.runtime.clone();
+                cx.spawn(async move |this, cx| {
+                    let prompt = runtime
+                        .spawn(async move {
+                            ide_host::ops::agent::agent_rollback(&host, WindowRegistry::MAIN, task.clone(), turn, true)
+                                .await
+                                .ok()
+                                .flatten()
+                                .map(|p| p.text)
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                    let Some(prompt) = prompt else { return };
+                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                        if let Some(stream) = shell.open_session_stream(cx) {
+                            stream.update(cx, |stream, _cx| {
+                                let mut draft = stream.draft().clone();
+                                draft.text = prompt;
+                                stream.set_draft(draft);
+                            });
+                        }
+                    });
+                })
+                .detach();
+            }
         }
     }
 

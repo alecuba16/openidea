@@ -45,7 +45,9 @@
 //!                             names: gotoLine definitionChooser settings
 //!                             searchEverywhere runAnything projectTrustDialog
 //!                             scratchChooser diff (shell overlays),
-//!                             quickDocumentation completion (kit popovers)
+//!                             quickDocumentation completion codeActions
+//!                             (kit popovers), breakpointDialog attachPopup
+//!                             (debugger surfaces)
 //! expect_signature_help <0|1> assert the parameter-info popup is open (1)
 //!                             or closed (0); polls up to ~2s (the answer
 //!                             arrives after a host round-trip)
@@ -396,7 +398,7 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 let name = arg(verb, rest, idx)?;
                 if !known_overlay(&name) {
                     return Err(format!(
-                        "line {}: expect_overlay needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions, got '{}'",
+                        "line {}: expect_overlay needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup, got '{}'",
                         idx + 1,
                         name
                     ));
@@ -407,7 +409,7 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 let name = arg(verb, rest, idx)?;
                 if !known_overlay(&name) {
                     return Err(format!(
-                        "line {}: expect_overlay_not needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions, got '{}'",
+                        "line {}: expect_overlay_not needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup, got '{}'",
                         idx + 1,
                         name
                     ));
@@ -707,6 +709,8 @@ pub fn known_overlay(name: &str) -> bool {
             | "quickDocumentation"
             | "completion"
             | "codeActions"
+            | "breakpointDialog"
+            | "attachPopup"
     )
 }
 
@@ -1225,6 +1229,8 @@ mod tests {
             "quickDocumentation",
             "completion",
             "codeActions",
+            "breakpointDialog",
+            "attachPopup",
         ] {
             assert_eq!(parse(&format!("expect_overlay {name}\n")).unwrap(), vec![Action::ExpectOverlay(name.into())]);
             assert_eq!(
@@ -1238,11 +1244,11 @@ mod tests {
     fn expect_overlay_rejects_unknown_names() {
         assert_eq!(
             parse("expect_overlay hoverCard\n").unwrap_err(),
-            "line 1: expect_overlay needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions, got 'hoverCard'"
+            "line 1: expect_overlay needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup, got 'hoverCard'"
         );
         assert_eq!(
             parse("expect_overlay_not menu\n").unwrap_err(),
-            "line 1: expect_overlay_not needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions, got 'menu'"
+            "line 1: expect_overlay_not needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup, got 'menu'"
         );
     }
 
