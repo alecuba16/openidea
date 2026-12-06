@@ -18,14 +18,19 @@
 
 use super::results::ExecutionStream;
 use gpui_kit::gpui::App;
+use ide_core::IpcPath;
 use ide_db::split::SqlStatement;
-use ide_db::{CompletionModel, DbDriver, HistoryEntry, SessionContext};
+use ide_db::{CompletionModel, DataSource, DbDriver, HistoryEntry, SessionContext};
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::db::{
-    db_completion, db_execute_stream, db_explain, db_finish_console_transaction, db_finish_transaction, db_history,
-    db_remove_history, db_session_context, db_set_console_manual_commit, db_set_manual_commit, db_statements,
+    db_completion, db_consoles, db_execute_stream, db_explain, db_finish_console_transaction, db_finish_transaction,
+    db_history, db_remove_history, db_session_context, db_set_console_manual_commit, db_set_manual_commit,
+    db_statements,
 };
+use ide_host::ops::project::settings_get;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// console.tsx:105 `ROW_LIMITS`: what the row-limit select offers.
@@ -600,6 +605,429 @@ pub fn functions(driver: SqlDriver) -> Vec<SqlFunction> {
     };
     out.extend_from_slice(extras);
     out
+}
+
+/// store.ts:308 `consoleTargetFromPath`: the target the console path's
+/// folder names, `None` when the folder matches no live source. The
+/// `<dataDir>/consoles/db/<folder>/console(_n)?.sql` folder is a source id
+/// (its configured database) or `<id>.<database>` (another database).
+pub fn console_target_from_path(path: &Path, sources: &[DataSource]) -> Option<String> {
+    let file = path.to_string_lossy().to_lowercase();
+    let after_consoles = file.rsplit_once("consoles/db/")?.1;
+    let (folder, rest) = after_consoles.split_once('/')?;
+    // store.ts:308: console(_n)?.sql, case-insensitive.
+    let name = rest.strip_suffix(".sql")?;
+    if name != "console" && !(name.starts_with("console_") && name[8..].chars().all(|c| c.is_ascii_digit())) {
+        return None;
+    }
+    if folder.is_empty() {
+        return None;
+    }
+    let source = sources.iter().find(|candidate| {
+        let id = candidate.id.as_str();
+        !id.is_empty() && (folder == id.to_lowercase() || folder.starts_with(&format!("{}.", id.to_lowercase())))
+    })?;
+    let source_id = source.id.to_lowercase();
+    match folder.strip_prefix(&source_id)?.strip_prefix('.') {
+        Some(database) if !database.is_empty() => Some(format!("{}:{}", source.id, database)),
+        _ => Some(source.id.clone()),
+    }
+}
+
+/// One row of Languages & Frameworks › SQL Resolution Scopes
+/// (resolutionScopes.ts:9 `SqlResolutionScope`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolutionScope {
+    /// Project-relative path, `/`-separated; empty covers the project.
+    pub path: String,
+    pub data_source: String,
+    pub schema: String,
+}
+
+/// resolutionScopes.ts:5-13 `scopePath`: `/`-separated, no `./`, no
+/// surrounding slashes.
+pub fn scope_path(path: &str) -> String {
+    let trimmed = path.trim().replace('\\', "/");
+    let trimmed = trimmed.trim_start_matches("./");
+    trimmed.trim_matches('/').to_string()
+}
+
+/// resolutionScopes.ts:43 `resolutionScopeOf`: the deepest scope whose
+/// folder covers `file` (project-relative); scopes whose data source is
+/// gone never match (store.ts:1549's `known` guard).
+pub fn resolution_scope_of<'a>(
+    file: &Path,
+    root: &Path,
+    scopes: &'a [ResolutionScope],
+    known: impl Fn(&str) -> bool + Clone,
+) -> Option<&'a ResolutionScope> {
+    let base = root.to_string_lossy().replace('\\', "/");
+    let base = base.trim_end_matches('/');
+    let normalized = file.to_string_lossy().replace('\\', "/");
+    let rel = normalized.strip_prefix(&format!("{base}/"))?;
+    let mut best: Option<&'a ResolutionScope> = None;
+    for scope in scopes {
+        if scope.data_source.is_empty() || !known(&scope.data_source) {
+            continue;
+        }
+        let p = scope.path.as_str();
+        let covers = p.is_empty() || rel == p || rel.starts_with(&format!("{p}/"));
+        if covers && best.is_none_or(|best| p.len() > best.path.len()) {
+            best = Some(scope);
+        }
+    }
+    best
+}
+
+/// Every console file's binding and schema pick (store.ts:242 `consoles`
+/// and :250 `consoleSchemas`). TS keeps them in localStorage per viewer; the
+/// shell keeps them in memory, like the rest of the store.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConsoleFiles {
+    /// file path → the bound data source target (store.ts:242).
+    pub bound: BTreeMap<PathBuf, String>,
+    /// file path → the picked schema (store.ts:250; absent: the default).
+    pub schemas: BTreeMap<PathBuf, String>,
+}
+
+impl ConsoleFiles {
+    /// store.ts:1475 `bindConsole`: remember (or clear, for `None`) the
+    /// target; binding to another source resets the schema pick
+    /// (store.ts:1486-1494).
+    pub fn bind(&mut self, path: &Path, id: Option<&str>) {
+        let next = id.filter(|id| !id.is_empty());
+        let previous = self.bound.get(path).cloned();
+        match next {
+            Some(id) => {
+                self.bound.insert(path.to_path_buf(), id.to_string());
+            }
+            None => {
+                self.bound.remove(path);
+            }
+        }
+        if previous.as_deref() != next {
+            self.schemas.remove(path);
+        }
+    }
+
+    /// store.ts:1530 `setConsoleSchema`: remember (or clear) the pick.
+    pub fn set_schema(&mut self, path: &Path, schema: Option<&str>) {
+        match schema.filter(|s| !s.is_empty()) {
+            Some(schema) => {
+                self.schemas.insert(path.to_path_buf(), schema.to_string());
+            }
+            None => {
+                self.schemas.remove(path);
+            }
+        }
+    }
+
+    /// store.ts:1558 `consoleSource`: the picked target while its source
+    /// is live, else what the path's folder names (store.ts:308), else the
+    /// resolution scope's data source (store.ts:1545), else the only source.
+    pub fn console_source(
+        &self,
+        path: &Path,
+        sources: &[DataSource],
+        scopes: &[ResolutionScope],
+        root: &Path,
+    ) -> Option<String> {
+        let source_id_of = |target: &str| super::sources::split_target(target).0.to_owned();
+        let live = |target: &str| sources.iter().any(|s| s.id == source_id_of(target));
+        if let Some(bound) = self.bound.get(path).filter(|target| live(target)) {
+            return Some(bound.clone());
+        }
+        if let Some(inferred) = console_target_from_path(path, sources) {
+            return Some(inferred);
+        }
+        let known = |id: &str| sources.iter().any(|s| s.id == source_id_of(id));
+        if let Some(scope) = resolution_scope_of(path, root, scopes, known) {
+            return Some(scope.data_source.clone());
+        }
+        (sources.len() == 1).then(|| sources[0].id.clone())
+    }
+
+    /// Whether some data source resolves this file as its console
+    /// (console.tsx:422 `bound = consoleSource(path)`; the toolbar's
+    /// controls disable on `!bound`, the bar itself mounts with the
+    /// SQL editor contribution).
+    pub fn is_bound_console(
+        &self,
+        path: &Path,
+        sources: &[DataSource],
+        scopes: &[ResolutionScope],
+        root: &Path,
+    ) -> bool {
+        self.console_source(path, sources, scopes, root).is_some()
+    }
+
+    /// store.ts:1525 `consoleSchema`: the pick, else the scope's schema
+    /// while the scope resolved the source, else the connection's default
+    /// (`default` over the source id, what completion would report).
+    pub fn console_schema(
+        &self,
+        path: &Path,
+        default: impl FnOnce(&str) -> Option<String>,
+        sources: &[DataSource],
+        scopes: &[ResolutionScope],
+        root: &Path,
+    ) -> String {
+        let Some(id) = self.console_source(path, sources, scopes, root) else { return String::new() };
+        // store.ts:1530: a scope's schema applies while the console is on
+        // that scope's data source, and only before an explicit pick.
+        let scope_schema = (!self.bound.contains_key(path))
+            .then(|| resolution_scope_of(path, root, scopes, |_| true))
+            .flatten()
+            .filter(|scope| scope.data_source == id)
+            .map(|scope| scope.schema.clone());
+        let picked = self.schemas.get(path).cloned().or(scope_schema).filter(|s| !s.is_empty());
+        let default = id.split(':').next().and_then(default).filter(|s| !s.is_empty());
+        picked.or(default).unwrap_or_default()
+    }
+}
+
+/// model.ts:241 `activeSchema`: the pick, else the connection's default;
+/// empty strings are no pick and no default.
+pub fn active_schema(picked: Option<&str>, default: Option<&str>) -> String {
+    let pick = picked.filter(|s| !s.is_empty());
+    let default = default.filter(|s| !s.is_empty());
+    pick.or(default).unwrap_or_default().to_string()
+}
+
+/// The query consoles of data source `id`; `create` adds the next one
+/// (`db_consoles`, ops/db.rs:780). Sync like every other plain-file op.
+pub fn console_files(host: &Arc<ide_host::Host>, id: &str, create: bool) -> ide_core::IdeResult<Vec<PathBuf>> {
+    db_consoles(host, id.to_string(), create)
+        .map(|files| files.into_iter().map(|p: IpcPath| p.into_path_buf()).collect())
+}
+
+/// store.ts:1593-1605 `newConsole`'s before/after diff: the file the
+/// create added, else the last one.
+pub fn new_console_file(before: &[PathBuf], after: &[PathBuf]) -> Option<PathBuf> {
+    after.iter().find(|p| !before.contains(p)).or_else(|| after.last()).cloned()
+}
+
+#[cfg(test)]
+mod console_files_tests {
+    use super::*;
+    use ide_db::DataSource;
+
+    fn source(id: &str) -> DataSource {
+        DataSource { id: id.into(), ..Default::default() }
+    }
+
+    fn path(folder: &str, file: &str) -> PathBuf {
+        PathBuf::from(format!("/data/consoles/db/{folder}/{file}"))
+    }
+
+    /// store.ts:308 `consoleTargetFromPath`: the folder names the source
+    /// (its configured database) or `<id>.<database>` (another one); a
+    /// folder of a gone source, a wrong file name and a non-console path
+    /// never match.
+    #[test]
+    fn console_target_from_path_truth_table() {
+        let sources = vec![source("pg1"), source("pg2")];
+        assert_eq!(console_target_from_path(&path("pg1", "console.sql"), &sources), Some("pg1".to_string()));
+        assert_eq!(console_target_from_path(&path("pg1.app", "console_2.sql"), &sources), Some("pg1:app".to_string()));
+        // Case-insensitive path, the id keeps its case.
+        assert_eq!(
+            console_target_from_path(&PathBuf::from("/DATA/Consoles/DB/PG1/Console.SQL"), &sources),
+            Some("pg1".to_string())
+        );
+        assert_eq!(console_target_from_path(&path("gone", "console.sql"), &sources), None);
+        assert_eq!(console_target_from_path(&path("pg1", "scratch.sql"), &sources), None);
+        assert_eq!(console_target_from_path(&path("pg1", "console.txt"), &sources), None);
+        assert_eq!(console_target_from_path(Path::new("/tmp/console.sql"), &sources), None);
+        // An empty database suffix falls back to the source itself.
+        assert_eq!(console_target_from_path(&path("pg1.", "console.sql"), &sources), Some("pg1".to_string()));
+    }
+
+    /// resolutionScopes.ts:5-13 `scopePath`.
+    #[test]
+    fn scope_path_normalizes() {
+        assert_eq!(scope_path(" ./a//b "), "a//b");
+        assert_eq!(scope_path("/sql/"), "sql");
+        assert_eq!(scope_path(""), "");
+        assert_eq!(scope_path(".\\win"), "win");
+    }
+
+    /// resolutionScopes.ts:43 `resolutionScopeOf`: the deepest folder
+    /// wins, the file itself matches, the project row covers everything,
+    /// unknown data sources never match.
+    #[test]
+    fn resolution_scope_of_deepest_wins() {
+        let scopes = vec![
+            ResolutionScope { path: "".into(), data_source: "all".into(), schema: "s".into() },
+            ResolutionScope { path: "sql".into(), data_source: "pg1".into(), schema: "a".into() },
+            ResolutionScope { path: "sql/deep".into(), data_source: "pg2".into(), schema: "b".into() },
+        ];
+        let root = Path::new("/proj");
+        let known = |id: &str| id != "gone";
+        let pick = |file: &str| {
+            resolution_scope_of(Path::new(file), root, &scopes, known).map(|scope| scope.data_source.clone())
+        };
+        assert_eq!(pick("/proj/sql/deep/q.sql"), Some("pg2".to_string()));
+        assert_eq!(pick("/proj/sql/q.sql"), Some("pg1".to_string()));
+        assert_eq!(pick("/proj/other/q.sql"), Some("all".to_string()));
+        // Outside the project: no scope.
+        assert_eq!(pick("/elsewhere/q.sql"), None);
+        // The `known` filter drops scopes of gone sources.
+        let gone = vec![ResolutionScope { path: "".into(), data_source: "gone".into(), schema: String::new() }];
+        assert_eq!(resolution_scope_of(Path::new("/proj/x"), root, &gone, known), None);
+    }
+
+    /// store.ts:1475 `bindConsole` + :1558 `consoleSource`: a kept binding
+    /// stays while its source is live, a dead one falls through to the
+    /// path / scope / single-source inference, and re-binding resets the
+    /// schema pick.
+    #[test]
+    fn console_source_keep_infer_scope_single() {
+        let mut files = ConsoleFiles::default();
+        let sources = vec![source("pg1"), source("pg2")];
+        let root = Path::new("/proj");
+        let no_scopes = Vec::new();
+        let console = path("pg1", "console.sql");
+        // Unbound: the path's folder names the source.
+        assert_eq!(files.console_source(&console, &sources, &no_scopes, root), Some("pg1".to_string()));
+        // Bind and keep: the binding wins while live.
+        files.bind(&console, Some("pg2"));
+        assert_eq!(files.console_source(&console, &sources, &no_scopes, root), Some("pg2".to_string()));
+        // A binding to a gone source falls through to the path's.
+        files.bind(&console, Some("gone"));
+        assert_eq!(files.console_source(&console, &sources, &no_scopes, root), Some("pg1".to_string()));
+        // An ordinary SQL file with a scope: the scope's source.
+        let scopes = vec![ResolutionScope { path: "sql".into(), data_source: "pg2".into(), schema: String::new() }];
+        assert_eq!(
+            files.console_source(Path::new("/proj/sql/q.sql"), &sources, &scopes, root),
+            Some("pg2".to_string())
+        );
+        // No scope, no path hint: only the only source resolves.
+        let one = vec![source("solo")];
+        assert_eq!(files.console_source(Path::new("/proj/q.sql"), &one, &no_scopes, root), Some("solo".to_string()));
+        assert_eq!(files.console_source(Path::new("/proj/q.sql"), &sources, &no_scopes, root), None);
+        assert!(!files.is_bound_console(Path::new("/proj/q.sql"), &sources, &no_scopes, root));
+        assert!(files.is_bound_console(&console, &sources, &no_scopes, root));
+    }
+
+    /// store.ts:1486-1494: re-binding to another source resets the schema
+    /// pick; binding the same one keeps it.
+    #[test]
+    fn rebinding_resets_the_schema_pick() {
+        let mut files = ConsoleFiles::default();
+        let console = path("pg1", "console.sql");
+        files.bind(&console, Some("pg1"));
+        files.set_schema(&console, Some("picked"));
+        files.bind(&console, Some("pg1"));
+        assert_eq!(files.schemas.get(&console).map(String::as_str), Some("picked"));
+        files.bind(&console, Some("pg2"));
+        assert!(!files.schemas.contains_key(&console));
+        files.set_schema(&console, None);
+        assert!(!files.schemas.contains_key(&console));
+        files.bind(&console, None);
+        assert!(!files.bound.contains_key(&console));
+    }
+
+    /// store.ts:1525 `consoleSchema`: the pick, else the scope's while it
+    /// resolved the source, else the connection's default.
+    #[test]
+    fn console_schema_pick_scope_default() {
+        let mut files = ConsoleFiles::default();
+        let sources = vec![source("pg1")];
+        let root = Path::new("/proj");
+        let scopes = vec![ResolutionScope { path: "sql".into(), data_source: "pg1".into(), schema: "scoped".into() }];
+        let file = Path::new("/proj/sql/q.sql");
+        let default = |id: &str| (id == "pg1").then(|| "public".to_string());
+        // No pick, no default: the scope's schema.
+        assert_eq!(files.console_schema(file, default, &sources, &scopes, root), "scoped");
+        // The connection's default when no scope row names the schema.
+        let bare = vec![ResolutionScope { path: "sql".into(), data_source: "pg1".into(), schema: String::new() }];
+        assert_eq!(files.console_schema(file, default, &sources, &bare, root), "public");
+        // The pick beats them both (set through the scope's file).
+        files.set_schema(file, Some("picked"));
+        assert_eq!(files.console_schema(file, default, &sources, &bare, root), "picked");
+        // store.ts:1558: the single-source fallback still resolves the
+        // source, so the connection's default applies; with a second
+        // source nothing resolves and the schema is empty.
+        assert_eq!(files.console_schema(Path::new("/nowhere"), default, &sources, &bare, root), "public");
+        let two = vec![source("pg1"), source("my1")];
+        assert_eq!(files.console_schema(Path::new("/nowhere"), default, &two, &bare, root), "");
+    }
+
+    /// model.ts:241 `activeSchema`: the pick, else the default, else empty;
+    /// empty strings count as nothing.
+    #[test]
+    fn active_schema_precedence() {
+        assert_eq!(active_schema(Some("picked"), Some("default")), "picked");
+        assert_eq!(active_schema(None, Some("default")), "default");
+        assert_eq!(active_schema(Some(""), Some("default")), "default");
+        assert_eq!(active_schema(Some("picked"), None), "picked");
+        assert_eq!(active_schema(None, None), "");
+    }
+
+    /// store.ts:1593-1605 `newConsole`: the diff picks the added file, the
+    /// last one when nothing was added, nothing from nothing.
+    #[test]
+    fn new_console_file_diff() {
+        let a = path("pg1", "console.sql");
+        let b = path("pg1", "console_1.sql");
+        assert_eq!(new_console_file(std::slice::from_ref(&a), &[a.clone(), b.clone()]), Some(b.clone()));
+        assert_eq!(new_console_file(std::slice::from_ref(&a), std::slice::from_ref(&a)), Some(a.clone()));
+        assert_eq!(new_console_file(&[], &[]), None);
+    }
+
+    /// store.ts:125 `inEditorResults` over the settings struct's flag.
+    #[test]
+    fn in_editor_results_reads_the_settings_flag() {
+        let mut settings = ide_core::settings::Settings::default();
+        assert!(!in_editor_results(&settings));
+        settings.database.in_editor_results = true;
+        assert!(in_editor_results(&settings));
+    }
+}
+
+/// store.ts:1608 `announceConsoleFile`: the local fs-changed event that
+/// makes the project tree pick the just-created console file up. The
+/// shell's equivalent surface is the same-window EventBus dispatch (the
+/// backend's watchers do not report the data dir's consoles; the shell's
+/// tree subscribes through ipc::EventBus).
+pub fn announce_console_file(cx: &App, window: &str, path: &Path) {
+    cx.global::<ipc::EventBus>().dispatch(
+        window,
+        ide_core::IdeEvent::FsChanged {
+            created: vec![IpcPath::from(path.to_path_buf())],
+            modified: Vec::new(),
+            removed: Vec::new(),
+            ignore_rules: Vec::new(),
+        },
+    );
+}
+
+/// The resolution scopes of `settings` (resolutionScopes.ts:34
+/// `resolutionScopesOf`, the `database.resolutionScopes` rows).
+pub fn resolution_scopes(settings: &ide_core::settings::Settings) -> Vec<ResolutionScope> {
+    settings
+        .database
+        .resolution_scopes
+        .iter()
+        .map(|scope| ResolutionScope {
+            path: scope_path(&scope.path),
+            data_source: scope.data_source.clone(),
+            schema: scope.schema.trim().to_string(),
+        })
+        .collect()
+}
+
+/// store.ts:125 `inEditorResults`: `settings.database.inEditorResults`;
+/// the toggle writes it through `settings_set` (store.ts:130).
+pub fn in_editor_results(settings: &ide_core::settings::Settings) -> bool {
+    settings.database.in_editor_results
+}
+
+/// The effective settings of the shell's window (ops/project.rs:79
+/// `settings_get`): `database.inEditorResults` and the resolution scopes
+/// come from it. Sync like `db_consoles`.
+pub fn effective_settings(host: &Arc<ide_host::Host>) -> ide_core::settings::Settings {
+    settings_get(host, WindowRegistry::MAIN)
 }
 
 /// The console's model: the bound data source, the row limit, the history

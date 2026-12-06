@@ -1,3 +1,4 @@
+use gpui_kit::component::input::RopeExt;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::gpui::{
@@ -20,6 +21,7 @@ use ide_gpui_shell::agents::model;
 use ide_gpui_shell::agents::rollback;
 use ide_gpui_shell::agents::session::canned_agent_session;
 use ide_gpui_shell::agents::stream::{SessionStream, canned_session_entries, session_stream};
+use ide_gpui_shell::database::results::ResultsModel;
 use ide_gpui_shell::database::tree::{DatabaseTree, database_tree};
 use ide_gpui_shell::debugger;
 use ide_gpui_shell::diff::{DiffInput, DiffSource, DiffView, DiffViewEvent};
@@ -152,6 +154,10 @@ struct Shell {
     debugger: Arc<Mutex<debugger::DebuggerState>>,
     /// The `"debug"` event subscription keeping the breakpoint drain
     /// alive (drop = unsubscribe, ipc::Subscription's Drop contract).
+    /// The results models of the console files (store.ts:87's
+    /// per-path `results` map): the explain arm folds plans in here
+    /// until the results pane (S8) renders them.
+    database_results: BTreeMap<PathBuf, ResultsModel>,
     _debug_events: Option<ipc::Subscription>,
 }
 
@@ -1094,6 +1100,87 @@ impl Shell {
             // pane's current level.
             EditorPaneEvent::HighlightingLevelMenuRequested => {
                 shell.open_highlighting_level_menu(pane, window, cx);
+            }
+            // The console toolbar's Explain Plan (console.tsx:509-512 → store.ts
+            // :2424 explainConsole): resolve the caret's statement, run it
+            // through the host's explain op with the console's scope, and
+            // fold the plan into the path's results model as a plan tab
+            // (store.ts:2362 showPlan). TS's pendingExplains selection
+            // ownership has no port yet: one pane owns one console, so
+            // the explain that answers last owns the tab. The error
+            // toast (store.ts:2440-2444) waits for the notifications
+            // surface (S8's console pane owns it).
+            EditorPaneEvent::ConsoleExplainRequested => {
+                let Some(bar_target) = pane.read(cx).console_target().map(str::to_owned) else {
+                    return;
+                };
+                if !pane.read(cx).console_explain_ready() {
+                    return;
+                }
+                let Some(editor) = pane.read(cx).kit_editor().cloned() else { return };
+                let (text, from, to) = editor.update(cx, |state, _cx| {
+                    let rope = state.text().clone();
+                    let range = state.selected_range();
+                    // The kit speaks UTF-8 bytes; db_statements' from/to
+                    // are UTF-16 offsets (ide-core::text semantics).
+                    let from = rope.offset_to_offset_utf16(range.start);
+                    let to = rope.offset_to_offset_utf16(range.end);
+                    (rope.to_string(), from as u32, to as u32)
+                });
+                let path = pane.read(cx).path().to_path_buf();
+                let manual = pane.read(cx).console_manual();
+                let host = ide_gpui::platform::ipc::host(cx).clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let runtime_for_split = host.runtime.clone();
+                    let host_for_split = host.clone();
+                    let bar_target_for_split = bar_target.clone();
+                    let statements = runtime_for_split
+                        .spawn(async move {
+                            ide_gpui_shell::database::console::statements(
+                                host_for_split,
+                                &bar_target_for_split,
+                                &text,
+                                from,
+                                to,
+                            )
+                            .await
+                        })
+                        .await;
+                    // JoinError then IdeResult: two layers.
+                    let Ok(statements) = statements else { return };
+                    let Ok(statements) = statements else { return };
+                    let Some(statement) = statements.into_iter().next() else { return };
+                    let statement_text = statement.text.clone();
+                    let path_str = path.to_string_lossy().into_owned();
+                    let runtime_for_explain = host.runtime.clone();
+                    let host_for_explain = host.clone();
+                    let bar_target_for_explain = bar_target.clone();
+                    let plan = runtime_for_explain
+                        .spawn(async move {
+                            ide_gpui_shell::database::console::explain(
+                                host_for_explain,
+                                bar_target_for_explain,
+                                statement_text,
+                                None,
+                                Some(path_str),
+                                Some(manual),
+                            )
+                            .await
+                        })
+                        .await;
+                    let Ok(plan) = plan else { return };
+                    let Ok(plan) = plan else { return };
+                    let _ = this.update_in(cx, |this, _window, cx| {
+                        let t = |key: &str, _params: &[(&str, &str)]| key.to_owned();
+                        let model = this
+                            .database_results
+                            .entry(path.clone())
+                            .or_insert_with(ide_gpui_shell::database::results::ResultsModel::plan_only);
+                        model.show_plan(&path.to_string_lossy(), &bar_target, statement, None, plan, true, &t);
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
         })
         .detach();
@@ -4414,6 +4501,7 @@ fn main() {
                         left_window: LeftWindow::Project,
                         structure_visible: false,
                         debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
+                        database_results: BTreeMap::new(),
                         // The drain's queue source: dropping this field would
                         // unsubscribe (Subscription's Drop), so the Shell owns
                         // it for its lifetime.
@@ -5064,6 +5152,7 @@ mod tests {
             right_window: None,
             structure_visible: false,
             debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
+            database_results: BTreeMap::new(),
             // No drain in tests: the field only keeps boot's subscription
             // alive (drop = unsubscribe), and no test emits debug events.
             _debug_events: None,

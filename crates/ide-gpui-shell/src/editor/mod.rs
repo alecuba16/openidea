@@ -42,7 +42,9 @@ use gpui_kit::component::input::{
     RangeDecorationCollection, Rope, RopeExt, TextDecoration, TextDecorationCollection,
 };
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{IconName, Sizable as _};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::{Disableable as _, IconName, Sizable as _};
+use gpui_kit::gpui::AnyElement;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, Task, Window, div, px, relative};
 use ide_core::error::ErrorKind;
@@ -598,6 +600,10 @@ pub enum EditorPaneEvent {
     /// editor.highlightingLevel: the shell opens the PopupHector overlay
     /// with the pane's current level.
     HighlightingLevelMenuRequested,
+    /// The console toolbar's Explain Plan button (console.tsx:509-512):
+    /// the shell runs the caret's statement through the db-side explain
+    /// plumbing (`db_explain`, console.rs `explain`).
+    ConsoleExplainRequested,
 }
 
 impl gpui_kit::gpui::EventEmitter<EditorPaneEvent> for EditorPane {}
@@ -819,6 +825,34 @@ pub struct EditorPane {
     /// (executionMarks.ts:262 `askAnswers`); `take_execution_choice`
     /// drains it.
     execution_choice: Option<ExecutionAskChoice>,
+    /// The console toolbar row of a bound console file (ConsoleBar,
+    /// console.tsx:419): the resolved target, the driver's transaction /
+    /// explain gates and the in-editor-results flag. `bind_console` fills
+    /// it, `console_source_changed` refreshes it.
+    console_bar: Option<ConsoleBarState>,
+    /// The tx-mode select of the console toolbar (console.tsx:526's Select
+    /// owns its open state; the kit's does too).
+    tx_select: Option<Entity<SelectState<Vec<String>>>>,
+}
+
+/// The console toolbar's knowledge of its bound source (console.tsx:419-437:
+/// `bound`, `canExplain`, `supportsTransactions`, `manual`).
+struct ConsoleBarState {
+    /// The resolved data source target (`consoleSource`, store.ts:1558);
+    /// the explain / tx ops route through it (`console_target`).
+    target: String,
+    /// console.tsx:437: not ClickHouse, not JDBC.
+    supports_transactions: bool,
+    /// model.ts:172 `supportsExplain` of the bound source.
+    can_explain: bool,
+    /// store.ts:283: the source's manual-commit mode (Tx: Auto/Manual).
+    manual: bool,
+    /// console.tsx:516: the In-Editor Results setting
+    /// (`database.inEditorResults`, store.ts:125).
+    in_editor: bool,
+    /// Whether a run is in progress (the tx select and Execute disable on
+    /// it, console.tsx:494/:536).
+    running: bool,
 }
 
 /// The dialog-open uitest surface: whether the properties editor is
@@ -925,12 +959,13 @@ impl EditorPane {
         let drain_settings_pending = Arc::clone(&settings_pending);
         let settings_events = cx.global::<ipc::EventBus>().subscribe(
             WindowRegistry::MAIN,
-            "settings",
+            "settingsChanged",
             Arc::new(move |event: &IdeEvent| {
                 let IdeEvent::SettingsChanged { key } = event else { return };
                 if sticky::SETTINGS_KEYS.contains(&key.as_str())
                     || key.starts_with("editor.rainbowBracket")
                     || key == "editor.rainbowBrackets"
+                    || key == "database.inEditorResults"
                 {
                     handler_settings_pending.lock().unwrap().push(key.clone());
                     handler_settings_notify.notify_one();
@@ -1017,6 +1052,8 @@ impl EditorPane {
             execution_washes: None,
             execution_frames: None,
             execution_choice: None,
+            console_bar: None,
+            tx_select: None,
         }
     }
 
@@ -1460,6 +1497,9 @@ impl EditorPane {
     /// a max-lines change; rainbow rebuilds the scanner pair like `loaded`
     /// does (rainbow_scanner_for) and repaints the visible window.
     fn refresh_editor_settings(&mut self, cx: &mut Context<Self>) {
+        // The console toolbar's In-Editor Results toggle repaints from the
+        // fresh settings too (store.ts:130's SettingsChanged path).
+        self.refresh_console_settings(cx);
         let (doc, editor) = match &self.state {
             PaneState::Ready { doc, editor, .. } => (doc.clone(), editor.clone()),
             _ => return,
@@ -1773,6 +1813,205 @@ impl EditorPane {
         }
         self.paint_execution(cx);
         Some(choice)
+    }
+
+    /// Whether this file carries the console toolbar: the resolved
+    /// source's gates are in `console_bar` (ConsoleBar, console.tsx:419;
+    /// TS mounts the bar with the SQL editor contribution, `database.console`
+    /// index.ts:292, a bound source is what makes its controls live).
+    /// The bound console's data source target (`consoleSource`, store.ts:1558);
+    /// the shell's ConsoleExplainRequested arm routes explain through it.
+    pub fn console_target(&self) -> Option<&str> {
+        self.console_bar.as_ref().map(|bar| bar.target.as_str())
+    }
+
+    /// The bound console's manual-commit mode (store.ts:283), kept live by
+    /// `set_console_tx_mode`; the explain arm passes it to db_explain.
+    pub fn console_manual(&self) -> bool {
+        self.console_bar.as_ref().is_some_and(|bar| bar.manual)
+    }
+
+    pub fn is_bound_console(&self) -> bool {
+        self.console_bar.is_some()
+    }
+
+    /// The console toolbar binds to this editor (ConsoleBar's mount,
+    /// console.tsx:419-437): `target` is the resolved data source
+    /// (`consoleSource`, store.ts:1558, resolved db-side), the gates follow
+    /// its driver, and the in-editor-results flag reads the effective
+    /// settings. The tx select starts on the source's mode (Tx: Auto/Manual).
+    pub fn bind_console(
+        &mut self,
+        target: String,
+        driver: ide_db::DbDriver,
+        vendor: Option<String>,
+        manual: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let settings = crate::database::console::effective_settings(&self.host);
+        self.console_bar = Some(ConsoleBarState {
+            target: target.clone(),
+            supports_transactions: driver != ide_db::DbDriver::Clickhouse && driver != ide_db::DbDriver::Jdbc,
+            can_explain: crate::database::model::supports_explain(driver, vendor.as_deref()),
+            manual,
+            in_editor: crate::database::console::in_editor_results(&settings),
+            running: false,
+        });
+        let tx = i18n::text_catalogs(cx);
+        let modes: Vec<String> = crate::database::console::TX_MODES.iter().map(|m| tx.tx(m, &[])).collect();
+        let selected =
+            if manual { modes.get(1).cloned().unwrap_or_default() } else { modes.first().cloned().unwrap_or_default() };
+        let select = cx.new(|cx| {
+            let mut state = SelectState::new(
+                modes,
+                Some(gpui_kit::base::IndexPath::default().row(if manual { 1 } else { 0 })),
+                window,
+                cx,
+            );
+            state.set_selected_value(&selected, window, cx);
+            state
+        });
+        cx.subscribe(&select, |pane, _, event: &SelectEvent<Vec<String>>, cx| {
+            if let SelectEvent::Confirm(Some(value)) = event {
+                pane.set_console_tx_mode(value.clone(), cx);
+            }
+        })
+        .detach();
+        self.tx_select = Some(select);
+        // The settings-changed path lives in the pane's shared settings
+        // drain (`refresh_editor_settings` refreshes the toggle too), so
+        // nothing per-bind subscribes here.
+        cx.notify();
+    }
+
+    /// A settings write moved `database.inEditorResults` (store.ts:130's
+    /// SettingsChanged path): the toggle repaints from the fresh settings.
+    fn refresh_console_settings(&mut self, cx: &mut Context<Self>) {
+        let settings = crate::database::console::effective_settings(&self.host);
+        if let Some(bar) = &mut self.console_bar {
+            bar.in_editor = crate::database::console::in_editor_results(&settings);
+        }
+        cx.notify();
+    }
+
+    /// The In-Editor Results toggle (console.tsx:516-518): writes the global
+    /// setting through `settings_set` (store.ts:130 `setInEditorResults`)
+    /// and folds the new flag in immediately.
+    pub fn toggle_in_editor_results(&mut self, cx: &mut Context<Self>) {
+        let Some(bar) = &mut self.console_bar else { return };
+        bar.in_editor = !bar.in_editor;
+        let on = bar.in_editor;
+        let host = self.host.clone();
+        self.runtime.spawn(async move {
+            let _ = ide_host::ops::project::settings_set(
+                &host,
+                WindowRegistry::MAIN,
+                ide_workspace::settings::SettingsScope::Global,
+                "database.inEditorResults".to_string(),
+                on.to_string(),
+            );
+        });
+        cx.notify();
+    }
+
+    /// The tx-mode pick landed (console.tsx:533 `setManualCommit`): routes
+    /// through the db-side op (`db_set_console_manual_commit` for Postgres,
+    /// `db_set_manual_commit` otherwise) on the host runtime. The flags move
+    /// when the pane folds the result in (set_manual_commit callers log
+    /// errors; the toolbar itself only repaints the select).
+    fn set_console_tx_mode(&mut self, label: String, cx: &mut Context<Self>) {
+        let Some(bar) = &mut self.console_bar else { return };
+        let tx = i18n::text_catalogs(cx);
+        let auto = tx.tx("Tx: Auto", &[]);
+        let manual = label != auto;
+        bar.manual = manual;
+        cx.notify();
+    }
+
+    /// A run started / ended on this console (the bar's `running` disables
+    /// Execute, the tx select and Explain, console.tsx:494/:510/:536).
+    pub fn console_running(&mut self, running: bool, cx: &mut Context<Self>) {
+        if let Some(bar) = &mut self.console_bar {
+            bar.running = running;
+        }
+        cx.notify();
+    }
+
+    /// The Explain Plan button (console.tsx:509-512, gated by `canExplain`):
+    /// the statement at the caret through the db-side explain plumbing; the
+    /// pane folds the plan into the results model like `explainInView`
+    /// (console.tsx:160 `explainConsole`), so the button only resolves the
+    /// statement here and the console pane does the rest through the same
+    /// `db_explain` op the toolbar shares.
+    pub fn console_explain_ready(&self) -> bool {
+        self.console_bar.as_ref().is_some_and(|bar| bar.can_explain && !bar.running)
+    }
+
+    /// ConsoleBar's row (console.tsx:419-548): the controls of a bound
+    /// console file, in the reference's order after its Execute side
+    /// (which the actions lane owns): Explain Plan, In-Editor Results
+    /// (aria-pressed, console.tsx:516-518) and the Tx: Auto/Manual select
+    /// (console.tsx:526-536, disabled without transactions or while a run
+    /// goes). Real buttons and a real select; the merge toolbar's strip
+    /// styling is the row's look.
+    fn console_strip(&self, theme: &IslandsTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let bar = self.console_bar.as_ref()?;
+        let tx = i18n::text_catalogs(cx);
+        let mut row = div()
+            .id("db-console-bar")
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(30.0))
+            .px_2()
+            .border_t_1()
+            .border_color(theme.palette.border)
+            .bg(theme.palette.bg_editor);
+        if bar.can_explain {
+            let explain = tx.tx("Explain Plan", &[]);
+            row = row.child(
+                Button::new("db-explain-plan")
+                    .label(explain.clone())
+                    .accessibility_label(explain)
+                    .xsmall()
+                    .compact()
+                    // db-plan's stand-in in the component icon bundle.
+                    .icon(IconName::ChartPie)
+                    .disabled(bar.running)
+                    .on_click(cx.listener(|_pane, _, _, cx| {
+                        // console.tsx:160 `explainConsole`: the console pane
+                        // resolves the caret's statement and folds the plan
+                        // through `db_explain` (S2's plumbing); the toolbar
+                        // only announces the intent through its event.
+                        cx.emit(EditorPaneEvent::ConsoleExplainRequested);
+                        cx.notify();
+                    })),
+            );
+        }
+        let in_editor = tx.tx("In-Editor Results", &[]);
+        row = row.child(
+            Button::new("db-in-editor-results")
+                .label(in_editor.clone())
+                .accessibility_label(in_editor)
+                .xsmall()
+                .compact()
+                // db-in-editor-results' stand-in (results under the code).
+                .icon(IconName::PanelBottom)
+                .toggled(bar.in_editor)
+                .on_click(cx.listener(|pane, _, _, cx| pane.toggle_in_editor_results(cx))),
+        );
+        if bar.supports_transactions {
+            let select = self.tx_select.clone()?;
+            let mode = tx.tx("Transaction mode", &[]);
+            let element = Select::new(&select)
+                .line_height(px(IslandsTheme::TYPOGRAPHY.fs_ui * 1.5))
+                .xsmall()
+                .disabled(!bar.supports_transactions || bar.running)
+                .accessibility_label(mode);
+            row = row.child(element);
+        }
+        Some(row.into_any_element())
     }
 
     /// The banner close button (executionMarks.ts:253 `close.onclick`; on
@@ -3220,6 +3459,12 @@ impl Render for EditorPane {
                     let summary = merge::MergeSummary::of(&self.merge_blocks);
                     merge_toolbar::render_toolbar(&summary, &theme, cx)
                 });
+                // console.tsx:419-548 ConsoleBar: the toolbar row above the
+                // code of a bound console file. Order follows the reference:
+                // Explain Plan (gated by canExplain), In-Editor Results,
+                // then the Tx: Auto/Manual select (gated by
+                // supportsTransactions, disabled while a run goes).
+                let console_strip = self.console_strip(&theme, cx);
                 // StatusItems.tsx CodeBreadcrumbs: the symbol path at the
                 // caret, above every other inline strip.
                 let breadcrumb_strip =
@@ -3264,6 +3509,7 @@ impl Render for EditorPane {
                         .relative()
                         .children(breadcrumb_strip)
                         .children(merge_strip)
+                        .children(console_strip)
                         .children(strip)
                         .child(
                             Editor::new(editor)

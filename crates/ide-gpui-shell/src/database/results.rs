@@ -98,6 +98,13 @@ pub struct ResultsModel {
 }
 
 impl ResultsModel {
+    /// A store for the Explain flow only (console.tsx:509): no run, no
+    /// channel — the shell keeps one per console path and fills the plan
+    /// tab via `show_plan`.
+    pub fn plan_only() -> Self {
+        Self::default()
+    }
+
     pub fn tabs(&self) -> &[ResultTab] {
         &self.tabs
     }
@@ -1110,6 +1117,34 @@ mod tests {
         assert!(matches!(taken[0], ExecutionEvent::Started { index: 0 }));
         assert!(matches!(taken[1], ExecutionEvent::Done { error: None }));
         assert!(queue.take().is_empty());
+    }
+
+    /// console.tsx:509: the Explain flow builds its store without a run
+    /// or channel and fills it straight with `show_plan`.
+    #[test]
+    fn plan_only_supports_show_plan() {
+        let mut m = ResultsModel::plan_only();
+        let plan = vec![ide_db::PlanNode {
+            parent: None,
+            operation: "SCAN items".into(),
+            params: "".into(),
+            properties: Vec::new(),
+        }];
+        let id = m.show_plan(
+            "a.sql",
+            "fixture-sqlite",
+            SqlStatement { from: 0, to: 6, text: "select 1".into() },
+            Some("main"),
+            plan,
+            true,
+            &t_en,
+        );
+        assert_eq!(m.tabs().len(), 1);
+        assert_eq!(m.active(), id);
+        assert_eq!(m.active_tab().unwrap().title, "Query Plan");
+        assert_eq!(m.active_tab().unwrap().path, "a.sql");
+        assert!(m.active_tab().unwrap().plan.is_some());
+        assert!(m.output().is_empty());
     }
 
     /// store.ts:2362 `showPlan`: a plan tab opens titled Query Plan, and
