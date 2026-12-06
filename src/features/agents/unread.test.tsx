@@ -13,7 +13,9 @@ import { AgentsView } from "./AgentsView";
 import { AgentsStatus } from "./AgentsStatus";
 import { activate } from "./index";
 import { chainNeighbour, loadSide } from "@/features/vcs/diffInput";
+import { taskActions } from "./taskActions";
 import { openChangeDiff } from "./session/ChangesTab";
+import { registerActions } from "@/platform/actions";
 import * as actions from "@/platform/actions";
 import { commands } from "@/platform/ipc";
 import { deferred } from "@/test/deferred";
@@ -112,6 +114,7 @@ const finished = (id = "one") => {
   emit({ type: "attention", task: id, eventId: `${id}:finished:1`, reason: "finished" });
 };
 const visible: Array<() => void> = [];
+let disposeActions: () => void;
 const show = (id = "one") => {
   let hide!: () => void;
   act(() => {
@@ -126,6 +129,7 @@ beforeEach(async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   disconnect();
+  disposeActions = registerActions(taskActions);
   backend.active = null;
   backend.tabs = [];
   useAgents.setState({ sessionLocation: "editor" });
@@ -135,6 +139,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   visible.splice(0).forEach((hide) => hide());
+  disposeActions();
   disconnect();
   vi.restoreAllMocks();
 });
