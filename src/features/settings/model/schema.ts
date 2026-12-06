@@ -192,14 +192,6 @@ export interface ValidSettings extends WorkflowSettings {
     /** Background projects loaded at once. */
     backgroundProjectLimit: number;
   };
-  /** Remote Development › Web Server (global). */
-  webServer: {
-    username: string;
-    password: string;
-    token: string;
-    port: number;
-    host: string;
-  };
 }
 
 /** One `languageServers.<name>` entry; every field optional, like in settings.toml. */
