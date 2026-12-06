@@ -2,10 +2,16 @@
 //! (sources list :505, connect :944, disconnect :957, transactions
 //! :2657/:2698). GPUI-free; the tree pane drives it through `fetch`-shaped
 //! bridges on the host runtime. SQLite/Postgres/MySQL subset — JDBC driver
-//! dialogs defer to a follow-on (plan B7 ruling).
+//! dialogs live in [`super::drivers`].
 
+use ide_db::source::{DbDuckLake, DbDuckLakeKind};
 use ide_db::{DataSource, DbDriver};
 use std::collections::HashSet;
+use std::path::Path;
+
+/// hosts.ts' `windows` flag: Windows paths normalise to `/` separators
+/// (SourceDialog.tsx:225-229).
+const IS_WINDOWS: bool = cfg!(windows);
 
 /// Connection targets, model.ts:349 `splitTarget` (backend
 /// `ide_db::split_target`): a data source id for its configured database, or
@@ -44,6 +50,67 @@ pub fn target_label(sources: &[DataSource], target: &str) -> String {
         Some(db) => format!("{name}: {db}"),
         None => name.to_owned(),
     }
+}
+
+/// absoluteDatabaseFile, SourceDialog.tsx:220-231: `file` stands as-is when
+/// absolute, otherwise it resolves under `root` (null when it cannot).
+/// Windows drive-relative paths stay null: they depend on the working
+/// directory.
+pub fn absolute_database_file(file: &str, root: Option<&Path>) -> Option<String> {
+    let normalized = if IS_WINDOWS { file.replace('\\', "/") } else { file.to_owned() };
+    if path_is_absolute(&normalized) {
+        return Some(normalized);
+    }
+    // Windows drive-relative (`C:x`) and current-drive (`/x`) paths depend on
+    // the process's working directory (SourceDialog.tsx:228).
+    if IS_WINDOWS && (normalized.starts_with('/') || normalized.split_once(':').is_some()) {
+        return None;
+    }
+    let root = root?;
+    let directory =
+        if IS_WINDOWS { root.to_string_lossy().replace('\\', "/") } else { root.to_string_lossy().into_owned() };
+    Some(format!("{}/{}", directory.trim_end_matches('/'), normalized))
+}
+
+fn path_is_absolute(path: &str) -> bool {
+    if IS_WINDOWS {
+        // Drive-absolute `C:/…`; a leading `/` alone is current-drive relative.
+        path.len() >= 3
+            && path.as_bytes().first().is_some_and(|c| c.is_ascii_alphabetic())
+            && path.as_bytes().get(1) == Some(&b':')
+            && matches!(path.as_bytes().get(2), Some(b'/'))
+    } else {
+        path.starts_with('/')
+    }
+}
+
+/// duckLakePath, SourceDialog.tsx:233-238: blank, control characters, UNC
+/// (`//`) and leading-backslash paths reject; otherwise absolute, or
+/// project-relative when `project_relative`.
+pub fn duck_lake_path(path: &str, root: Option<&Path>, project_relative: bool) -> Option<String> {
+    if path.trim().is_empty() || path.contains(['\0', '\r', '\n']) || path.starts_with("//") || path.starts_with('\\') {
+        return None;
+    }
+    let normalized = if IS_WINDOWS { path.replace('\\', "/") } else { path.to_owned() };
+    if path_is_absolute(&normalized) {
+        return Some(normalized);
+    }
+    if project_relative && root.is_some() && !path.contains(':') {
+        return absolute_database_file(path, root);
+    }
+    None
+}
+
+/// createLake's catalog path, SourceDialog.tsx:1089: the directory plus
+/// `catalog.ducklake`.
+pub fn catalog_path(directory: &str) -> String {
+    format!("{}/catalog.ducklake", directory.trim_end_matches('/'))
+}
+
+/// createLake's result patch, SourceDialog.tsx:1090: a file-kind DuckLake
+/// without a data path.
+pub fn new_file_lake(directory: &str) -> DbDuckLake {
+    DbDuckLake { kind: DbDuckLakeKind::File, value: catalog_path(directory), data_path: None }
 }
 
 /// Pure sources + connection state, the `useDatabase` slice B7 reads
@@ -276,6 +343,37 @@ pub mod ops {
     pub async fn finish_transaction(host: &Arc<Host>, target: String, commit: bool) -> IdeResult<()> {
         db_ops::db_finish_transaction(host, WindowRegistry::MAIN, target, commit).await
     }
+
+    /// `db_set_ssh_secret`, the dialog's secret hand-off (store.ts:734, the
+    /// SSH prompt's direct path, Dialogs.tsx:92).
+    pub async fn set_ssh_secret(host: &Arc<Host>, id: String, secret: Option<String>, save: bool) -> IdeResult<()> {
+        db_ops::db_set_ssh_secret(host, WindowRegistry::MAIN, id, secret, save).await
+    }
+
+    /// `db_trust_ssh_host` (trustAndRetry, SourceDialog.tsx:999).
+    pub async fn trust_ssh_host(host: &Arc<Host>, id: String) -> IdeResult<()> {
+        db_ops::db_trust_ssh_host(host, WindowRegistry::MAIN, id).await
+    }
+
+    /// `db_set_password` (saveSource, store.ts:733).
+    pub async fn set_password(host: &Arc<Host>, id: String, password: Option<String>, save: bool) -> IdeResult<()> {
+        db_ops::db_set_password(host, WindowRegistry::MAIN, id, password, save).await
+    }
+
+    /// `db_approve_ducklake_source` (save, SourceDialog.tsx:1011).
+    pub async fn approve_ducklake_source(host: &Arc<Host>, source: DataSource) -> IdeResult<()> {
+        db_ops::db_approve_ducklake_source(host, WindowRegistry::MAIN, source)
+    }
+
+    /// `db_approve_jdbc_source` (save, SourceDialog.tsx:1012).
+    pub async fn approve_jdbc_source(host: &Arc<Host>, source: DataSource) -> IdeResult<()> {
+        db_ops::db_approve_jdbc_source(host, WindowRegistry::MAIN, source)
+    }
+
+    /// `db_create_ducklake` (createLake, SourceDialog.tsx:1091).
+    pub async fn create_ducklake(host: &Arc<Host>, jdbc_driver: String, directory: String) -> IdeResult<()> {
+        db_ops::db_create_ducklake(host, WindowRegistry::MAIN, jdbc_driver, directory).await
+    }
 }
 
 /// save_sources' edit model (the `db_save_sources` call every source dialog
@@ -313,6 +411,128 @@ impl SourcesEdit {
     pub fn remove(&mut self, id: &str) {
         self.sources.retain(|s| s.id != id);
     }
+}
+
+/// What the dialog's Save sends per secret, saveSource's
+/// `undefined`/`null`/string convention (store.ts:707-708).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Secret {
+    /// `undefined`: keep what the host has.
+    Keep,
+    /// `null`: forget it.
+    Forget,
+    /// Store this one.
+    Set(String),
+}
+
+impl Secret {
+    /// The `db_set_password`/`db_set_ssh_secret` argument: `None` means "no
+    /// op" only for Keep; Forget and Set both round-trip.
+    fn as_call(&self) -> Option<Option<String>> {
+        match self {
+            Secret::Keep => None,
+            Secret::Forget => Some(None),
+            Secret::Set(s) => Some(Some(s.clone())),
+        }
+    }
+}
+
+/// The save path saveSource runs, store.ts:707-742: approvals first
+/// (SourceDialog.tsx:1011-1012), then `db_save_sources`, then the secrets,
+/// then a reload. Each step is an op call the pane spawns; the model orders
+/// them and gates the second secret on the save flags.
+#[derive(Debug, Default)]
+pub struct SaveFlow {
+    /// The DuckLake source needing `db_approve_ducklake_source`
+    /// (SourceDialog.tsx:1011).
+    pub ducklake: bool,
+    /// A non-global JDBC source needing `db_approve_jdbc_source`
+    /// (SourceDialog.tsx:1012).
+    pub jdbc: bool,
+}
+
+impl SaveFlow {
+    /// SourceDialog.tsx:1011-1012: which approvals `source` needs (DuckLake
+    /// wins over JDBC; global JDBC sources skip theirs).
+    pub fn for_source(source: &DataSource) -> Self {
+        Self {
+            ducklake: source.duck_lake.is_some(),
+            jdbc: source.duck_lake.is_none() && source.driver == DbDriver::Jdbc && !source.global,
+        }
+    }
+
+    /// The host calls in saveSource's order (store.ts:727-735): approvals,
+    /// save, password, ssh secret. `None` entries mean "no call".
+    pub fn calls(&self, source: &DataSource, password: &Secret, ssh_secret: &Secret, ssh_used: bool) -> Vec<SaveCall> {
+        let mut calls = Vec::new();
+        if self.ducklake {
+            calls.push(SaveCall::ApproveDucklake);
+        } else if self.jdbc {
+            calls.push(SaveCall::ApproveJdbc);
+        }
+        calls.push(SaveCall::SaveSources);
+        if let Some(p) = password.as_call() {
+            calls.push(SaveCall::SetPassword(p, source.save_password));
+        }
+        // store.ts:734: the ssh secret rides on `ssh.saveSecret`; the dialog
+        // passes no secret when the tunnel is off (SourceDialog.tsx:1002).
+        if ssh_used && let Some(s) = ssh_secret.as_call() {
+            calls.push(SaveCall::SetSshSecret(s, source.ssh.as_ref().is_some_and(|ssh| ssh.save_secret)));
+        }
+        calls.push(SaveCall::Reload);
+        calls
+    }
+}
+
+/// One host call of [`SaveFlow::calls`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveCall {
+    ApproveDucklake,
+    ApproveJdbc,
+    SaveSources,
+    SetPassword(Option<String>, bool),
+    SetSshSecret(Option<String>, bool),
+    /// loadSources, store.ts:739.
+    Reload,
+}
+
+/// The trust prompt's error classification, connectRemedy (model.ts): what
+/// a failed connect/test offers besides the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectRemedy {
+    /// "Unknown SSH host key": offer `db_trust_ssh_host` then retry
+    /// (trustAndRetry, SourceDialog.tsx:998-1001).
+    TrustHostKey,
+    /// The SSH password / key passphrase prompt.
+    SshSecret,
+    /// The database password prompt.
+    Password,
+}
+
+/// connectRemedy (model.ts:12, imported at SourceDialog.tsx:37): `None`
+/// when the error has no remedy.
+pub fn connect_remedy(kind: ide_core::error::ErrorKind, message: &str, ssh_open_ssh: bool) -> Option<ConnectRemedy> {
+    if message.starts_with("Unknown SSH host key") {
+        return Some(ConnectRemedy::TrustHostKey);
+    }
+    if kind != ide_core::error::ErrorKind::PermissionDenied {
+        return None;
+    }
+    if message.starts_with("SSH host key ") && message.contains(" has changed") {
+        return None;
+    }
+    if message.starts_with("SSH password required")
+        || message.starts_with("SSH key passphrase required")
+        || message.starts_with("cannot decrypt SSH key")
+    {
+        return Some(ConnectRemedy::SshSecret);
+    }
+    if message.starts_with("SSH authentication failed") {
+        // With OpenSSH config + agent there is nothing to type unless a key
+        // is encrypted.
+        return (!ssh_open_ssh).then_some(ConnectRemedy::SshSecret);
+    }
+    Some(ConnectRemedy::Password)
 }
 
 #[cfg(test)]
@@ -469,6 +689,110 @@ mod tests {
         edit.remove("s1");
         assert_eq!(edit.sources().len(), 1);
         assert_eq!(edit.sources()[0].id, "s2");
+    }
+
+    #[test]
+    fn absolute_database_file_resolves_under_root() {
+        let root = Path::new("/proj");
+        assert_eq!(absolute_database_file("/abs/x.db", Some(root)), Some("/abs/x.db".into()));
+        assert_eq!(absolute_database_file("x.db", Some(root)), Some("/proj/x.db".into()));
+        assert_eq!(
+            absolute_database_file("", Some(root)),
+            Some("/proj/".into()),
+            "blank path joins like TS (:224 trims only in duckLakePath)"
+        );
+        assert_eq!(absolute_database_file("x.db", None), None);
+    }
+
+    #[test]
+    fn duck_lake_path_rejects_and_resolves() {
+        let root = Path::new("/proj");
+        assert_eq!(duck_lake_path("  ", Some(root), false), None);
+        assert_eq!(duck_lake_path("a\nb", Some(root), false), None);
+        assert_eq!(duck_lake_path("//unc", Some(root), false), None);
+        assert_eq!(duck_lake_path("\\\\srv", Some(root), false), None);
+        assert_eq!(duck_lake_path("/abs/lake", Some(root), false), Some("/abs/lake".into()));
+        assert_eq!(duck_lake_path("lake", Some(root), true), Some("/proj/lake".into()));
+        assert_eq!(duck_lake_path("lake", Some(root), false), None, "relative only with projectRelative");
+        assert_eq!(duck_lake_path("lake", None, true), None, "no root, no resolution");
+    }
+
+    #[test]
+    fn catalog_path_and_lake_patch() {
+        assert_eq!(catalog_path("/proj/lakes/one"), "/proj/lakes/one/catalog.ducklake");
+        assert_eq!(catalog_path("/x/"), "/x/catalog.ducklake", "trailing slashes fold (:1089)");
+        let lake = new_file_lake("/proj/lakes/one");
+        assert_eq!(lake.kind, ide_db::DbDuckLakeKind::File);
+        assert_eq!(lake.value, "/proj/lakes/one/catalog.ducklake");
+        assert_eq!(lake.data_path, None);
+    }
+
+    #[test]
+    fn save_flow_approvals_and_secrets() {
+        let mut lake = postgres("lake", "Lake");
+        lake.duck_lake = Some(new_file_lake("/proj/lakes/one"));
+        let flow = SaveFlow::for_source(&lake);
+        assert!(flow.ducklake && !flow.jdbc, "DuckLake wins over JDBC (:1011-1012)");
+        assert_eq!(
+            flow.calls(&lake, &Secret::Keep, &Secret::Keep, false),
+            vec![SaveCall::ApproveDucklake, SaveCall::SaveSources, SaveCall::Reload]
+        );
+
+        let mut jdbc = postgres("j", "J");
+        jdbc.driver = DbDriver::Jdbc;
+        let flow = SaveFlow::for_source(&jdbc);
+        assert!(flow.jdbc, "non-global JDBC approves (:1012)");
+        jdbc.global = true;
+        assert!(!SaveFlow::for_source(&jdbc).jdbc, "global skips (:1012)");
+
+        let mut pg = postgres("pg", "Pg");
+        pg.save_password = true;
+        pg.ssh = Some(ide_db::source::DbSsh { enabled: true, save_secret: false, ..Default::default() });
+        let flow = SaveFlow::for_source(&pg);
+        let calls = flow.calls(&pg, &Secret::Set("pw".into()), &Secret::Set("sec".into()), true);
+        assert_eq!(
+            calls,
+            vec![
+                SaveCall::SaveSources,
+                SaveCall::SetPassword(Some("pw".into()), true),
+                SaveCall::SetSshSecret(Some("sec".into()), false),
+                SaveCall::Reload,
+            ]
+        );
+        let calls = flow.calls(&pg, &Secret::Set("pw".into()), &Secret::Set("sec".into()), false);
+        assert!(
+            !calls.contains(&SaveCall::SetSshSecret(Some("sec".into()), false)),
+            "tunnel off passes no ssh secret (:1002)"
+        );
+    }
+
+    #[test]
+    fn connect_remedy_classification() {
+        use ide_core::error::ErrorKind as K;
+        assert_eq!(
+            connect_remedy(K::InvalidInput, "Unknown SSH host key AA:BB", false),
+            Some(ConnectRemedy::TrustHostKey)
+        );
+        assert_eq!(connect_remedy(K::PermissionDenied, "SSH host key AA has changed", false), None);
+        assert_eq!(connect_remedy(K::PermissionDenied, "SSH password required", false), Some(ConnectRemedy::SshSecret));
+        assert_eq!(
+            connect_remedy(K::PermissionDenied, "cannot decrypt SSH key", false),
+            Some(ConnectRemedy::SshSecret)
+        );
+        assert_eq!(
+            connect_remedy(K::PermissionDenied, "SSH authentication failed", false),
+            Some(ConnectRemedy::SshSecret)
+        );
+        assert_eq!(
+            connect_remedy(K::PermissionDenied, "SSH authentication failed", true),
+            None,
+            "openSsh has nothing to type"
+        );
+        assert_eq!(
+            connect_remedy(K::PermissionDenied, "password authentication failed", false),
+            Some(ConnectRemedy::Password)
+        );
+        assert_eq!(connect_remedy(K::TimedOut, "password authentication failed", false), None);
     }
 
     #[test]
