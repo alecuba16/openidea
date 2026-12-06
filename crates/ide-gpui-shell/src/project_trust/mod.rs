@@ -60,16 +60,19 @@ pub struct TrustOverlay {
     /// project_trust_set's `folder`).
     folder: bool,
     focus_handle: FocusHandle,
+    trust_focus: FocusHandle,
 }
 
 impl TrustOverlay {
     pub fn new(root: &Path, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        _ = window;
+        let trust_focus = tabbable(cx);
+        window.focus(&trust_focus, cx);
         Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             root: root.to_string_lossy().into_owned(),
             folder: false,
             focus_handle: cx.focus_handle(),
+            trust_focus,
         }
     }
 
@@ -127,7 +130,7 @@ impl TrustOverlay {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
-        let trust_focus = tabbable(cx);
+        let trust_focus = self.trust_focus.clone();
         let tx = i18n::text_catalogs(cx);
         let folder = self.folder;
         let root = self.root.clone();

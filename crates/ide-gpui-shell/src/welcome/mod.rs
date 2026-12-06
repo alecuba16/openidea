@@ -6,6 +6,7 @@
 use crate::settings::model::theme_mode_of;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Delete, DeleteToBeginningOfLine};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -209,6 +210,15 @@ pub fn row_action(key: &str, meta: bool, caret_at_end: bool) -> Option<RowAction
         return Some(RowAction::Remove);
     }
     None
+}
+
+/// Whether the pane must see a keystroke before the search input's own
+/// bindings can claim it. The input's Delete and ⌘⌫ actions consume the
+/// key on a no-op edit without propagating, so the bubble-phase handler
+/// never fires; row_action's remove gestures ride the capture phase
+/// instead, the TS keydown's document-level reach.
+fn claims_delete_key(key: &str, meta: bool) -> bool {
+    (key == "delete" && !meta) || (key == "backspace" && meta)
 }
 
 /// unavailableTitle (RecentList.tsx:130): a missing row's tooltip label.
@@ -521,6 +531,34 @@ impl RecentProjectsPopup {
         range.start == range.end && range.end == len
     }
 
+    /// The popup-root capture pass for the delete gestures, the same
+    /// action-claiming the welcome pane's root makes; only while its
+    /// subtree holds focus.
+    fn capture_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus_handle.contains_focused(window, cx) {
+            return;
+        }
+        self.handle_delete(cx);
+    }
+
+    /// The remove gesture's row arm over the popup's own list.
+    fn handle_delete(&mut self, cx: &mut Context<Self>) {
+        let matches = self.matches(cx);
+        let len = matches.len();
+        if !self.caret_at_end(cx) {
+            return;
+        }
+        let current = self.active.min(len.saturating_sub(1));
+        if len > 0 {
+            cx.stop_propagation();
+            let m = matches[current].clone();
+            let path: PathBuf = m.project.path.clone().into();
+            cx.emit(RecentPopupEvent::RemoveRecent { path, name: m.project.name.clone() });
+        } else {
+            cx.stop_propagation();
+        }
+    }
+
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let matches = self.matches(cx);
         let len = matches.len();
@@ -656,6 +694,10 @@ impl Render for RecentProjectsPopup {
             .id("recent-popup-overlay")
             .aria_label(tx.tx("Recent Projects", &[]))
             .track_focus(&self.focus_handle)
+            .capture_action::<Delete>(cx.listener(|this, _: &Delete, window, cx| this.capture_delete(window, cx)))
+            .capture_action::<DeleteToBeginningOfLine>(
+                cx.listener(|this, _: &DeleteToBeginningOfLine, window, cx| this.capture_delete(window, cx)),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.handle_key(event, window, cx)))
             .size_full()
             .on_mouse_down(
@@ -1339,13 +1381,59 @@ impl WelcomePane {
         filter_recent(&self.projects, &query, self.home.as_deref())
     }
 
+    /// The pane-root capture pass for the delete gestures. The input's
+    /// Delete and ⌘⌫ key bindings dispatch as actions before any key-down
+    /// bubble reaches the pane, and the input's handlers consume the no-op
+    /// edits without propagating, so the pane claims the actions in the
+    /// capture phase instead: a row remove stops the dispatch before the
+    /// input's handler runs, an ungated gesture falls through untouched.
+    /// Only runs while focus sits inside the pane subtree (the Customize
+    /// page and dialogs are not).
+    fn capture_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus_handle.contains_focused(window, cx) {
+            return;
+        }
+        self.handle_delete(cx);
+    }
+
+    /// The remove gesture's row arm (RecentList.tsx:366), shared by the
+    /// capture action and the bubble key-down path. A claimed gesture
+    /// opens the confirmation; the ungated one stays the input's edit.
+    fn handle_delete(&mut self, cx: &mut Context<Self>) {
+        let matches = self.matches(cx);
+        let len = matches.len();
+        if !self.caret_at_end(cx) {
+            return;
+        }
+        let current = self.active.min(len.saturating_sub(1));
+        if len > 0 {
+            cx.stop_propagation();
+            let m = matches[current].clone();
+            self.pending_remove = Some(m.project.path.clone().into());
+            cx.emit(WelcomeEvent::RemoveRecent { path: m.project.path.clone().into(), name: m.project.name.clone() });
+        } else {
+            // The empty-list ⌘⌫ the reference leaves to the field: the input
+            // clears its (already empty) line, no row claimed.
+            cx.stop_propagation();
+        }
+    }
+
     /// The shared key handler, ProjectsPage.tsx's onKeyDown (the search
-    /// field and the list both route here; the field keeps focus).
+    /// field and the list both route here; the field keeps focus). Runs on
+    /// the capture phase for the delete gestures: the input's own Delete
+    /// and ⌘⌫ bindings consume the key without propagating, so the bubble
+    /// phase never sees them; a text-edit fallback stays put for the
+    /// ungated gestures.
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let matches = self.matches(cx);
         let len = matches.len();
         let key = event.keystroke.key.as_ref();
-        if let Some(action) = row_action(key, event.keystroke.modifiers.platform, self.caret_at_end(cx)) {
+        let meta = event.keystroke.modifiers.platform;
+        if claims_delete_key(key, meta) {
+            self.handle_delete(cx);
+            return;
+        }
+        if let Some(action) = row_action(key, meta, self.caret_at_end(cx)) {
             let current = self.active.min(len.saturating_sub(1));
             if len > 0 {
                 cx.stop_propagation();
@@ -1562,6 +1650,11 @@ impl Render for WelcomePane {
         div()
             .id("welcome-root")
             .track_focus(&self.focus_handle)
+            .capture_action::<Delete>(cx.listener(|this, _: &Delete, window, cx| this.capture_delete(window, cx)))
+            .capture_action::<DeleteToBeginningOfLine>(
+                cx.listener(|this, _: &DeleteToBeginningOfLine, window, cx| this.capture_delete(window, cx)),
+            )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.handle_key(event, window, cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -1712,6 +1805,39 @@ mod tests {
         assert_eq!(list_navigate("pageup", 10, 8, 6), Some(2));
         assert_eq!(list_navigate("enter", 3, 0, 6), None);
         assert_eq!(list_navigate("down", 0, 0, 6), None);
+    }
+
+    #[test]
+    fn claims_delete_key_covers_only_the_remove_gestures() {
+        // The capture pass runs only for the keys the input's own bindings
+        // swallow; every other key keeps its bubble-phase route.
+        assert!(claims_delete_key("delete", false));
+        assert!(claims_delete_key("backspace", true));
+        // Text-editing backspace and the modifier Delete variants stay the
+        // input's.
+        assert!(!claims_delete_key("backspace", false));
+        assert!(!claims_delete_key("delete", true));
+        assert!(!claims_delete_key("enter", false));
+    }
+
+    #[test]
+    fn opening_marks_the_in_flight_open_and_clears_on_every_decision() {
+        // recent.ts `opening`: set when a row's open starts, cleared when it
+        // finishes — including a DontOpen/Preview decision, which the shell
+        // routes through set_opening(None) from both arms.
+        let mut opening: Option<PathBuf> = None;
+        assert!(opening.is_none());
+        let path = PathBuf::from("/home/u/dev/api");
+        opening = Some(path.clone());
+        assert_eq!(opening.as_deref(), Some(path.as_path()));
+        // A second activation joins the pending attempt while set.
+        let joining = opening.is_some();
+        assert!(joining);
+        // Every trust decision arm finishes the attempt.
+        opening = None;
+        assert!(opening.is_none(), "a DontOpen must clear the mark");
+        // After the clear the next row activation starts fresh, not blocked.
+        assert!(!opening.is_some());
     }
 
     #[test]

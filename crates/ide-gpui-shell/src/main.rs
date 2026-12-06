@@ -1328,7 +1328,7 @@ impl Shell {
     /// DontOpen keep the boot project open in Restricted Mode (the shell
     /// has no close-project path), and over welcome they keep the welcome
     /// screen exactly like the TS dialog over the splash.
-    fn on_trust_event(&mut self, event: TrustEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_trust_event(&mut self, event: TrustEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(overlay) = self.trust_overlay.take() else { return };
         let root: PathBuf = overlay.read(cx).root().into();
         let welcome_path = self.welcome_trust_path.take();
@@ -1356,14 +1356,16 @@ impl Shell {
                 // untrusted (restricted), exactly as TS's preview leaves
                 // it. Over welcome the row stays unopened: DontOpen is the
                 // dialog's cancel, PreviewRestricted would need the row
-                // open to mean anything.
+                // open to mean anything. Either way the in-flight open is
+                // finished with the decision, so the pane's `opening` mark
+                // must clear (a stale one blocks every later row action).
                 if let ShellState::Welcome(pane) = &self.state {
-                    let clear = welcome_path.is_none();
-                    pane.update(cx, |pane, _| {
-                        if clear {
-                            pane.set_opening(None);
-                        }
-                    });
+                    pane.update(cx, |pane, _| pane.set_opening(None));
+                    pane.update(cx, |pane, cx| pane.focus_input(window, cx));
+                } else {
+                    // The boot-project dialog: focus returns to the tree,
+                    // the same slot every Ready overlay restores.
+                    self.focus_tree_after_overlay(window, cx);
                 }
             }
         }
