@@ -1,11 +1,13 @@
 # GPUI port control board
 
 Branch `agent/continue-porting-migrating-the-o`. Live index of port progress.
-Plan and history live in `docs/gpui-migration.md`; per-slice definitions and
-survey data in `$JCODE_SCRATCH_DIR/gpui-evidence/heavy-features-survey/`
-(the scratch copy is the master until slices finish, then this file cites them).
-This file changes every session: keep each row's status current, add rows as
-slices are defined, never delete history — supersede instead.
+Plan and history live in `docs/gpui-migration.md` (the narrative; waves,
+risks, decisions). This file is the working control board: current status,
+next actions, and the coordination rules. Survey data (slice catalogs,
+traps) live in `/Users/alejandro.blanco/.jcode/scratch/gpui-evidence/heavy-features-survey/`
+(agents.md, database.md, github.md, parity-checklists.md, README.md).
+This file changes every session: keep each row's status current, add rows
+as slices are defined, never delete history — supersede instead.
 
 ## Update rules
 
@@ -69,15 +71,44 @@ slices are defined, never delete history — supersede instead.
 | terminal         | link detection (OSC 8 + URL click), font zoom, find-in-terminal, scrollback setting, splits verify, shell-integration marks                                                                           | Not started |
 | problems/history | not surveyed (small surfaces)                                                                                                                                                                         | Unverified  |
 
+## Resume state (updated every session end)
+
+Last session ended clean: tree clean at `ff2949572` (the board itself), all
+worker lanes released and gated, swarm empty. Nothing in flight.
+
 ## Todo (next actions)
 
-1. Wire `ReviewHook` into the diff view — github S6 finish. Files: `vcs/diff` render path + `main.rs` event drain. Proof: nextest + uitest; the ReviewHookEvent::Moved flow emits `file`/`line` and diff view must consume it.
-2. Settings keymap page — from parity checklists. TS `settingsPages.ts` + pages/keymap. Files: `settings/model.rs` (page registry), new `settings/keymap_page.rs`. Blocks the debugger config picker breadth too.
-3. VCS branch ops — BranchWidget + branch create/checkout/stash/push/pull via `vcs/` ops. TS branchOps.ts 1941 LOC as reference.
-4. Terminal link detection — OSC 8 + URL click in `terminal/grid.rs`. Smallest terminal gap.
-5. Run config editor — EditConfigsDialog port. Blocks debugger launch picker and the producers' full parity.
-6. Github S7 (issues/gist) — after maintainer scope ruling; lowest value per survey.
-7. Agents S8 + database S5/S6 + debugger S7/S8 — parked on risks 15/16 and the scope question; revisit after maintainer rulings.
+1. **github S6 finish — wire `ReviewHook` into the diff view.** The hook API
+   exists (`github/review.rs`: `ReviewHook` entity :175, `review_hook()` :202,
+   `ReviewHookEvent::Moved { file, line }` :155 + `ReviewSubmitted` :425,
+   next/prev thread navigation model done, TS ref `reviewMode/editor.tsx:507`).
+   No consumer exists anywhere. Wiring points: the diff view mounts in
+   `main.rs:2309-2330` (`open_diff_input`, subscription at :2323 handles only
+   `DiffViewEvent::JumpToSource`); the review flow needs the hook created at
+   boot/review-entry, `prepare_diff` revisions fed as `DiffInput` through the
+   same `open_diff_input` path, and the shell subscribing to
+   `ReviewHookEvent::Moved` to move the diff cursor. Files: `main.rs` (shared,
+   hunk-stage), `github/review.rs` (owner lane). Proof: nextest + uitest.
+2. **Settings keymap page** — from parity checklists. TS `settingsPages.ts` +
+   pages/keymap. Files: `settings/model.rs` (page registry), new
+   `settings/keymap_page.rs`. Blocks the debugger config picker breadth too.
+3. **VCS branch ops** — BranchWidget + branch create/checkout/stash/push/pull
+   via `vcs/` ops. TS branchOps.ts 1941 LOC as reference.
+4. **Terminal link detection** — OSC 8 + URL click in `terminal/grid.rs`.
+   Smallest terminal gap.
+5. **Run config editor** — EditConfigsDialog port. Blocks debugger launch
+   picker and the producers' full parity.
+6. **Github S7 (issues/gist)** — after maintainer scope ruling; lowest value
+   per survey.
+7. **Agents S8 + database S5/S6 + debugger S7/S8** — parked on risks 15/16
+   and the scope question; revisit after maintainer rulings.
+
+Sizing note: items 1-5 are each one worker lane, roughly a session each;
+item 1 is smallest and self-contained, item 5 is largest (TS dialogs ~2800
+LOC). Before spawning any worker: read the update rules above, brief with
+exact paths and TS file:line citations, verify the worker's tree state with
+`git status` + `git diff --stat` yourself, gate the lane standalone, commit
+by hunks on shared files.
 
 ## Gate battery
 
