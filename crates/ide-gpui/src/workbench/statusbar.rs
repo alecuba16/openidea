@@ -6,12 +6,12 @@
 //! right-click menu toggles each titled widget with a checkmark
 //! (statusBarWidgets.ts:63-76, StatusBar.tsx:170-174).
 
-use crate::theme::IslandsTheme;
+use crate::platform::theme::Theme;
+use crate::platform::window::WindowRegistry;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::gpui::{App, Div, IntoElement, Stateful, Window};
 use gpui_kit::{InteractiveElement, ParentElement, Styled, div, px};
-use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::project::{settings_get_global, settings_set};
 use ide_workspace::settings::SettingsScope;
 use std::collections::BTreeMap;
@@ -253,9 +253,9 @@ fn is_widget_visible_by_id(inner: &std::sync::Arc<ide_host::Host>, id: &str) -> 
 
 /// Renders the strip. Widgets come from the registry filtered by the
 /// visibility map; a widget whose data is `None` this frame is skipped too.
-pub fn status_bar(theme: IslandsTheme, data: &StatusData, overrides: &BTreeMap<String, bool>) -> Stateful<Div> {
-    let typography = IslandsTheme::TYPOGRAPHY;
-    let spacing = IslandsTheme::SPACING;
+pub fn status_bar(theme: Theme, data: &StatusData, overrides: &BTreeMap<String, bool>) -> Stateful<Div> {
+    let typography = Theme::TYPOGRAPHY;
+    let spacing = Theme::SPACING;
     let mut left = div().id("status-left").flex().items_center().gap(px(spacing.two));
     let mut right = div().id("status-right").flex().items_center().gap(px(spacing.two));
     for widget in widget_registry() {
@@ -289,7 +289,7 @@ pub fn status_bar(theme: IslandsTheme, data: &StatusData, overrides: &BTreeMap<S
 /// the footer's onContextMenu opens statusBarMenu). The host handle lives
 /// in the menu rows' click closures, so a click persists the flip.
 pub fn status_bar_with_menu(
-    theme: IslandsTheme,
+    theme: Theme,
     data: &StatusData,
     host: &std::sync::Arc<ide_host::Host>,
     _window: &mut Window,

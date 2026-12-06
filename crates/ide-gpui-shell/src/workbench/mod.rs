@@ -1,7 +1,4 @@
-//! Workbench chrome: title bar, tool window stripes, status bar. GPUI port of
-//! `src/workbench/{TitleBar,StatusBar}.tsx` and the stripe bars of
-//! `src/workbench/toolwindows/ToolWindows.tsx`, Islands look per DESIGN.md.
+//! Workbench chrome lives in `ide_gpui::workbench`; these re-exports keep the
+//! shell's call sites stable.
 
-pub mod statusbar;
-pub mod stripes;
-pub mod titlebar;
+pub use ide_gpui::workbench::{statusbar, stripes, titlebar};

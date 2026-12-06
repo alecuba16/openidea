@@ -2,7 +2,7 @@
 //! colour, project name left in title typography, nothing invented on the right.
 //! This is not a frameless window in the spike, so there are no window controls.
 
-use crate::theme::IslandsTheme;
+use crate::platform::theme::Theme;
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::{FontWeight, IntoElement};
 use gpui_kit::{InteractiveElement, ParentElement, Styled, div, px};
@@ -12,9 +12,9 @@ pub const TITLEBAR_HEIGHT: f32 = 40.0;
 
 /// Renders the strip. `project` is the opened project's name; the right side
 /// stays empty until a real widget exists (search, VCS dropdown) to put there.
-pub fn title_bar(theme: IslandsTheme, project: &str) -> impl IntoElement {
-    let typography = IslandsTheme::TYPOGRAPHY;
-    let spacing = IslandsTheme::SPACING;
+pub fn title_bar(theme: Theme, project: &str) -> impl IntoElement {
+    let typography = Theme::TYPOGRAPHY;
+    let spacing = Theme::SPACING;
     div()
         .id("title-bar")
         .flex()

@@ -3,7 +3,7 @@
 //! spike: Project. Other tool windows have no backing feature yet, so they are
 //! omitted rather than faked.
 
-use crate::theme::IslandsTheme;
+use crate::platform::theme::Theme;
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::{AnyElement, FontWeight, IntoElement};
 use gpui_kit::{
@@ -67,15 +67,15 @@ pub fn slot_by_id(id: &str) -> Option<StripeSlot> {
 /// label carries the slot (the icon set is a later port); the button is a tab
 /// stop with its own focus handle, so it is keyboard reachable.
 pub fn project_stripe_button(
-    theme: IslandsTheme,
+    theme: Theme,
     focus: &FocusHandle,
     on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> Stateful<Div> {
     let on_activate: Activate = Rc::new(on_activate);
     let click_activate = on_activate.clone();
     let key_activate = on_activate.clone();
-    let typography = IslandsTheme::TYPOGRAPHY;
-    let radius = IslandsTheme::RADIUS.toolbar_button;
+    let typography = Theme::TYPOGRAPHY;
+    let radius = Theme::RADIUS.toolbar_button;
     let slot = project_slot();
     let active = is_active(&slot);
     let mut button = div()
@@ -119,7 +119,7 @@ pub fn project_stripe_button(
 /// Project button; `active` and the badge come from the shell's right-slot
 /// state (useBadge: needsInput/interrupted/unread count, index.ts:163).
 pub fn agents_stripe_button(
-    theme: IslandsTheme,
+    theme: Theme,
     focus: &FocusHandle,
     active: bool,
     badge: Option<usize>,
@@ -128,8 +128,8 @@ pub fn agents_stripe_button(
     let on_activate: Activate = Rc::new(on_activate);
     let click_activate = on_activate.clone();
     let key_activate = on_activate.clone();
-    let typography = IslandsTheme::TYPOGRAPHY;
-    let radius = IslandsTheme::RADIUS.toolbar_button;
+    let typography = Theme::TYPOGRAPHY;
+    let radius = Theme::RADIUS.toolbar_button;
     let slot = agents_slot();
     let mut button = div()
         .id("stripe-agents")
@@ -177,11 +177,11 @@ pub fn agents_stripe_button(
 /// The left stripe column: the Project button at the top, frame-transparent
 /// below (.stripe sits on the frame colour).
 pub fn left_stripe(
-    theme: IslandsTheme,
+    theme: Theme,
     focus: &FocusHandle,
     on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
-    let spacing = IslandsTheme::SPACING;
+    let spacing = Theme::SPACING;
     div()
         .id("left-stripe")
         .w(px(STRIPE_WIDTH))
@@ -198,13 +198,13 @@ pub fn left_stripe(
 /// The right stripe column: the Agents button at the top (the spike's first
 /// right-anchored tool window), frame-transparent below like the left.
 pub fn right_stripe(
-    theme: IslandsTheme,
+    theme: Theme,
     focus: &FocusHandle,
     active: bool,
     badge: Option<usize>,
     on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
-    let spacing = IslandsTheme::SPACING;
+    let spacing = Theme::SPACING;
     div()
         .id("right-stripe")
         .w(px(STRIPE_WIDTH))
