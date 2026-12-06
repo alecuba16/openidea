@@ -3716,6 +3716,7 @@
   "Off, a shortcut focuses an unfocused tool window before hiding it": "Off, a shortcut focuses an unfocused tool window before hiding it",
   "The scope {scope} has more than {SCOPE_FILES_LIMIT} files; the Project view shows the first ones": "The scope {scope} has more than {SCOPE_FILES_LIMIT} files; the Project view shows the first ones",
   "Cannot show the scope {scope}": "Cannot show the scope {scope}",
+  "Maximum number of lines": "Maximum number of lines",
   "Maximum refresh rate": "Maximum refresh rate",
   "Caps how often fast output is sent and painted in the terminal and the Run and Debug consoles. Hidden windows always paint more slowly.": "Caps how often fast output is sent and painted in the terminal and the Run and Debug consoles. Hidden windows always paint more slowly.",
   "Unlimited": "Unlimited",

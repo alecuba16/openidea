@@ -110,6 +110,7 @@ impl SettingsRow {
             "editor.insertSpaces" => bool_text(settings.editor.insert_spaces),
             "editor.softWrap" => bool_text(settings.editor.soft_wrap),
             "editor.stickyScroll" => bool_text(settings.editor.sticky_scroll),
+            "editor.codeEditing.stickyLinesMax" => settings.editor.code_editing.sticky_lines_max.to_string(),
             "general.openProjectIn" => settings.general.open_project_in.clone(),
             "general.defaultProjectDirectory" => settings.general.default_project_directory.clone(),
             "general.confirmExit" => bool_text(settings.general.confirm_exit),
@@ -367,6 +368,13 @@ pub fn editor_rows() -> Vec<SettingsRow> {
             hint: "pin the enclosing scope headers above the viewport",
             kind: RowKind::Boolean,
             scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "editor.codeEditing.stickyLinesMax",
+            label: "Maximum number of lines",
+            hint: "",
+            kind: RowKind::Number(1.0, 20.0),
+            scope: SettingsScope::Project,
         },
         SettingsRow {
             key: "editor.rainbowBrackets",
@@ -945,6 +953,26 @@ mod tests {
             scope: SettingsScope::Global,
         };
         assert_eq!(unknown.display_value(&settings), "Default", "no invented data");
+    }
+
+    #[test]
+    fn sticky_lines_max_row_reads_the_code_editing_struct() {
+        // general.tsx:1001's row: `editor.codeEditing.stickyLinesMax`, 1-20,
+        // default 5 (CodeEditingSettings::default).
+        let rows = active_page_rows(PageId::Editor);
+        let row = rows.iter().find(|r| r.key == "editor.codeEditing.stickyLinesMax").unwrap();
+        assert_eq!(row.label, "Maximum number of lines");
+        assert_eq!(row.kind, RowKind::Number(1.0, 20.0));
+        assert_eq!(row.scope, SettingsScope::Project);
+        assert_eq!(row.display_value(&Settings::default()), "5");
+        assert_eq!(row.raw("12").as_deref(), Some("12"));
+        assert_eq!(row.raw("1").as_deref(), Some("1"));
+        assert_eq!(row.raw("0"), None, "below the setting's bound");
+        assert_eq!(row.raw("21"), None, "above the setting's bound");
+        assert_eq!(row.raw("abc"), None);
+        let mut settings = Settings::default();
+        settings.editor.code_editing.sticky_lines_max = 20;
+        assert_eq!(row.display_value(&settings), "20");
     }
 
     #[test]
