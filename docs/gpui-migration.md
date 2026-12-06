@@ -206,9 +206,12 @@ against the release binary and caught a real run-anything list panic
 landed (`welcome/mod.rs`, commit f03700067): `--welcome` boots the
 no-project welcome screen with the read-only recents list (search,
 keyboard nav, empty states; `RecentProjects::load` over
-`~/.openidea-gpui/config/recent.json`). Remaining wave-5 work: welcome
-slices 2-6 (record/open recent, actions + popup, customize page,
-run-anything provider, dependency-gated reopen-last and folder picker).
+`~/.openidea-gpui/config/recent.json`). The remaining welcome slices
+landed (branch `agent/continue-porting-migrating-the-o`): open-through-trust
+
+- record-on-open (1ad8cf22d), the Recent Projects popup (45b279bfd), the
+  Customize page (149f7ab0a), keyboard fixes (c479a9ee5), and run-anything
+  providers + reopen-last + folder picker (1cd70f8a3). Wave 5 is complete.
 
 Wave-4 progress (branch `gpui`): action-title localization landed with TS-parity
 semantics — `ActionRegistry` resolves source titles through `tx` at registration,
@@ -231,6 +234,34 @@ wave-4 work: Light + Dark + narrow screenshots.
 
 Web target (`webBridge`, browser mode): GPUI is desktop-only. Dropping the
 web target is a maintainer decision recorded for wave 7, not assumed here.
+
+Wave-6 progress (branch `agent/continue-porting-migrating-the-o`): the
+editor surfaces landed first — signature-help pure halves
+(`editor/signature.rs`), sticky-scroll settings re-read + rainbow refresh
+(slice C), then the debugger core: S2 gutter interactions + breakpoint
+conditions, S3 watches + variable editing, S4 frames walk + smart step +
+run-to-cursor, S5 attach popup + config chooser, S6 exception filters +
+function/data breakpoints. The heavy features followed the survey order:
+agents S1-S5 (lifecycle actions + composer, interruption control + rollback
+
+- branch checkout, MCP registry + skills + plugin marketplace + custom
+  agents), database S1-S4 (catalog depth + DDL actions, results tabs +
+  transaction controls, data editing in the table grid), github S2-S5 (issue
+  search panel + timeline depth, PR create flow + changes tree), welcome 5-6.
+  The queued wiring landed in one slice: agents interrupt-recovery rows
+  (resume/resumeAll/dismiss/rollBackToMessage with the fork-reply turn fix),
+  github create/checkout/selectOpened rows with the pane's create-tab mount,
+  debug.attachToProcess/attachUnity rows, and the uitest `breakpointDialog`/
+  `attachPopup` overlay names. The debugger's C6-C7 remainder is the View
+  Breakpoints dialog itself (Overlays.tsx:497-753: sections list + detail
+  editors + the ExceptionBreakpoints adapter filters, fed by `special.rs`'s
+  SpecialStore, which lands model-first without a pane consumer) plus the
+  `debug.viewBreakpoints`/mute rows parked on it. Remaining wave-6 slices:
+  debugger breakpoints dialog, agents S6-S7, database S5/S7/S8, github S6
+  (review-mode editor, sequenced with the vcs diff-editor), github S7
+  (issues/gist, scope candidate); database S5/S6's desktop-only ops stay
+  parked on risk 15, agents S8 aux windows on risk 16, debugger S7/S8 (JVM
+  heap/memory, language-specific) on the survey's scope question.
 
 ## Testing and evidence
 
