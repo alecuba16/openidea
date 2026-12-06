@@ -13,6 +13,9 @@
 
 use super::model::{is_interrupted, is_waiting_for_network};
 use ide_agent::{AgentStatus, AgentTask};
+use ide_gpui::platform::window::WindowRegistry;
+use ide_host::Host;
+use std::sync::Arc;
 
 /// `SESSION_KIND`, model.ts:5.
 pub const SESSION_KIND: &str = "agent-session";
@@ -145,6 +148,120 @@ pub enum TabOutcome {
 /// the store still holds the task after the event's fold.
 pub fn tab_outcome(loaded: bool, task_seen: bool) -> TabOutcome {
     if !loaded || task_seen { TabOutcome::Keep } else { TabOutcome::Close }
+}
+
+/// The turn-control state of one task: which ops the stream pane can run
+/// now. Every gate mirrors its TS site; the pane consults this instead of
+/// re-deriving per button.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ControlState {
+    /// A turn is in flight (model.ts:99 `isBusy`).
+    pub busy: bool,
+    /// Ready with an interrupted notice (model.ts:101 `isInterrupted`).
+    pub interrupted: bool,
+    /// Busy inside the network-retry window (model.ts:104).
+    pub waiting_network: bool,
+    /// Queued message ids, store.ts:2263-2264's inputs.
+    pub queued: Vec<String>,
+    /// Background task ids, store.ts:2443's input.
+    pub background: Vec<String>,
+}
+
+/// Whether `agents.resumeTasks` can run on a task (taskActions.ts:457-463:
+/// interrupted or waiting for network).
+pub fn can_resume(task: &AgentTask) -> bool {
+    is_interrupted(task) || is_waiting_for_network(task)
+}
+
+/// `agents.dismissInterrupted`'s gate (taskActions.ts:482-493).
+pub fn can_dismiss(task: &AgentTask) -> bool {
+    is_interrupted(task)
+}
+
+/// `cancelTask`, store.ts:2442: `agent_cancel`, main-thread sink. `subagent`
+/// narrows it to that subagent's work (SessionEditor.tsx:227,
+/// toolEntries.tsx:332).
+pub async fn cancel(host: Arc<Host>, task: String, subagent: Option<String>) {
+    let _ = ide_host::ops::agent::agent_cancel(&host, WindowRegistry::MAIN, task, subagent);
+}
+
+/// `stopTask`, store.ts:1922-1925: the task's `!` command requests end
+/// first (the caller tracks them), then `cancelTask` while the turn runs.
+pub async fn stop_task(host: Arc<Host>, task: String, busy: bool, requests: Vec<ide_core::RequestId>) {
+    for request in requests {
+        host.cancel_request(request);
+    }
+    if busy {
+        cancel(host, task, None).await;
+    }
+}
+
+/// `stopBackgroundTask`, store.ts:2443-2444: `agent_stop_background`.
+pub async fn stop_background(host: Arc<Host>, task: String, background: String) {
+    let _ = ide_host::ops::agent::agent_stop_background(&host, WindowRegistry::MAIN, task, background).await;
+}
+
+/// `removeQueued`, store.ts:2263: `agent_unqueue`, fire-and-forget.
+pub async fn unqueue(host: Arc<Host>, task: String, queued: String) {
+    let _ = ide_host::ops::agent::agent_unqueue(&host, WindowRegistry::MAIN, task, queued);
+}
+
+/// `sendQueuedNow`, store.ts:2264: `agent_send_queued_now` interrupts the turn.
+pub async fn send_queued_now(host: Arc<Host>, task: String, queued: String) {
+    let _ = ide_host::ops::agent::agent_send_queued_now(&host, WindowRegistry::MAIN, task, queued).await;
+}
+
+/// `resumeTask`, store.ts:1930-1933: the unread flag clears locally, then
+/// `agent_resume_task` (which also wakes a network-waiting task).
+pub async fn resume_task(host: Arc<Host>, task: String) {
+    let _ = ide_host::ops::agent::agent_resume_task(&host, WindowRegistry::MAIN, task).await;
+}
+
+/// `resumeAllInterrupted`, store.ts:1935-1937: every interrupted task in the
+/// project; a failed call reports none (the notice's count stays honest).
+pub async fn resume_all_interrupted(host: Arc<Host>) -> Vec<String> {
+    ide_host::ops::agent::agent_resume_all_interrupted(&host, WindowRegistry::MAIN).await.unwrap_or_default()
+}
+
+/// `dismissInterruptedTask`, store.ts:1940-1943.
+pub async fn dismiss_interrupted(host: Arc<Host>, task: String) {
+    let _ = ide_host::ops::agent::agent_dismiss_interrupted(&host, WindowRegistry::MAIN, task).await;
+}
+
+/// `reconcileInterruptedOnConnect`'s hop, store.ts:1972: a failed call is a
+/// `None` report (the `.catch(() => null)`).
+pub async fn reconcile_interrupted(host: Arc<Host>) -> Option<ide_agent::AgentRecoveryReport> {
+    ide_host::ops::agent::agent_reconcile_interrupted(&host, WindowRegistry::MAIN).await.ok()
+}
+
+/// The window-ownership recovery ops, store.ts:1946-1957. TS semantics ride
+/// the calling window's label (store.ts:864 `windowLabel()`); the shell's
+/// single main window is `WindowRegistry::MAIN`. `AutoResumeOnce` with an
+/// empty task list never calls the op (store.ts:1953's `!tasks.length`).
+pub async fn recovery(host: Arc<Host>, op: RecoveryOp) {
+    match op {
+        RecoveryOp::AutoResumeOnce { tasks, enabled } => {
+            if tasks.is_empty() {
+                return;
+            }
+            let _ = ide_host::ops::agent::agent_set_auto_resume_once(&host, WindowRegistry::MAIN, tasks, enabled).await;
+        }
+        RecoveryOp::RecoveryWindow { task, minutes } => {
+            let _ = ide_host::ops::agent::agent_set_recovery_window(&host, WindowRegistry::MAIN, task, minutes).await;
+        }
+    }
+}
+
+/// One window-level recovery choice: the ids a close arms for auto-resume
+/// (closeGuard.ts:255) or the per-session recovery window override
+/// (store.ts:1946).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecoveryOp {
+    /// `setAutoResumeOnce`, store.ts:1951.
+    AutoResumeOnce { tasks: Vec<String>, enabled: bool },
+    /// `setTaskRecoveryWindow`, store.ts:1946 (`None` = default, `Some(0)`
+    /// = Off, `Some(minutes)` = override).
+    RecoveryWindow { task: String, minutes: Option<u32> },
 }
 
 #[cfg(test)]

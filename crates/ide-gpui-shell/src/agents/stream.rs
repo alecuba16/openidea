@@ -447,6 +447,9 @@ pub struct SessionStream {
     usage: Option<(u32, u32)>,
     /// The tail cap (`shown`, Stream.tsx:338).
     shown: usize,
+    /// The live `!` command request ids (store.ts:1889 `shellRuns`): Stop
+    /// cancels them before the turn (store.ts:1924).
+    shell_requests: Vec<ide_core::RequestId>,
     queue: Arc<EventQueue>,
     loading: bool,
     /// A drained fold hit a gap: `fetch` must run again (store.ts:693).
@@ -481,6 +484,7 @@ impl SessionStream {
             composer,
             usage: None,
             shown: ENTRY_BATCH,
+            shell_requests: Vec::new(),
             queue: Arc::default(),
             loading: true,
             refetch_needed: false,
@@ -641,6 +645,86 @@ impl SessionStream {
         });
     }
 
+    /// Sends a queued message now, interrupting the turn (store.ts:2264
+    /// `sendQueuedNow`: SessionComposer.tsx:884's Send-now button).
+    pub fn send_queued_now(&mut self, queued: String, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = self.input.task.clone();
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_send_queued_now(&host, WindowRegistry::MAIN, task, queued).await;
+        });
+    }
+
+    /// Removes a queued message without sending it (store.ts:2263
+    /// `removeQueued`: SessionComposer.tsx:886's Remove button).
+    pub fn unqueue(&mut self, queued: String, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = self.input.task.clone();
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_unqueue(&host, WindowRegistry::MAIN, task, queued);
+        });
+    }
+
+    /// `cancelTask`, store.ts:2442: `agent_cancel`, the Stop button of a
+    /// running turn; `subagent` narrows it to that subagent's card
+    /// (SessionEditor.tsx:227).
+    pub fn cancel(&mut self, subagent: Option<String>, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = self.input.task.clone();
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_cancel(&host, WindowRegistry::MAIN, task, subagent);
+        });
+    }
+
+    /// `stopTask`, store.ts:1922-1925: the task's live `!` command requests
+    /// end (store.ts:1889's `shellRuns`, fed by `send_message`'s Shell arm)
+    /// and then the turn cancels while busy.
+    pub fn stop_task(&mut self, busy: bool, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = self.input.task.clone();
+        let requests = std::mem::take(&mut self.shell_requests);
+        runtime.spawn(async move {
+            super::session::stop_task(host, task, busy, requests).await;
+        });
+    }
+
+    /// `stopBackgroundTask`, store.ts:2443: `agent_stop_background` on one
+    /// of the task's background tasks.
+    pub fn stop_background(&mut self, background: String, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = self.input.task.clone();
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_stop_background(&host, WindowRegistry::MAIN, task, background).await;
+        });
+    }
+
+    /// `resumeTask`, store.ts:1930: `agent_resume_task` (also wakes a
+    /// network-waiting task).
+    pub fn resume_task(&mut self, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = self.input.task.clone();
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_resume_task(&host, WindowRegistry::MAIN, task).await;
+        });
+    }
+
+    /// `dismissInterruptedTask`, store.ts:1940: clears the interrupted
+    /// notice without a continuation turn.
+    pub fn dismiss_interrupted(&mut self, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = self.input.task.clone();
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_dismiss_interrupted(&host, WindowRegistry::MAIN, task).await;
+        });
+    }
+
     /// The composer draft (Composer.tsx's controlled `text`).
     pub fn draft(&self) -> &ComposerDraft {
         &self.draft
@@ -672,6 +756,7 @@ impl SessionStream {
         match path {
             SendPath::Shell(command) => {
                 let request = ide_gpui::platform::ipc::next_request_id();
+                self.shell_requests.push(request);
                 runtime.spawn(async move {
                     let _ =
                         ide_host::ops::agent::agent_shell(&host, WindowRegistry::MAIN, task, command, request).await;

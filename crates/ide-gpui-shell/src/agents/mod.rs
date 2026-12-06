@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod memory;
 pub mod model;
 pub mod registry;
+pub mod rollback;
 pub mod session;
 pub mod skills;
 pub mod stream;

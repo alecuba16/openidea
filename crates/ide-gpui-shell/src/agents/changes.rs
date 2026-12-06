@@ -151,10 +151,27 @@ impl ChangesModel {
 /// refetches itself).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChangesPaneEvent {
-    OpenDiff { task: String, path: String },
-    ChangesAccepted { task: String, skipped: Vec<String> },
-    ChangesRolledBack { task: String },
-    OpFailed { title: String, body: String },
+    OpenDiff {
+        task: String,
+        path: String,
+    },
+    ChangesAccepted {
+        task: String,
+        skipped: Vec<String>,
+    },
+    ChangesRolledBack {
+        task: String,
+    },
+    /// `rollBackToMessage` finished: the dropped turn's prompt text goes
+    /// back to the composer (store.ts:2188).
+    RollbackPrompt {
+        task: String,
+        prompt: Option<String>,
+    },
+    OpFailed {
+        title: String,
+        body: String,
+    },
 }
 
 impl EventEmitter<ChangesPaneEvent> for ChangesPane {}
@@ -163,8 +180,22 @@ impl EventEmitter<ChangesPaneEvent> for ChangesPane {}
 /// alone (AgentAcceptOutcome.skipped). Shared by both ops so the spawned
 /// task reports one shape.
 enum OpOutcome {
-    Accepted { task: String, skipped: Vec<String> },
-    RolledBack { task: String },
+    Accepted {
+        task: String,
+        skipped: Vec<String>,
+    },
+    RolledBack {
+        task: String,
+    },
+    /// `rollBackToMessage`: the dropped turn's prompt text, for the composer
+    /// (store.ts:2188 `prompt?.text ?? text`).
+    RolledBackToMessage {
+        prompt: Option<String>,
+    },
+    /// `agent_checkout_branch`'s outcome (AgentBranchPicker.tsx:76-130).
+    CheckedOut {
+        outcome: ide_vcs::CheckoutOutcome,
+    },
 }
 
 /// The Changes tab pane: the model above, thin render, host-op hops.
@@ -178,6 +209,9 @@ pub struct ChangesPane {
     selected: Vec<String>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
+    /// The live `!` command request ids of the session (store.ts:1889
+    /// `shellRuns`): Stop and rollBackToMessage cancel them first.
+    shell_requests: Vec<ide_core::RequestId>,
     _load: Option<Task<()>>,
     _op: Option<Task<()>>,
 }
@@ -202,6 +236,7 @@ impl ChangesPane {
             selected: Vec::new(),
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            shell_requests: Vec::new(),
             _load: None,
             _op: None,
         };
@@ -283,6 +318,39 @@ impl ChangesPane {
         });
     }
 
+    /// `agents.rollBackToMessage` on the open conversation
+    /// (replyActions.ts:75-103): `agent_rollback(task, turn, files=true)`
+    /// after the running turn stops (store.ts:2185 `stopForEdit`); the
+    /// returned prompt text goes back to the composer (store.ts:2188,
+    /// `restoreComposer`).
+    pub fn roll_back_to_message(&mut self, turn: u32, busy: bool, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let task = self.input.task.clone();
+        let requests = std::mem::take(&mut self.shell_requests);
+        self.run_op(cx, async move {
+            if busy {
+                super::session::stop_task(host.clone(), task.clone(), true, requests).await;
+            }
+            let prompt = ide_host::ops::agent::agent_rollback(&host, WindowRegistry::MAIN, task.clone(), turn, true)
+                .await?
+                .map(|p| p.text);
+            Ok::<_, ide_core::IdeError>(OpOutcome::RolledBackToMessage { prompt })
+        });
+    }
+
+    /// `agent_checkout_branch` on the task's working directory
+    /// (AgentBranchPicker.tsx:138): the outcome's notice rides
+    /// [`super::rollback::checkout_title`].
+    pub fn checkout_branch(&mut self, branch: String, create: bool, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let task = self.input.task.clone();
+        self.run_op(cx, async move {
+            let outcome =
+                ide_host::ops::agent::agent_checkout_branch(&host, WindowRegistry::MAIN, task, branch, create).await?;
+            Ok::<_, ide_core::IdeError>(OpOutcome::CheckedOut { outcome })
+        });
+    }
+
     /// Runs one accept/rollback on the host runtime and emits its outcome,
     /// then refetches (ChangesTab.tsx:302-304 refreshes after both).
     fn run_op<F>(&mut self, cx: &mut Context<Self>, op: F)
@@ -301,6 +369,7 @@ impl ChangesPane {
     }
 
     fn emit_op_result(&mut self, result: ide_core::IdeResult<OpOutcome>, cx: &mut Context<Self>) {
+        let tx = i18n::text_catalogs(cx);
         match result {
             Ok(OpOutcome::Accepted { task, skipped }) => {
                 cx.emit(ChangesPaneEvent::ChangesAccepted { task, skipped });
@@ -308,9 +377,20 @@ impl ChangesPane {
             Ok(OpOutcome::RolledBack { task }) => {
                 cx.emit(ChangesPaneEvent::ChangesRolledBack { task });
             }
+            Ok(OpOutcome::RolledBackToMessage { prompt }) => {
+                cx.emit(ChangesPaneEvent::RollbackPrompt { task: self.input.task.clone(), prompt });
+            }
+            Ok(OpOutcome::CheckedOut { outcome }) => {
+                if let Some(title) = super::rollback::checkout_title(&outcome) {
+                    cx.emit(ChangesPaneEvent::OpFailed {
+                        title: tx.tx(title, &[]),
+                        body: super::rollback::checkout_body(&outcome).unwrap_or_default(),
+                    });
+                }
+            }
             Err(e) => {
                 cx.emit(ChangesPaneEvent::OpFailed {
-                    title: i18n::text_catalogs(cx).tx("Cannot accept the changes", &[]),
+                    title: tx.tx("Cannot accept the changes", &[]),
                     body: e.to_string(),
                 });
             }

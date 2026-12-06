@@ -15,6 +15,7 @@ use gpui_kit::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
+use ide_agent::AgentEntry;
 use ide_agent::{AgentEvent, AgentTask};
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
@@ -195,8 +196,22 @@ impl AgentsPane {
     }
 
     /// `agents.forkReply` from the open session (replyActions.ts:137:
-    /// `forkTask(task.id, reply.turn + 1)`); the stream's task with
-    /// `turns` counting its user prompts up to the reply.
+    /// `forkTask(task.id, reply.turn + 1)`): `reply_turns` finds the last
+    /// reply of the last turn, so the copy keeps every turn up to it.
+    /// `turns: None` keeps the whole conversation (the `agents.forkTask`
+    /// shape, taskActions.ts:446).
+    pub fn fork_reply_from(&mut self, entries: &[AgentEntry], cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else { return };
+        let can = self.store.task(&id).is_some_and(can_fork_task);
+        if !can {
+            return;
+        }
+        let turns = super::rollback::reply_turns(entries).last().map(|r| r.turn + 1);
+        self.fork_reply(turns, cx);
+    }
+
+    /// `agents.forkReply` on the selected task with an explicit turn bound;
+    /// `None` copies all turns.
     pub fn fork_reply(&mut self, turns: Option<u32>, cx: &mut Context<Self>) {
         let Some(id) = self.selected.clone() else { return };
         let can = self.store.task(&id).is_some_and(can_fork_task);
