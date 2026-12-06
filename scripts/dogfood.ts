@@ -354,35 +354,6 @@ export function buildDogfood(root: string, appName: string) {
     cwd: root,
     env: dogfoodBuildEnv(),
   });
-  bundleGpuiShell(root);
-}
-
-/** The WIP GPUI shell binary, built by `bundleGpuiShell` where `app_launch_gpui_shell` looks for it. */
-export function gpuiShellBinaryPath(root: string, targetDir: string = cargoTargetDir(root)): string {
-  return join(targetDir, "release", process.platform === "win32" ? "openidea-gpui.exe" : "openidea-gpui");
-}
-
-/**
- * Builds the WIP GPUI shell (`openidea-gpui`) in release mode so `installBundle` can
- * copy it next to the dogfood app binary, where `app_launch_gpui_shell` (Help menu)
- * finds it without `OPENIDEA_GPUI_BINARY`. `DOGFOOD_GPUI=0` skips the build; the
- * install then leaves the companion out unless an earlier build left it in place.
- */
-export function bundleGpuiShell(root: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.DOGFOOD_GPUI?.trim() === "0") return false;
-  console.log("Building the WIP GPUI shell (openidea-gpui), set DOGFOOD_GPUI=0 to skip...");
-  try {
-    runChecked("cargo", ["build", "--release", "--locked", "-p", "ide-gpui-shell", "--bin", "openidea-gpui"], {
-      cwd: root,
-      env: dogfoodBuildEnv(env),
-    });
-  } catch (error) {
-    throw new Error(
-      `Building the GPUI shell failed (${error instanceof Error ? error.message : String(error)}). Set DOGFOOD_GPUI=0 to install without it.`,
-      { cause: error },
-    );
-  }
-  return true;
 }
 
 const SHARED_DATA_NOTES = [
@@ -398,7 +369,7 @@ export function installDogfood(
   targetDir: string = cargoTargetDir(root),
 ) {
   const { bundlePath, installPath } = dogfoodPaths(targetDir, appName, platform);
-  installBundle(root, appName, platform, bundlePath, installPath, targetDir);
+  installBundle(root, appName, platform, bundlePath, installPath);
   for (const note of SHARED_DATA_NOTES) console.log(note);
 }
 
@@ -408,20 +379,11 @@ function installBundle(
   platform: NodeJS.Platform,
   bundlePath: string,
   installPath: string,
-  targetDir: string,
 ) {
   if (!existsSync(bundlePath)) {
     throw new Error(`Dogfood build output not found at ${bundlePath}; run 'mise run dogfood:local --build-only' first`);
   }
-  const gpuiSource = gpuiShellBinaryPath(root, targetDir);
-  const gpuiName = platform === "win32" ? "openidea-gpui.exe" : "openidea-gpui";
-  const gpuiBundled = existsSync(gpuiSource);
-  if (gpuiBundled) console.log(`Bundling ${gpuiName} with the app (Help › Launch WIP GPUI Shell)`);
-
   if (platform === "darwin") {
-    if (gpuiBundled) {
-      runChecked("cp", [gpuiSource, join(bundlePath, "Contents", "MacOS", gpuiName)]);
-    }
     rmSync(installPath, { recursive: true, force: true });
     mkdirSync(dirname(installPath), { recursive: true });
     runChecked("cp", ["-R", bundlePath, installPath]);
@@ -440,7 +402,6 @@ function installBundle(
     mkdirSync(installPath, { recursive: true });
     const targetExe = join(installPath, `${appName}.exe`);
     copyFileSync(bundlePath, targetExe);
-    if (gpuiBundled) copyFileSync(gpuiSource, join(installPath, gpuiName));
     const webviewLoader = join(dirname(bundlePath), "WebView2Loader.dll");
     if (existsSync(webviewLoader)) {
       copyFileSync(webviewLoader, join(installPath, "WebView2Loader.dll"));
@@ -452,11 +413,6 @@ function installBundle(
   mkdirSync(dirname(installPath), { recursive: true });
   copyFileSync(bundlePath, installPath);
   chmodSync(installPath, 0o755);
-  if (gpuiBundled) {
-    const target = join(dirname(installPath), gpuiName);
-    copyFileSync(gpuiSource, target);
-    chmodSync(target, 0o755);
-  }
   const dataHome = process.env.XDG_DATA_HOME?.trim() || join(homedir(), ".local", "share");
   const iconSource = join(root, "target", "dogfood-icons", "128x128.png");
   if (existsSync(iconSource)) {

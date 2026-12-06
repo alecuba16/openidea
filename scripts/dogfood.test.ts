@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,7 +9,6 @@ import {
   DEFAULT_DOGFOOD_APP_NAME,
   DOGFOOD_SERVER_TARGETS,
   buildDogfood,
-  bundleGpuiShell,
   deferRestartArgs,
   dogfoodBuildEnv,
   dogfoodCliArgs,
@@ -17,7 +16,6 @@ import {
   dogfoodServerTargetDir,
   dogfoodTauriConfig,
   generateDogfoodIcons,
-  gpuiShellBinaryPath,
   installDogfood,
   parseDogfoodArgs,
   runParallelTasks,
@@ -232,9 +230,8 @@ describe("dogfood local, servers and all", () => {
     }
   });
 
-  it("builds the WIP GPUI shell as the last dogfood build step", () => {
+  it("builds the dogfood app through tauri.ts", () => {
     const tempDir = mkdtempSync(join(tmpdir(), "openidea-dogfood-build-"));
-    const prevPath = process.env.PATH;
     try {
       const fakeRoot = join(tempDir, "repo");
       // generateDogfoodIcons takes the up-to-date path only when the stamp matches the real SVGs.
@@ -264,48 +261,34 @@ describe("dogfood local, servers and all", () => {
         join(fakeRoot, "scripts", "tauri.ts"),
         `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(tauriMarker)}, "ran\\n");\n`,
       );
-      const cargoMarker = join(tempDir, "cargo-ran");
-      const shimDir = join(tempDir, "bin");
-      mkdirSync(shimDir);
-      writeFileSync(join(shimDir, "cargo"), `#!/bin/sh\nprintf ran > ${JSON.stringify(cargoMarker)}\nexit 0\n`);
-      chmodSync(join(shimDir, "cargo"), 0o755);
 
-      process.env.PATH = `${shimDir}:${process.env.PATH}`;
-      buildDogfood(fakeRoot, "openidea_dogfood");
+      const prevPath = process.env.PATH;
+      process.env.PATH = `${tempDir}:${process.env.PATH}`;
+      try {
+        buildDogfood(fakeRoot, "openidea_dogfood");
+      } finally {
+        process.env.PATH = prevPath ?? "";
+        if (prevPath === undefined) delete process.env.PATH;
+      }
       expect(existsSync(tauriMarker)).toBe(true);
-      expect(existsSync(cargoMarker)).toBe(true);
-      expect(existsSync(gpuiShellBinaryPath(fakeRoot, join(fakeRoot, "target")))).toBe(false);
     } finally {
-      process.env.PATH = prevPath ?? "";
-      if (prevPath === undefined) delete process.env.PATH;
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
 
-  it("names the GPUI shell binary per platform and skips its build on DOGFOOD_GPUI=0", () => {
-    expect(gpuiShellBinaryPath(join("/repo"), join("/repo", "target"))).toBe(
-      process.platform === "win32"
-        ? join("/repo", "target", "release", "openidea-gpui.exe")
-        : join("/repo", "target", "release", "openidea-gpui"),
-    );
-    expect(bundleGpuiShell(join("/repo"), { DOGFOOD_GPUI: "0" })).toBe(false);
-  });
-
-  it("installs the GPUI shell inside the macOS .app bundle for the Help menu launch", () => {
+  it("installs the macOS dogfood .app bundle", () => {
     if (process.platform !== "darwin") return;
-    const tempDir = mkdtempSync(join(tmpdir(), "openidea-dogfood-gpui-"));
+    const tempDir = mkdtempSync(join(tmpdir(), "openidea-dogfood-darwin-"));
     const prevInstallDir = process.env.DOGFOOD_INSTALL_DIR;
     try {
       const fakeRoot = join(tempDir, "repo");
       const fakeBundle = join(fakeRoot, "target", "release", "bundle", "macos", "openidea_dogfood.app");
       mkdirSync(join(fakeBundle, "Contents", "MacOS"), { recursive: true });
       writeFileSync(join(fakeBundle, "Contents", "MacOS", "openidea"), "#!/bin/sh\n");
-      // The release binary `bundleGpuiShell` builds, resolved through the install targetDir.
-      writeFileSync(gpuiShellBinaryPath(fakeRoot, join(fakeRoot, "target")), "#!/bin/sh\n");
       const destDir = join(tempDir, "Applications");
       process.env.DOGFOOD_INSTALL_DIR = destDir;
       installDogfood(fakeRoot, "openidea_dogfood", "darwin", join(fakeRoot, "target"));
-      expect(existsSync(join(destDir, "openidea_dogfood.app", "Contents", "MacOS", "openidea-gpui"))).toBe(true);
+      expect(existsSync(join(destDir, "openidea_dogfood.app", "Contents", "MacOS", "openidea"))).toBe(true);
     } finally {
       if (prevInstallDir === undefined) delete process.env.DOGFOOD_INSTALL_DIR;
       else process.env.DOGFOOD_INSTALL_DIR = prevInstallDir;
@@ -313,30 +296,8 @@ describe("dogfood local, servers and all", () => {
     }
   });
 
-  it("builds the GPUI shell through cargo and wraps failures with the DOGFOOD_GPUI=0 hint", () => {
-    const tempDir = mkdtempSync(join(tmpdir(), "openidea-dogfood-gpui-build-"));
-    try {
-      const shimDir = join(tempDir, "bin");
-      mkdirSync(shimDir);
-      const argsFile = join(tempDir, "args");
-      writeFileSync(join(shimDir, "cargo"), `#!/bin/sh\necho "$@" > ${JSON.stringify(argsFile)}\nexit 0\n`);
-      chmodSync(join(shimDir, "cargo"), 0o755);
-      const fakeRoot = join(tempDir, "repo");
-      mkdirSync(fakeRoot);
-      expect(bundleGpuiShell(fakeRoot, { PATH: shimDir })).toBe(true);
-      // bundleGpuiShell returning true means runChecked saw the shim's exit status 0.
-      expect(readFileSync(argsFile, "utf8")).toContain("-p ide-gpui-shell --bin openidea-gpui");
-
-      writeFileSync(join(shimDir, "cargo"), `#!/bin/sh\necho "boom" >&2\nexit 1\n`);
-      chmodSync(join(shimDir, "cargo"), 0o755);
-      expect(() => bundleGpuiShell(fakeRoot, { PATH: shimDir })).toThrow(/Set DOGFOOD_GPUI=0 to install without it\./);
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it("copies the GPUI shell next to the Windows dogfood binary with WebView2Loader", () => {
-    const tempDir = mkdtempSync(join(tmpdir(), "openidea-dogfood-gpui-win32-"));
+  it("copies the Windows dogfood binary with WebView2Loader", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "openidea-dogfood-win32-"));
     const prevInstallPath = process.env.DOGFOOD_INSTALL_PATH;
     try {
       const fakeRoot = join(tempDir, "repo");
@@ -345,14 +306,12 @@ describe("dogfood local, servers and all", () => {
       mkdirSync(dirname(bundlePath), { recursive: true });
       writeFileSync(bundlePath, "exe");
       writeFileSync(join(targetDir, "release", "WebView2Loader.dll"), "dll");
-      writeFileSync(gpuiShellBinaryPath(fakeRoot, targetDir), "shell");
       // installDogfood reads process.env for the install dir (win32: AppData otherwise);
       // win32 treats it as a directory and appends <appName>.exe itself.
       const destDir = join(tempDir, "Apps", "openidea_dogfood");
       process.env.DOGFOOD_INSTALL_PATH = destDir;
       installDogfood(fakeRoot, "openidea_dogfood", "win32", targetDir);
       expect(existsSync(join(destDir, "openidea_dogfood.exe"))).toBe(true);
-      expect(existsSync(join(destDir, "openidea-gpui.exe"))).toBe(true);
       expect(existsSync(join(destDir, "WebView2Loader.dll"))).toBe(true);
     } finally {
       if (prevInstallPath === undefined) delete process.env.DOGFOOD_INSTALL_PATH;
@@ -361,8 +320,8 @@ describe("dogfood local, servers and all", () => {
     }
   });
 
-  it("installs the GPUI shell alongside the Linux dogfood binary", () => {
-    const tempDir = mkdtempSync(join(tmpdir(), "openidea-dogfood-gpui-linux-"));
+  it("installs the Linux dogfood binary and desktop entry", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "openidea-dogfood-linux-"));
     const prevDataHome = process.env.XDG_DATA_HOME;
     const prevInstallPath = process.env.DOGFOOD_INSTALL_PATH;
     try {
@@ -371,7 +330,9 @@ describe("dogfood local, servers and all", () => {
       const bundlePath = join(targetDir, "release", "openidea");
       mkdirSync(dirname(bundlePath), { recursive: true });
       writeFileSync(bundlePath, "bin");
-      writeFileSync(gpuiShellBinaryPath(fakeRoot, targetDir), "shell");
+      // The icon buildDogfood generates, copied into XDG_DATA_HOME on install.
+      mkdirSync(join(targetDir, "dogfood-icons"), { recursive: true });
+      writeFileSync(join(targetDir, "dogfood-icons", "128x128.png"), "icon");
       const dataHome = join(tempDir, "share");
       // installDogfood reads process.env for the install path and XDG data (icons, .desktop).
       const destBin = join(tempDir, "bin-dir", "openidea_dogfood");
@@ -379,7 +340,8 @@ describe("dogfood local, servers and all", () => {
       process.env.DOGFOOD_INSTALL_PATH = destBin;
       installDogfood(fakeRoot, "openidea_dogfood", "linux", targetDir);
       expect(existsSync(destBin)).toBe(true);
-      expect(existsSync(join(dirname(destBin), "openidea-gpui"))).toBe(true);
+      expect(existsSync(join(dataHome, "applications", "openidea_dogfood.desktop"))).toBe(true);
+      expect(existsSync(join(dataHome, "icons", "hicolor", "128x128", "apps", "openidea_dogfood.png"))).toBe(true);
     } finally {
       if (prevDataHome === undefined) delete process.env.XDG_DATA_HOME;
       else process.env.XDG_DATA_HOME = prevDataHome;

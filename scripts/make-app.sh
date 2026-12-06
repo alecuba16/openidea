@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Wraps the debug openidea-gpui binary into OpenIDEA.app so macOS AX
+# Wraps the debug openidea_rust binary into openidea_rust.app so macOS AX
 # (Accessibility) can resolve the app. Unbundled CLI binaries hang AXUIElement
 # clients because there is no bundle identity to resolve against.
 # Debug/dev convenience only, not wired into any release build.
@@ -17,12 +17,11 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="OpenIDEA"
-APP_DIR="$REPO_ROOT/build/${APP_NAME}.app"
+APP_DIR="$REPO_ROOT/build/openidea_rust.app"
 CONTENTS="$APP_DIR/Contents"
 MACOS="$CONTENTS/MacOS"
 
-BIN="$REPO_ROOT/target/debug/openidea-gpui"
+BIN="$REPO_ROOT/target/debug/openidea_rust"
 if [[ ! -x "$BIN" ]]; then
   echo "error: $BIN not found, build first with cargo build -p ide-gpui-shell" >&2
   exit 1
@@ -30,20 +29,20 @@ fi
 
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS"
-cp "$BIN" "$MACOS/openidea-gpui"
+cp "$BIN" "$MACOS/openidea_rust"
 
 cat > "$CONTENTS/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>OpenIDEA</string>
-  <key>CFBundleDisplayName</key><string>OpenIDEA</string>
-  <key>CFBundleIdentifier</key><string>dev.openidea.gpui</string>
+  <key>CFBundleName</key><string>openidea_rust</string>
+  <key>CFBundleDisplayName</key><string>OpenIDEA Rust</string>
+  <key>CFBundleIdentifier</key><string>dev.openidea.rust</string>
   <key>CFBundleVersion</key><string>0.1.0</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleExecutable</key><string>openidea-gpui</string>
+  <key>CFBundleExecutable</key><string>openidea_rust</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -54,4 +53,4 @@ PLIST
 
 echo "built $APP_DIR"
 echo "launch: open \"$APP_DIR\" --args ~/Documents/projects/openidea"
-echo "   or:  \"$MACOS/openidea-gpui\" ~/Documents/projects/openidea"
+echo "   or:  \"$MACOS/openidea_rust\" ~/Documents/projects/openidea"

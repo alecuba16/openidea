@@ -6,7 +6,7 @@ license = "Apache-2.0"
 description = "GPUI shell for OpenIDEA"
 
 [[bin]]
-name = "openidea-gpui"
+name = "openidea_rust"
 path = "src/main.rs"
 
 [dependencies]

@@ -136,3 +136,7 @@ Shell lib-only round: `cargo nextest run -p ide-gpui-shell --lib` (1158 tests).
 - Workers inherit cwd; workers never commit. Released lanes (worker gone) hand ownership back to the coordinator, who gates and commits.
 - Everything user-visible goes through `tx()`; key-echo closures are parity bugs (the plan-title fix d3d362e8f was one).
 - VCS is the largest unsurveyed surface but the parity-checklist gaps are one-to-one; scheduling it as a fresh survey brief is fine if the todo list runs dry.
+
+## 2026-12-06 — openidea_rust standalone split
+
+The rust shell binary is renamed to `openidea_rust` and is its own standalone app: `scripts/make-app.sh` now wraps it as `openidea_rust.app` (CFBundleIdentifier `dev.openidea.rust`), launched directly, not through the TS app. The TS app's Help menu launch entry is removed along the whole chain: menu item (`help.launchGpuiShell`), frontend action, `app_launch_gpui_shell` IPC command, locale keys, and dogfood bundling. Config dir moves to `$HOME/.openidea_rust`, with a fallback to the legacy `$HOME/.openidea-gpui` when only that one exists (keeps recent.json).

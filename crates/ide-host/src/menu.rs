@@ -982,8 +982,6 @@ pub fn spec(os: Os) -> Vec<Entry> {
         SEP,
         act("app.whatsNew", "What's New"),
         act("help.showLog", show_log),
-        SEP,
-        act("help.launchGpuiShell", "Launch WIP GPUI Shell"),
     ];
     if !mac {
         help.extend([act("app.checkForUpdates", "Check for Updates…"), SEP, act("app.about", "About OpenIDEA")]);

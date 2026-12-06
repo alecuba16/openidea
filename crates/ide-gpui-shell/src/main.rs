@@ -4585,12 +4585,23 @@ fn parse_window_size(spec: &str) -> Option<(f32, f32)> {
 }
 
 /// The shell's fixed data base (the boot `base`, main.rs's `HOME`-rooted
-/// `.openidea-gpui`): recents live under its `config` dir.
+/// `.openidea_rust`, falling back to the legacy `.openidea-gpui` until the
+/// new dir exists): recents live under its `config` dir.
 fn app_base_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|h| h.join(".openidea-gpui"))
-        .unwrap_or_else(|| std::env::temp_dir().join("openidea-gpui"))
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return std::env::temp_dir().join("openidea_rust");
+    };
+    let base = home.join(".openidea_rust");
+    if base.is_dir() {
+        return base;
+    }
+    // Legacy dir from the pre-rename binary; keeps recent.json until the new
+    // dir is created.
+    let legacy = home.join(".openidea-gpui");
+    if legacy.is_dir() {
+        return legacy;
+    }
+    base
 }
 
 /// Opens the boot project. The open runs on the host's blocking pool;
@@ -4752,10 +4763,7 @@ fn main() {
             // Spike host base: fixed dir under the user home, the app has no
             // config yet. The shell's own values, not the platform sample's
             // temp dir (the platform sample's temp dir was what NOT to take).
-            let base = std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|h| h.join(".openidea-gpui"))
-                .unwrap_or_else(|| std::env::temp_dir().join("openidea-gpui"));
+            let base = app_base_dir();
             // `base` moves into the host worker thread below; the welcome
             // boot reads its config dir too.
             let welcome_base = base.clone();
