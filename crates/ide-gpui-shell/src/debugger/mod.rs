@@ -12,6 +12,8 @@
 //! in the Debug pane (pane.rs), whose event drain flips the flag here so
 //! the editor gutter looks follow without reading the pane.
 
+pub mod attach;
+pub mod breakpoint_dialog;
 pub mod breakpoints;
 pub mod console;
 pub mod pane;

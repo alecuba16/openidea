@@ -84,6 +84,87 @@ pub struct BreakpointMark {
     pub look: BreakpointLook,
 }
 
+/// A breakpoint's editable attributes, `Partial<Omit<BreakpointEntry,
+/// "id" | "line">>` in store.ts's `updateBreakpoint` (Overlays.tsx's
+/// `commitText` writes condition/hitCondition/logMessage, the Enabled
+/// checkbox `enabled`). Blank strings mean "unset", matching
+/// `to_backend`'s trims.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BreakpointPatch {
+    pub enabled: Option<bool>,
+    pub condition: Option<String>,
+    pub hit_condition: Option<String>,
+    pub log_message: Option<String>,
+}
+
+impl BreakpointPatch {
+    fn apply(&self, entry: &mut BreakpointEntry) {
+        if let Some(enabled) = self.enabled {
+            entry.enabled = enabled;
+        }
+        if let Some(condition) = &self.condition {
+            entry.condition = normalize(condition);
+        }
+        if let Some(hit_condition) = &self.hit_condition {
+            entry.hit_condition = normalize(hit_condition);
+        }
+        if let Some(log_message) = &self.log_message {
+            entry.log_message = normalize(log_message);
+        }
+    }
+}
+
+/// commitText's `trim() || null`: a blank field clears the attribute.
+fn normalize(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// What a gutter click on `line` must do, breakpointGutter.ts's
+/// onMouseDown/onClick decision table (:188-239) reduced to the port's
+/// surface: middle-click toggles enabled, a plain click on an existing
+/// breakpoint removes it, on a free line it adds one, and the context
+/// click opens the properties dialog. Temporary (⌥-click) and
+/// non-suspending (⇧-click log) breakpoints are out of scope this round
+/// (the entry model keeps no flags for them yet).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GutterClick {
+    /// No breakpoint there, left click: add one (toggleLine's add half).
+    Add,
+    /// Breakpoint there, plain left click: remove it (onClick's remove arm).
+    Remove,
+    /// Middle click on an existing breakpoint: flip `enabled`.
+    ToggleEnabled,
+    /// Right click on an existing breakpoint: open the properties dialog.
+    Edit,
+    /// Anything else (no row, free-line middle/right click): nothing.
+    None,
+}
+
+/// The decision the gutter click handler runs: `click` is the button and
+/// modifier state, `present` whether a breakpoint sits on the row
+/// (breakpointGutter.ts:214-239; special breakpoints are out of scope, so
+/// `present` is the line store's answer alone).
+pub fn gutter_click_kind(button: GutterClickButton, present: bool) -> GutterClick {
+    use GutterClickButton::*;
+    match button {
+        Left if present => GutterClick::Remove,
+        Left => GutterClick::Add,
+        Middle if present => GutterClick::ToggleEnabled,
+        Right if present => GutterClick::Edit,
+        Middle | Right => GutterClick::None,
+    }
+}
+
+/// The button half of a gutter click, the part the handler extracts from
+/// the mouse event (breakpointGutter.ts's `e.button` reads).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GutterClickButton {
+    Left,
+    Middle,
+    Right,
+}
+
 /// The project's line breakpoints: per-file sorted lists, verification
 /// states by breakpoint id, and the mute flag (`BreakpointState` in
 /// store.ts:16-22). In-memory this round: TS persists to localStorage
@@ -175,6 +256,21 @@ impl BreakpointStore {
         let entry = self.by_file.get_mut(path)?.iter_mut().find(|b| b.line == line)?;
         entry.enabled = !entry.enabled;
         Some(entry.enabled)
+    }
+
+    /// Patches the breakpoint on `line` (store.ts's `updateBreakpoint`:233
+    /// keyed by id there; the line is the shell's identity at the gutter).
+    /// Returns the patched entry, or `None` when no breakpoint is there.
+    pub fn update_at(&mut self, path: &Path, line: u32, patch: BreakpointPatch) -> Option<&BreakpointEntry> {
+        let entry = self.by_file.get_mut(path)?.iter_mut().find(|b| b.line == line)?;
+        patch.apply(entry);
+        Some(entry)
+    }
+
+    /// Whether a breakpoint sits on `line`, the modifier-click branches'
+    /// guard (breakpointGutter.ts's `bp` lookup).
+    pub fn has_at(&self, path: &Path, line: u32) -> bool {
+        self.for_doc(path).iter().any(|b| b.line == line)
     }
 
     /// Removes every line breakpoint (store.ts's `removeAllBreakpoints`:244).
@@ -576,5 +672,80 @@ mod tests {
         assert!(!e.is_conditional());
         e.hit_condition = Some(">= 2".into());
         assert!(e.is_conditional());
+    }
+
+    // --- S2: patches and the gutter click decision --------------------------
+
+    #[test]
+    fn update_at_patches_only_the_set_attributes() {
+        let mut store = BreakpointStore::new();
+        let path = Path::new("/p/a.rs");
+        store.toggle(path, 3);
+        store.update_at(path, 3, BreakpointPatch { condition: Some(" x > 0 ".into()), ..Default::default() });
+        // Unset fields keep their values; the set one trims (commitText).
+        let e = store.for_doc(path)[0].clone();
+        assert_eq!(e.condition.as_deref(), Some("x > 0"));
+        assert_eq!(e.log_message, None);
+        assert!(e.enabled);
+    }
+
+    #[test]
+    fn update_at_blank_patch_clears_and_enabled_flips() {
+        let mut store = BreakpointStore::new();
+        let path = Path::new("/p/a.rs");
+        store.toggle(path, 3);
+        store.update_at(path, 3, BreakpointPatch { condition: Some("x".into()), ..Default::default() });
+        store.update_at(
+            path,
+            3,
+            BreakpointPatch { condition: Some("   ".into()), enabled: Some(false), ..Default::default() },
+        );
+        let e = store.for_doc(path)[0].clone();
+        assert_eq!(e.condition, None);
+        assert!(!e.enabled);
+        // A missing line patches nothing.
+        assert!(store.update_at(path, 9, BreakpointPatch::default()).is_none());
+    }
+
+    #[test]
+    fn has_at_reports_presence_per_line() {
+        let mut store = BreakpointStore::new();
+        let path = Path::new("/p/a.rs");
+        assert!(!store.has_at(path, 1));
+        store.toggle(path, 1);
+        assert!(store.has_at(path, 1));
+        assert!(!store.has_at(path, 2));
+    }
+
+    #[test]
+    fn gutter_click_kind_follows_the_ts_decision_table() {
+        use GutterClick::*;
+        use GutterClickButton as B;
+        // breakpointGutter.ts:214-239: left toggles, middle flips enabled,
+        // right opens properties; middle/right on a free line do nothing.
+        assert_eq!(gutter_click_kind(B::Left, false), Add);
+        assert_eq!(gutter_click_kind(B::Left, true), Remove);
+        assert_eq!(gutter_click_kind(B::Middle, true), ToggleEnabled);
+        assert_eq!(gutter_click_kind(B::Middle, false), None);
+        assert_eq!(gutter_click_kind(B::Right, true), Edit);
+        assert_eq!(gutter_click_kind(B::Right, false), None);
+    }
+
+    #[test]
+    fn enable_disable_remove_map_to_backend_enabled_states() {
+        let mut store = BreakpointStore::new();
+        let path = Path::new("/p/a.rs");
+        store.toggle(path, 1);
+        store.toggle(path, 2);
+        // Disable line 1 (model.ts's enabled rule, toBackend).
+        store.update_at(path, 1, BreakpointPatch { enabled: Some(false), ..Default::default() });
+        // Remove line 2 (removeBreakpoint).
+        store.remove_at(path, 2);
+        let list = store.to_backend(path);
+        assert_eq!(list.len(), 1);
+        assert!(!list[0].enabled, "a disabled breakpoint syncs with enabled: false");
+        // Re-enable: back in the enabled set.
+        store.update_at(path, 1, BreakpointPatch { enabled: Some(true), ..Default::default() });
+        assert!(store.to_backend(path)[0].enabled);
     }
 }

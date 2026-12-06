@@ -29,6 +29,7 @@ pub mod sticky;
 pub mod undo;
 
 use crate::debugger;
+use crate::debugger::breakpoints::{GutterClick, GutterClickButton};
 use crate::editor::find_strip::FindStrip;
 use crate::gutter::{BreakpointLineDecorations, GutterLineDecorations, GutterMark};
 use crate::theme::IslandsTheme;
@@ -55,6 +56,44 @@ use tokio::sync::mpsc;
 
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
+
+/// Maps the kit's MouseButton onto the breakpoint decision's button
+/// half (breakpointGutter.ts's `e.button` reads: 0 left, 1 middle,
+/// 2 right).
+pub fn click_button(button: MouseButton) -> Option<GutterClickButton> {
+    match button {
+        MouseButton::Left => Some(GutterClickButton::Left),
+        MouseButton::Middle => Some(GutterClickButton::Middle),
+        MouseButton::Right => Some(GutterClickButton::Right),
+        _ => None,
+    }
+}
+
+/// The row a gutter click's window-space y falls on, the pure half of
+/// breakpointGutter.ts's `lineAtEvent` (:118-121): the editor's laid-out
+/// rows start at `top` with one `row_height` each, so the row is the
+/// floor of the offset. `None` outside [top, top + rows * row_height):
+/// TS's `lineBlockAtHeight` returns no block there and the click is
+/// ignored. GPUI pixels carry subpixel precision, so the math stays in
+/// f64 (a click exactly on a row's top edge belongs to that row).
+pub fn gutter_row_at(y: f64, top: f64, row_height: f64, rows: usize) -> Option<u32> {
+    if row_height <= 0.0 {
+        return None;
+    }
+    let offset = y - top;
+    if !(0.0..(rows as f64 * row_height)).contains(&offset) {
+        return None;
+    }
+    Some((offset / row_height).floor() as u32)
+}
+
+/// The pane's whole-gutter guard, inBreakpointArea (:109-116) in kit
+/// terms: every gutter column except the fold icons reacts (line
+/// numbers, the breakpoint icon column, the decoration strip and the
+/// margins between them); `None` column is the gutter's own padding.
+fn in_breakpoint_column(column: Option<GutterColumn>) -> bool {
+    !matches!(column, Some(GutterColumn::FoldIcons))
+}
 
 /// What `doc_open` returned, reduced to what the pane shows. Plain data, no
 /// GPUI state: unit-testable without a window.
@@ -613,6 +652,19 @@ pub struct EditorPane {
     /// The last editorTextFocus value published, so render publishes
     /// transitions only (the terminalFocus cache shape, terminal/pane.rs).
     published_focus: bool,
+    /// The breakpoint properties dialog while one is open (S2,
+    /// breakpoint_dialog.rs). None = closed. Built on the gutter's
+    /// Edit click; the Done/Removed events apply back through the same
+    /// store patch + host sync path the gutter toggle uses.
+    breakpoint_dialog: Option<Entity<debugger::breakpoint_dialog::BreakpointDialog>>,
+}
+
+/// The dialog-open uitest surface: whether the properties editor is
+/// up (a pane.rs-style read verb).
+impl EditorPane {
+    pub fn breakpoint_dialog_open(&self) -> bool {
+        self.breakpoint_dialog.is_some()
+    }
 }
 
 enum PaneState {
@@ -796,6 +848,7 @@ impl EditorPane {
             _outline: None,
             _outline_debounce: None,
             published_focus: false,
+            breakpoint_dialog: None,
         }
     }
 
@@ -1517,6 +1570,164 @@ impl EditorPane {
                 store.breakpoints.apply_states(&path, states);
             }
             let _ = this.update_in(cx, |pane, _window, cx| pane.refresh_breakpoint_marks(cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// breakpointGutter.ts's whole click path (onMouseDown → onClick →
+    /// onContextMenu, :188-239): resolve the row under the click through
+    /// the kit's hit_test, then run the pure decision
+    /// (`gutter_click_kind`) against the store's presence and act: add,
+    /// remove, flip enabled or open the properties dialog. Modifier
+    /// clicks (⌥ temporary, ⇧ log) are out of scope this round and fall
+    /// through to their plain-click arm.
+    fn gutter_click(
+        &mut self,
+        button: MouseButton,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(button) = click_button(button) else { return };
+        let editor = match &self.state {
+            PaneState::Ready { editor, .. } => editor.clone(),
+            _ => return,
+        };
+        let Some(hit) = editor.read(cx).hit_test(event.position) else { return };
+        let InputHitArea::Gutter { column, .. } = hit.area else { return };
+        if !in_breakpoint_column(column) {
+            return;
+        }
+        let Some(row) = hit.row else { return };
+        let path = self.path.clone();
+        let line = row as u32;
+        let present = self.breakpoints.lock().map(|store| store.breakpoints.has_at(&path, line)).unwrap_or(false);
+        match debugger::breakpoints::gutter_click_kind(button, present) {
+            GutterClick::Add => {
+                if !present {
+                    self.toggle_breakpoint_at(path, line, window, cx);
+                }
+            }
+            GutterClick::Remove => self.toggle_breakpoint_at(path, line, window, cx),
+            GutterClick::ToggleEnabled => self.toggle_breakpoint_enabled_at(path, line, window, cx),
+            GutterClick::Edit => self.open_breakpoint_dialog(line, window, cx),
+            GutterClick::None => {}
+        }
+    }
+
+    /// The gutter's Edit arm (onContextMenu's openBreakpointPopover):
+    /// build the properties dialog off the entry at `line` and subscribe
+    /// to its events. No entry: nothing to edit.
+    fn open_breakpoint_dialog(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self
+            .breakpoints
+            .lock()
+            .ok()
+            .and_then(|store| store.breakpoints.for_doc(&self.path).iter().find(|b| b.line == line).cloned())
+        else {
+            return;
+        };
+        let path = self.path.clone();
+        let dialog = cx.new(|cx| debugger::breakpoint_dialog::BreakpointDialog::new(&entry, path.clone(), window, cx));
+        cx.subscribe(
+            &dialog,
+            |pane, dialog, event: &debugger::breakpoint_dialog::BreakpointDialogEvent, cx| match event {
+                debugger::breakpoint_dialog::BreakpointDialogEvent::Done(patch) => {
+                    let path = dialog.read(cx).path.clone();
+                    let line = dialog.read(cx).line;
+                    pane.breakpoint_dialog = None;
+                    pane.apply_breakpoint_patch(path, line, patch.clone(), cx);
+                }
+                debugger::breakpoint_dialog::BreakpointDialogEvent::Removed => {
+                    let path = dialog.read(cx).path.clone();
+                    let line = dialog.read(cx).line;
+                    pane.breakpoint_dialog = None;
+                    pane.remove_breakpoint_at(path, line, cx);
+                }
+                debugger::breakpoint_dialog::BreakpointDialogEvent::Cancelled => {
+                    pane.breakpoint_dialog = None;
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        self.breakpoint_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// The dialog's Done arm (updateBreakpoint + scheduleSync, store.ts
+    /// :233): patch the store entry, then the same send/await/apply
+    /// split the gutter toggle uses. A no-change patch still syncs, like
+    /// every store write does in TS.
+    fn apply_breakpoint_patch(
+        &mut self,
+        path: PathBuf,
+        line: u32,
+        patch: debugger::breakpoints::BreakpointPatch,
+        cx: &mut Context<Self>,
+    ) {
+        let list = {
+            let Ok(mut store) = self.breakpoints.lock() else { return };
+            store.breakpoints.update_at(&path, line, patch);
+            store.breakpoints.to_backend(&path)
+        };
+        let breakpoints = self.breakpoints.clone();
+        let host = self.host.clone();
+        let runtime = host.runtime.clone();
+        let sync_path = path.clone();
+        cx.spawn(async move |this, cx| {
+            let states = runtime
+                .spawn(async move {
+                    ide_host::ops::debug::debug_set_breakpoints(
+                        &host,
+                        debugger::breakpoints::MAIN_WINDOW,
+                        sync_path,
+                        list,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            if let (Ok(states), Ok(mut store)) = (states, breakpoints.lock()) {
+                store.breakpoints.apply_states(&path, states);
+            }
+            let _ = this.update(cx, |pane, cx| pane.refresh_breakpoint_marks(cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The dialog's Remove button (removeBreakpoint, store.ts:237):
+    /// store drop then the same sync (the file's list without the
+    /// entry).
+    fn remove_breakpoint_at(&mut self, path: PathBuf, line: u32, cx: &mut Context<Self>) {
+        let list = {
+            let Ok(mut store) = self.breakpoints.lock() else { return };
+            store.breakpoints.remove_at(&path, line);
+            store.breakpoints.to_backend(&path)
+        };
+        let breakpoints = self.breakpoints.clone();
+        let host = self.host.clone();
+        let runtime = host.runtime.clone();
+        let sync_path = path.clone();
+        cx.spawn(async move |this, cx| {
+            let states = runtime
+                .spawn(async move {
+                    ide_host::ops::debug::debug_set_breakpoints(
+                        &host,
+                        debugger::breakpoints::MAIN_WINDOW,
+                        sync_path,
+                        list,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            if let (Ok(states), Ok(mut store)) = (states, breakpoints.lock()) {
+                store.breakpoints.apply_states(&path, states);
+            }
+            let _ = this.update(cx, |pane, cx| pane.refresh_breakpoint_marks(cx));
         })
         .detach();
         cx.notify();
@@ -2426,27 +2637,32 @@ impl Render for EditorPane {
         // file name lives on the tab, cursor and dirty state on the status
         // bar, so the island is just the editor.
         let pane = div().id("editor-pane").size_full().flex().flex_col().bg(theme.island());
-        // breakpointGutter.ts mousedown: a click on the gutter's icon
-        // column toggles that line's breakpoint. The kit editor's own
+        // breakpointGutter.ts mousedown: the gutter's click routes through
+        // the decision table (gutter_click_kind). The kit editor's own
         // handler ignores gutter clicks, so the unclaimed click bubbles to
         // this wrapper; hit_test (gpui-base state.rs:4607) reports which
         // column and row the point is over, positions are window-space
-        // (the kit passes event.position raw, state.rs:2983). Only the icon
-        // column reacts (breakpointGutter marks the icon slot only).
+        // (the kit passes event.position raw, state.rs:2983). Left clicks
+        // toggle through the whole gutter area left of the fold column
+        // (inBreakpointArea: line numbers, icon column, margins); middle
+        // flips enabled, right on an existing breakpoint opens its
+        // properties dialog (onContextMenu's openBreakpointPopover).
         let pane = pane.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |pane: &mut EditorPane, event: &MouseDownEvent, window, cx| {
-                let editor = if let PaneState::Ready { editor, .. } = &pane.state { editor.clone() } else { return };
-                let hit = editor.read(cx).hit_test(event.position);
-                let Some(hit) = hit else { return };
-                let InputHitArea::Gutter { column, .. } = hit.area else { return };
-                if column != Some(GutterColumn::Icons) {
-                    return;
-                }
-                let Some(row) = hit.row else {
-                    return;
-                };
-                pane.toggle_breakpoint_at(pane.path().to_path_buf(), row as u32, window, cx);
+                pane.gutter_click(MouseButton::Left, event, window, cx);
+            }),
+        );
+        let pane = pane.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |pane: &mut EditorPane, event: &MouseDownEvent, window, cx| {
+                pane.gutter_click(MouseButton::Right, event, window, cx);
+            }),
+        );
+        let pane = pane.on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |pane: &mut EditorPane, event: &MouseDownEvent, window, cx| {
+                pane.gutter_click(MouseButton::Middle, event, window, cx);
             }),
         );
         // signature.ts:376-393 parameterTabKeys (Prec.high): ⇥/⇧⇥ with the
@@ -2572,7 +2788,14 @@ impl Render for EditorPane {
                                         .with_active_line_number_color(theme.palette.fg_line_number_current),
                                 ),
                         )
-                        .children(signature_popup),
+                        .children(signature_popup)
+                        .children(
+                            // The properties dialog paints above the
+                            // editor island (Overlays.tsx's overlay stack).
+                            self.breakpoint_dialog
+                                .as_ref()
+                                .map(|dialog| div().absolute().size_full().top_0().left_0().child(dialog.clone())),
+                        ),
                 )
             }
         }
@@ -2879,5 +3102,47 @@ mod tests {
             .block_on(doc_edit(host_ref, WindowRegistry::MAIN, doc.id, doc.base_version, stale))
             .unwrap_err();
         assert_eq!(rejected.kind, ErrorKind::OutOfSync);
+    }
+
+    // --- S2: gutter click hit math and button mapping ----------------------
+
+    #[test]
+    fn gutter_row_at_maps_y_to_the_laid_out_row() {
+        // breakpointGutter.ts:118-121 lineAtEvent: rows of 20px from top 40.
+        use super::gutter_row_at;
+        assert_eq!(gutter_row_at(40.0, 40.0, 20.0, 100), Some(0));
+        assert_eq!(gutter_row_at(59.9, 40.0, 20.0, 100), Some(0));
+        assert_eq!(gutter_row_at(60.0, 40.0, 20.0, 100), Some(1));
+        assert_eq!(gutter_row_at(105.0, 40.0, 20.0, 100), Some(3));
+        // Below the last row and above the first: no block, ignored.
+        assert_eq!(gutter_row_at(39.9, 40.0, 20.0, 100), None);
+        assert_eq!(gutter_row_at(2400.0, 40.0, 20.0, 100), None);
+        // A degenerate row height never divides.
+        assert_eq!(gutter_row_at(40.0, 40.0, 0.0, 100), None);
+    }
+
+    #[test]
+    fn click_button_maps_the_kit_buttons() {
+        use super::click_button;
+        use crate::debugger::breakpoints::GutterClickButton;
+        use gpui_kit::MouseButton;
+        use gpui_kit::NavigationDirection;
+        assert_eq!(click_button(MouseButton::Left), Some(GutterClickButton::Left));
+        assert_eq!(click_button(MouseButton::Middle), Some(GutterClickButton::Middle));
+        assert_eq!(click_button(MouseButton::Right), Some(GutterClickButton::Right));
+        assert_eq!(click_button(MouseButton::Navigate(NavigationDirection::Back)), None);
+    }
+
+    #[test]
+    fn fold_icons_column_is_not_in_the_breakpoint_area() {
+        // inBreakpointArea (:109-116): the fold gutter keeps its clicks,
+        // every other gutter column (and the margins) takes breakpoints.
+        use super::in_breakpoint_column;
+        use gpui_kit::component::input::GutterColumn;
+        assert!(!in_breakpoint_column(Some(GutterColumn::FoldIcons)));
+        assert!(in_breakpoint_column(Some(GutterColumn::LineNumbers)));
+        assert!(in_breakpoint_column(Some(GutterColumn::Icons)));
+        assert!(in_breakpoint_column(Some(GutterColumn::Decorations)));
+        assert!(in_breakpoint_column(None));
     }
 }
