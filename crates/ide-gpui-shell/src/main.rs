@@ -30,6 +30,7 @@ use ide_gpui_shell::github::list::{GithubPane, github_pane};
 use ide_gpui_shell::github::timeline::{TimelineEditor, timeline_editor};
 use ide_gpui_shell::history::{HistoryToolWindow, HistoryToolWindowEvent};
 use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
+use ide_gpui_shell::project_trust::{TrustEvent, TrustOverlay, needs_prompt};
 use ide_gpui_shell::run::{RunPane, default_selection};
 use ide_gpui_shell::run_anything::{RunAnythingEvent, RunAnythingOverlay, RunTarget, push_history, shell_run_config};
 use ide_gpui_shell::search_everywhere::{DoubleShift, SeCategory, SearchEverywhereEvent, SearchEverywhereOverlay};
@@ -73,6 +74,9 @@ struct Shell {
     /// Run Anything overlay (RunAnything.tsx), opened with ⌃⌃
     /// (runAnything.show) like the reference's "Ctrl Ctrl" binding.
     run_anything: Option<Entity<RunAnythingOverlay>>,
+    /// The trust dialog (project-trust/index.tsx TrustDialog), shown over
+    /// the workbench when the boot project is undecided.
+    trust_overlay: Option<Entity<TrustOverlay>>,
     /// The Run Anything command history, model.ts readHistory/pushHistory's
     /// scope (the project root). In-memory for now; persistence follows the
     /// recents lane.
@@ -952,6 +956,33 @@ impl Shell {
         .detach();
         overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
         self.run_anything = Some(overlay);
+        cx.notify();
+    }
+
+    /// The trust dialog's decision (project-trust/index.tsx project.trust /
+    /// previewRestricted / dontOpen). `project_trust_set` itself emits
+    /// ProjectTrustChanged and flips LSP execution on the host (trust.rs:
+    /// 349-366/450), so a Trusted decision just persists and the dialog
+    /// closes; PreviewRestricted and DontOpen keep the boot project open in
+    /// Restricted Mode (the shell has no close-project path yet).
+    fn on_trust_event(&mut self, event: TrustEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(overlay) = self.trust_overlay.take() else { return };
+        let root: PathBuf = overlay.read(cx).root().into();
+        match event {
+            TrustEvent::Trusted { folder } => {
+                let host = ipc::host(cx);
+                cx.spawn(async move |this, cx| {
+                    let set_root = root;
+                    let _ = ide_host::ops::project::project_trust_set(&host, set_root, true, folder).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
+            TrustEvent::PreviewRestricted | TrustEvent::DontOpen => {
+                // Both leave trust undecided; the project stays open,
+                // untrusted (restricted), exactly as TS's preview leaves it.
+            }
+        }
         cx.notify();
     }
 
@@ -1867,6 +1898,7 @@ impl Shell {
             "settings" => self.settings_window.is_some(),
             "searchEverywhere" => self.search_everywhere.is_some(),
             "runAnything" => self.run_anything.is_some(),
+            "projectTrustDialog" => self.trust_overlay.is_some(),
             "diff" => self.diff_view.is_some(),
             "quickDocumentation" => self
                 .uitest_editor()
@@ -2935,6 +2967,9 @@ impl Render for Shell {
                 self.run_anything.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.trust_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.definition_chooser
                     .clone()
                     .map(|chooser| div().absolute().top_0().left_0().size_full().child(chooser)),
@@ -2957,30 +2992,38 @@ fn parse_window_size(spec: &str) -> Option<(f32, f32)> {
     (w > 0.0 && h > 0.0).then_some((w, h))
 }
 
-/// Opens the boot project with the auto-trust the old `HostHandle::open_project`
-/// folded in (host/mod.rs): the open runs on the host's blocking pool, then
-/// `project_trust_set` flips `lsp.set_execution_allowed` — without it every
-/// fresh project boots untrusted and every LSP surface stays honest-empty
-/// (trust.rs:349/365, ide-lsp lib.rs:907). Async op outside the blocking
-/// closure; the snapshot folds name/root/trusted for the tree.
+/// Opens the boot project. The open runs on the host's blocking pool;
+/// the snapshot folds name/root/trusted for the tree, and the trust status
+/// rides along so the shell can prompt (project-trust/index.tsx
+/// promptForTrust) instead of the old auto-trust: an undecided project
+/// gets the Trust dialog, a decided one (trusted or restricted) opens
+/// as-is.
 async fn open_boot_project(
     host: &std::sync::Arc<ide_host::Host>,
     project: std::path::PathBuf,
-) -> ide_core::IdeResult<ide_gpui_shell::tree::ProjectSnapshot> {
+) -> ide_core::IdeResult<(ide_gpui_shell::tree::ProjectSnapshot, ide_host::trust::TrustStatus)> {
     let opener = host.clone();
-    let opened =
-        host.blocking(move || opener.open_project(ide_gpui::platform::window::WindowRegistry::MAIN, &project)).await?;
+    let opened_path = project.clone();
+    let opened = host
+        .blocking(move || opener.open_project(ide_gpui::platform::window::WindowRegistry::MAIN, &opened_path))
+        .await?;
     let root = opened.root.clone();
-    if !opened.is_trusted() {
-        // One-project decision, never folder-wide; a failed trust set must
-        // not block the boot — the tree still renders untrusted.
-        ide_host::ops::project::project_trust_set(host, opened.root.clone(), true, false).await.ok();
-    }
+    let trusted = opened.is_trusted();
+    // project_trust_status on the host's pool: canonicalizes and reads the
+    // store, cheap but blocking.
+    let status_host = host.clone();
+    let status_root = root.clone();
+    let status = host
+        .blocking(move || {
+            Ok(ide_host::ops::project::project_trust_status(&status_host, status_root)
+                .unwrap_or(ide_host::trust::TrustStatus { root: project.clone().into(), trusted, decided: trusted }))
+        })
+        .await?;
     let name = root
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| root.to_string_lossy().into_owned());
-    Ok(ide_gpui_shell::tree::ProjectSnapshot { name, root, trusted: opened.is_trusted() })
+    Ok((ide_gpui_shell::tree::ProjectSnapshot { name, root, trusted }, status))
 }
 
 fn main() {
@@ -3216,7 +3259,7 @@ fn main() {
                         let opened = open_boot_project(&host, project).await;
                         this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
                             match opened {
-                                Ok(snapshot) => {
+                                Ok((snapshot, status)) => {
                                     let name = snapshot.name.clone();
                                     let root = snapshot.root.clone();
                                     let tree: Entity<ProjectTree> =
@@ -3487,6 +3530,21 @@ fn main() {
                                     // startup state: without it no node holds focus
                                     // and GPUI drops every keystroke until a click.
                                     shell.focus_tree_after_overlay(window, cx);
+                                    // An undecided project gets the trust dialog
+                                    // (project-trust/index.tsx promptForTrust):
+                                    // trusted or already-decided projects open
+                                    // straight through.
+                                    if needs_prompt(&status) {
+                                        let overlay = cx.new(|cx| {
+                                            let root: PathBuf = status.root.clone().into();
+                                            TrustOverlay::new(&root, window, cx)
+                                        });
+                                        cx.subscribe_in(&overlay, window, |shell, _, event, window, cx| {
+                                            shell.on_trust_event(event.clone(), window, cx);
+                                        })
+                                        .detach();
+                                        shell.trust_overlay = Some(overlay);
+                                    }
                                 }
                                 Err(e) => shell.state = ShellState::Failed(e.to_string()),
                             }
@@ -3555,6 +3613,7 @@ fn main() {
                         settings_window: None,
                         search_everywhere: None,
                         run_anything: None,
+                        trust_overlay: None,
                         run_anything_history: Vec::new(),
                         diff_view: None,
                         double_shift: DoubleShift::default(),
@@ -4197,6 +4256,7 @@ mod tests {
             settings_window: None,
             search_everywhere: None,
             run_anything: None,
+            trust_overlay: None,
             run_anything_history: Vec::new(),
             diff_view: None,
             double_shift: DoubleShift::default(),

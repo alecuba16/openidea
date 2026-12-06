@@ -10,6 +10,7 @@ pub mod github;
 pub mod gutter;
 pub mod history;
 pub mod problems;
+pub mod project_trust;
 pub mod run;
 pub mod run_anything;
 pub mod search_everywhere;
