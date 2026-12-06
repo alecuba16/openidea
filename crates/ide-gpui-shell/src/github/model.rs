@@ -37,9 +37,9 @@ impl PrSearchState {
     }
 }
 
-/// The list's quick-filter states (list/SearchPanel.tsx quickFilters: Open,
-/// Your pull requests, Assigned to you, Review requests). Only the ones the
-/// shell list surfaces so far.
+/// The list's quick filters (list/model.ts:33 quickFilters), in menu
+/// order. "Your pull requests" / "Assigned to you" scope to `login`,
+/// matching the signed-in user like the TS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuickFilter {
     Open,
@@ -49,34 +49,106 @@ pub enum QuickFilter {
 }
 
 impl QuickFilter {
-    /// The search value each quick filter applies (SearchPanel.tsx:60-68).
-    pub fn search(self) -> PrSearchValue {
+    /// The quick filter's title (list/model.ts:33).
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::Authored => "Your pull requests",
+            Self::Assigned => "Assigned to you",
+            Self::ReviewRequested => "Review requests",
+        }
+    }
+
+    /// The search value each quick filter applies (list/model.ts:33-39).
+    pub fn search(self, login: &str) -> PrSearchValue {
         match self {
             Self::Open => PrSearchValue { state: Some(PrSearchState::Open), ..Default::default() },
-            Self::Authored => PrSearchValue { state: Some(PrSearchState::Open), author_me: true, ..Default::default() },
-            Self::Assigned => {
-                PrSearchValue { state: Some(PrSearchState::Open), assignee_me: true, ..Default::default() }
+            Self::Authored => {
+                PrSearchValue { state: Some(PrSearchState::Open), author: Some(login.to_owned()), ..Default::default() }
             }
-            Self::ReviewRequested => {
-                PrSearchValue { state: Some(PrSearchState::Open), awaiting_review: true, ..Default::default() }
-            }
+            Self::Assigned => PrSearchValue {
+                state: Some(PrSearchState::Open),
+                assignee: Some(login.to_owned()),
+                ..Default::default()
+            },
+            Self::ReviewRequested => PrSearchValue {
+                state: Some(PrSearchState::Open),
+                review_state: Some(PrSearchReviewState::AwaitingReview),
+                ..Default::default()
+            },
         }
     }
 }
 
-/// The free-text + chips filter of the list; text plus the login-scoped chips
-/// the gh list query can express (data/model.ts:41, the author/assignee chips
-/// are `@me` here because gh runs as the signed-in user).
+/// The typed filter's author/assignee/label/review/sort knobs that the
+/// `gh_pr_list` op cannot express; they ride the `search` qualifier text
+/// (`REVIEW_TERMS` / `SORT_TERMS`, data/model.ts:63-77).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrSearchReviewState {
+    NoReview,
+    Required,
+    Approved,
+    ChangesRequested,
+    ReviewedByMe,
+    NotReviewedByMe,
+    AwaitingReview,
+}
+
+impl PrSearchReviewState {
+    /// The search term, data/model.ts:63 REVIEW_TERMS.
+    pub fn term(&self) -> &'static str {
+        match self {
+            Self::NoReview => "review:none",
+            Self::Required => "review:required",
+            Self::Approved => "review:approved",
+            Self::ChangesRequested => "review:changes-requested",
+            Self::ReviewedByMe => "reviewed-by:@me",
+            Self::NotReviewedByMe => "-reviewed-by:@me",
+            Self::AwaitingReview => "review-requested:@me",
+        }
+    }
+}
+
+/// The chip's sort, data/model.ts:72 SORT_TERMS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrSearchSort {
+    Newest,
+    Oldest,
+    MostCommented,
+    LeastCommented,
+    RecentlyUpdated,
+    LeastRecentlyUpdated,
+}
+
+impl PrSearchSort {
+    /// The search term, data/model.ts:72.
+    pub fn term(self) -> &'static str {
+        match self {
+            Self::Newest => "sort:created-desc",
+            Self::Oldest => "sort:created-asc",
+            Self::MostCommented => "sort:comments-desc",
+            Self::LeastCommented => "sort:comments-asc",
+            Self::RecentlyUpdated => "sort:updated-desc",
+            Self::LeastRecentlyUpdated => "sort:updated-asc",
+        }
+    }
+}
+
+/// The free-text + chips filter of the list (data/model.ts:41): text plus
+/// the state, author, label, assignee, review and sort chips. Author and
+/// assignee are logins (``@me`` for the me-scoped quick filters).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrSearchValue {
     pub search_query: String,
     pub state: Option<PrSearchState>,
-    /// The "Your pull requests" chip, `author:@me`.
-    pub author_me: bool,
-    /// The "Assigned to you" chip, `assignee:@me`.
-    pub assignee_me: bool,
-    /// The "Review requests" chip, `review-requested:@me`.
-    pub awaiting_review: bool,
+    /// ``author:x`` (data/model.ts:125 searchTerms).
+    pub author: Option<String>,
+    /// ``label:"x"``.
+    pub label: Option<String>,
+    /// ``assignee:x``.
+    pub assignee: Option<String>,
+    pub review_state: Option<PrSearchReviewState>,
+    pub sort: Option<PrSearchSort>,
 }
 
 impl PrSearchValue {
@@ -85,30 +157,27 @@ impl PrSearchValue {
         Self { state: Some(PrSearchState::Open), ..Default::default() }
     }
 
-    /// The typed text with the chips dropped (SearchPanel.tsx withQuery,
-    /// list.test.tsx:88).
+    /// The typed text with the chips kept (SearchPanel.tsx withQuery,
+    /// list.test.tsx:88; empty text clears the query).
     pub fn with_query(&self, text: &str) -> Self {
-        Self { search_query: text.trim().to_owned(), ..self.clone_without_query() }
-    }
-
-    fn clone_without_query(&self) -> Self {
-        Self {
-            search_query: String::new(),
-            state: self.state,
-            author_me: self.author_me,
-            assignee_me: self.assignee_me,
-            awaiting_review: self.awaiting_review,
-        }
+        Self { search_query: text.trim().to_owned(), ..self.clone() }
     }
 
     /// How many filters are set, the Quick Filters badge and "Clear {n}
     /// Filters" (data/model.ts:96 filterCount).
     pub fn filter_count(&self) -> usize {
-        let text = !self.search_query.trim().is_empty();
-        [text, self.state.is_some(), self.author_me, self.assignee_me, self.awaiting_review]
-            .into_iter()
-            .filter(|set| *set)
-            .count()
+        [
+            !self.search_query.trim().is_empty(),
+            self.state.is_some(),
+            self.author.is_some(),
+            self.label.is_some(),
+            self.assignee.is_some(),
+            self.review_state.is_some(),
+            self.sort.is_some(),
+        ]
+        .into_iter()
+        .filter(|set| *set)
+        .count()
     }
 
     /// The search terms (`GHPRListSearchValue.toQuery`, data/model.ts:119
@@ -123,14 +192,20 @@ impl PrSearchValue {
         if let Some(state) = self.state {
             terms.push(state.term().to_owned());
         }
-        if self.author_me {
-            terms.push("author:@me".into());
+        if let Some(review) = &self.review_state {
+            terms.push(review.term().to_owned());
         }
-        if self.assignee_me {
-            terms.push("assignee:@me".into());
+        if let Some(assignee) = &self.assignee {
+            terms.push(format!("assignee:{assignee}"));
         }
-        if self.awaiting_review {
-            terms.push("review-requested:@me".into());
+        if let Some(author) = &self.author {
+            terms.push(format!("author:{author}"));
+        }
+        if let Some(label) = &self.label {
+            terms.push(format!("label:\"{label}\""));
+        }
+        if let Some(sort) = self.sort {
+            terms.push(sort.term().to_owned());
         }
         (!terms.is_empty()).then(|| terms.join(" "))
     }
@@ -147,18 +222,34 @@ impl PrSearchValue {
     }
 
     /// The `PrListQuery` for `gh_pr_list` (ops/github.rs:59): the state the
-    /// chip selects, `@me` chips as booleans, the text as search.
+    /// chip selects; the chips the op has no flag for ride `search` as
+    /// qualifier text.
     pub fn list_query(&self) -> PrListQuery {
+        let mut search = self.search_terms().unwrap_or_default();
+        if let Some(review) = &self.review_state {
+            let term = review.term();
+            if !search.contains(term) {
+                search = if search.is_empty() { term.to_owned() } else { format!("{search} {term}") };
+            }
+        }
+        if let Some(sort) = self.sort {
+            let term = sort.term();
+            if !search.contains(term) {
+                search = if search.is_empty() { term.to_owned() } else { format!("{search} {term}") };
+            }
+        }
+        let author_me = self.author.as_deref() == Some("@me");
+        let assignee_me = self.assignee.as_deref() == Some("@me");
         PrListQuery {
             state: match self.state {
                 Some(PrSearchState::Open) | None => PrStateFilter::Open,
                 Some(PrSearchState::Closed) => PrStateFilter::Closed,
                 Some(PrSearchState::Merged) => PrStateFilter::Merged,
             },
-            author_me: self.author_me,
-            review_requested: self.awaiting_review,
-            assignee_me: self.assignee_me,
-            search: self.search_query.trim().to_owned(),
+            author_me,
+            review_requested: matches!(self.review_state, Some(PrSearchReviewState::AwaitingReview)),
+            assignee_me,
+            search,
             limit: PR_PAGE_SIZE,
         }
     }
@@ -192,6 +283,9 @@ pub enum GateState {
     Ready { repo: RepositoryCoordinates, login: Option<String> },
     /// No `gh` executable (GhAvailability::NotInstalled).
     MissingBinary,
+    /// Git integration off: the host refuses `gh_*` while it is (ops/github.rs:22) —
+    /// not signed-out, so it renders distinctly (trap 1).
+    GitIntegrationDisabled,
     /// `gh auth login` not run / token expired (NotLoggedIn).
     Unauthenticated { message: String },
     /// No GitHub remote (NotGitHub).
@@ -201,6 +295,20 @@ pub enum GateState {
 }
 
 impl GateState {
+    /// An op error as a gate state, mapping the git-integration-disabled
+    /// refusal to its own arm (ops/github.rs:22) and anything else to Error.
+    pub fn from_error_message(e: &ide_core::IdeError) -> Self {
+        if e.kind == ide_core::error::ErrorKind::Unavailable && e.message.contains("Git integration is disabled") {
+            return Self::GitIntegrationDisabled;
+        }
+        Self::Error { message: e.message.clone() }
+    }
+
+    /// The error-mapping adapter for `unwrap_or_else`.
+    pub fn from_error(e: ide_core::IdeError) -> Self {
+        Self::from_error_message(&e)
+    }
+
     /// Maps the host op's answer onto the gate.
     pub fn from_availability(a: &GhAvailability) -> Self {
         match a {
@@ -226,6 +334,7 @@ impl GateState {
         match self {
             Self::Checking => "checking",
             Self::MissingBinary => "missing-binary",
+            Self::GitIntegrationDisabled => "git-disabled",
             Self::Unauthenticated { .. } => "unauthenticated",
             Self::NotGitHub { .. } => "not-github",
             Self::Error { .. } => "error",
@@ -379,6 +488,139 @@ fn pr_row(p: &PullRequestSummary) -> PrRow {
 }
 
 // ---------------------------------------------------------------------------
+// Paging (data/batches.ts, list/model.ts pastThreshold)
+
+/// The list's paging state over `issueSearch` pages (data/batches.ts
+/// BatchesState + list/model.ts:210 pastThreshold, the 70% scroll
+/// threshold of `BoundedRangeModelThresholdListener(0.7)`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListPaging {
+    /// The rows accumulated so far, in page order (batches appends).
+    pub rows: Vec<PrRow>,
+    /// A page is being fetched.
+    pub loading: bool,
+    /// Every page arrived (`hasNextPage` false on the last).
+    pub done: bool,
+    /// The cursor of the next page.
+    pub cursor: Option<String>,
+    /// The total `issueCount` of the search.
+    pub issue_count: u64,
+}
+
+impl ListPaging {
+    /// A fresh search (data/list.ts setListSearch / createBatchesLoader
+    /// `reset()`).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `pastThreshold` (list/model.ts:210): the visible part reaches 70% of
+    /// the content (or there is no scroll).
+    pub fn past_threshold(scroll_top: f64, client_height: f64, scroll_height: f64) -> bool {
+        if scroll_height <= 0.0 {
+            return true;
+        }
+        (scroll_top + client_height) / scroll_height >= 0.7
+    }
+
+    /// One `issueSearch` page folded in (batches.ts:48 appends in order):
+    /// first page replaces (a `reset()` cleared them), later pages append.
+    pub fn apply_page(&mut self, page: &IssueSearchPage) {
+        let rows = page_rows(page);
+        if self.cursor.is_none() && !self.done && self.rows.is_empty() {
+            self.rows = rows;
+        } else {
+            self.rows.extend(rows);
+        }
+        self.issue_count = page.issue_count;
+        self.cursor = page.page_info.end_cursor.clone().filter(|_| page.page_info.has_next_page);
+        self.done = !page.page_info.has_next_page;
+        self.loading = false;
+    }
+
+    /// A page fetch failed (batches.ts catch: loading drops, items stay).
+    pub fn fail(&mut self) {
+        self.loading = false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Account / repository (ops/project.rs gh_project_account_status, ops/github.rs gh_account_repos)
+
+/// `GhProjectAccountStatus` as the pane renders it (data/account.ts:83
+/// projectAccountOptions): the account options plus the configured and
+/// effective logins.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccountStatus {
+    pub gh_installed: bool,
+    /// The `gh` keyring accounts (login, active).
+    pub accounts: Vec<(String, bool)>,
+    /// Value of `vcs.github.account`; empty means Automatic.
+    pub configured_account: String,
+    /// Account currently used, when known.
+    pub effective_account: Option<String>,
+    /// Non-active account with access to the remote (Automatic only).
+    pub suggested_account: Option<String>,
+}
+
+impl AccountStatus {
+    /// The account select's options (data/account.ts:83): Automatic first
+    /// (labelled with the active login, else plain), then each account, then
+    /// the configured login when it is not signed in.
+    pub fn options(&self) -> Vec<AccountOption> {
+        let mut out = Vec::new();
+        out.push(AccountOption { value: String::new(), label: "Automatic".to_owned() });
+        for (login, _) in &self.accounts {
+            out.push(AccountOption { value: login.clone(), label: login.clone() });
+        }
+        if !self.configured_account.is_empty()
+            && !self.accounts.iter().any(|(login, _)| login == &self.configured_account)
+        {
+            out.push(AccountOption { value: self.configured_account.clone(), label: self.configured_account.clone() });
+        }
+        out
+    }
+
+    /// The configured account's option index, for the select's position.
+    pub fn selected_index(&self) -> usize {
+        let value = self.configured_account.clone();
+        self.options().iter().position(|o| o.value == value).unwrap_or(0)
+    }
+}
+
+/// One row of the account select.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountOption {
+    /// The login written to `vcs.github.account`; empty is Automatic.
+    pub value: String,
+    pub label: String,
+}
+
+/// `GhAccountRepos` as the picker renders it: the `owner/name` list or the
+/// same availability shape the gate uses.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AccountRepos {
+    Ready { repos: Vec<RepositoryCoordinates> },
+    NotInstalled,
+    NotLoggedIn { message: String },
+    Error { message: String },
+}
+
+impl AccountRepos {
+    /// Maps the host op's answer, keeping only `owner/name` strings.
+    pub fn from_account_repos(r: &ide_github::GhAccountRepos) -> Self {
+        match r {
+            ide_github::GhAccountRepos::Ready { repos, .. } => {
+                Self::Ready { repos: repos.iter().map(|r| name_with_owner(&r.name_with_owner)).collect() }
+            }
+            ide_github::GhAccountRepos::NotInstalled => Self::NotInstalled,
+            ide_github::GhAccountRepos::NotLoggedIn { message } => Self::NotLoggedIn { message: message.clone() },
+            ide_github::GhAccountRepos::Error { message } => Self::Error { message: message.clone() },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // gh_api plumbing (api/client.ts graphql over `gh api graphql`)
 
 /// The `gh_api` request of a GraphQL call: POST `graphql` with the query and
@@ -506,11 +748,11 @@ mod tests {
         let v = PrSearchValue {
             search_query: "fix crash OR leak".into(),
             state: Some(PrSearchState::Open),
-            author_me: true,
-            assignee_me: false,
-            awaiting_review: true,
+            author: Some("@me".into()),
+            review_state: Some(PrSearchReviewState::AwaitingReview),
+            ..Default::default()
         };
-        assert_eq!(v.search_terms().unwrap(), "(fix crash OR leak) is:open author:@me review-requested:@me");
+        assert_eq!(v.search_terms().unwrap(), "(fix crash OR leak) is:open review-requested:@me author:@me");
         assert_eq!(PrSearchValue::default().search_terms(), None);
     }
 
@@ -537,7 +779,7 @@ mod tests {
         let three = PrSearchValue {
             search_query: "fix".into(),
             state: Some(PrSearchState::Merged),
-            assignee_me: true,
+            assignee: Some("@me".into()),
             ..Default::default()
         };
         assert_eq!(three.filter_count(), 3);
@@ -558,10 +800,11 @@ mod tests {
     #[test]
     fn quick_filters_map_to_search_values() {
         // SearchPanel.tsx:60-68 quickFilters.
-        assert!(QuickFilter::Authored.search().author_me);
-        assert!(QuickFilter::Assigned.search().assignee_me);
-        assert!(QuickFilter::ReviewRequested.search().awaiting_review);
-        assert_eq!(QuickFilter::Open.search().state, Some(PrSearchState::Open));
+        let login = "octocat";
+        assert_eq!(QuickFilter::Authored.search(login).author.as_deref(), Some("octocat"));
+        assert_eq!(QuickFilter::Assigned.search(login).assignee.as_deref(), Some("octocat"));
+        assert_eq!(QuickFilter::ReviewRequested.search(login).review_state, Some(PrSearchReviewState::AwaitingReview));
+        assert_eq!(QuickFilter::Open.search(login).state, Some(PrSearchState::Open));
     }
 
     #[test]
@@ -765,14 +1008,14 @@ mod tests {
         let q = PrSearchValue {
             search_query: "fix".into(),
             state: Some(PrSearchState::Merged),
-            author_me: true,
-            awaiting_review: true,
+            author: Some("@me".into()),
+            review_state: Some(PrSearchReviewState::AwaitingReview),
             ..Default::default()
         }
         .list_query();
         assert_eq!(q.state, PrStateFilter::Merged);
         assert!(q.author_me && q.review_requested);
-        assert_eq!(q.search, "fix");
+        assert_eq!(q.search, "(fix) is:merged review-requested:@me author:@me");
         assert_eq!(q.limit, PR_PAGE_SIZE);
     }
 

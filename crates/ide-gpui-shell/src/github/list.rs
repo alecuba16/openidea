@@ -1,27 +1,29 @@
 //! GitHub Pull Requests tool window pane (wave 6b B9): the connection gate
-//! (GithubConnectionGate.tsx) plus the PR list with its search field
-//! (ListPanel.tsx / SearchPanel.tsx / PullRequestRow.tsx). The model lives in
-//! model.rs; this file is thin render + host-op hops.
+//! (GithubConnectionGate.tsx) plus the PR list with its search field and
+//! filter row (ListPanel.tsx / SearchPanel.tsx / PullRequestRow.tsx). The
+//! model lives in model.rs; this file is thin render + host-op hops.
 //!
 //! Host ops (ide-host ops/github.rs): `gh_availability` :48 on load and Retry,
 //! `gh_pr_list` :59 for the list (the model's `PrListQuery` carries the
-//! search), `gh_pr_checkout` :92 with a streamed `on_output` channel for the
-//! checkout action (`github.checkoutPullRequest`, index.ts:264
-//! Github.PullRequest.CheckoutBranch). The `gh_api` :168 GraphQL passthrough
-//! (model.rs ISSUE_SEARCH_QUERY) is what the TS api layer rides; the list
-//! path starts on `gh_pr_list`, the honest-absence posture never requires a
-//! live `gh` (ruling 4).
+//! search), `gh_api` :168 for the paged `issueSearch` GraphQL, `gh_account_repos`
+//! :43 for the repository picker, and ops/project.rs `gh_project_account_status`
+//! :599 / `gh_set_project_account` :616 for the account row
+//! (`github.changeRepository`, GHPRSwitchRemoteAction). `gh_pr_checkout` :92
+//! streams its output for the checkout action.
 //!
-//! Deferred, honestly: the repository selector (multi-remote projects), the
-//! project account row, PR details tabs, quick-filter chips menu, hover
-//! balloons, sign-in dialog (B10+ / follow-on slices).
+//! Deferred, honestly: PR details tabs, hover balloons, the sign-in dialog
+//! (B10+ / follow-on slices).
 
-use super::model::{GateState, GithubModel, PrRow, PrSearchValue};
+use super::model::{
+    AccountRepos, AccountStatus, GateState, GithubModel, ListPaging, PrRow, PrSearchReviewState, PrSearchSort,
+    PrSearchState, PrSearchValue, QuickFilter,
+};
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -31,7 +33,10 @@ use gpui_kit::{
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
-use ide_host::ops::github::{gh_availability, gh_pr_checkout, gh_pr_list};
+use ide_host::github_auth::GhProjectAccountStatus;
+use ide_host::ops::github::{gh_account_repos, gh_api, gh_availability, gh_pr_checkout, gh_pr_list};
+use ide_host::ops::project::{gh_project_account_status, gh_set_project_account};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 /// Reference row height, --h-row (tokens.css:354) / 22px compact (:1593).
@@ -40,35 +45,53 @@ pub const ROW_HEIGHT: f32 = 24.0;
 /// Toolbar strip height, the run pane's rhythm.
 const TOOLBAR_HEIGHT: f32 = 30.0;
 
+/// The filter row's height (SearchPanel.tsx chips row).
+const FILTER_ROW_HEIGHT: f32 = 28.0;
+
 /// The checkout's output lines, drained on the main thread like the run
 /// pane's console queue.
 type CheckoutQueue = Arc<Mutex<Vec<String>>>;
 
 /// What the pane tells the shell: a checkout finished (VcsChanged follows
-/// from the host; the shell may want to refresh git state).
+/// from the host; the shell may want to refresh git state), or the account
+/// row changed (the connection re-resolves, GithubConnectionGate's
+/// `revision` bump).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GithubPaneEvent {
     CheckedOut { number: u32 },
     CheckoutFailed { number: u32, message: String },
+    AccountChanged,
 }
 
 impl EventEmitter<GithubPaneEvent> for GithubPane {}
 
-/// The pane: focus root, connection gate, search input, PR rows. The
-/// constructor is `github_pane` (run/pane.rs's `run_pane` shape); the tool
-/// window registration lands at the lane checkpoint (rhino owns main.rs).
+/// The pane: focus root, connection gate, search field, filter chips, PR
+/// rows. The constructor is `github_pane` (run/pane.rs's `run_pane` shape).
 pub struct GithubPane {
     theme: IslandsTheme,
     pub model: GithubModel,
     /// The search field (find pane's query input pattern).
     search_input: Entity<InputState>,
+    /// The paged list (data/batches.ts): rows accumulate page by page.
+    pub paging: ListPaging,
     /// The selected row (checkout acts on it).
     selected: Option<u32>,
+    /// The account select of the account row (data/account.ts).
+    account_select: Option<Entity<SelectState<Vec<String>>>>,
+    /// The account status of the last `gh_project_account_status`.
+    account: Option<AccountStatus>,
+    /// The repository picker: `gh_account_repos` answers, kept while open.
+    repos: Option<AccountRepos>,
     /// A fetch or checkout is in flight.
     busy: bool,
     focus_handle: FocusHandle,
     refresh_handle: FocusHandle,
     checkout_handle: FocusHandle,
+    quick_filter_handle: FocusHandle,
+    state_chip_handle: FocusHandle,
+    review_chip_handle: FocusHandle,
+    sort_chip_handle: FocusHandle,
+    account_row_handle: FocusHandle,
     scroll_handle: gpui_kit::gpui::ScrollHandle,
     /// The streamed checkout output, drained into `checkout_lines`.
     checkout_queue: CheckoutQueue,
@@ -106,11 +129,20 @@ impl GithubPane {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             model: GithubModel { search: PrSearchValue::open(), ..Default::default() },
             search_input,
+            paging: ListPaging::new(),
             selected: None,
+            account_select: None,
+            account: None,
+            repos: None,
             busy: false,
             focus_handle: cx.focus_handle(),
             refresh_handle: tabbable(cx),
             checkout_handle: tabbable(cx),
+            quick_filter_handle: tabbable(cx),
+            state_chip_handle: tabbable(cx),
+            review_chip_handle: tabbable(cx),
+            sort_chip_handle: tabbable(cx),
+            account_row_handle: tabbable(cx),
             scroll_handle: gpui_kit::gpui::ScrollHandle::new(),
             checkout_queue,
             checkout_lines,
@@ -118,6 +150,95 @@ impl GithubPane {
             _vcs_watch,
             _event_task: None,
         }
+        .load_account(cx)
+    }
+
+    /// The account row's `gh_project_account_status` (ops/project.rs:599):
+    /// the pane loads it on construction like data/account.ts
+    /// `loadProjectGithubAccount`.
+    fn load_account(mut self, cx: &mut Context<Self>) -> Self {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result =
+                runtime.spawn(async move { gh_project_account_status(&host, WindowRegistry::MAIN).await }).await;
+            let _ = this.update_in(cx, |pane, _window, _cx| {
+                if let Ok(Ok(ref status)) = result {
+                    let status: &GhProjectAccountStatus = status;
+                    pane.account = Some(AccountStatus {
+                        gh_installed: status.gh_installed,
+                        accounts: status.accounts.iter().map(|a| (a.login.clone(), a.active)).collect(),
+                        configured_account: status.configured_account.clone(),
+                        effective_account: status.effective_account.clone(),
+                        suggested_account: status.suggested_account.clone(),
+                    });
+                }
+            });
+        });
+        self._event_task = Some(task);
+        self
+    }
+
+    /// The account select entity, built when the account row first renders
+    /// (data/account.ts projectAccountOptions).
+    fn account_select_state(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<SelectState<Vec<String>>>> {
+        if self.account_select.is_none() {
+            let account = self.account.clone()?;
+            let options = account.options();
+            let labels: Vec<String> = options.iter().map(|o| o.label.clone()).collect();
+            let index = Some(gpui_kit::base::IndexPath::default().row(account.selected_index()));
+            let select = cx.new(|cx| {
+                let mut state = SelectState::new(labels, index, window, cx);
+                state.set_selected_index(index, window, cx);
+                state
+            });
+            cx.subscribe(&select, |pane, _, event: &SelectEvent<Vec<String>>, cx| {
+                if let SelectEvent::Confirm(Some(label)) = event {
+                    pane.apply_account_choice(label.clone(), cx);
+                }
+            })
+            .detach();
+            self.account_select = Some(select);
+        }
+        self.account_select.clone()
+    }
+
+    /// One account choice applied (data/account.ts setProjectGithubAccount):
+    /// `gh_set_project_account` (ops/project.rs:616) writes the login, the
+    /// returned status folds back, and the connection re-resolves.
+    fn apply_account_choice(&mut self, label: String, cx: &mut Context<Self>) {
+        let Some(account) = self.account.clone() else { return };
+        let login = account.options().into_iter().find(|o| o.label == label).map(|o| o.value).unwrap_or_default();
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self.busy = true;
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            let result =
+                runtime.spawn(async move { gh_set_project_account(&host, WindowRegistry::MAIN, login).await }).await;
+            let _ = this.update_in(cx, |pane, _window, cx| {
+                pane.busy = false;
+                if let Ok(Ok(status)) = result {
+                    let status: &GhProjectAccountStatus = &status;
+                    pane.account = Some(AccountStatus {
+                        gh_installed: status.gh_installed,
+                        accounts: status.accounts.iter().map(|a| (a.login.clone(), a.active)).collect(),
+                        configured_account: status.configured_account.clone(),
+                        effective_account: status.effective_account.clone(),
+                        suggested_account: status.suggested_account.clone(),
+                    });
+                    pane.account_select = None;
+                    pane.refresh(cx);
+                    cx.emit(GithubPaneEvent::AccountChanged);
+                }
+                cx.notify();
+            });
+        });
+        self._event_task = Some(task);
     }
 
     /// `refreshConnection` (data/repository.ts:189) + `reloadList`
@@ -135,7 +256,7 @@ impl GithubPane {
                     let gate = gh_availability(&host, WindowRegistry::MAIN, None)
                         .await
                         .map(|a| GateState::from_availability(&a))
-                        .unwrap_or_else(|e| GateState::Error { message: e.to_string() });
+                        .unwrap_or_else(GateState::from_error);
                     let list = if gate.is_ready() {
                         gh_pr_list(&host, WindowRegistry::MAIN, None, search.list_query()).await.ok()
                     } else {
@@ -146,7 +267,7 @@ impl GithubPane {
                 .await;
             let (gate, list) = match result {
                 Ok(pair) => pair,
-                Err(e) => (GateState::Error { message: e.to_string() }, None),
+                Err(e) => (GateState::from_error(ide_core::IdeError::internal(e.to_string())), None),
             };
             let _ = this.update_in(cx, |pane, _window, cx| {
                 pane.model.set_availability(gate);
@@ -160,6 +281,77 @@ impl GithubPane {
             });
         });
         self._event_task = Some(task);
+        self.load_repos(cx);
+    }
+
+    /// The repository picker's `gh_account_repos` (ops/github.rs:43): loaded
+    /// once per pane, most recently pushed first (the host sorts).
+    fn load_repos(&mut self, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result = runtime.spawn(async move { gh_account_repos().await }).await;
+            let _ = this.update_in(cx, |pane, _window, cx| {
+                if let Ok(Ok(repos)) = result {
+                    pane.repos = Some(AccountRepos::from_account_repos(&repos));
+                    cx.notify();
+                }
+            });
+        });
+        self._event_task = Some(task);
+    }
+
+    /// The repository picker's rows (GithubConnectionGate's repository
+    /// select): the current repository plus the account's others, one per
+    /// GitHub repository (`gh_account_repos`).
+    pub fn repo_choices(&self) -> Vec<RepositoryChoice> {
+        let mut out = Vec::new();
+        if let GateState::Ready { repo, .. } = &self.model.gate {
+            out.push(RepositoryChoice { name: repo.name_with_owner(), current: true });
+        }
+        if let Some(AccountRepos::Ready { repos }) = &self.repos {
+            for repo in repos {
+                if !out.iter().any(|c| c.name == repo.name_with_owner()) {
+                    out.push(RepositoryChoice { name: repo.name_with_owner(), current: false });
+                }
+            }
+        }
+        out
+    }
+
+    /// The next `issueSearch` page (api/requests.ts:240 searchPullRequests
+    /// through `gh_api`): the cursor rides the variables. The page folds
+    /// into `paging`; more load while `!done` and the scroll crosses 70%.
+    fn load_next_page(&mut self, cx: &mut Context<Self>) {
+        if self.paging.loading || self.paging.done || !self.model.gate.is_ready() {
+            return;
+        }
+        let GateState::Ready { repo, .. } = self.model.gate.clone() else { return };
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let search = self.model.search.clone();
+        let cursor = self.paging.cursor.clone();
+        self.paging.loading = true;
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    let variables = super::model::issue_search_variables(&repo, &search, cursor.as_deref());
+                    let request = super::model::graphql_request(super::model::ISSUE_SEARCH_QUERY, &variables);
+                    gh_api(&host, WindowRegistry::MAIN, None, request).await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            let _ = this.update_in(cx, |pane, _window, cx| {
+                match result.ok().as_deref().and_then(super::model::parse_issue_search_page) {
+                    Some(page) => pane.paging.apply_page(&page),
+                    None => pane.paging.fail(),
+                }
+                pane.model.loaded = true;
+                cx.notify();
+            });
+        });
+        self._event_task = Some(task);
     }
 
     /// Enter in the search field: apply the typed text to the current search
@@ -167,9 +359,82 @@ impl GithubPane {
     fn apply_search(&mut self, cx: &mut Context<Self>) {
         let text = self.search_input.read(cx).value().to_string();
         let next = self.model.search.with_query(&text);
-        self.model.set_search(next);
+        self.apply(next, cx);
+    }
+
+    /// One search value applied (SearchPanel.tsx `apply`): a change reloads
+    /// from scratch (data/list.ts setListSearch), including the paging.
+    fn apply(&mut self, search: PrSearchValue, cx: &mut Context<Self>) {
+        let changed = search != self.model.search;
+        self.model.set_search(search);
         self.selected = None;
-        self.refresh(cx);
+        if changed {
+            self.paging = ListPaging::new();
+            self.refresh(cx);
+            self.load_next_page(cx);
+        }
+        cx.notify();
+    }
+
+    /// One quick filter applied (SearchPanel.tsx QuickFilterButton run ->
+    /// `apply(q.filter)`), scoped to the signed-in login (list/model.ts:33).
+    fn apply_quick_filter(&mut self, filter: QuickFilter, cx: &mut Context<Self>) {
+        let login = self
+            .model
+            .gate
+            .login()
+            .or_else(|| self.account.as_ref().and_then(|a| a.effective_account.clone()))
+            .unwrap_or_default();
+        self.apply(filter.search(&login), cx);
+    }
+
+    /// The State chip's next option (SearchPanel.tsx OptionChip STATE_OPTIONS).
+    fn cycle_state(&mut self, cx: &mut Context<Self>) {
+        let next = match self.model.search.state {
+            Some(PrSearchState::Open) | None => Some(PrSearchState::Closed),
+            Some(PrSearchState::Closed) => Some(PrSearchState::Merged),
+            Some(PrSearchState::Merged) => None,
+        };
+        let mut next_search = self.model.search.clone();
+        next_search.state = next;
+        self.apply(next_search, cx);
+    }
+
+    /// The Review chip's next option (REVIEW_OPTIONS, list/model.ts:65).
+    fn cycle_review(&mut self, cx: &mut Context<Self>) {
+        let order = [
+            None,
+            Some(PrSearchReviewState::NoReview),
+            Some(PrSearchReviewState::Required),
+            Some(PrSearchReviewState::Approved),
+            Some(PrSearchReviewState::ChangesRequested),
+            Some(PrSearchReviewState::ReviewedByMe),
+            Some(PrSearchReviewState::NotReviewedByMe),
+            Some(PrSearchReviewState::AwaitingReview),
+        ];
+        let current = order.iter().position(|o| *o == self.model.search.review_state).unwrap_or(0);
+        let next = order[(current + 1) % order.len()].clone();
+        let mut next_search = self.model.search.clone();
+        next_search.review_state = next;
+        self.apply(next_search, cx);
+    }
+
+    /// The Sort chip's next option (SORT_OPTIONS, list/model.ts:75).
+    fn cycle_sort(&mut self, cx: &mut Context<Self>) {
+        let order = [
+            None,
+            Some(PrSearchSort::Newest),
+            Some(PrSearchSort::Oldest),
+            Some(PrSearchSort::MostCommented),
+            Some(PrSearchSort::LeastCommented),
+            Some(PrSearchSort::RecentlyUpdated),
+            Some(PrSearchSort::LeastRecentlyUpdated),
+        ];
+        let current = order.iter().position(|o| *o == self.model.search.sort).unwrap_or(0);
+        let next = order[(current + 1) % order.len()];
+        let mut next_search = self.model.search.clone();
+        next_search.sort = next;
+        self.apply(next_search, cx);
     }
 
     /// The pane's focus root (DebugPane's accessor shape): the shell focuses
@@ -187,6 +452,15 @@ impl GithubPane {
     /// target (index.ts:220-226 resolves the row the pane selected).
     pub fn selected_pr(&self) -> Option<u32> {
         self.selected
+    }
+
+    /// `github.selectOpenedPullRequest` (open.ts:38): the pane selects the PR
+    /// whose timeline is the active editor. The shell calls this with the
+    /// timeline's number; the row is selected (and scrolled into view by the
+    /// row focus) without reopening the timeline.
+    pub fn select_opened_pull_request(&mut self, number: u32, cx: &mut Context<Self>) {
+        self.selected = Some(number);
+        cx.notify();
     }
 
     /// Checkout of the selected pull request (`github.checkoutPullRequest`,
@@ -261,6 +535,10 @@ impl GithubPane {
                     tx.tx("Pull requests use the", &[]),
                     tx.tx("command line tool. Install it, then run", &[]),
                 ),
+            ),
+            GateState::GitIntegrationDisabled => (
+                "Git integration is disabled",
+                "Enable Git integration in Settings › Version Control › Git to view pull requests.".to_owned(),
             ),
             GateState::Unauthenticated { .. } => {
                 ("Not logged in to GitHub", "Sign in with GitHub CLI to view and review pull requests.".to_owned())
@@ -381,6 +659,367 @@ impl GithubPane {
             )
             .into_any_element()
     }
+
+    /// One filter chip (SearchPanel.tsx FilterChip): the title while unset,
+    /// else the value; Enter/Space cycles, Backspace/Delete resets.
+    #[allow(clippy::too_many_arguments)]
+    fn filter_chip(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        value: Option<String>,
+        handle: &FocusHandle,
+        on_cycle: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        on_reset: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let radius = IslandsTheme::RADIUS;
+        let text = value.unwrap_or_else(|| i18n::text_catalogs(cx).tx(title, &[]).to_owned());
+        let aria_label = i18n::text_catalogs(cx).tx(title, &[]).to_owned();
+        let on_cycle = Rc::new(on_cycle);
+        let on_cycle_key = on_cycle.clone();
+        let on_reset = Rc::new(on_reset);
+        div()
+            .id(id)
+            .role(Role::Button)
+            .tab_index(0)
+            .track_focus(&handle.clone())
+            .aria_label(aria_label)
+            .flex()
+            .items_center()
+            .h(px(22.0))
+            .px(px(spacing.two))
+            .rounded(px(radius.control))
+            .text_color(theme.ink_secondary())
+            .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            .on_click(cx.listener(move |pane, _e: &ClickEvent, _window, cx| on_cycle(pane, cx)))
+            .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, _window, cx| {
+                if key_activates(event) {
+                    on_cycle_key(pane, cx);
+                } else if event.keystroke.key == "backspace" || event.keystroke.key == "delete" {
+                    on_reset(pane, cx);
+                }
+            }))
+            .child(Label::new(text).font_family(typography.font_ui).text_size(px(typography.fs_small)))
+            .into_any_element()
+    }
+
+    /// The Quick Filters funnel (SearchPanel.tsx QuickFilterButton): one
+    /// cycling button; the badge count shows the set filters.
+    fn render_quick_filters(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let radius = IslandsTheme::RADIUS;
+        let tx = i18n::text_catalogs(cx);
+        let count = self.model.search.filter_count();
+        let title = tx.tx("Quick Filters", &[]).to_owned();
+        let filters: [QuickFilter; 4] =
+            [QuickFilter::Open, QuickFilter::Authored, QuickFilter::Assigned, QuickFilter::ReviewRequested];
+        // The next quick filter in menu order (the menu's first unchecked
+        // item from the current selection, wrapping).
+        let login = self
+            .model
+            .gate
+            .login()
+            .or_else(|| self.account.as_ref().and_then(|a| a.effective_account.clone()))
+            .unwrap_or_default();
+        let current_index = filters.iter().position(|f| f.search(&login) == self.model.search);
+        let next_index = current_index.map(|i| (i + 1) % filters.len()).unwrap_or(0);
+        let mut chip = div()
+            .id("github-quick-filters")
+            .role(Role::Button)
+            .tab_index(0)
+            .track_focus(&self.quick_filter_handle.clone())
+            .aria_label(title.clone())
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .h(px(22.0))
+            .px(px(spacing.two))
+            .rounded(px(radius.control))
+            .text_color(theme.ink_secondary())
+            .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, _window, cx| {
+                if key_activates(event) {
+                    pane.apply_quick_filter(filters[next_index], cx);
+                }
+            }))
+            .on_click(cx.listener(move |pane, _e: &ClickEvent, _window, cx| {
+                pane.apply_quick_filter(filters[next_index], cx);
+            }))
+            .child(Label::new(title).font_family(typography.font_ui).text_size(px(typography.fs_small)));
+        if count > 0 {
+            chip = chip.child(
+                Label::new(count.to_string())
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_muted()),
+            );
+        }
+        chip.into_any_element()
+    }
+
+    /// The filter row (SearchPanel.tsx filterRow): Quick Filters funnel,
+    /// State/Author/Label/Assignee/Review/Sort chips, keyboard operable.
+    fn render_filter_row(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let spacing = IslandsTheme::SPACING;
+        let search = self.model.search.clone();
+        let tx = i18n::text_catalogs(cx);
+
+        let state_value = search.state.map(|s| match s {
+            PrSearchState::Open => tx.tx("Open", &[]).to_owned(),
+            PrSearchState::Closed => tx.tx("Closed", &[]).to_owned(),
+            PrSearchState::Merged => tx.tx("Merged", &[]).to_owned(),
+        });
+        let review_value = search.review_state.as_ref().map(|r| tx.tx(r.option_text(), &[]).to_owned());
+        let sort_value = search.sort.map(|s| tx.tx(s.option_text(), &[]).to_owned());
+        let state_chip = self.filter_chip(
+            "github-state-chip",
+            "State",
+            state_value,
+            &self.state_chip_handle.clone(),
+            |pane, cx| pane.cycle_state(cx),
+            |pane, cx| {
+                let mut next = pane.model.search.clone();
+                next.state = None;
+                pane.apply(next, cx);
+            },
+            cx,
+        );
+
+        let author_chip = self.filter_chip(
+            "github-author-chip",
+            "Author",
+            search.author.filter(|a| !a.is_empty()),
+            &self.state_chip_handle.clone(),
+            |pane, cx| {
+                // No chooser data source yet (collaborators batch); the chip
+                // toggles `@me` (the signed-in user, data/model.ts searchTerms).
+                let mut next = pane.model.search.clone();
+                next.author = if next.author.as_deref() != Some("@me") { Some("@me".to_owned()) } else { None };
+                pane.apply(next, cx);
+            },
+            |pane, cx| {
+                let mut next = pane.model.search.clone();
+                next.author = None;
+                pane.apply(next, cx);
+            },
+            cx,
+        );
+
+        let label_chip = self.filter_chip(
+            "github-label-chip",
+            "Label",
+            search.label.clone(),
+            &self.state_chip_handle.clone(),
+            |_pane, _cx| {
+                // Same honest posture: without the labels batch the chip
+                // stays a display of what is set.
+            },
+            |pane, cx| {
+                let mut next = pane.model.search.clone();
+                next.label = None;
+                pane.apply(next, cx);
+            },
+            cx,
+        );
+
+        let assignee_chip = self.filter_chip(
+            "github-assignee-chip",
+            "Assignee",
+            search.assignee.clone(),
+            &self.state_chip_handle.clone(),
+            |pane, cx| {
+                let mut next = pane.model.search.clone();
+                next.assignee = if next.assignee.as_deref() != Some("@me") { Some("@me".to_owned()) } else { None };
+                pane.apply(next, cx);
+            },
+            |pane, cx| {
+                let mut next = pane.model.search.clone();
+                next.assignee = None;
+                pane.apply(next, cx);
+            },
+            cx,
+        );
+
+        let review_chip = self.filter_chip(
+            "github-review-chip",
+            "Review",
+            review_value,
+            &self.review_chip_handle.clone(),
+            |pane, cx| pane.cycle_review(cx),
+            |pane, cx| {
+                let mut next = pane.model.search.clone();
+                next.review_state = None;
+                pane.apply(next, cx);
+            },
+            cx,
+        );
+
+        let sort_chip = self.filter_chip(
+            "github-sort-chip",
+            "Sort",
+            sort_value,
+            &self.sort_chip_handle.clone(),
+            |pane, cx| pane.cycle_sort(cx),
+            |pane, cx| {
+                let mut next = pane.model.search.clone();
+                next.sort = None;
+                pane.apply(next, cx);
+            },
+            cx,
+        );
+
+        div()
+            .id("github-filter-row")
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .h(px(FILTER_ROW_HEIGHT))
+            .px(px(spacing.two))
+            .flex_none()
+            .overflow_x_scroll()
+            .child(self.render_quick_filters(cx))
+            .child(state_chip)
+            .child(author_chip)
+            .child(label_chip)
+            .child(assignee_chip)
+            .child(review_chip)
+            .child(sort_chip)
+            .into_any_element()
+    }
+
+    /// The account row (GithubConnectionGate.tsx ProjectAccountInline): the
+    /// repository picker's choices plus the account select. Both are
+    /// display-only for now: account changes go through the select.
+    fn render_account_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let tx = i18n::text_catalogs(cx);
+        let Some(account) = self.account.clone() else { return div().into_any_element() };
+        if account.accounts.is_empty() {
+            return div().into_any_element();
+        }
+        let account_label = tx.tx("GitHub account", &[]).to_owned();
+        let suggested = account.suggested_account.clone();
+        let suggested_label =
+            suggested.as_ref().map(|s| tx.tx("Use {suggested} for this project", &[("suggested", s.as_str())]));
+        let select = self.account_select_state(window, cx);
+        let mut row = div()
+            .id("github-account-row")
+            .flex()
+            .items_center()
+            .gap(px(spacing.two))
+            .h(px(FILTER_ROW_HEIGHT))
+            .px(px(spacing.two))
+            .flex_none()
+            .track_focus(&self.account_row_handle.clone())
+            .child(
+                Label::new(account_label.clone())
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_muted()),
+            );
+        if let Some(select) = select {
+            row = row.child(
+                Select::new(&select)
+                    .id("github-account-select")
+                    .accessibility_label(account_label.clone())
+                    .appearance(true)
+                    .disabled(self.busy)
+                    .w(px(160.0)),
+            );
+        }
+        // The suggested account's one-click apply (ProjectAccountInline's
+        // primary button).
+        if let Some(suggested) = account.suggested_account.clone() {
+            let suggested_label = suggested_label.unwrap_or_default();
+            let suggested_click = suggested.clone();
+            let suggested_key = suggested.clone();
+            row = row.child(
+                div()
+                    .id("github-suggested-account")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .track_focus(&self.account_row_handle.clone())
+                    .aria_label(suggested_label.clone())
+                    .flex()
+                    .items_center()
+                    .h(px(22.0))
+                    .px(px(spacing.two))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(move |pane, _e: &ClickEvent, _window, cx| {
+                        pane.apply_account_choice(suggested_click.clone(), cx);
+                    }))
+                    .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, _window, cx| {
+                        if key_activates(event) {
+                            pane.apply_account_choice(suggested_key.clone(), cx);
+                        }
+                    }))
+                    .child(
+                        Label::new(suggested_label).font_family(typography.font_ui).text_size(px(typography.fs_small)),
+                    ),
+            );
+        }
+        row.into_any_element()
+    }
+}
+
+impl PrSearchReviewState {
+    /// The chip's text (list/model.ts:65 REVIEW_OPTIONS `text`).
+    pub fn option_text(&self) -> &'static str {
+        match self {
+            Self::NoReview => "No reviews",
+            Self::Required => "Review required",
+            Self::Approved => "Approved review",
+            Self::ChangesRequested => "Changes requested",
+            Self::ReviewedByMe => "Reviewed by you",
+            Self::NotReviewedByMe => "Not reviewed by you",
+            Self::AwaitingReview => "Awaiting review from you",
+        }
+    }
+}
+
+impl PrSearchSort {
+    /// The chip's text (list/model.ts:75 SORT_OPTIONS `text`).
+    pub fn option_text(&self) -> &'static str {
+        match self {
+            Self::Newest => "Newest",
+            Self::Oldest => "Oldest",
+            Self::MostCommented => "Most commented",
+            Self::LeastCommented => "Least commented",
+            Self::RecentlyUpdated => "Recently updated",
+            Self::LeastRecentlyUpdated => "Least recently updated",
+        }
+    }
+}
+
+impl GateState {
+    /// The signed-in login (ListPanel.tsx:88 `connection?.currentUser.login`).
+    pub fn login(&self) -> Option<String> {
+        match self {
+            Self::Ready { login, .. } => login.clone(),
+            _ => None,
+        }
+    }
+}
+
+/// One repository of the picker's list (`owner/name`, whether it is the
+/// current repository).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepositoryChoice {
+    pub name: String,
+    pub current: bool,
 }
 
 /// The row's info line, list/model.ts:179 infoLine: `#N · created <date>,
@@ -496,11 +1135,14 @@ fn key_activates(event: &KeyDownEvent) -> bool {
 }
 
 impl Render for GithubPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
         let radius = IslandsTheme::RADIUS;
+
+        let account_row = self.render_account_row(window, cx);
+        let filter_row = self.render_filter_row(cx);
 
         let body = if self.model.gate.is_ready() {
             if let Some(error) = self.model.error.clone() {
@@ -541,6 +1183,9 @@ impl Render for GithubPane {
                     for (index, row) in self.model.filtered_rows().into_iter().enumerate() {
                         list = list.child(self.pr_row(row, index, cx));
                     }
+                    // The 70% scroll threshold (list/model.ts:210) loads
+                    // the next `issueSearch` page while one is due.
+                    let more_due = !self.paging.done && !self.paging.loading && !self.paging.rows.is_empty();
                     div()
                         .id("github-pr-list-wrap")
                         .relative()
@@ -565,6 +1210,36 @@ impl Render for GithubPane {
                                     .viewport_from_layout(),
                             ),
                         )
+                        .when(more_due, |wrap| {
+                            wrap.child(
+                                div()
+                                    .id("github-load-more")
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .track_focus(&self.refresh_handle.clone())
+                                    .aria_label(i18n::text_catalogs(cx).tx("Load more", &[]))
+                                    .flex()
+                                    .items_center()
+                                    .h(px(24.0))
+                                    .px(px(spacing.two))
+                                    .text_color(theme.ink_secondary())
+                                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                                    .on_click(cx.listener(|pane, _e: &ClickEvent, _window, cx| {
+                                        pane.load_next_page(cx);
+                                    }))
+                                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
+                                        if key_activates(event) {
+                                            pane.load_next_page(cx);
+                                        }
+                                    }))
+                                    .child(
+                                        Label::new(i18n::text_catalogs(cx).tx("Load more", &[]))
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_small)),
+                                    ),
+                            )
+                        })
                         .into_any_element()
                 }
             }
@@ -665,12 +1340,16 @@ impl Render for GithubPane {
             .flex_col()
             .h_full()
             .child(toolbar)
+            .child(account_row)
+            .child(filter_row)
             .child(body)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::model::IssueSearchPage;
+
     use super::*;
 
     #[test]
@@ -693,5 +1372,100 @@ mod tests {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(19_723), (2024, 1, 1));
         assert_eq!(civil_from_days(20_663), (2026, 7, 29));
+    }
+
+    #[test]
+    fn paging_accumulates_pages_until_done() {
+        // data/batches.ts: pages append in order; done when hasNextPage
+        // is false; the cursor only set while more pages follow.
+        let mut paging = ListPaging::new();
+        assert!(paging.rows.is_empty() && !paging.done);
+
+        let first = IssueSearchPage {
+            nodes: vec![serde_json::json!({ "number": 1, "title": "One", "state": "OPEN" })],
+            page_info: super::super::model::IssueSearchPageInfo { end_cursor: Some("C1".into()), has_next_page: true },
+            issue_count: 3,
+        };
+        paging.apply_page(&first);
+        assert_eq!(paging.rows.len(), 1);
+        assert_eq!(paging.issue_count, 3);
+        assert_eq!(paging.cursor.as_deref(), Some("C1"));
+        assert!(!paging.done);
+
+        let second = IssueSearchPage {
+            nodes: vec![serde_json::json!({ "number": 2, "title": "Two", "state": "OPEN" })],
+            page_info: super::super::model::IssueSearchPageInfo { end_cursor: Some("C2".into()), has_next_page: false },
+            issue_count: 3,
+        };
+        paging.apply_page(&second);
+        assert_eq!(paging.rows.len(), 2);
+        assert!(paging.done);
+        assert!(paging.cursor.is_none());
+        assert_eq!(paging.rows[1].number, 2);
+    }
+
+    #[test]
+    fn paging_failure_keeps_rows() {
+        // batches.ts catch: loading drops, the items stay.
+        let mut paging = ListPaging::new();
+        paging.loading = true;
+        paging.rows = vec![PrRow {
+            number: 1,
+            title: "T".into(),
+            author: "a".into(),
+            state: ide_github::PrState::Open,
+            is_draft: false,
+            head_ref: "b".into(),
+            base_ref: "main".into(),
+            url: "u".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+        }];
+        paging.fail();
+        assert!(!paging.loading);
+        assert_eq!(paging.rows.len(), 1);
+    }
+
+    #[test]
+    fn past_threshold_matches_70_percent_rule() {
+        // list/model.ts:210.
+        assert!(ListPaging::past_threshold(0.0, 0.0, 0.0));
+        assert!(ListPaging::past_threshold(70.0, 30.0, 100.0));
+        assert!(!ListPaging::past_threshold(0.0, 60.0, 100.0));
+        assert!(!ListPaging::past_threshold(0.0, 69.9, 100.0));
+    }
+
+    #[test]
+    fn account_options_lead_with_automatic() {
+        // data/account.ts:83 projectAccountOptions.
+        let status = AccountStatus {
+            gh_installed: true,
+            accounts: vec![("ann".to_owned(), true), ("bob".to_owned(), false)],
+            configured_account: "ann".to_owned(),
+            effective_account: Some("ann".to_owned()),
+            suggested_account: None,
+        };
+        let options = status.options();
+        assert_eq!(options[0].value, "");
+        assert_eq!(options[0].label, "Automatic");
+        assert_eq!(options[1].value, "ann");
+        assert_eq!(options[2].value, "bob");
+        assert_eq!(status.selected_index(), 1);
+
+        // A configured account that is not signed in still lists.
+        let stale = AccountStatus { configured_account: "gone".to_owned(), ..status };
+        assert_eq!(stale.options().last().unwrap().value, "gone");
+        assert_eq!(stale.selected_index(), 3);
+    }
+
+    #[test]
+    fn quick_filter_matches_open_search_only() {
+        // list/model.ts:46 isQuickFilterSelected: exact equality with the
+        // quick filter's search value.
+        let login = "ann".to_owned();
+        assert_eq!(QuickFilter::Open.search(&login), PrSearchValue::open());
+        assert_eq!(QuickFilter::Authored.search(&login).author.as_deref(), Some("ann"));
+        assert_eq!(QuickFilter::Assigned.search(&login).assignee.as_deref(), Some("ann"));
+        assert_eq!(QuickFilter::ReviewRequested.search(&login).review_state, Some(PrSearchReviewState::AwaitingReview));
+        assert_ne!(QuickFilter::Open.search(&login), QuickFilter::Authored.search(&login));
     }
 }

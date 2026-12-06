@@ -24,11 +24,11 @@ use gpui_kit::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
     Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use ide_github::{PullRequestDetails, ReviewEvent};
+use ide_github::{PrReviewComment, PullRequestDetails, ReviewEvent};
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
-use ide_host::ops::github::{gh_pr_comment, gh_pr_review, gh_pr_view};
+use ide_host::ops::github::{gh_pr_comment, gh_pr_review, gh_pr_review_comments, gh_pr_view};
 
 // ---------------------------------------------------------------------------
 // The merged timeline (model.ts mergeTimeline over PullRequestDetails)
@@ -42,6 +42,8 @@ pub enum TimelineKind {
     Comment(TimelinePost),
     /// A submitted review, with its state (items.tsx:333 StatusLine).
     Review(TimelinePost),
+    /// An inline review-comment thread (ThreadView.tsx full).
+    Thread(CommentThread),
 }
 
 /// One commit of a commits item (ide-github PrCommit, model.rs:122).
@@ -68,6 +70,59 @@ pub struct TimelinePost {
 pub struct TimelineItem {
     pub key: String,
     pub kind: TimelineKind,
+}
+
+/// One inline review-comment thread (ThreadView.tsx `thread.comments.nodes`):
+/// a main comment plus its replies (`in_reply_to`). The editor keeps the
+/// per-thread collapse/expand state in its `thread_ui` map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommentThread {
+    /// Stable id of the main comment (`thread.id` in TS).
+    pub id: u64,
+    /// The file the thread lives on (`thread.path`).
+    pub path: String,
+    /// `OUTDATED` when the comment's line moved off the head diff
+    /// (ThreadView.tsx tagsOf `thread.isOutdated`).
+    pub is_outdated: bool,
+    /// The main comment and the replies, oldest first.
+    pub comments: Vec<TimelinePost>,
+}
+
+impl CommentThread {
+    /// The last comment's date (ThreadView.tsx `last.createdAt`).
+    pub fn last_created_at(&self) -> Option<&str> {
+        self.comments.last().map(|c| c.created_at.as_str())
+    }
+}
+
+/// Groups `gh_pr_review_comments`'s flat answer into threads
+/// (`in_reply_to` chains): roots oldest first, replies under their root.
+pub fn group_threads(comments: &[PrReviewComment]) -> Vec<CommentThread> {
+    let mut roots: Vec<&PrReviewComment> = comments.iter().filter(|c| c.in_reply_to.is_none()).collect();
+    roots.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    roots
+        .into_iter()
+        .map(|root| {
+            let mut replies: Vec<PrReviewComment> =
+                comments.iter().filter(|c| c.in_reply_to == Some(root.id)).cloned().collect();
+            replies.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+            let mut posts = vec![post_of(root)];
+            posts.extend(replies.iter().map(post_of));
+            // The host's `line: None` marks a comment whose line moved off
+            // the head diff (ThreadView.tsx `isOutdated`).
+            CommentThread { id: root.id, path: root.path.clone(), is_outdated: root.line.is_none(), comments: posts }
+        })
+        .collect()
+}
+
+/// One review comment as a timeline post.
+fn post_of(c: &PrReviewComment) -> TimelinePost {
+    TimelinePost {
+        author: c.author.clone(),
+        body: c.body.clone(),
+        created_at: c.created_at.clone(),
+        review_state: None,
+    }
 }
 
 /// The merged timeline of a PR's comments and reviews
@@ -140,6 +195,9 @@ pub struct TimelineModel {
     pub pr: Option<PrRow>,
     /// `gh_pr_view` details: description, commits, timeline.
     pub details: Option<PullRequestDetails>,
+    /// Inline review-comment threads (ThreadView.tsx), grouped from
+    /// `gh_pr_review_comments`.
+    pub threads: Vec<CommentThread>,
     /// The error of the last load (TimelineEditor.tsx:76 Placeholder).
     pub error: Option<String>,
     /// A load or submit is in flight.
@@ -148,11 +206,17 @@ pub struct TimelineModel {
 
 impl TimelineModel {
     /// The items in render order (TimelineEditor.tsx:53): the commits item
-    /// (the PR's own commits) then the merged posts.
+    /// (the PR's own commits), the merged posts, then the review-comment
+    /// threads (the TS interleaves them by date; the threads render after
+    /// the posts so each group stays one visual block).
     pub fn items(&self) -> Vec<TimelineItem> {
         let Some(details) = &self.details else { return Vec::new() };
         let mut out = vec![commits_item(&details.commits)];
         out.extend(merge_timeline(details));
+        out.extend(self.threads.iter().enumerate().map(|(index, thread)| TimelineItem {
+            key: format!("thread:{index}"),
+            kind: TimelineKind::Thread(thread.clone()),
+        }));
         out
     }
 
@@ -272,10 +336,23 @@ pub struct TimelineEditor {
     pub model: TimelineModel,
     /// The composer (CommentEditor.tsx), `Comment` submitLabel.
     composer: Entity<InputState>,
+    /// Per-thread UI state: which threads are collapsed and which have
+    /// their replies folded (ThreadView.tsx collapsedState / repliesFolded).
+    thread_ui: std::collections::HashMap<u64, ThreadUi>,
     focus_handle: FocusHandle,
     submit_handle: FocusHandle,
     scroll_handle: gpui_kit::gpui::ScrollHandle,
     _task: Option<Task<()>>,
+}
+
+/// One thread's UI state (ThreadView.tsx).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThreadUi {
+    /// Resolved threads start collapsed (`useState(thread.isResolved)`);
+    /// the host has no resolved flag, so only outdated ones start there.
+    pub collapsed: bool,
+    /// Replies start folded (`useState(true)`).
+    pub replies_folded: bool,
 }
 
 /// Convenience constructor, `github_pane`'s shape.
@@ -296,6 +373,7 @@ impl TimelineEditor {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             model: TimelineModel::default(),
             composer,
+            thread_ui: Default::default(),
             focus_handle: cx.focus_handle(),
             submit_handle: crate::tabbable(cx),
             scroll_handle: gpui_kit::gpui::ScrollHandle::new(),
@@ -316,9 +394,17 @@ impl TimelineEditor {
         self.model.details = Some(canned_timeline(number));
     }
 
+    /// The PR's number, `github.selectOpenedPullRequest`'s source
+    /// (`activeTimelinePullRequest`, timelineInput.ts): the shell reads this
+    /// for the action's target and to set the `githubTimelineActive` context.
+    pub fn pull_request_number(&self) -> Option<u32> {
+        self.model.pr.as_ref().map(|pr| pr.number)
+    }
+
     /// Loads the PR's details on the host runtime (the B9 lesson: gh ops
     /// awaited on GPUI's executor panic, list.rs:126 refresh's shape).
-    /// `gh_pr_view` (ops/github.rs:70) is the single live hop.
+    /// `gh_pr_view` (ops/github.rs:70) plus `gh_pr_review_comments` (:81)
+    /// for the review threads.
     pub fn load(&mut self, cx: &mut Context<Self>) {
         let Some(pr) = self.model.pr.clone() else { return };
         let host = ipc::host(cx);
@@ -328,13 +414,31 @@ impl TimelineEditor {
         cx.notify();
         let task = cx.spawn(async move |this, cx| {
             let result = runtime
-                .spawn(async move { gh_pr_view(&host, WindowRegistry::MAIN, None, pr.number).await })
+                .spawn(async move {
+                    let details = gh_pr_view(&host, WindowRegistry::MAIN, None, pr.number).await;
+                    let comments = gh_pr_review_comments(&host, WindowRegistry::MAIN, None, pr.number).await;
+                    Ok::<_, ide_core::IdeError>((details, comments))
+                })
                 .await
                 .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
             let _ = this.update_in(cx, move |editor, _window, cx| {
                 editor.model.busy = false;
                 match result {
-                    Ok(details) => editor.model.details = Some(details),
+                    Ok((details, comments)) => {
+                        match details {
+                            Ok(details) => editor.model.details = Some(details),
+                            Err(e) => editor.model.error = Some(e.to_string()),
+                        }
+                        if let Ok(comments) = comments {
+                            editor.model.threads = group_threads(&comments);
+                            for thread in &editor.model.threads {
+                                editor
+                                    .thread_ui
+                                    .entry(thread.id)
+                                    .or_insert(ThreadUi { collapsed: thread.is_outdated, replies_folded: true });
+                            }
+                        }
+                    }
                     Err(e) => editor.model.error = Some(e.to_string()),
                 }
                 cx.notify();
@@ -403,7 +507,7 @@ impl TimelineEditor {
     /// One timeline item's element: the actor, the body, the review status
     /// line (items.tsx:280-333; the CommentEditor rows are the reference's
     /// rich Markdown, the plain body is the GPUI surface so far).
-    fn render_item(&self, item: &TimelineItem, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn render_item(&mut self, item: &TimelineItem, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
@@ -419,6 +523,7 @@ impl TimelineEditor {
             .rounded(px(radius.selection))
             .bg(theme.palette.bg_island);
         match &item.kind {
+            TimelineKind::Thread(thread) => self.render_thread(thread, cx),
             TimelineKind::Comment(post) => row
                 .child(
                     Label::new(post.author.as_str())
@@ -494,6 +599,224 @@ impl TimelineEditor {
     }
 }
 
+impl TimelineEditor {
+    /// One review-comment thread (ThreadView.tsx FullThread): the file
+    /// header with the OUTDATED tag, the main comment (collapsed threads
+    /// show a grey preview), the folded replies row ("Reply" / "{n}
+    /// replies") or the unfolded replies.
+    fn render_thread(&mut self, thread: &CommentThread, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let radius = IslandsTheme::RADIUS;
+        let tx = i18n::text_catalogs(cx);
+        let ui = *self
+            .thread_ui
+            .entry(thread.id)
+            .or_insert(ThreadUi { collapsed: thread.is_outdated, replies_folded: true });
+        let thread_id = thread.id;
+        let Some(main) = thread.comments.first() else { return div().into_any_element() };
+        let replies = &thread.comments[1..];
+
+        let mut row = div()
+            .id(("timeline-thread", thread.id as usize))
+            .flex()
+            .flex_col()
+            .gap(px(spacing.one))
+            .px(px(spacing.three))
+            .py(px(spacing.two))
+            .rounded(px(radius.selection))
+            .bg(theme.palette.bg_island)
+            .child(
+                div()
+                    .id(("timeline-thread-toggle", thread.id as usize))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .track_focus(&self.submit_handle.clone())
+                    .aria_label(thread.path.as_str())
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.one))
+                    .rounded(px(radius.control))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(move |editor, _e: &ClickEvent, _window, cx| {
+                        editor.toggle_thread(thread_id, cx);
+                    }))
+                    .on_key_down(cx.listener(move |editor, event: &KeyDownEvent, _window, cx| {
+                        if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                            editor.toggle_thread(thread_id, cx);
+                        }
+                    }))
+                    .child(
+                        Label::new(thread.path.as_str())
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink()),
+                    )
+                    .when(thread.is_outdated, |header| {
+                        header.child(
+                            // ThreadView.tsx:116: raw tag text, no tx in TS.
+                            Label::new("OUTDATED")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_muted()),
+                        )
+                    }),
+            );
+
+        if ui.collapsed {
+            row = row.child(
+                Label::new(main.body.as_str())
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_muted()),
+            );
+        } else {
+            if ui.replies_folded {
+                let replies_label = if replies.is_empty() {
+                    tx.tx("Reply", &[]).to_owned()
+                } else if replies.len() == 1 {
+                    tx.tx("{n} reply", &[("n", "1")]).to_owned()
+                } else {
+                    tx.tx("{n} replies", &[("n", replies.len().to_string().as_str())]).to_owned()
+                };
+                let post = self.render_post(main, cx);
+                row = row.child(post);
+                row = row.child(
+                    div()
+                        .id(("timeline-thread-replies", thread.id as usize))
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .track_focus(&self.submit_handle.clone())
+                        .aria_label(replies_label.clone())
+                        .flex()
+                        .items_center()
+                        .h(px(22.0))
+                        .px(px(spacing.one))
+                        .rounded(px(radius.control))
+                        .text_color(theme.ink_secondary())
+                        .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                        .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                        .on_click(cx.listener(move |editor, _e: &ClickEvent, _window, cx| {
+                            editor.unfold_replies(thread_id, cx);
+                        }))
+                        .on_key_down(cx.listener(move |editor, event: &KeyDownEvent, _window, cx| {
+                            if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                                editor.unfold_replies(thread_id, cx);
+                            }
+                        }))
+                        .child(
+                            Label::new(replies_label)
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small)),
+                        ),
+                );
+            } else {
+                for reply in replies {
+                    row = row.child(self.render_post(reply, cx));
+                }
+            }
+        }
+        row.into_any_element()
+    }
+
+    /// One thread comment row (ThreadView.tsx ReviewComment → CommentItem):
+    /// the author and the body.
+    fn render_post(&self, post: &TimelinePost, _cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(spacing.half))
+            .px(px(spacing.two))
+            .child(
+                Label::new(post.author.as_str())
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_secondary()),
+            )
+            .child(
+                Label::new(post.body.as_str())
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink()),
+            )
+            .into_any_element()
+    }
+
+    /// Collapse / expand a thread (ThreadView.tsx setCollapsed; collapsing
+    /// also folds the replies back, setCollapsed(c) resets repliesFolded).
+    fn toggle_thread(&mut self, id: u64, cx: &mut Context<Self>) {
+        let entry = self.thread_ui.entry(id).or_default();
+        entry.collapsed = !entry.collapsed;
+        if entry.collapsed {
+            entry.replies_folded = true;
+        }
+        cx.notify();
+    }
+
+    /// Unfold a thread's replies (ThreadView.tsx setRepliesFolded(false),
+    /// which also expands the thread).
+    fn unfold_replies(&mut self, id: u64, cx: &mut Context<Self>) {
+        let entry = self.thread_ui.entry(id).or_default();
+        entry.replies_folded = false;
+        entry.collapsed = false;
+        cx.notify();
+    }
+
+    /// The reviewers' status chips (details/model.ts:225 reviewerStatusText
+    /// over `details.reviewers`): one row under the header.
+    fn render_reviewers(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let radius = IslandsTheme::RADIUS;
+        let tx = i18n::text_catalogs(cx);
+        let details = self.model.details.as_ref()?;
+        if details.reviewers.is_empty() {
+            return None;
+        }
+        let mut row = div().id("timeline-reviewers").flex().flex_wrap().gap(px(spacing.one)).px(px(spacing.three));
+        for (index, reviewer) in details.reviewers.iter().enumerate() {
+            let (text, color) = reviewer_chip(reviewer, tx, &theme);
+            row = row.child(
+                div()
+                    .id(("timeline-reviewer", index))
+                    .flex()
+                    .items_center()
+                    .h(px(20.0))
+                    .px(px(spacing.one))
+                    .rounded(px(radius.control))
+                    .text_color(color)
+                    .child(Label::new(text).font_family(typography.font_ui).text_size(px(typography.fs_small))),
+            );
+        }
+        Some(row.into_any_element())
+    }
+}
+
+/// One reviewer chip's text and colour (details/model.ts:225
+/// reviewerStatusText, the icon tones of reviewerStatusIcon :241).
+fn reviewer_chip(
+    reviewer: &ide_github::PrReviewer,
+    tx: &i18n::TextCatalogs,
+    theme: &IslandsTheme,
+) -> (String, gpui_kit::gpui::Hsla) {
+    let name = reviewer.login.as_str();
+    let (text, color) = match reviewer.state.as_str() {
+        "APPROVED" => (tx.tx("{name} approved review", &[("name", name)]), theme.success()),
+        "CHANGES_REQUESTED" => (tx.tx("{name} is waiting for updates", &[("name", name)]), theme.danger()),
+        "COMMENTED" => (tx.tx("{name} left comments", &[("name", name)]), theme.ink_muted()),
+        "REQUESTED" => (tx.tx("Waiting for review from {name}", &[("name", name)]), theme.warning()),
+        _ => (tx.tx("Re-requested review from {name}", &[("name", name)]), theme.warning()),
+    };
+    (text.to_owned(), color)
+}
+
 impl Render for TimelineEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
@@ -502,6 +825,7 @@ impl Render for TimelineEditor {
         let tx = i18n::text_catalogs(cx);
         let comment_label = "Comment".to_string();
         let loading = tx.tx("Loading…", &[]);
+        let reviewers = self.render_reviewers(cx);
 
         // Loading / error (TimelineEditor.tsx:76).
         let header = match (&self.model.pr, &self.model.details, &self.model.error) {
@@ -614,6 +938,7 @@ impl Render for TimelineEditor {
             .flex_col()
             .h_full()
             .when_some(header, |pane, header| pane.child(header))
+            .when_some(reviewers, |pane, reviewers| pane.child(reviewers))
             .child(
                 div().id("timeline-items-wrap").relative().flex_1().min_h_0().flex().flex_col().child(list).child(
                     div().id("timeline-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
@@ -744,5 +1069,97 @@ mod tests {
         // items.tsx:283.
         assert_eq!(commits_line(1), "added a commit to this pull request");
         assert_eq!(commits_line(3), "added {n} commits to this pull request");
+    }
+
+    fn review_comment(
+        id: u64,
+        reply_to: Option<u64>,
+        author: &str,
+        created: &str,
+        line: Option<u32>,
+    ) -> PrReviewComment {
+        PrReviewComment {
+            id,
+            in_reply_to: reply_to,
+            path: "src/app.ts".into(),
+            line,
+            original_line: line,
+            side: "RIGHT".into(),
+            body: format!("body of {author}"),
+            author: author.into(),
+            created_at: created.into(),
+            url: format!("https://github.com/o/r/pull/7#discussion_{id}"),
+            diff_hunk: "@@ -1,2 +1,3 @@".into(),
+        }
+    }
+
+    #[test]
+    fn group_threads_groups_replies_under_roots() {
+        // ThreadView.tsx: a thread is the main comment plus its
+        // `in_reply_to` replies, oldest first.
+        let comments = vec![
+            review_comment(2, Some(1), "bob", "2026-01-01T11:00:00Z", Some(3)),
+            review_comment(1, None, "ann", "2026-01-01T10:00:00Z", Some(3)),
+            review_comment(4, None, "cat", "2026-01-01T09:00:00Z", None),
+            review_comment(3, Some(1), "bob", "2026-01-01T10:30:00Z", Some(3)),
+        ];
+        let threads = group_threads(&comments);
+        assert_eq!(threads.len(), 2);
+        // Roots oldest first: cat's thread (09:00) then ann's (10:00).
+        assert_eq!(threads[0].id, 4);
+        assert!(threads[0].is_outdated);
+        assert_eq!(threads[0].comments.len(), 1);
+        assert_eq!(threads[1].id, 1);
+        assert!(!threads[1].is_outdated);
+        // Main plus two replies, oldest first.
+        assert_eq!(threads[1].comments.len(), 3);
+        assert_eq!(threads[1].comments[0].author, "ann");
+        assert_eq!(threads[1].comments[1].created_at, "2026-01-01T10:30:00Z");
+        assert_eq!(threads[1].comments[2].created_at, "2026-01-01T11:00:00Z");
+        assert_eq!(threads[1].last_created_at(), Some("2026-01-01T11:00:00Z"));
+    }
+
+    #[test]
+    fn model_items_include_threads_after_posts() {
+        let thread_post = post("bob", None, "2026-01-01T11:00:00Z");
+        let model = TimelineModel {
+            details: Some(details(vec![post("ann", None, "2026-01-01T10:00:00Z")])),
+            threads: vec![CommentThread {
+                id: 9,
+                path: "src/app.ts".into(),
+                is_outdated: false,
+                comments: vec![TimelinePost {
+                    author: thread_post.author.clone(),
+                    body: thread_post.body.clone(),
+                    created_at: thread_post.created_at.clone(),
+                    review_state: thread_post.review_state.clone(),
+                }],
+            }],
+            ..Default::default()
+        };
+        let items = model.items();
+        assert_eq!(items.len(), 3);
+        assert!(matches!(items[0].kind, TimelineKind::Commits(_)));
+        assert!(matches!(items[1].kind, TimelineKind::Comment(_)));
+        assert!(matches!(items[2].kind, TimelineKind::Thread(_)));
+        assert_eq!(items[2].key, "thread:0");
+    }
+
+    #[test]
+    fn thread_toggle_folds_and_unfolds() {
+        // ThreadView.tsx setCollapsed / setRepliesFolded: collapsing folds
+        // the replies back; unfolding expands the thread.
+        let mut ui = std::collections::HashMap::new();
+        ui.insert(9, ThreadUi::default());
+        let entry = ui.get_mut(&9).unwrap();
+        entry.collapsed = !entry.collapsed;
+        if entry.collapsed {
+            entry.replies_folded = true;
+        }
+        assert!(ui.get(&9).unwrap().collapsed);
+        let entry = ui.entry(9).or_default();
+        entry.replies_folded = false;
+        entry.collapsed = false;
+        assert_eq!(ui.get(&9), Some(&ThreadUi { collapsed: false, replies_folded: false }));
     }
 }
