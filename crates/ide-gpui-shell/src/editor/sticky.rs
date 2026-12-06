@@ -104,6 +104,39 @@ pub fn clamp_max_lines(configured: usize) -> usize {
     configured.clamp(MIN_MAX_LINES, MAX_MAX_LINES)
 }
 
+/// The sticky config one paint derives from: the `editor.stickyScroll`
+/// toggle, the clamped `codeEditing.stickyLinesMax` row count and the
+/// `codeEditing.stickyLinesDisabledLanguages` list (general.tsx:83-93's
+/// StickyLanguages). Pure decision function: settings in, config out
+/// (stickyScroll.ts:21-23's facet comp plus the setting rows' gate).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StickyConfig {
+    pub enabled: bool,
+    pub max_lines: usize,
+}
+
+/// Maps the effective settings plus the document's language id into the
+/// sticky config: off when `editor.stickyScroll` is false or the language
+/// appears in the disabled list (TS's `StickyLanguages` row disables per
+/// language without touching the global switch), else the clamped row
+/// count. The language comparison is the settings' stored spelling against
+/// the ide `LanguageId` (both lowercase ids like "rust").
+pub fn sticky_config(
+    sticky_scroll: bool,
+    sticky_lines_max: usize,
+    disabled_languages: &[String],
+    language: &str,
+) -> StickyConfig {
+    let enabled = sticky_scroll && !disabled_languages.iter().any(|l| l == language);
+    StickyConfig { enabled, max_lines: clamp_max_lines(sticky_lines_max) }
+}
+
+/// Which settings keys sticky re-reads on (the SettingsChanged keys whose
+/// writes must refresh the pinned rows): the global toggle and the two
+/// code-editing rows.
+pub const SETTINGS_KEYS: [&str; 3] =
+    ["editor.stickyScroll", "editor.codeEditing.stickyLinesMax", "editor.codeEditing.stickyLinesDisabledLanguages"];
+
 /// `enclosingHeaders` over the folding feed (stickyScroll.ts:26-55, the
 /// `folds?.length` branch): 0-based start lines of the region-kind
 /// candidates that contain `line` and start above it, ascending, at most
@@ -230,24 +263,42 @@ pub fn render_overlay_rows(
         .collect()
 }
 
+/// Whether the rainbow paint must follow a scroll: true when the first
+/// visible line moved past what the last paint covered. Pure companion of
+/// the overlay renderer's scroll-follow (the TS build repaints the
+/// bracket decorations on every `updateViewport`, rainbowBrackets.ts:295;
+/// the kit has no scroll event, its overlay pass runs each scrolled
+/// frame instead).
+pub fn scroll_follow_needs_repaint(painted: Option<std::ops::Range<usize>>, first_visible_line: usize) -> bool {
+    painted.as_ref().is_none_or(|rows| rows.start != first_visible_line)
+}
+
 /// The overlay renderer the pane registers on its kit editor: reads the
 /// pinned headers off the pane each frame (a weak handle to the pane rides
-/// the closure) and shapes them. Registered once at load; `None` while
-/// sticky is disabled clears the layer.
+/// the closure) and shapes them. Registered once at load; `sticky_lines`
+/// returning empty while sticky is disabled clears the layer, so the
+/// enabled flag is not baked into the registration.
+///
+/// The same per-frame read is the shell's scroll signal (see
+/// [`scroll_follow_needs_repaint`]): the renderer kicks the pane's
+/// rainbow repaint when the visible window moved.
 pub fn overlay_renderer(
     pane: gpui_kit::gpui::WeakEntity<crate::editor::EditorPane>,
-    enabled: bool,
     theme: &crate::theme::IslandsTheme,
-) -> Option<gpui_kit::component::input::EditorOverlayRenderer> {
-    if !enabled {
-        return None;
-    }
+) -> gpui_kit::component::input::EditorOverlayRenderer {
     let fg = theme.palette.fg;
     let bg = theme.island();
     let colors = RowColors { fg, bg };
     let theme = theme.clone();
-    Some(Rc::new(move |layout: EditorOverlayLayout, window: &mut Window, cx: &mut App| {
+    Rc::new(move |layout: EditorOverlayLayout, window: &mut Window, cx: &mut App| {
         let Some(pane) = pane.upgrade() else { return Vec::new() };
+        let window_moved = scroll_follow_needs_repaint(pane.read(cx).rainbow_painted_rows(), layout.first_visible_line);
+        if window_moved {
+            let pane = pane.clone();
+            window.defer(cx, move |_window, cx| {
+                pane.update(cx, |pane, cx| pane.refresh_rainbow_window(cx));
+            });
+        }
         let (headers, text) = {
             let pane = pane.read(cx);
             let headers = pane.sticky_lines(cx);
@@ -270,7 +321,7 @@ pub fn overlay_renderer(
             window,
             cx,
         )
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -297,6 +348,37 @@ mod tests {
         assert_eq!(clamp_max_lines(0), 1);
         assert_eq!(clamp_max_lines(3), 3);
         assert_eq!(clamp_max_lines(99), 20);
+    }
+
+    #[test]
+    fn config_off_when_the_toggle_or_the_language_excludes_it() {
+        // general.tsx:998's toggle is the master switch.
+        assert_eq!(sticky_config(false, 5, &[], "rust"), StickyConfig { enabled: false, max_lines: 5 });
+        // StickyLanguages (general.tsx:83-93): a listed language pins
+        // nothing while other languages keep the global behaviour.
+        let disabled = vec!["markdown".to_string()];
+        assert!(!sticky_config(true, 5, &disabled, "markdown").enabled);
+        assert_eq!(sticky_config(true, 5, &disabled, "rust"), StickyConfig { enabled: true, max_lines: 5 });
+    }
+
+    #[test]
+    fn config_clamps_the_row_count() {
+        // general.tsx:1001: min 1, max 20; stickyScroll.ts:22 clamps.
+        assert_eq!(sticky_config(true, 0, &[], "rust").max_lines, 1);
+        assert_eq!(sticky_config(true, 99, &[], "rust").max_lines, 20);
+        assert_eq!(sticky_config(true, 3, &[], "rust").max_lines, 3);
+    }
+
+    #[test]
+    fn scroll_follow_repaints_only_when_the_window_moved() {
+        // rainbowBrackets.ts:295 repaints the decorations on every
+        // updateViewport; the shell's signal is the frame's first visible
+        // line against the last paint's window.
+        let painted = 10..40;
+        assert!(!scroll_follow_needs_repaint(Some(painted.clone()), 10));
+        assert!(scroll_follow_needs_repaint(Some(painted), 11));
+        // Never painted yet: repaint.
+        assert!(scroll_follow_needs_repaint(None, 0));
     }
 
     #[test]

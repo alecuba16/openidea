@@ -58,6 +58,7 @@ use ide_gpui::platform::ipc;
 
 /// What `doc_open` returned, reduced to what the pane shows. Plain data, no
 /// GPUI state: unit-testable without a window.
+#[derive(Clone)]
 pub struct DocHandle {
     pub id: DocId,
     /// Text as of `base_version`; every pending batch converts against this.
@@ -553,10 +554,16 @@ pub struct EditorPane {
     /// `refresh_folds` pushes to the kit, kept kind-side for
     /// sticky::enclosing_scope_headers (no second host round-trip).
     sticky_candidates: Vec<folding::FoldCandidate>,
-    /// Sticky scroll enabled: `editor.stickyScroll` read once at load; the
-    /// settings row commits flip it live (settings window reopen refresh
-    /// is the current shell pattern).
-    sticky_enabled: bool,
+    /// Sticky scroll's effective config: `editor.stickyScroll`, the
+    /// clamped `codeEditing.stickyLinesMax` and the disabled-languages
+    /// list (sticky::sticky_config). Re-read at load and on every
+    /// SettingsChanged of its keys (editorSettings.ts's live re-read).
+    sticky_config: sticky::StickyConfig,
+    /// Keeps the SettingsChanged subscription alive (sticky + rainbow's
+    /// live re-read).
+    _settings_events: Option<ipc::Subscription>,
+    /// Keeps the settings drain task alive.
+    _settings_drain: Option<Task<()>>,
     /// semantic.rs: the shared HighlightingLevel gate the semantic provider
     /// reads (None suppresses the push), and the counter of the last
     /// completed push (expect_semantic_tokens).
@@ -692,6 +699,38 @@ impl EditorPane {
                 });
             }
         });
+        // editorSettings.ts's live re-read: a settings write emits
+        // SettingsChanged with the key, and the sticky rows (toggle, row
+        // count, disabled languages) plus the rainbow scanner re-read the
+        // effective settings on theirs (statusbar.rs's same route). Same
+        // queue+Notify shape as the diagnostics drain above.
+        let settings_pending: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let settings_notify = Arc::new(tokio::sync::Notify::new());
+        let handler_settings_pending = Arc::clone(&settings_pending);
+        let handler_settings_notify = Arc::clone(&settings_notify);
+        let drain_settings_pending = Arc::clone(&settings_pending);
+        let settings_events = cx.global::<ipc::EventBus>().subscribe(
+            WindowRegistry::MAIN,
+            "settings",
+            Arc::new(move |event: &IdeEvent| {
+                let IdeEvent::SettingsChanged { key } = event else { return };
+                if sticky::SETTINGS_KEYS.contains(&key.as_str())
+                    || key.starts_with("editor.rainbowBracket")
+                    || key == "editor.rainbowBrackets"
+                {
+                    handler_settings_pending.lock().unwrap().push(key.clone());
+                    handler_settings_notify.notify_one();
+                }
+            }),
+        );
+        let settings_drain_notify = Arc::clone(&settings_notify);
+        let settings_drain = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                settings_drain_notify.notified().await;
+                let _ = std::mem::take(&mut *drain_settings_pending.lock().unwrap());
+                let _ = this.update_in(cx, |pane, _window, cx| pane.refresh_editor_settings(cx));
+            }
+        });
         let diagnostics = cx.spawn_in(window, async move |this, cx| {
             loop {
                 drain_notify.notified().await;
@@ -744,7 +783,9 @@ impl EditorPane {
             _folding: None,
             _fold_debounce: None,
             sticky_candidates: Vec::new(),
-            sticky_enabled: true,
+            sticky_config: sticky::StickyConfig { enabled: true, max_lines: sticky::DEFAULT_MAX_LINES },
+            _settings_events: Some(settings_events),
+            _settings_drain: Some(settings_drain),
             semantic_gate: Arc::new(semantic::SemanticGate::new(highlighting_level::HighlightingLevel::Inspections)),
             semantic_token_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             signature: None,
@@ -845,16 +886,15 @@ impl EditorPane {
                 });
                 // Sticky scroll's pinned rows (C2): the kit asks the overlay
                 // renderer at prepaint with the frame's layout; the pane's
-                // sticky_lines reads decide what pins. Registered once here;
-                // the closure carries a weak pane handle so no refcycle.
+                // sticky_lines reads decide what pins (the config's enabled
+                // gate returns empty rows, so the registration is
+                // unconditional). The closure carries a weak pane handle so
+                // no refcycle.
+                self.refresh_editor_settings(cx);
                 let sticky_pane = cx.entity();
                 let sticky_theme = ide_gpui::platform::theme::theme(cx).clone();
                 editor.update(cx, |state, _cx| {
-                    state.set_overlay_renderer(sticky::overlay_renderer(
-                        sticky_pane.downgrade(),
-                        self.sticky_enabled,
-                        &sticky_theme,
-                    ));
+                    state.set_overlay_renderer(Some(sticky::overlay_renderer(sticky_pane.downgrade(), &sticky_theme)));
                 });
                 // Wavy diagnostic underlines, diagnostics.ts text side: a
                 // dedicated collection the pane resets after every batch;
@@ -1127,6 +1167,75 @@ impl EditorPane {
     /// (the uitest surface, expect_merge_pending).
     pub fn merge_summary(&self) -> Option<merge::MergeSummary> {
         (!self.merge_blocks.is_empty()).then(|| merge::MergeSummary::of(&self.merge_blocks))
+    }
+
+    /// The visible buffer rows the last rainbow paint covered: the overlay
+    /// renderer's scroll-follow compares it with the frame's first visible
+    /// line (sticky::scroll_follow_needs_repaint).
+    pub fn rainbow_painted_rows(&self) -> Option<std::ops::Range<usize>> {
+        self.rainbow_rows.clone()
+    }
+
+    /// The scroll-follow repaint the overlay renderer defers: re-scan the
+    /// now-visible window and swap the collection's marks (paint_rainbow
+    /// itself, the updateViewport decoration repaint,
+    /// rainbowBrackets.ts:295).
+    pub fn refresh_rainbow_window(&mut self, cx: &mut Context<Self>) {
+        self.paint_rainbow(cx);
+        cx.notify();
+    }
+
+    /// The sticky config the pane derives from the effective settings and
+    /// the open document's language (sticky::sticky_config,
+    /// general.tsx:998 + general.tsx:1001 + StickyLanguages
+    /// general.tsx:83-93). Pure read; the pane only holds the language.
+    fn sticky_config_for(&self, doc: &DocHandle) -> sticky::StickyConfig {
+        let settings = ide_host::ops::project::settings_get(&self.host, WindowRegistry::MAIN);
+        sticky::sticky_config(
+            settings.editor.sticky_scroll,
+            settings.editor.code_editing.sticky_lines_max as usize,
+            &settings.editor.code_editing.sticky_lines_disabled_languages,
+            &doc.language.to_string(),
+        )
+    }
+
+    /// editorSettings.ts's live re-read: re-derive the sticky config and
+    /// the rainbow scanner from the effective settings (a settings write
+    /// emitted SettingsChanged for one of their keys). Sticky swaps the
+    /// overlay renderer on an enabled transition and repaints the rows on
+    /// a max-lines change; rainbow rebuilds the scanner pair like `loaded`
+    /// does (rainbow_scanner_for) and repaints the visible window.
+    fn refresh_editor_settings(&mut self, cx: &mut Context<Self>) {
+        let (doc, editor) = match &self.state {
+            PaneState::Ready { doc, editor, .. } => (doc.clone(), editor.clone()),
+            _ => return,
+        };
+        let sticky = self.sticky_config_for(&doc);
+        let sticky_changed = sticky != self.sticky_config;
+        self.sticky_config = sticky;
+        // rainbowBrackets.ts:43-60's settings read: the drain fires only on
+        // rainbow-family keys, so every kick rebuilds the scanner (kind or
+        // colour flips need a fresh one; a fresh scanner simply rescans the
+        // viewport in paint_rainbow, checkpoints included). A disabled
+        // scanner clears the collection.
+        self.rainbow = self.rainbow_scanner_for(&doc);
+        let rainbow_changed = true;
+        if self.rainbow.is_some() && self.rainbow_collection.is_none() {
+            self.rainbow_collection =
+                Some(editor.update(cx, |state, cx| state.create_decorations_collection(Vec::new(), cx)));
+        }
+        if self.rainbow.is_none() {
+            if let Some(collection) = &self.rainbow_collection {
+                collection.set(Vec::new(), cx);
+            }
+            self.rainbow_collection = None;
+        }
+        if sticky_changed {
+            cx.notify();
+        }
+        if rainbow_changed || sticky_changed {
+            self.paint_rainbow(cx);
+        }
     }
 
     /// Builds the pane's bracket scanner when the effective settings gate
@@ -1689,11 +1798,14 @@ impl EditorPane {
     /// kit overlay hook (render_overlay) once it lands.
     pub fn sticky_lines(&self, cx: &App) -> Vec<usize> {
         let PaneState::Ready { editor, .. } = &self.state else { return Vec::new() };
+        if !self.sticky_config.enabled {
+            return Vec::new();
+        }
         let Some(first) = editor.read(cx).visible_row_range().map(|r| r.start) else { return Vec::new() };
         if first == 0 {
             return Vec::new(); // scrollTop at top: nothing sticks
         }
-        let max = sticky::DEFAULT_MAX_LINES;
+        let max = self.sticky_config.max_lines;
         let enclosings: Vec<Vec<usize>> = (1..=max).map(|n| self.headers_for(first + n - 1, max)).collect();
         sticky::sticky_rows(&enclosings, max)
     }
