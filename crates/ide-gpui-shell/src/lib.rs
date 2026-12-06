@@ -25,6 +25,7 @@ pub mod todo;
 pub mod tree;
 pub mod uitest;
 pub mod vcs;
+pub mod welcome;
 pub mod workbench;
 
 /// The one theme definition, `ide_gpui::platform::theme::Theme`. The old

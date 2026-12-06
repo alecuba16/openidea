@@ -6394,5 +6394,13 @@
   "Show TODO Items in Current File": "Show TODO Items in Current File",
   "New Scratch File…": "New Scratch File…",
   "Select a language": "Select a language",
-  "No languages match": "No languages match"
+  "No languages match": "No languages match",
+  "Welcome to OpenIDEA": "Welcome to OpenIDEA",
+  "Projects": "Projects",
+  "Customize": "Customize",
+  "Welcome": "Welcome",
+  "Search projects": "Search projects",
+  "No recent projects": "No recent projects",
+  "No matching projects": "No matching projects",
+  "OpenIDEA": "OpenIDEA"
 }

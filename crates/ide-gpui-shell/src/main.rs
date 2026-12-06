@@ -189,6 +189,8 @@ impl Render for TabDragGhost {
 #[allow(clippy::large_enum_variant)]
 enum ShellState {
     Opening,
+    /// The no-project welcome screen (workbench/Welcome.tsx), `--welcome`.
+    Welcome(Entity<ide_gpui_shell::welcome::WelcomePane>),
     Ready {
         name: String,
         tree: Entity<ProjectTree>,
@@ -467,7 +469,7 @@ impl Shell {
                 // GithubModel's `gate` is the repo connection's state.
                 github.read(cx).model.gate.is_ready(),
             ),
-            ShellState::Opening | ShellState::Failed(_) => {
+            ShellState::Opening | ShellState::Failed(_) | ShellState::Welcome(_) => {
                 (false, false, false, false, String::new(), false, false, false, false, false, false)
             }
         };
@@ -1986,6 +1988,7 @@ impl Shell {
             "searchEverywhere" => self.search_everywhere.is_some(),
             "runAnything" => self.run_anything.is_some(),
             "projectTrustDialog" => self.trust_overlay.is_some(),
+            "scratchChooser" => self.scratch_chooser.is_some(),
             "diff" => self.diff_view.is_some(),
             "quickDocumentation" => self
                 .uitest_editor()
@@ -2755,6 +2758,7 @@ impl Render for Shell {
             ShellState::Opening => self
                 .centered_note(i18n::text_catalogs(cx).tx("Opening project…", &[]), theme.ink_muted())
                 .into_any_element(),
+            ShellState::Welcome(pane) => pane.clone().into_any_element(),
             ShellState::Failed(message) => self
                 .centered_note(
                     i18n::text_catalogs(cx).tx("Cannot open project: {message}", &[("message", message.as_str())]),
@@ -3130,6 +3134,9 @@ fn main() {
     // queue (R8-17); otherwise argv[1] is the project or the cwd, the
     // spike brief's convention. `--uitest-size <W>x<H>` overrides the
     // boot window size for parity-gate captures (default 1440x900).
+    // `--welcome` skips the boot project and shows the welcome screen
+    // (workbench/Welcome.tsx's no-project window); the cwd fallback's
+    // flip to welcome is a coordinator decision, not this slice.
     let mut argv = std::env::args().skip(1);
     let mut first = argv.next();
     let mut uitest_size = (1440., 900.);
@@ -3155,14 +3162,16 @@ fn main() {
         dunce::canonicalize(&p)
             .unwrap_or_else(|_| std::env::current_dir().expect("cannot read the working directory").join(p))
     };
-    let (project, uitest_script) = if first.as_deref() == Some("--uitest") {
+    let (project, uitest_script, welcome) = if first.as_deref() == Some("--uitest") {
         let script = argv.next();
         let project = argv
             .next()
             .map(PathBuf::from)
             .map(&canon)
             .unwrap_or_else(|| std::env::current_dir().expect("cannot read the working directory"));
-        (project, Some(script.expect("--uitest needs a script path")))
+        (project, Some(script.expect("--uitest needs a script path")), false)
+    } else if first.as_deref() == Some("--welcome") {
+        (std::env::temp_dir(), None, true)
     } else {
         (
             first
@@ -3170,6 +3179,7 @@ fn main() {
                 .map(&canon)
                 .unwrap_or_else(|| std::env::current_dir().expect("cannot read the working directory")),
             None,
+            false,
         )
     };
 
@@ -3248,6 +3258,9 @@ fn main() {
                 .map(PathBuf::from)
                 .map(|h| h.join(".openidea-gpui"))
                 .unwrap_or_else(|| std::env::temp_dir().join("openidea-gpui"));
+            // `base` moves into the host worker thread below; the welcome
+            // boot reads its config dir too.
+            let welcome_base = base.clone();
             // Host construction parses every languages/*.toml and reads
             // settings; the UI thread must not do that, so the host builds on
             // a plain worker thread that enters the leaked runtime and
@@ -3342,6 +3355,28 @@ fn main() {
                     // slot until the host is installed, then runs. The window
                     // shows a real loading state meanwhile, never a blocked
                     // render thread (D1).
+                    if welcome {
+                        // --welcome: no boot project. The host still builds
+                        // (the app owns recents through it later); the shell
+                        // renders the welcome screen with the persisted
+                        // recents list (RecentProjects::load, read-only).
+                        let base = welcome_base.clone();
+                        cx.spawn(async move |this, cx| {
+                            let recents = cx.background_executor().spawn(async move {
+                                ide_gpui_shell::welcome::load_recents(&base.join("config"))
+                            }).await;
+                            this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                                let home = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned());
+                                let pane = cx.new(|cx| {
+                                    ide_gpui_shell::welcome::WelcomePane::new(recents, home, None, window, cx)
+                                });
+                                shell.state = ShellState::Welcome(pane);
+                                cx.notify();
+                            })
+                            .ok();
+                        })
+                        .detach();
+                    } else {
                     let project = project.clone();
                     cx.spawn(async move |this, cx| {
                         // The window opens before the worker thread's host lands
@@ -3663,6 +3698,7 @@ fn main() {
                         .ok();
                     })
                     .detach();
+                    }
                     // breakpointsChanged (store.ts:176 refreshStates, the
                     // debugger's own events/state.ts:1768 arm): the host's
                     // debug forwarder re-emits IdeEvent::Debug verbatim, so
