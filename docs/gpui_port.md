@@ -90,7 +90,13 @@ on user ask.
    `ide-gpui/src/platform/keymap.rs` + presets — no blocker; open decision:
    ship 8 Rust presets vs TS 12 before the page lane).
 2. **VCS branch ops** — BranchWidget + branch create/checkout/stash/push/pull
-   via `vcs/` ops. TS branchOps.ts 1941 LOC as reference.
+   via `vcs/` ops. TS branchOps.ts 1941 LOC as reference. Survey brief done:
+   `~/.jcode/scratch/gpui-evidence/vcs-branch-survey/brief.md`
+   (ide-host already exposes every op — zero backend work; `vcs_remote` :2026
+   is the one generic push/pull/fetch op with streaming Channel; status-bar
+   branch label exists but the popup doesn't; slice order popup+checkout →
+   create/rename → delete+undo → stash → fetch/pull/push → merge/rebase;
+   favorites persistence needs a decision).
 3. **Terminal link detection** — OSC 8 + URL click in `terminal/grid.rs`.
    Smallest terminal gap. Survey brief done:
    `~/.jcode/scratch/gpui-evidence/terminal-links-survey/brief.md`
