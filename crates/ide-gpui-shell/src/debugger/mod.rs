@@ -19,6 +19,7 @@ pub mod console;
 pub mod frames;
 pub mod pane;
 pub mod session;
+pub mod special;
 pub mod variables;
 pub mod watches;
 
