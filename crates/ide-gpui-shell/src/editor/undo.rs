@@ -8,12 +8,21 @@
 //! (src/editor/core/cm/setup.ts:426): minDepth 100 / maxDepth 500, so
 //! the kit's 1000 is never shallower than the 500 it replaces.
 //! CM6's `newGroupDelay` (500 ms of typing coalesces into one undo
-//! step) is covered by the kit's adjacency-and-intent coalescing
+//! step) is approximated by the kit's adjacency-and-intent coalescing
 //! instead: adjacent same-intent batches merge, IME and atomic edits
-//! break the run (undo_manager.rs:189-213). One divergence: the kit
-//! has no time-based split, so typing that pauses mid-word still undoes
-//! as one step; that is a vendor-only change and is reported, not
-//! patched here.
+//! break the run (undo_manager.rs:189-213). Two divergences stay
+//! vendor-side, reported here rather than patched:
+//! 1. No time-based split: the kit never starts a new group on a pause, so
+//!    typing that pauses mid-word undoes as one step (CM6 would give one
+//!    step per ~500 ms). `UndoManager` is `pub(crate)` with no shell-level
+//!    seam to split merged transactions, so a port-side timer cannot reach
+//!    it; the fix belongs in gpui-base's `push_batch` as a timestamp check
+//!    (the timer pattern already exists in its undo_history.rs) and is
+//!    filed upstream.
+//! 2. No `sharedHistory` counterpart: TS's `sharedHistory` is the app's
+//!    own attachment/slot history-routing flag (attachment.ts:56,
+//!    slot.ts:131-174 `historyTarget`), not a CM6 grouping option; it
+//!    moves to the attachment-feature parity list, not this contract file.
 //!
 //! These tests pin the contract through the public surface: real
 //! keybindings dispatched at a focused editor, so the render-time

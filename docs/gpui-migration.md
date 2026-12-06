@@ -246,3 +246,10 @@ web target is a maintainer decision recorded for wave 7, not assumed here.
 6. Scale: the shell covers ~12 features already; remaining TS surface is the
    long tail. Wave slicing keeps every intermediate state shippable; big
    features not yet in the shell (debugger, agents, database, github) are last.
+7. Undo grouping is vendor-blocked: gpui-base's `UndoManager` has no
+   time-based group split (CM6 `newGroupDelay` 500 ms) and is `pub(crate)`,
+   so no shell-side timer can split merged transactions. Documented in
+   `editor/undo.rs`; the fix is a timestamp check in gpui-base's
+   `push_batch`, filed upstream. TS `sharedHistory` is not a CM6 option
+   here — it is the app's own slot/attachment routing flag
+   (attachment.ts:56) and moves to the attachment-feature parity list.
