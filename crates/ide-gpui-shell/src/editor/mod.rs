@@ -39,7 +39,7 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, MouseButton, MouseDownEvent, Task, Window, div, px, relative};
+use gpui_kit::{App, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, Task, Window, div, px, relative};
 use ide_core::error::ErrorKind;
 use ide_core::event::LspRefreshKind;
 use ide_core::{ChangeSet, Diagnostic, DocId, IdeError, IdeEvent, IdeResult, LanguageId, TextChange};
@@ -1372,6 +1372,57 @@ impl EditorPane {
         self.signature.is_some()
     }
 
+    /// ⇥/⇧⇥ while the signature popup is open: next / previous argument
+    /// (signature.ts:380-393 `moveToArgument`'s move half). The decision
+    /// half lives with the interceptor: a closed popup never claims the
+    /// key, so the kit's Tab (indent, inline-completion accept) keeps its
+    /// behaviour — the reference's fall-through to snippet fields, which
+    /// the shell has none of yet (snippet.rs parks linked editing).
+    fn move_to_argument(&mut self, dir: signature::ArgumentDir, cx: &mut Context<Self>) {
+        let Some(editor) = self.kit_editor().cloned() else { return };
+        let moved = editor.update(cx, |state, cx| {
+            let head = state.cursor();
+            let len = state.text().len();
+            let start = head.saturating_sub(signature::ARGUMENT_SCAN_WINDOW).min(len);
+            let end = head.saturating_add(signature::ARGUMENT_SCAN_WINDOW).min(len);
+            let text = state.text().slice(start..end).to_string();
+            let Some(to) = signature::argument_stop(&text, head - start, dir) else { return false };
+            let to = start + to;
+            if to == head {
+                return false;
+            }
+            state.set_selected_range(to..to, cx);
+            true
+        });
+        if moved {
+            cx.notify();
+            cx.stop_propagation();
+        }
+    }
+
+    /// ⇥/⇧⇥'s gate half, signature.ts:377-385 `moveToArgument`'s guard
+    /// list: only the key pair reaches here, so the checks are the popup
+    /// open, no completion menu, an editable buffer and focus inside the
+    /// editor; a single caret is the shell's standing shape (multi-cursor
+    /// is parked). `None` = the key does its usual thing.
+    fn tab_argument_gate(
+        &self,
+        dir: signature::ArgumentDir,
+        window: &Window,
+        cx: &App,
+    ) -> Option<signature::ArgumentDir> {
+        self.signature.as_ref()?;
+        let PaneState::Ready { editor, .. } = &self.state else { return None };
+        let state = editor.read(cx);
+        if state.completion_menu_state().open
+            || !state.is_editable()
+            || !state.focus_handle(cx).contains_focused(window, cx)
+        {
+            return None;
+        }
+        Some(dir)
+    }
+
     /// The uitest surface for the semantic push: how many tokens the last
     /// completed provider answer carried (expect_semantic_tokens).
     pub fn semantic_token_count(&self) -> usize {
@@ -1458,15 +1509,26 @@ impl EditorPane {
     /// empty case closes (signature.ts:224-227).
     fn handle_signature_change(&mut self, cx: &mut Context<Self>) {
         let PaneState::Ready { editor, .. } = &self.state else { return };
+        let settings = ide_host::ops::project::settings_get(&self.host, WindowRegistry::MAIN);
         let before_caret = editor.update(cx, |state, _| {
             let caret = state.cursor();
             state.text().char_at(caret.saturating_sub(1)).map(String::from).unwrap_or_default()
         });
         let open = self.signature.is_some();
-        if signature::is_signature_trigger(&before_caret) || open {
+        // signature.ts:276-284 autoPopup: `editor.completion.parameterInfo`
+        // gates the auto open only — an open popup and cmd+p's explicit
+        // fetch keep asking. The delay is `parameter_infoDelay`
+        // (editorSettings.ts:193).
+        let auto_enabled = settings.editor.completion.parameter_info;
+        if (signature::is_signature_trigger(&before_caret) && auto_enabled) || open {
             // Timers: AUTO_POPUP_DELAY_MS when closed, REFRESH_DEBOUNCE_MS
-            // when open (signature.ts:288-289 autoPopup vs refresh).
-            let delay = if open { signature::REFRESH_DEBOUNCE_MS } else { signature::AUTO_POPUP_DELAY_MS };
+            // when open (signature.ts:288-289 autoPopup vs refresh); the
+            // auto delay is the setting, the open-state debounce fixed.
+            let delay = if open {
+                signature::REFRESH_DEBOUNCE_MS
+            } else {
+                settings.editor.completion.parameter_info_delay as u64
+            };
             self.schedule_signature_fetch(delay, cx);
         }
     }
@@ -2228,6 +2290,29 @@ impl Render for EditorPane {
                 pane.toggle_breakpoint_at(pane.path().to_path_buf(), row as u32, window, cx);
             }),
         );
+        // signature.ts:376-393 parameterTabKeys (Prec.high): ⇥/⇧⇥ with the
+        // signature popup open move to the next / previous argument. The
+        // root dispatcher and the modal cascade run before this capture (the
+        // shell's install order, key_adapter::attach), and the kit editor's
+        // own Tab handling runs after it in the same capture chain: a gated
+        // key claims here and stops propagation, an ungated one falls
+        // through to indent / inline-completion accept untouched — the TS
+        // `return false` fall-through to the snippet-field keymap.
+        let pane =
+            pane.capture_key_down(cx.listener(move |pane: &mut EditorPane, event: &KeyDownEvent, window, cx| {
+                let k = &event.keystroke;
+                let bare = gpui_kit::Modifiers::default();
+                let dir = if k.key == "tab" && k.modifiers == bare {
+                    signature::ArgumentDir::Next
+                } else if k.key == "tab" && k.modifiers == gpui_kit::Modifiers::shift() {
+                    signature::ArgumentDir::Previous
+                } else {
+                    return;
+                };
+                if pane.tab_argument_gate(dir, window, cx).is_some() {
+                    pane.move_to_argument(dir, cx);
+                }
+            }));
         match &self.state {
             PaneState::Loading => pane.child(
                 div()

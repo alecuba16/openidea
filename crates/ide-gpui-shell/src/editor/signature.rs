@@ -42,6 +42,11 @@ pub const POPUP_MAX_WIDTH: f32 = 560.0;
 pub const AUTO_POPUP_DELAY_MS: u64 = 1000;
 pub const REFRESH_DEBOUNCE_MS: u64 = 120;
 
+/// How much text the pane feeds `enclosing_paren`/`argument_spans` around
+/// the caret: signature.ts:316's `window = 4000` backward scan, plus the
+/// same reach forward so a call spanning the caret resolves.
+pub const ARGUMENT_SCAN_WINDOW: usize = 4000;
+
 /// Open state, signature.ts's `SigState`: the caret the popup anchors
 /// to and the host's answer. Plain data, unit-testable without a
 /// window. `doc_generation` pairs with the pane's editor generation so
@@ -95,6 +100,161 @@ pub fn split_signature<'a>(label: &'a str, params: &[(u32, u32)], active: usize)
 
 const OPEN: &str = "([{";
 const CLOSE: &str = ")]}";
+
+fn is_quote(c: u8) -> bool {
+    c == b'"' || c == b'\'' || c == b'`'
+}
+
+/// `/\w/`: the char before an apostrophe that makes it part of a word
+/// (`it's`, an identifier) instead of a string quote (signature.ts:314).
+fn is_word(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+/// Skips a string literal starting at `i` (its quote); the index after it
+/// (signature.ts:301-310 `skipString`). Backslash escapes jump their
+/// payload; a raw newline ends `'` and `"` strings, backticks keep going.
+fn skip_string(text: &str, i: usize) -> usize {
+    let bytes = text.as_bytes();
+    let q = bytes[i];
+    let mut j = i + 1;
+    while j < bytes.len() && bytes[j] != q {
+        if bytes[j] == b'\\' {
+            j += 1;
+        } else if bytes[j] == b'\n' && q != b'`' {
+            break;
+        }
+        j += 1;
+    }
+    j + 1
+}
+
+/// The `(` of the innermost call around `pos`, scanning the ≤4000-char
+/// window before it, brackets outside strings and line comments
+/// (signature.ts:316-330 `enclosingParen`). Byte offsets into `text`,
+/// the kit's caret coordinates. Pure, unit-tested below.
+pub fn enclosing_paren(text: &str, pos: usize) -> Option<usize> {
+    const WINDOW: usize = 4000;
+    let bytes = text.as_bytes();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut i = pos.saturating_sub(WINDOW);
+    while i < pos {
+        let c = bytes[i];
+        if is_quote(c) && !(c == b'\'' && i > 0 && is_word(bytes[i - 1])) {
+            i = skip_string(text, i) - 1;
+        } else if c == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < pos && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if OPEN.contains(c as char) {
+            stack.push(i);
+        } else if CLOSE.contains(c as char) {
+            stack.pop();
+        }
+        i += 1;
+    }
+    stack.iter().rev().find(|&&i| bytes[i] == b'(').copied()
+}
+
+/// Argument spans (trimmed; empty ones collapse to where they would start)
+/// of the call opened at `open`, strings skipped, nested brackets keeping
+/// the inner commas out; a single empty argument reads as no arguments
+/// (signature.ts:333-360 `argumentSpans`). Byte offsets. Pure,
+/// unit-tested below.
+pub fn argument_spans(text: &str, open: usize) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut depth = 0usize;
+    let mut arg_start = open + 1;
+    let push = |out: &mut Vec<(usize, usize)>, end: usize, arg_start: usize| {
+        out.push(trimmed_span(bytes, arg_start, end));
+    };
+    let mut i = open + 1;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if is_quote(c) && !(c == b'\'' && i > 0 && is_word(bytes[i - 1])) {
+            i = skip_string(text, i) - 1;
+        } else if OPEN.contains(c as char) {
+            depth += 1;
+        } else if CLOSE.contains(c as char) {
+            if depth == 0 {
+                push(&mut out, i, arg_start);
+                return if out.len() == 1 && out[0].0 == out[0].1 { Vec::new() } else { out };
+            }
+            depth -= 1;
+        } else if c == b',' && depth == 0 {
+            push(&mut out, i, arg_start);
+            arg_start = i + 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// One argument's trimmed span (signature.ts:341-347's `push`): blanks
+/// shaved off both ends, an all-blank span collapsing to its start.
+fn trimmed_span(bytes: &[u8], from: usize, to: usize) -> (usize, usize) {
+    let mut from = from;
+    let mut to = to;
+    while from < to && (bytes[from] as char).is_whitespace() {
+        from += 1;
+    }
+    while to > from && (bytes[to - 1] as char).is_whitespace() {
+        to -= 1;
+    }
+    (from, to)
+}
+
+/// The ⇥/⇧⇥ direction (signature.ts:363 `argumentStop`'s `dir`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArgumentDir {
+    Next,
+    Previous,
+}
+
+/// Caret target of ⇥ (next) / ⇧⇥ (previous) in the call around `pos`;
+/// `None` at the ends, outside any call, or when the call has no
+/// arguments — the key then does its usual thing (signature.ts:363-372
+/// `argumentStop`). The argument the caret is in: past an argument's
+/// separating comma it is that argument. Pure, unit-tested below.
+pub fn argument_stop(text: &str, pos: usize, dir: ArgumentDir) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let open = enclosing_paren(text, pos)?;
+    let args = argument_spans(text, open);
+    if args.is_empty() {
+        return None;
+    }
+    let mut current = 0usize;
+    for (i, arg) in args.iter().enumerate().skip(1) {
+        let last_comma = (0..arg.0).rev().find(|&j| bytes[j] == b',').map_or(-1, |j| j as isize);
+        if pos as isize > last_comma {
+            current = i;
+        }
+    }
+    let target = match dir {
+        ArgumentDir::Next => current as isize + 1,
+        ArgumentDir::Previous => current as isize - 1,
+    };
+    usize::try_from(target).ok().and_then(|t| args.get(t)).map(|span| span.0)
+}
+
+/// What the caret left inside a completed call's `()` owes the user
+/// (signature.ts:244-257 `parameterInfoOrLeave`, the jdtls
+/// `new ArrayList<>()` snippet case): parameter info when some signature
+/// has parameters, else the caret moves past the `)`. The fetch itself is
+/// the pane's; this is the pure decision. Pure, unit-tested below.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParameterInfoChoice {
+    Fetch,
+    Leave(usize),
+}
+
+pub fn parameter_info_or_leave(help: Option<&SignatureHelp>, inside: usize) -> ParameterInfoChoice {
+    match help {
+        Some(help) if help.signatures.iter().any(|sig| !sig.parameters.is_empty()) => ParameterInfoChoice::Fetch,
+        _ => ParameterInfoChoice::Leave(inside + 1),
+    }
+}
 
 /// The `(` before `at` that opens the list it is in, skipping nested
 /// brackets; -1 when there is none (signature.ts:60-68 `listOpen`).
@@ -490,5 +650,92 @@ mod tests {
         // non-empty answer (SignatureHelpState::help with signatures).
         let opens = !empty.signatures.is_empty();
         assert!(!opens);
+    }
+
+    #[test]
+    fn enclosing_paren_finds_the_innermost_call() {
+        // signature.ts:316-330: the `(` of the innermost call around the
+        // caret, nested brackets kept on the stack.
+        let text = "outer(inner(a, b)";
+        // pos is the caret offset, so the scan is strictly before it: a
+        // caret past inner's `)` belongs to outer's call (the `)` popped).
+        assert_eq!(enclosing_paren(text, 15), Some(11));
+        assert_eq!(enclosing_paren(text, 17), Some(5));
+        assert_eq!(enclosing_paren(text, 5), None);
+        assert_eq!(enclosing_paren(text, 6), Some(5));
+        assert_eq!(enclosing_paren("no call", 6), None);
+    }
+
+    #[test]
+    fn enclosing_paren_skips_strings_and_line_comments() {
+        // signature.ts:316-330: brackets inside strings and // comments
+        // never reach the stack; an apostrophe inside a word is not a quote.
+        let text = "f( \")\", x";
+        assert_eq!(enclosing_paren(text, 8), Some(1));
+        let commented = "f( // )\n g(";
+        assert_eq!(enclosing_paren(commented, 6), Some(1));
+        assert_eq!(enclosing_paren(commented, 11), Some(10));
+        assert_eq!(enclosing_paren("it's (x", 7), Some(5));
+    }
+
+    #[test]
+    fn argument_spans_split_on_top_level_commas() {
+        // signature.ts:333-360: trimmed spans; nested commas stay inside
+        // their argument; a single empty argument reads as no arguments.
+        let text = "f( a, g(x, y) , b )";
+        assert_eq!(argument_spans(text, 1), vec![(3, 4), (6, 13), (16, 17)]);
+        assert_eq!(argument_spans("f()", 1), Vec::<(usize, usize)>::new());
+        assert_eq!(argument_spans("f(  )", 1), Vec::<(usize, usize)>::new());
+        assert_eq!(argument_spans("f(a)", 1), vec![(2, 3)]);
+    }
+
+    #[test]
+    fn argument_spans_skip_string_contents() {
+        // signature.ts:301-310: a comma inside a string literal never
+        // splits an argument; the string `","` is one span 2..5.
+        assert_eq!(argument_spans("f(\",\")", 1), vec![(2, 5)]);
+        assert_eq!(argument_spans("f('a', b)", 1), vec![(2, 5), (7, 8)]);
+    }
+
+    #[test]
+    fn argument_stop_moves_to_the_next_and_previous_argument() {
+        // signature.ts:363-372: the caret's argument is the one whose
+        // separating comma it sits past; ⇥ lands on the next argument's
+        // start, ⇧⇥ on the previous one, None at the ends.
+        let text = "f(first, second, third)";
+        assert_eq!(argument_stop(text, 2, ArgumentDir::Next), Some(9));
+        assert_eq!(argument_stop(text, 9, ArgumentDir::Next), Some(17));
+        assert_eq!(argument_stop(text, 9, ArgumentDir::Previous), Some(2));
+        assert_eq!(argument_stop(text, 2, ArgumentDir::Previous), None);
+        assert_eq!(argument_stop(text, 17, ArgumentDir::Next), None);
+    }
+
+    #[test]
+    fn argument_stop_past_a_comma_counts_as_the_next_argument() {
+        // signature.ts:367-370: a caret right after the separating comma is
+        // already in the next argument.
+        let text = "f(a, b, c)";
+        assert_eq!(argument_stop(text, 4, ArgumentDir::Next), Some(8));
+    }
+
+    #[test]
+    fn argument_stop_outside_a_call_or_without_arguments_does_nothing() {
+        assert_eq!(argument_stop("bare word", 5, ArgumentDir::Next), None);
+        assert_eq!(argument_stop("f()", 2, ArgumentDir::Next), None);
+    }
+
+    #[test]
+    fn parameter_info_or_leave_fetches_only_with_parameters() {
+        // signature.ts:244-257: some signature with parameters keeps the
+        // popup; everything else moves the caret past the `)`.
+        let with = help(vec![sig("new ArrayList<>()", &[])], 0, 0);
+        assert_eq!(parameter_info_or_leave(Some(&with), 16), ParameterInfoChoice::Leave(17));
+
+        let params = help(vec![sig("f(x: u32)", &[(2, 7)])], 0, 0);
+        assert_eq!(parameter_info_or_leave(Some(&params), 2), ParameterInfoChoice::Fetch);
+
+        let empty = help(Vec::new(), 0, 0);
+        assert_eq!(parameter_info_or_leave(Some(&empty), 4), ParameterInfoChoice::Leave(5));
+        assert_eq!(parameter_info_or_leave(None, 4), ParameterInfoChoice::Leave(5));
     }
 }
