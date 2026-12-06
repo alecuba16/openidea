@@ -175,6 +175,30 @@ fn to_lsp_item(item: HostItem) -> CompletionItem {
     out
 }
 
+/// The client-side command an accepted item asks the editor to run after the
+/// insert (completion.ts:624-647 `runCommand`'s `CLIENT_COMMANDS` half).
+/// `editor.action.triggerParameterHints` fires signature help at the caret;
+/// everything else (`triggerSuggest`, server commands) is out of scope here
+/// and stays the pane's to wire when a hook exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcceptFollowUp {
+    /// Nothing owed after the insert.
+    None,
+    /// `editor.action.triggerParameterHints`: re-ask signature help where the
+    /// insert landed (completion.ts:647's `triggerSignatureHelp`).
+    TriggerHints,
+}
+
+/// What the accepted item's `command` owes the editor. Pure, unit-tested
+/// below; the kit's accept path (`insert_completion`) never reads `command`,
+/// so the pane runs the follow-up once it hooks the accept.
+pub fn accept_command(command: Option<&str>) -> AcceptFollowUp {
+    match command {
+        Some("editor.action.triggerParameterHints") => AcceptFollowUp::TriggerHints,
+        _ => AcceptFollowUp::None,
+    }
+}
+
 fn kind(k: CompletionKind) -> CompletionItemKind {
     use CompletionKind as K;
     match k {
@@ -229,6 +253,55 @@ pub fn install(editor: &mut EditorState, provider: Rc<HostCompletionProvider>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accept_command_maps_the_hints_command_and_drops_everything_else() {
+        // completion.ts:647: the hints command fires signature help after the
+        // insert; 624-628: only the two client commands are the editor's, and
+        // triggerSuggest is not this module's to fire either.
+        assert_eq!(accept_command(Some("editor.action.triggerParameterHints")), AcceptFollowUp::TriggerHints);
+        assert_eq!(accept_command(Some("editor.action.triggerSuggest")), AcceptFollowUp::None);
+        assert_eq!(accept_command(Some("java.completion.onDidSelect")), AcceptFollowUp::None);
+        assert_eq!(accept_command(Some("")), AcceptFollowUp::None);
+        assert_eq!(accept_command(None), AcceptFollowUp::None);
+    }
+
+    #[test]
+    fn host_command_items_carry_the_command_through_the_translation() {
+        // to_lsp_item keeps the command (172-174) so the pane's accept hook
+        // can read it once the kit exposes one.
+        let list = CompletionList {
+            is_incomplete: false,
+            items: vec![HostItem {
+                label: "main".into(),
+                label_detail: None,
+                label_description: None,
+                detail: None,
+                kind: Some(CompletionKind::Method),
+                documentation: None,
+                sort_text: None,
+                filter_text: None,
+                preselect: false,
+                deprecated: false,
+                insert_text: "main".into(),
+                is_snippet: false,
+                replace_range: None,
+                replace_range_tab: None,
+                additional_edits: Vec::new(),
+                commit_characters: Vec::new(),
+                command: Some(ide_lsp::types::Command {
+                    title: "parameter hints".into(),
+                    command: "editor.action.triggerParameterHints".into(),
+                    arguments: Vec::new(),
+                }),
+                data: None,
+                server: ide_core::ServerId(1),
+            }],
+        };
+        let CompletionResponse::List(l) = to_lsp_response(list) else { panic!("list response") };
+        let cmd = l.items[0].command.as_ref().unwrap();
+        assert_eq!(accept_command(Some(cmd.command.as_str())), AcceptFollowUp::TriggerHints);
+    }
 
     #[test]
     fn identifier_tail_trigger_follows_the_completionts_word_gate() {
