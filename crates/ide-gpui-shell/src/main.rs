@@ -1179,7 +1179,7 @@ impl Shell {
                     let Ok(plan) = plan else { return };
                     let Ok(plan) = plan else { return };
                     let _ = this.update_in(cx, |this, _window, cx| {
-                        let t = |key: &str, _params: &[(&str, &str)]| key.to_owned();
+                        let t = |key: &str, params: &[(&str, &str)]| i18n::text_catalogs(cx).tx(key, params);
                         let model = this
                             .database_results
                             .entry(path.clone())
