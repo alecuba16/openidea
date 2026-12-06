@@ -1168,10 +1168,10 @@ fn the_installing_request_can_still_cancel_its_shared_install() {
     release_install_slot("taplo", &slot);
 }
 
-/// The Rust server fallback languages use: listed with their language, installable
-/// from GitHub releases, and covered for every platform it publishes a build for.
+/// The Rust server fallback language uses: listed with its language and homepage.
+/// Language servers are discovery-only: their setup is the user's, not the IDE's.
 #[test]
-fn rust_server_fallbacks_are_listed_with_their_language_and_installable() {
+fn rust_server_fallbacks_are_listed_with_their_language() {
     let env = Env::new();
     env.script(&env.sys, "curl", "exit 0");
     let tools = env.tools();
@@ -1183,7 +1183,8 @@ fn rust_server_fallbacks_are_listed_with_their_language_and_installable() {
     assert_eq!(info.languages, [language], "{name}");
     assert_eq!(info.homepage.as_deref(), Some(homepage), "{name}");
     assert_eq!(info.status, ToolStatus::Missing, "{name}");
-    assert!(info.can_install, "{name}: {}", info.unavailable_reason.clone().unwrap_or_default());
+    assert!(!info.can_install, "{name}: language servers are discovery-only");
+    assert_eq!(info.unavailable_reason, None, "{name}");
     assert!(!info.alternatives.is_empty(), "{name}: the primary server it stands in for");
 }
 
