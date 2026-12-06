@@ -257,8 +257,12 @@ agents S1-S5 (lifecycle actions + composer, interruption control + rollback
   17-event drain with drafts, line/special/class sync, `breakpointsDialog`
   uitest name) alongside database S8 (sql lexer/reformat/unsafe, ER diagram
   model), database S9 (console pane wiring + explain flow) and the database
-  settings page. Remaining wave-6 slices:
-  agents S6-S7, github S6
+  settings page. The agents tail landed after the doc's last status cut:
+  automations editor depth and session schedules (S6, `agents/schedules.rs`)
+  and session assets + external sessions/import + interrupt-recovery rows
+  (S7, `agents/assets.rs`; the unread badge and HomeEditor port predate
+  it). Remaining wave-6 slices:
+  github S6
   (review-mode editor, sequenced with the vcs diff-editor), github S7
   (issues/gist, scope candidate); database S5/S6's desktop-only ops stay
   parked on risk 15, agents S8 aux windows on risk 16, debugger S7/S8 (JVM
