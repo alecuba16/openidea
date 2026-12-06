@@ -2062,6 +2062,7 @@
   "Not suspended": "Not suspended",
   "The debugger is not suspended": "The debugger is not suspended",
   "No active debug session": "No active debug session",
+  "Show All": "Show All",
   "{table}: {n} row(s) changed": "{table}: {n} row(s) changed",
   "Changes were not submitted": "Changes were not submitted",
   "Read-only data source.": "Read-only data source.",

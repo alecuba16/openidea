@@ -28,6 +28,7 @@
 //! `ipc::host(cx).runtime` (composer.rs fetch()'s shape).
 
 use crate::theme::IslandsTheme;
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::{AnyElement, Role, ScrollHandle, prelude::FluentBuilder};
@@ -38,6 +39,7 @@ use gpui_kit::{
 };
 use ide_agent::{
     AgentAutomation, AgentTask, AutomationRun, AutomationRunStatus, AutomationSnapshot, AutomationTrigger,
+    SaveAutomationInput,
 };
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
@@ -338,7 +340,7 @@ pub fn format_loop_interval(secs: u64) -> String {
     }
 }
 
-/// The runs-tab filter, AutomationsEditor.tsx:483-498.
+/// The runs-tab filter, AutomationsEditor.tsx:93 + :488-495.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RunFilter {
     #[default]
@@ -348,13 +350,17 @@ pub enum RunFilter {
 }
 
 impl RunFilter {
+    /// The Select options' labels, AutomationsEditor.tsx:489-493.
     pub fn label(self) -> &'static str {
         match self {
             RunFilter::All => "All runs",
             RunFilter::Unread => "Unread only",
-            RunFilter::NeedsInput => "Needs approval",
+            RunFilter::NeedsInput => "Waiting for input",
         }
     }
+
+    /// Cycle order for the keyboard/button group, AutomationsEditor.tsx:488-495.
+    pub const ALL: [RunFilter; 3] = [RunFilter::All, RunFilter::Unread, RunFilter::NeedsInput];
 }
 
 /// `filteredRuns`, AutomationsEditor.tsx:120-127.
@@ -432,8 +438,21 @@ pub struct AutomationsModel {
     pub snapshot: Option<AutomationSnapshot>,
     pub tab: AutomationsTab,
     pub run_filter: AutomatedRunFilter,
+    /// The runs tab's local filter, AutomationsEditor.tsx:93
+    /// (`useState<"all" | "unread" | "needsInput">("all")`).
+    pub editor_run_filter: RunFilter,
     pub query: String,
     pub dialog: AutomationDialogRequest,
+    /// `exportState`, AutomationsEditor.tsx:101: the exported automation's
+    /// name and markdown, shown by the export overlay.
+    pub export: Option<(String, String)>,
+    /// The import overlay's pasted markdown and error, AutomationsEditor.tsx:96-99.
+    pub import_open: bool,
+    pub import_error: Option<String>,
+    /// `previewState`, AutomationDialog.tsx:386-395: the trigger's next
+    /// firings and the preview error.
+    pub preview: Vec<f64>,
+    pub preview_error: Option<String>,
 }
 
 impl AutomationsModel {
@@ -481,6 +500,10 @@ pub struct AutomationsPane {
     model: AutomationsModel,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
+    /// The filter search input, AutomationsEditor.tsx:483-487.
+    query_input: Entity<InputState>,
+    /// The import dialog's pasted markdown, AutomationsEditor.tsx:847.
+    import_text: Entity<TextareaState>,
     _load: Option<Task<()>>,
     _op: Option<Task<()>>,
 }
@@ -492,12 +515,28 @@ pub fn automations_pane(window: &mut Window, cx: &mut App) -> Entity<Automations
 }
 
 impl AutomationsPane {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let query_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Filter automations and runs", &[]))
+        });
+        let import_text = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx);
+            state.set_auto_grow(3, 8, cx);
+            state
+        });
+        cx.subscribe(&query_input, |pane, input, _: &InputEvent, cx| {
+            pane.model.query = input.read(cx).value().to_string();
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&import_text, |_, _, _: &InputEvent, cx| cx.notify()).detach();
         let pane = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             model: AutomationsModel::default(),
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            query_input,
+            import_text,
             _load: None,
             _op: None,
         };
@@ -578,6 +617,215 @@ impl AutomationsPane {
         });
     }
 
+    /// The run row's Mark as Read, AutomationsEditor.tsx:735.
+    pub fn mark_run_read(&mut self, run_id: &str, cx: &mut Context<Self>) {
+        let run_id = run_id.to_owned();
+        self.op(cx, move |host| async move {
+            ide_host::ops::agent::agent_automation_mark_read(&host, WindowRegistry::MAIN, Some(run_id), None)
+                .await
+                .map(|_| ())
+        });
+    }
+
+    /// `handleDelete`, AutomationsEditor.tsx:210.
+    pub fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id = id.to_owned();
+        self.op(cx, move |host| async move {
+            ide_host::ops::agent::agent_automation_delete(&host, WindowRegistry::MAIN, id).await.map(|_| ())
+        });
+    }
+
+    /// `loadMoreRuns`, automationsModel.ts:765: appends the next runs page
+    /// (50 per fetch, AutomationsEditor.tsx:796's backend.runs page size).
+    pub fn load_more_runs(&mut self, cx: &mut Context<Self>) {
+        let cursor = self.model.snapshot.as_ref().and_then(|s| s.runs_next_cursor);
+        let Some(cursor) = cursor else { return };
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self._load = Some(cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::agent::agent_automation_runs(
+                        &host,
+                        WindowRegistry::MAIN,
+                        None,
+                        Some(cursor),
+                        Some(50),
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update(cx, |pane, cx| {
+                if let (Ok(page), Some(snapshot)) = (result, pane.model.snapshot.as_mut()) {
+                    // Dedup by run id, automationsModel.ts:771-776.
+                    let seen: std::collections::HashSet<String> = snapshot.runs.iter().map(|r| r.id.clone()).collect();
+                    snapshot.runs.extend(page.runs.into_iter().filter(|r| !seen.contains(&r.id)));
+                    snapshot.runs_next_cursor = page.next_cursor;
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// `handleExport`, AutomationsEditor.tsx:232-244: fetch the markdown and
+    /// show the export overlay.
+    pub fn export_markdown(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        let id = id.to_owned();
+        let name = name.to_owned();
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::agent::agent_automation_export_markdown(&host, WindowRegistry::MAIN, id).await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update(cx, |pane, cx| {
+                match result {
+                    Ok(markdown) => pane.model.export = Some((name, markdown)),
+                    Err(e) => pane.model.error = Some(e.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// `handleImport`, AutomationsEditor.tsx:246-261: `provider` falls back
+    /// to "claude" when the registry is empty (TS `providers[0]?.id ??
+    /// "claude"`, AutomationsEditor.tsx:253).
+    pub fn import_markdown(&mut self, markdown: String, chat_only: bool, provider: String, cx: &mut Context<Self>) {
+        if markdown.trim().is_empty() {
+            // "Paste a .automation.md template first."
+            self.model.import_error = Some("Paste a .automation.md template first.".to_owned());
+            cx.notify();
+            return;
+        }
+        self.model.import_error = None;
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::agent::agent_automation_import_markdown(
+                        &host,
+                        WindowRegistry::MAIN,
+                        markdown,
+                        chat_only,
+                        provider,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update(cx, |pane, cx| match result {
+                Ok(_) => {
+                    pane.model.import_open = false;
+                    pane.fetch(cx);
+                }
+                Err(e) => {
+                    pane.model.import_error = Some(e.to_string());
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// `save`, AutomationDialog.tsx:573-655: creates or updates. The
+    /// caller seeds name/prompt validation first
+    /// ("Enter a name for the automation." / "Enter instructions for the
+    /// agent.", AutomationDialog.tsx:575-581).
+    pub fn save(&mut self, input: SaveAutomationInput, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result =
+                runtime
+                    .spawn(async move {
+                        ide_host::ops::agent::agent_automation_save(&host, WindowRegistry::MAIN, input).await
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update(cx, |pane, cx| {
+                if result.is_ok() {
+                    pane.model.dialog = AutomationDialogRequest::default();
+                }
+                pane.fetch(cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// `duplicate_input`, AutomationsEditor.tsx:177-197: the duplicate menu
+    /// item's save payload (name + " (Copy)", enabled = false, id dropped).
+    pub fn duplicate_input(auto: &AgentAutomation) -> SaveAutomationInput {
+        SaveAutomationInput {
+            id: None,
+            name: format!("{} (Copy)", auto.name),
+            enabled: false,
+            prompt: auto.prompt.clone(),
+            workspace: auto.workspace.clone(),
+            continuity: auto.continuity,
+            provider: auto.provider.clone(),
+            config: auto.config.clone(),
+            permissions: auto.permissions,
+            mcp_overrides: auto.mcp_overrides.clone(),
+            skill_overrides: auto.skill_overrides.clone(),
+            memory_overrides: auto.memory_overrides.clone(),
+            trigger: auto.trigger.clone(),
+            allow_agent_schedule: auto.allow_agent_schedule,
+            clear_override: false,
+            misfire_policy: auto.misfire_policy,
+            disable_after_ms: auto.disable_after_ms,
+            max_runs: auto.max_runs,
+        }
+    }
+
+    pub fn duplicate(&mut self, auto: &AgentAutomation, cx: &mut Context<Self>) {
+        self.save(Self::duplicate_input(auto), cx);
+    }
+
+    /// `previewSchedule`, AutomationDialog.tsx:391-401: the trigger's next
+    /// 3 firings, skipped for Manual (the useEffect's early return,
+    /// AutomationDialog.tsx:388).
+    pub fn preview_schedule(&mut self, trigger: AutomationTrigger, cx: &mut Context<Self>) {
+        if matches!(trigger, AutomationTrigger::Manual) {
+            self.model.preview.clear();
+            self.model.preview_error = None;
+            cx.notify();
+            return;
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self._load = Some(cx.spawn(async move |this, cx| {
+            let result =
+                runtime
+                    .spawn(async move {
+                        ide_host::ops::agent::agent_automation_preview_schedule(&host, trigger, Some(3)).await
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update(cx, |pane, cx| {
+                match result {
+                    Ok(runs) => {
+                        pane.model.preview = runs;
+                        pane.model.preview_error = None;
+                    }
+                    Err(e) => {
+                        pane.model.preview = Vec::new();
+                        pane.model.preview_error = Some(e.to_string());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     /// The shared host-runtime hop for fire-and-refresh ops: run the op,
     /// then reload the snapshot (the `automationsChanged` event the TS
     /// side listens for carries the same reload).
@@ -599,9 +847,11 @@ impl AutomationsPane {
         }));
     }
 
-    /// One schedule row, AutomationsEditor.tsx:544-690 (subset): name,
-    /// trigger description, enabled/paused state, unread badge, the
-    /// Run Now / toggle actions.
+    /// One schedule row, AutomationsEditor.tsx:544-690: status dot state
+    /// label (Active/Idle/Paused, :585-587), name, trigger description,
+    /// unread badge (:603-609), Run Now (:618-621), pause/resume toggle
+    /// (:622-627), Edit (:628-631), Duplicate (:375-377), Export
+    /// (:379-383), Delete (:385-393).
     fn render_automation_row(&self, auto: &AgentAutomation, idx: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -611,7 +861,20 @@ impl AutomationsPane {
         let schedule = describe_trigger(&auto.trigger, describe);
         let id = auto.id.clone();
         let toggle_id = auto.id.clone();
-        let state = if !auto.enabled { "Paused" } else { "Scheduled" };
+        let edit_id = auto.id.clone();
+        let dup = auto.clone();
+        let export_id = auto.id.clone();
+        let export_name = auto.name.clone();
+        let delete_id = auto.id.clone();
+        // AutomationsEditor.tsx:587: Active when actively scheduled, Idle
+        // when enabled without a pending run, Paused otherwise.
+        let state = if is_automation_actively_scheduled(auto) {
+            "Active"
+        } else if auto.enabled {
+            "Idle"
+        } else {
+            "Paused"
+        };
         div()
             .id(("automation-row", idx))
             .h(px(ROW_HEIGHT))
@@ -623,14 +886,8 @@ impl AutomationsPane {
             .child(
                 div()
                     .id(("automation-state", idx))
-                    .role(Role::Button)
-                    .tab_index(0)
                     .rounded(px(IslandsTheme::RADIUS.control))
                     .px(px(spacing.one))
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
-                    .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
-                        pane.set_enabled(&toggle_id, false, cx);
-                    }))
                     .child(
                         Label::new(tx.tx(state, &[]))
                             .text_size(px(typography.fs_small))
@@ -676,6 +933,7 @@ impl AutomationsPane {
                     .px(px(spacing.one))
                     .text_color(theme.ink_secondary())
                     .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                     .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| pane.run_now(&id, cx)))
                     .child(
                         Label::new(tx.tx("Run Now", &[]))
@@ -683,16 +941,136 @@ impl AutomationsPane {
                             .font_family(typography.font_ui),
                     ),
             )
+            .child(
+                div()
+                    .id(("automation-toggle", idx))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(tx.tx(if auto.enabled { "Pause Schedule" } else { "Resume Schedule" }, &[]))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .px(px(spacing.one))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                        pane.set_enabled(
+                            &toggle_id,
+                            !pane
+                                .model
+                                .snapshot
+                                .as_ref()
+                                .is_some_and(|s| s.automations.iter().any(|a| a.id == toggle_id && a.enabled)),
+                            cx,
+                        );
+                    }))
+                    .child(
+                        Label::new(tx.tx(if auto.enabled { "Pause Schedule" } else { "Resume Schedule" }, &[]))
+                            .text_size(px(typography.fs_small))
+                            .font_family(typography.font_ui),
+                    ),
+            )
+            .child(
+                div()
+                    .id(("automation-edit", idx))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(tx.tx("Edit Automation", &[]))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .px(px(spacing.one))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                        // openAutomationDialog({ editing: auto }),
+                        // AutomationsEditor.tsx:628-631.
+                        if let Some(editing) = pane
+                            .model
+                            .snapshot
+                            .as_ref()
+                            .and_then(|snapshot| snapshot.automations.iter().find(|a| a.id == edit_id).cloned())
+                        {
+                            pane.model.dialog =
+                                AutomationDialogRequest { open: true, editing: Some(editing), ..Default::default() };
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        Label::new(tx.tx("Edit Automation", &[]))
+                            .text_size(px(typography.fs_small))
+                            .font_family(typography.font_ui),
+                    ),
+            )
+            .child(
+                div()
+                    .id(("automation-duplicate", idx))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(tx.tx("Duplicate", &[]))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .px(px(spacing.one))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| pane.duplicate(&dup, cx)))
+                    .child(
+                        Label::new(tx.tx("Duplicate", &[]))
+                            .text_size(px(typography.fs_small))
+                            .font_family(typography.font_ui),
+                    ),
+            )
+            .child(
+                div()
+                    .id(("automation-export", idx))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(tx.tx("Export .automation.md…", &[]))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .px(px(spacing.one))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                        pane.export_markdown(&export_id, &export_name, cx);
+                    }))
+                    .child(
+                        Label::new(tx.tx("Export .automation.md…", &[]))
+                            .text_size(px(typography.fs_small))
+                            .font_family(typography.font_ui),
+                    ),
+            )
+            .child(
+                div()
+                    .id(("automation-delete", idx))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(tx.tx("Delete…", &[]))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .px(px(spacing.one))
+                    .text_color(theme.danger())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| pane.delete(&delete_id, cx)))
+                    .child(
+                        Label::new(tx.tx("Delete…", &[]))
+                            .text_size(px(typography.fs_small))
+                            .font_family(typography.font_ui),
+                    ),
+            )
             .into_any_element()
     }
 
-    /// One run row, AutomationsEditor.tsx:696-790 (subset): automation
-    /// name, run number, status, diff summary.
+    /// One run row, AutomationsEditor.tsx:696-790: status, automation name
+    /// `#runNumber` (:718), Needs approval / Unread / Catch-up tags
+    /// (:722-736), Mark as Read (:734-737), Open Session (:738-741), error
+    /// (:743-746), started timestamp / origin / branch / diff / worktree
+    /// meta (:747-774).
     fn render_run_row(&self, run: &AutomationRun, idx: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
         let tx = i18n::text_catalogs(cx);
+        // The status text, RunStatusGlyph's aria labels
+        // (AutomationsEditor.tsx:903-910).
         let status = match run.status {
             AutomationRunStatus::Running => "Running",
             AutomationRunStatus::NeedsInput => "Needs approval",
@@ -701,6 +1079,12 @@ impl AutomationsPane {
             AutomationRunStatus::Cancelled => "Cancelled",
         };
         let task = run.task_id.clone();
+        let run_read_id = run.id.clone();
+        // Manual run / Scheduled run, AutomationsEditor.tsx:757.
+        let origin = match run.origin {
+            ide_agent::AutomationRunOrigin::Manual => "Manual run",
+            ide_agent::AutomationRunOrigin::Scheduled { .. } => "Scheduled run",
+        };
         let ink = match run.status {
             AutomationRunStatus::Failed => theme.danger(),
             AutomationRunStatus::NeedsInput => theme.warning(),
@@ -729,13 +1113,6 @@ impl AutomationsPane {
                     .font_family(typography.font_ui)
                     .text_color(ink),
             )
-            .child(
-                Label::new(format!("+{} −{}", run.added, run.removed))
-                    .id(("run-diff", idx))
-                    .text_size(px(typography.fs_small))
-                    .font_family(typography.font_ui)
-                    .text_color(theme.ink_faint()),
-            )
             .when(run.unread, |el| {
                 el.child(
                     Label::new(tx.tx("Unread", &[]))
@@ -745,7 +1122,64 @@ impl AutomationsPane {
                         .text_color(theme.accent()),
                 )
             })
+            .child(
+                Label::new(format!("{} · {}", format_short_timestamp(Some(run.started_ms)), tx.tx(origin, &[])))
+                    .id(("run-origin", idx))
+                    .text_size(px(typography.fs_small))
+                    .font_family(typography.font_ui)
+                    .text_color(theme.ink_faint()),
+            )
+            .when_some(run.branch.clone(), |el, branch| {
+                el.child(
+                    Label::new(branch)
+                        .id(("run-branch", idx))
+                        .text_size(px(typography.fs_small))
+                        .font_family(typography.font_ui)
+                        .text_color(theme.ink_faint()),
+                )
+            })
+            .when(run.added > 0 || run.removed > 0, |el| {
+                // +n −m, AutomationsEditor.tsx:767-771.
+                el.child(
+                    Label::new(format!("+{} −{}", run.added, run.removed))
+                        .id(("run-diff", idx))
+                        .text_size(px(typography.fs_small))
+                        .font_family(typography.font_ui)
+                        .text_color(theme.ink_faint()),
+                )
+            })
+            .when(run.worktree_cleaned, |el| {
+                el.child(
+                    Label::new(tx.tx("Zero-diff worktree cleaned", &[]))
+                        .id(("run-cleaned", idx))
+                        .text_size(px(typography.fs_small))
+                        .font_family(typography.font_ui)
+                        .text_color(theme.ink_faint()),
+                )
+            })
             .child(div().id(("run-spacer", idx)).flex_1())
+            .when(run.unread, |el| {
+                el.child(
+                    div()
+                        .id(("run-mark-read", idx))
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .aria_label(tx.tx("Mark as Read", &[]))
+                        .rounded(px(IslandsTheme::RADIUS.control))
+                        .px(px(spacing.one))
+                        .text_color(theme.ink_secondary())
+                        .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                        .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                        .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                            pane.mark_run_read(&run_read_id, cx);
+                        }))
+                        .child(
+                            Label::new(tx.tx("Mark as Read", &[]))
+                                .text_size(px(typography.fs_small))
+                                .font_family(typography.font_ui),
+                        ),
+                )
+            })
             .when(run.task_id.as_deref().is_some(), |el| {
                 el.child(
                     div()
@@ -756,6 +1190,7 @@ impl AutomationsPane {
                         .px(px(spacing.one))
                         .text_color(theme.ink_secondary())
                         .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                        .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                         .on_click(cx.listener(move |_pane, _e: &ClickEvent, _w, cx| {
                             if let Some(task) = task.as_deref() {
                                 cx.emit(AutomationsEvent::OpenSession { task: task.to_owned() });
@@ -770,6 +1205,311 @@ impl AutomationsPane {
             })
             .into_any_element()
     }
+    /// The import dialog, AutomationsEditor.tsx:810-865: hint, paste area,
+    /// error, Cancel + "Import Disabled" (the run() action, :833-838).
+    fn render_import_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let tx = i18n::text_catalogs(cx);
+        let error = self.model.import_error.clone();
+        let markdown = self.import_text.read(cx).value().to_string();
+        let import_text = self.import_text.clone();
+        div()
+            .id("automations-import-overlay")
+            .absolute()
+            .size_full()
+            .top_0()
+            .left_0()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(spacing.four))
+            .bg(gpui_kit::gpui::black().alpha(0.5))
+            .child(
+                div()
+                    .id("automations-import-panel")
+                    .w(px(460.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(spacing.one))
+                    .bg(theme.island())
+                    .border_1()
+                    .border_color(theme.hairline())
+                    .rounded(px(IslandsTheme::RADIUS.island))
+                    .p(px(spacing.two))
+                    .child(
+                        Label::new(tx.tx("Import .automation.md", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink()),
+                    )
+                    .when_some(error, |el, error| {
+                        el.child(
+                            Label::new(error)
+                                .id("automations-import-error")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.danger()),
+                        )
+                    })
+                    .child(
+                        Label::new(
+                            tx.tx(
+                                "Paste a portable .automation.md template (YAML frontmatter + prompt). Imported schedules start paused so you can review them before enabling.",
+                                &[],
+                            ),
+                        )
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint()),
+                    )
+                    .child(Textarea::new(&import_text))
+                    .child(
+                        div()
+                            .id("automations-import-buttons")
+                            .flex()
+                            .gap(px(spacing.one))
+                            .child(
+                                div()
+                                    .id("automations-import-cancel")
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .aria_label(tx.tx("Cancel", &[]))
+                                    .rounded(px(IslandsTheme::RADIUS.control))
+                                    .px(px(spacing.one))
+                                    .text_color(theme.ink_secondary())
+                                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                                    .on_click(cx.listener(|pane, _e: &ClickEvent, _w, cx| {
+                                        pane.model.import_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        Label::new(tx.tx("Cancel", &[]))
+                                            .text_size(px(typography.fs_small))
+                                            .font_family(typography.font_ui),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("automations-import-confirm")
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .aria_label(tx.tx("Import Disabled", &[]))
+                                    .rounded(px(IslandsTheme::RADIUS.control))
+                                    .px(px(spacing.one))
+                                    .text_color(theme.ink_secondary())
+                                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                                    .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                                        // The provider fallback, AutomationsEditor.tsx:253.
+                                        pane.import_markdown(markdown.clone(), false, "claude".to_owned(), cx);
+                                    }))
+                                    .child(
+                                        Label::new(tx.tx("Import Disabled", &[]))
+                                            .text_size(px(typography.fs_small))
+                                            .font_family(typography.font_ui),
+                                    ),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The export dialog, AutomationsEditor.tsx:866-885: the read-only
+    /// markdown, Close and "Copy Markdown" (:875-881).
+    fn render_export_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let tx = i18n::text_catalogs(cx);
+        let Some((_name, markdown)) = self.model.export.clone() else {
+            return div().into_any_element();
+        };
+        div()
+            .id("automations-export-overlay")
+            .absolute()
+            .size_full()
+            .top_0()
+            .left_0()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(spacing.four))
+            .bg(gpui_kit::gpui::black().alpha(0.5))
+            .child(
+                div()
+                    .id("automations-export-panel")
+                    .w(px(460.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(spacing.one))
+                    .bg(theme.island())
+                    .border_1()
+                    .border_color(theme.hairline())
+                    .rounded(px(IslandsTheme::RADIUS.island))
+                    .p(px(spacing.two))
+                    .child(
+                        Label::new(tx.tx("Export .automation.md", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink()),
+                    )
+                    .child(
+                        Label::new(markdown)
+                            .id("automations-export-markdown")
+                            .line_height(px(typography.fs_small * 1.4))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_muted()),
+                    )
+                    .child(
+                        div()
+                            .id("automations-export-buttons")
+                            .flex()
+                            .gap(px(spacing.one))
+                            .child(
+                                div()
+                                    .id("automations-export-close")
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .aria_label(tx.tx("Close", &[]))
+                                    .rounded(px(IslandsTheme::RADIUS.control))
+                                    .px(px(spacing.one))
+                                    .text_color(theme.ink_secondary())
+                                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                                    .on_click(cx.listener(|pane, _e: &ClickEvent, _w, cx| {
+                                        pane.model.export = None;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        Label::new(tx.tx("Close", &[]))
+                                            .text_size(px(typography.fs_small))
+                                            .font_family(typography.font_ui),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("automations-export-copy")
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .aria_label(tx.tx("Copy Markdown", &[]))
+                                    .rounded(px(IslandsTheme::RADIUS.control))
+                                    .px(px(spacing.one))
+                                    .text_color(theme.ink_secondary())
+                                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                                    .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                                        pane.model.export = None;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        Label::new(tx.tx("Copy Markdown", &[]))
+                                            .text_size(px(typography.fs_small))
+                                            .font_family(typography.font_ui),
+                                    ),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The render's body rows, AutomationsEditor.tsx:535-796: tab-switched
+    /// list with per-tab empty state and the runs' Show more footer.
+    fn body_rows(&mut self, cx: &mut Context<Self>) -> (bool, Vec<AnyElement>) {
+        let Some(snapshot) = self.model.snapshot.clone() else { return (false, Vec::new()) };
+        let query = self.model.query.clone();
+        let tab = self.model.tab;
+        match tab {
+            AutomationsTab::Schedules => {
+                let autos = filter_automations(snapshot.automations.iter(), &query);
+                if autos.is_empty() {
+                    // AutomationsEditor.tsx:538-541: the query variant names
+                    // the mismatch instead of the marketing line.
+                    let empty = if query.trim().is_empty() {
+                        "Automate recurring agent workflows"
+                    } else {
+                        "No matching automations"
+                    };
+                    (false, vec![self.empty_body(empty, cx)])
+                } else {
+                    let mut out = Vec::new();
+                    for (idx, auto) in autos.into_iter().enumerate() {
+                        out.push(self.render_automation_row(auto, idx, cx));
+                    }
+                    (false, out)
+                }
+            }
+            AutomationsTab::Runs => {
+                let runs = filter_runs(snapshot.runs.iter(), self.model.editor_run_filter, &query);
+                if runs.is_empty() {
+                    // AutomationsEditor.tsx:694-709.
+                    (false, vec![self.empty_body("No automation runs yet", cx)])
+                } else {
+                    let mut out = Vec::new();
+                    for (idx, run) in runs.into_iter().enumerate() {
+                        out.push(self.render_run_row(run, idx, cx));
+                    }
+                    // Show more, AutomationsEditor.tsx:790-796.
+                    if snapshot.runs_next_cursor.is_some() {
+                        out.push(self.show_more_row(cx));
+                    }
+                    (true, out)
+                }
+            }
+        }
+    }
+
+    fn empty_body(&self, text: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let _ = cx;
+        div()
+            .id("automations-empty")
+            .flex_1()
+            .p(px(spacing.two))
+            .child(
+                Label::new(i18n::text_catalogs(cx).tx(text, &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink_faint()),
+            )
+            .into_any_element()
+    }
+
+    fn show_more_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        div()
+            .id("automations-show-more")
+            .h(px(ROW_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_none()
+            .child(
+                div()
+                    .id("automations-show-more-button")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .px(px(spacing.one))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(|pane, _e: &ClickEvent, _w, cx| pane.load_more_runs(cx)))
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("Show more", &[]))
+                            .text_size(px(typography.fs_small))
+                            .font_family(typography.font_ui),
+                    ),
+            )
+            .into_any_element()
+    }
 }
 
 async fn load_snapshot(host: Arc<Host>, remote: bool) -> ide_core::IdeResult<AutomationSnapshot> {
@@ -781,17 +1521,8 @@ impl Render for AutomationsPane {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
-        let tx = i18n::text_catalogs(cx);
-        let loading = tx.tx("Loading…", &[]);
-        let title = tx.tx("Agent Automations", &[]);
-        let empty = tx.tx("Automate recurring agent workflows", &[]);
-        let new_automation = tx.tx("New Automation", &[]);
-        let host_pill = self.model.active_schedules_label(&|key, params| {
-            let n = params.iter().find(|(k, _)| *k == "activeSchedules").map(|(_, v)| v.clone()).unwrap_or_default();
-            if key == "1 active schedule" { key.to_owned() } else { tx.tx(key, &[("activeSchedules", n.as_str())]) }
-        });
-        let _ = tx;
-
+        let loading = i18n::text_catalogs(cx).tx("Loading…", &[]);
+        let snapshot = self.model.snapshot.clone();
         let body: AnyElement = if !self.model.loaded {
             div()
                 .flex_1()
@@ -815,48 +1546,8 @@ impl Render for AutomationsPane {
                         .text_color(theme.danger()),
                 )
                 .into_any_element()
-        } else if let Some(snapshot) = self.model.snapshot.clone() {
-            let empty_schedules = self.model.tab == AutomationsTab::Schedules
-                && filter_automations(snapshot.automations.iter(), &self.model.query).is_empty();
-            let rows: Vec<AnyElement> = if empty_schedules {
-                vec![
-                    div()
-                        .id("automations-empty")
-                        .flex_1()
-                        .p(px(spacing.two))
-                        .child(
-                            Label::new(empty.clone())
-                                .font_family(typography.font_ui)
-                                .text_size(px(typography.fs_ui))
-                                .text_color(theme.ink_faint()),
-                        )
-                        .into_any_element(),
-                ]
-            } else {
-                match self.model.tab {
-                    AutomationsTab::Runs => {
-                        let filter = match self.model.run_filter {
-                            AutomatedRunFilter::Hidden | AutomatedRunFilter::Attention | AutomatedRunFilter::All => {
-                                RunFilter::All
-                            }
-                        };
-                        let runs = filter_runs(snapshot.runs.iter(), filter, &self.model.query);
-                        let mut out = Vec::new();
-                        for (idx, run) in runs.into_iter().enumerate() {
-                            out.push(self.render_run_row(run, idx, cx));
-                        }
-                        out
-                    }
-                    AutomationsTab::Schedules => {
-                        let autos = filter_automations(snapshot.automations.iter(), &self.model.query);
-                        let mut out = Vec::new();
-                        for (idx, auto) in autos.into_iter().enumerate() {
-                            out.push(self.render_automation_row(auto, idx, cx));
-                        }
-                        out
-                    }
-                }
-            };
+        } else if snapshot.is_some() {
+            let (_, rows) = self.body_rows(cx);
             div()
                 .id("automations-list")
                 .track_scroll(&self.scroll)
@@ -870,9 +1561,27 @@ impl Render for AutomationsPane {
                 .children(rows)
                 .into_any_element()
         } else {
-            let blank: AnyElement = div().flex_1().into_any_element();
-            blank
+            div().flex_1().into_any_element()
         };
+
+        let import_overlay = self.render_import_overlay(cx);
+        let export_overlay = self.render_export_overlay(cx);
+        let tx = i18n::text_catalogs(cx);
+        let title = tx.tx("Agent Automations", &[]);
+        let new_automation = tx.tx("New Automation", &[]);
+        let host_pill = self.model.active_schedules_label(&|key, params| {
+            let n = params.iter().find(|(k, _)| *k == "activeSchedules").map(|(_, v)| v.clone()).unwrap_or_default();
+            if key == "1 active schedule" { key.to_owned() } else { tx.tx(key, &[("activeSchedules", n.as_str())]) }
+        });
+
+        // Tab badges, AutomationsEditor.tsx:455-473: automations count on
+        // Schedules, unread runs count (or run count) on Run History.
+        let schedules_badge = snapshot.as_ref().map(|s| s.automations.len().to_string()).unwrap_or_default();
+        let runs_badge = snapshot
+            .as_ref()
+            .map(|s| if s.host.unread_runs > 0 { s.host.unread_runs.to_string() } else { s.runs.len().to_string() })
+            .unwrap_or_default();
+        let unread_runs = snapshot.as_ref().map(|s| s.host.unread_runs).unwrap_or(0);
 
         div()
             .id("automations-pane")
@@ -891,12 +1600,12 @@ impl Render for AutomationsPane {
                     .h(px(30.0))
                     .flex_none()
                     .child(
-                        Label::new(title.clone())
+                        Label::new(title)
                             .text_size(px(typography.fs_small))
                             .font_family(typography.font_ui)
                             .text_color(theme.ink_muted()),
                     )
-                    .when_some(host_pill.clone(), |el, label| {
+                    .when_some(host_pill, |el, label| {
                         el.child(
                             Label::new(label)
                                 .id("automations-host-pill")
@@ -908,6 +1617,53 @@ impl Render for AutomationsPane {
                     .child(div().id("automations-header-spacer").flex_1())
                     .child(
                         div()
+                            .id("automations-import")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .aria_label(tx.tx("Import .automation.md", &[]))
+                            .rounded(px(IslandsTheme::RADIUS.control))
+                            .px(px(spacing.one))
+                            .text_color(theme.ink_secondary())
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                            .on_click(cx.listener(|pane, _e: &ClickEvent, _w, cx| {
+                                // headerMoreMenu's import item, AutomationsEditor.tsx:329-334.
+                                pane.model.import_open = true;
+                                pane.model.import_error = None;
+                                cx.notify();
+                            }))
+                            .child(
+                                Label::new(tx.tx("Import .automation.md", &[]))
+                                    .text_size(px(typography.fs_small))
+                                    .font_family(typography.font_ui),
+                            ),
+                    )
+                    .when(
+                        snapshot.as_ref().is_some_and(|s| s.automations.iter().any(is_automation_actively_scheduled)),
+                        |el| {
+                            // Pause All, AutomationsEditor.tsx:335-346.
+                            el.child(
+                                div()
+                                    .id("automations-pause-all")
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .aria_label(tx.tx("Pause All", &[]))
+                                    .rounded(px(IslandsTheme::RADIUS.control))
+                                    .px(px(spacing.one))
+                                    .text_color(theme.ink_secondary())
+                                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                                    .on_click(cx.listener(|pane, _e: &ClickEvent, _w, cx| pane.pause_all(cx)))
+                                    .child(
+                                        Label::new(tx.tx("Pause All", &[]))
+                                            .text_size(px(typography.fs_small))
+                                            .font_family(typography.font_ui),
+                                    ),
+                            )
+                        },
+                    )
+                    .child(
+                        div()
                             .id("automations-new")
                             .role(Role::Button)
                             .tab_index(0)
@@ -915,6 +1671,7 @@ impl Render for AutomationsPane {
                             .px(px(spacing.one))
                             .text_color(theme.ink_secondary())
                             .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                             .on_click(cx.listener(|pane, _e: &ClickEvent, _w, cx| {
                                 pane.model.dialog = AutomationDialogRequest {
                                     open: true,
@@ -926,13 +1683,125 @@ impl Render for AutomationsPane {
                                 cx.notify();
                             }))
                             .child(
-                                Label::new(new_automation.clone())
+                                Label::new(new_automation)
                                     .text_size(px(typography.fs_small))
                                     .font_family(typography.font_ui),
                             ),
                     ),
             )
+            // The nav row: tabs, search field, run filter, Mark All as Read,
+            // AutomationsEditor.tsx:448-503.
+            .child(
+                div()
+                    .id("automations-nav")
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.one))
+                    .px(px(spacing.two))
+                    .h(px(30.0))
+                    .flex_none()
+                    .child(
+                        div()
+                            .id("automations-tab-schedules")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .rounded(px(IslandsTheme::RADIUS.control))
+                            .px(px(spacing.one))
+                            .text_color(if self.model.tab == AutomationsTab::Schedules {
+                                theme.ink()
+                            } else {
+                                theme.ink_faint()
+                            })
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                            .on_click(cx.listener(|pane, _e: &ClickEvent, _w, cx| {
+                                pane.model.tab = AutomationsTab::Schedules;
+                                cx.notify();
+                            }))
+                            .child(
+                                Label::new(format!("{} ({})", tx.tx("Schedules", &[]), schedules_badge))
+                                    .text_size(px(typography.fs_small))
+                                    .font_family(typography.font_ui),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("automations-tab-runs")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .rounded(px(IslandsTheme::RADIUS.control))
+                            .px(px(spacing.one))
+                            .text_color(if self.model.tab == AutomationsTab::Runs {
+                                theme.ink()
+                            } else {
+                                theme.ink_faint()
+                            })
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                            .on_click(cx.listener(|pane, _e: &ClickEvent, _w, cx| {
+                                pane.model.tab = AutomationsTab::Runs;
+                                cx.notify();
+                            }))
+                            .child(
+                                Label::new(format!("{} ({})", tx.tx("Run History", &[]), runs_badge))
+                                    .text_size(px(typography.fs_small))
+                                    .font_family(typography.font_ui),
+                            ),
+                    )
+                    .child(div().id("automations-search").w(px(180.0)).child(Input::new(&self.query_input).h(px(24.0))))
+                    .when(self.model.tab == AutomationsTab::Runs, |el| {
+                        el.children(
+                            // The run filter Select, AutomationsEditor.tsx:488-495, as a
+                            // button group so it stays keyboard-operable.
+                            RunFilter::ALL.map(|filter| {
+                                let selected = self.model.editor_run_filter == filter;
+                                div()
+                                    .id(("automations-run-filter", filter as u8 as usize))
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .aria_label(tx.tx(filter.label(), &[]))
+                                    .rounded(px(IslandsTheme::RADIUS.control))
+                                    .px(px(spacing.one))
+                                    .text_color(if selected { theme.ink() } else { theme.ink_faint() })
+                                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                                    .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                                        pane.model.editor_run_filter = filter;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        Label::new(tx.tx(filter.label(), &[]))
+                                            .text_size(px(typography.fs_small))
+                                            .font_family(typography.font_ui),
+                                    )
+                            }),
+                        )
+                        .when(unread_runs > 0, |el| {
+                            // Mark All as Read, AutomationsEditor.tsx:496-499.
+                            el.child(
+                                div()
+                                    .id("automations-mark-all-read")
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .aria_label(tx.tx("Mark All as Read", &[]))
+                                    .rounded(px(IslandsTheme::RADIUS.control))
+                                    .px(px(spacing.one))
+                                    .text_color(theme.ink_secondary())
+                                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                                    .on_click(cx.listener(|pane, _e: &ClickEvent, _w, cx| pane.mark_all_read(cx)))
+                                    .child(
+                                        Label::new(tx.tx("Mark All as Read", &[]))
+                                            .text_size(px(typography.fs_small))
+                                            .font_family(typography.font_ui),
+                                    ),
+                            )
+                        })
+                    }),
+            )
             .child(body)
+            .when(self.model.import_open, |el| el.child(import_overlay))
+            .when(self.model.export.is_some(), |el| el.child(export_overlay))
             .child(Scrollbar::vertical(&self.scroll).id("automations-scrollbar-thumb").styles(|styles| {
                 styles
                     .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))

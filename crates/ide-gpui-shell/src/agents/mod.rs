@@ -14,6 +14,7 @@ pub mod model;
 pub mod plugins_market;
 pub mod registry;
 pub mod rollback;
+pub mod schedules;
 pub mod session;
 pub mod skills;
 pub mod stream;
