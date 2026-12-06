@@ -324,3 +324,14 @@ web target is a maintainer decision recorded for wave 7, not assumed here.
     a language picker. Needs a maintainer decision on the settings
     pane's widget scope (add a list row kind vs skip the row and leave
     it settings-file-only).
+14. Completion-accept commands are kit-blocked: TS fires item
+    `command`s on accept (completion.ts:624-647, e.g.
+    `editor.action.triggerParameterHints`), but gpui-component 0.12's
+    `CompletionMenu::select_item` (completion_menu.rs:286) →
+    `insert_completion` never reads `item.command` and
+    `CompletionProvider` has no accept callback. The pure decision half
+    is ported (`completion::accept_command`), but firing it needs a kit
+    API extension (on_completion_accept callback or a command read in
+    insert_completion; maintainer: kit PR). Related: the snippet-accept
+    path that `parameter_info_or_leave` hangs off does not exist in the
+    shell yet, so that pane wiring waits with it.
