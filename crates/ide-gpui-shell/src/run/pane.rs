@@ -267,6 +267,30 @@ impl RunPane {
         ipc::host(cx)
     }
 
+    /// The pane's configuration list, for Run Anything's provider group
+    /// (run/runAnything.ts matchingConfigs over the same configs).
+    pub fn config_list(&self) -> Vec<ide_run::RunConfig> {
+        self.configs.clone()
+    }
+
+    /// `run.runConfig`'s port for Run Anything: start the configuration
+    /// `id` (the TS action's config.id path, runAnything.ts `item.run`).
+    /// The pane holds the project's configs; an unknown id is a no-op,
+    /// the same honesty choose_config keeps.
+    pub fn run_config(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.configs.iter().position(|c| c.id == id) else { return };
+        self.selected = index;
+        self.start_selected(window, cx);
+    }
+
+    /// A temporary config straight from Run Anything's shell-command
+    /// fallback (model.ts shellRunConfig): started as-is, never added to
+    /// the picker's config list (detected configs come from the host).
+    pub fn run_temporary(&mut self, config: ide_run::RunConfig, window: &mut Window, cx: &mut Context<Self>) {
+        let name = config.name.clone();
+        self.start_config(config, &name, window, cx);
+    }
+
     /// Starts the selected config (reference `startRun(row.config)`,
     /// ConfigChooser.tsx:255), showing its name on the toolbar. The start
     /// is async: it runs on the host runtime, only the state fold hops

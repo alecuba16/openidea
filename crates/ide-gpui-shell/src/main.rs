@@ -31,6 +31,7 @@ use ide_gpui_shell::github::timeline::{TimelineEditor, timeline_editor};
 use ide_gpui_shell::history::{HistoryToolWindow, HistoryToolWindowEvent};
 use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
 use ide_gpui_shell::run::{RunPane, default_selection};
+use ide_gpui_shell::run_anything::{RunAnythingEvent, RunAnythingOverlay, RunTarget, push_history, shell_run_config};
 use ide_gpui_shell::search_everywhere::{DoubleShift, SeCategory, SearchEverywhereEvent, SearchEverywhereOverlay};
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
 use ide_gpui_shell::structure::{StructureToolWindow, StructureToolWindowEvent};
@@ -69,6 +70,13 @@ struct Shell {
     /// Search Everywhere overlay (SearchEverywhere.tsx), opened with double
     /// shift like the reference's "Shift Shift" binding.
     search_everywhere: Option<Entity<SearchEverywhereOverlay>>,
+    /// Run Anything overlay (RunAnything.tsx), opened with ⌃⌃
+    /// (runAnything.show) like the reference's "Ctrl Ctrl" binding.
+    run_anything: Option<Entity<RunAnythingOverlay>>,
+    /// The Run Anything command history, model.ts readHistory/pushHistory's
+    /// scope (the project root). In-memory for now; persistence follows the
+    /// recents lane.
+    run_anything_history: Vec<String>,
     /// The VCS diff currently shown in the editor slot (a change row's
     /// Enter/double-click, CommitView.tsx:278 openNode → openVcsDiff). One at
     /// a time; opening a file replaces it, Escape closes it (DiffWindow.tsx:210).
@@ -887,6 +895,63 @@ impl Shell {
             overlay.focus_input(window, cx);
         });
         self.search_everywhere = Some(overlay);
+        cx.notify();
+    }
+
+    /// Opens the Run Anything popup (RunAnything.tsx), with the shell's
+    /// command history and the run pane's configs as the provider list.
+    /// `initial` is showRunAnything's arg (a typed prefix).
+    fn open_run_anything(&mut self, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run_anything.is_some() {
+            return;
+        }
+        let history = self.run_anything_history.clone();
+        let configs =
+            if let ShellState::Ready { run, .. } = &self.state { run.read(cx).config_list() } else { Vec::new() };
+        let overlay = cx.new(|cx| RunAnythingOverlay::new(window, cx, initial, history, configs));
+        cx.subscribe_in(&overlay, window, |shell, _, event: &RunAnythingEvent, window, cx| match event {
+            RunAnythingEvent::Accepted { run, add_to_history } => {
+                // model.ts pushHistory runs before the providers try the
+                // line; the port records it on the shell's list.
+                if let Some(line) = add_to_history {
+                    push_history(&mut shell.run_anything_history, line);
+                }
+                match run {
+                    RunTarget::Config { id } => {
+                        if let ShellState::Ready { run: pane, .. } = &shell.state {
+                            pane.update(cx, |pane, cx| pane.run_config(id, window, cx));
+                        }
+                    }
+                    // The shell-command fallback: a temporary run config in
+                    // the project directory, its output in the Run tool window
+                    // (runCommandLine -> run.runConfig, model.ts shellRunConfig).
+                    RunTarget::Command { line } => {
+                        let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) else {
+                            shell.run_anything = None;
+                            shell.focus_editor_after_overlay(window, cx);
+                            cx.notify();
+                            return;
+                        };
+                        let root = ide_core::IpcPath::from(project.root.clone());
+                        if let ShellState::Ready { run: pane, .. } = &shell.state {
+                            let config = shell_run_config(line, root, cfg!(windows));
+                            pane.update(cx, |pane, cx| pane.run_temporary(config, window, cx));
+                        }
+                    }
+                }
+                shell.run_anything = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            RunAnythingEvent::Closed => {
+                shell.run_anything = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
+        self.run_anything = Some(overlay);
         cx.notify();
     }
 
@@ -1801,6 +1866,7 @@ impl Shell {
             "highlightingLevelMenu" => self.highlighting_level_menu.is_some(),
             "settings" => self.settings_window.is_some(),
             "searchEverywhere" => self.search_everywhere.is_some(),
+            "runAnything" => self.run_anything.is_some(),
             "diff" => self.diff_view.is_some(),
             "quickDocumentation" => self
                 .uitest_editor()
@@ -2332,6 +2398,21 @@ impl Shell {
                     pane.update(cx, |pane, cx| pane.unfold_all(window, cx));
                 }
             }
+            A::AddCaretNextOccurrence => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.add_caret_next_occurrence(window, cx));
+                }
+            }
+            A::SelectAllOccurrences => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.select_all_occurrences(window, cx));
+                }
+            }
+            A::UnselectOccurrence => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.unselect_occurrence(window, cx));
+                }
+            }
             A::MergeAccept(how) => {
                 if let Some(pane) = self.ready_editor() {
                     pane.update(cx, |pane, cx| pane.merge_accept(how, window, cx));
@@ -2516,6 +2597,9 @@ impl Shell {
             // find-in-conversation surface yet; the key exists so the
             // keymap's binding resolves like TS's hidden spec).
             A::FindInConversation => {}
+            // runAnything.show (run-anything/index.ts): opens the Run
+            // Anything popup over the workbench.
+            A::OpenRunAnything => self.open_run_anything("", window, cx),
         }
     }
 
@@ -2846,6 +2930,9 @@ impl Render for Shell {
                 self.search_everywhere
                     .clone()
                     .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
+                self.run_anything.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
                 self.definition_chooser
@@ -3467,6 +3554,8 @@ fn main() {
                         highlighting_level_menu: None,
                         settings_window: None,
                         search_everywhere: None,
+                        run_anything: None,
+                        run_anything_history: Vec::new(),
                         diff_view: None,
                         double_shift: DoubleShift::default(),
                         theme_mode: "light".to_string(),
@@ -4107,6 +4196,8 @@ mod tests {
             highlighting_level_menu: None,
             settings_window: None,
             search_everywhere: None,
+            run_anything: None,
+            run_anything_history: Vec::new(),
             diff_view: None,
             double_shift: DoubleShift::default(),
             theme_mode: "light".to_string(),

@@ -11,6 +11,7 @@ pub mod gutter;
 pub mod history;
 pub mod problems;
 pub mod run;
+pub mod run_anything;
 pub mod search_everywhere;
 pub mod settings;
 pub mod structure;
