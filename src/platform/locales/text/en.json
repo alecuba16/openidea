@@ -6381,5 +6381,12 @@
   "theme id used when the OS is light": "theme id used when the OS is light",
   "token stays on disk instead of a new one each run": "token stays on disk instead of a new one each run",
   "tried when the UI font lacks a glyph": "tried when the UI font lacks a glyph",
-  "wrap long lines": "wrap long lines"
+  "wrap long lines": "wrap long lines",
+  "Trust and Open Project?": "Trust and Open Project?",
+  "Trust Project": "Trust Project",
+  "Preview in Restricted Mode": "Preview in Restricted Mode",
+  "Don't Open": "Don't Open",
+  "Loading, running or building a project may execute potentially malicious code from its build scripts.": "Loading, running or building a project may execute potentially malicious code from its build scripts.",
+  "If you don't trust the source, preview the project in Restricted Mode, where project commands and tools can't run.": "If you don't trust the source, preview the project in Restricted Mode, where project commands and tools can't run.",
+  "Trust projects in": "Trust projects in"
 }
