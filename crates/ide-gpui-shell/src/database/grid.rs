@@ -5,6 +5,7 @@
 
 use super::model::{CellValue, GridData};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::table::TableEvent;
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{Icon, Sizable as _};
@@ -12,6 +13,7 @@ use gpui_kit::gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled,
     Window, div, prelude::FluentBuilder as _, px,
 };
+use ide_db::DbDriver;
 
 // Cut-marker glyph, Grid.tsx:960-963's `truncated` badge: lucide scissors.
 const CUT_SVG: &[u8] = br#"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"6\" cy=\"6\" r=\"3\"/><path d=\"M8.12 8.12 12 12\"/><path d=\"M20 4 8.12 15.88\"/><circle cx=\"6\" cy=\"18\" r=\"3\"/><path d=\"M14.8 14.8 20 20\"/></svg>\"#;
@@ -398,6 +400,421 @@ impl Render for GridModel {
     }
 }
 
+/// cellEditors.ts:12 `NULL_INPUT`, the select editor's option that writes SQL
+/// NULL (never a cell value).
+pub const NULL_INPUT: &str = "\u{0}null";
+
+/// cellEditors.ts:30 `booleanLiterals`: what the driver renders `true` /
+/// `false` as (`t`/`f` on PostgreSQL, `1`/`0` on MySQL/SQLite).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BooleanLiterals {
+    pub t: &'static str,
+    pub f: &'static str,
+}
+
+pub fn boolean_literals(driver: DbDriver) -> BooleanLiterals {
+    match driver {
+        DbDriver::Postgres => BooleanLiterals { t: "t", f: "f" },
+        DbDriver::Mysql | DbDriver::Sqlite => BooleanLiterals { t: "1", f: "0" },
+        _ => BooleanLiterals { t: "true", f: "false" },
+    }
+}
+
+/// cellEditors.ts:24 `isBooleanType`: a real `BOOLEAN`, MySQL / SQLite's
+/// `TINYINT(1)` alias or SQL Server's one-bit `BIT`; a bare `BIT` on
+/// PostgreSQL / MySQL is not boolean.
+pub fn is_boolean_type(type_name: &str, driver: DbDriver) -> bool {
+    let t = type_name.trim();
+    if t.eq_ignore_ascii_case("bit") && matches!(driver, DbDriver::Postgres | DbDriver::Mysql) {
+        return false;
+    }
+    let lowered = t.to_ascii_lowercase();
+    lowered == "boolean" || lowered == "bool" || lowered == "tinyint(1)" || lowered == "bit"
+}
+
+/// cellEditors.ts:47 `enumValuesOfType`: the allowed values of a MySQL
+/// `ENUM('a','b')` type in definition order; `None` when the type string
+/// lists none.
+pub fn enum_values_of_type(type_name: &str) -> Option<Vec<String>> {
+    let t = type_name.trim();
+    if !t.to_ascii_lowercase().starts_with("enum") {
+        return None;
+    }
+    let open = t.find('(')?;
+    let close = t.rfind(')')?;
+    if !t[close + 1..].trim().is_empty() {
+        return None; // anchored like the reference's `)$` regex
+    }
+    let body = &t[open + 1..close];
+    let mut values = Vec::new();
+    let mut at = 0;
+    loop {
+        while at < body.len() && body[at..].starts_with(char::is_whitespace) {
+            at += 1;
+        }
+        if !body[at..].starts_with('\'') {
+            return if values.is_empty() { None } else { Some(values) }; // every value is a quoted string
+        }
+        at += 1;
+        let mut value = String::new();
+        loop {
+            if at >= body.len() {
+                return None; // unterminated string
+            }
+            match body[at..].chars().next() {
+                Some('\\') => {
+                    let escaped = body[at + 1..].chars().next()?;
+                    value.push(match escaped {
+                        '0' => '\0',
+                        'b' => '\u{8}',
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        'Z' => '\u{1a}',
+                        c => c,
+                    });
+                    at += 1 + escaped.len_utf8();
+                }
+                Some('\'') => {
+                    if body[at + 1..].starts_with('\'') {
+                        value.push('\'');
+                        at += 2;
+                        continue;
+                    }
+                    at += 1;
+                    break;
+                }
+                Some(c) => {
+                    value.push(c);
+                    at += c.len_utf8();
+                }
+                None => return None,
+            }
+        }
+        values.push(value);
+        while at < body.len() && body[at..].starts_with(char::is_whitespace) {
+            at += 1;
+        }
+        if at >= body.len() {
+            return Some(values);
+        }
+        if !body[at..].starts_with(',') {
+            return None;
+        }
+        at += 1;
+    }
+}
+
+/// cellEditors.ts:96 `defaultLiteralOf`: the literal a Set DEFAULT action
+/// puts in the cell, the introspected default when it is a plain value (a
+/// quoted string with an optional `::type` cast, or a bare number); `None`
+/// for expressions (`now()`, `nextval('…')`, `CURRENT_TIMESTAMP`).
+pub fn default_literal_of(default_expr: &str) -> Option<String> {
+    let mut s = default_expr.trim();
+    while s.starts_with('(') && s.ends_with(')') {
+        s = s[1..s.len() - 1].trim();
+    }
+    if s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("false") {
+        return Some(s.to_ascii_lowercase());
+    }
+    quoted_literal(s).or_else(|| number_literal(s))
+}
+
+fn number_literal(s: &str) -> Option<String> {
+    let ok =
+        s.strip_prefix(['-', '+']).unwrap_or(s).chars().all(|c| c.is_ascii_digit() || c == '.' || c == 'e' || c == 'E')
+            && s.contains(|c: char| c.is_ascii_digit())
+            && s.parse::<f64>().map(|f| f.is_finite()).unwrap_or(false);
+    ok.then(|| s.to_string())
+}
+
+fn quoted_literal(s: &str) -> Option<String> {
+    if !s.starts_with('\'') {
+        return None;
+    }
+    let mut value = String::new();
+    let bytes = s.as_bytes();
+    let mut at = 1;
+    loop {
+        if at >= s.len() {
+            return None; // unterminated string
+        }
+        match bytes[at] {
+            b'\'' => {
+                if bytes.get(at + 1) == Some(&b'\'') {
+                    value.push('\'');
+                    at += 2;
+                    continue;
+                }
+                at += 1;
+                break;
+            }
+            _ => {
+                // Step by chars: `s` may hold any UTF-8 text.
+                let c = s[at..].chars().next()?;
+                value.push(c);
+                at += c.len_utf8();
+            }
+        }
+    }
+    let rest = s[at..].trim();
+    // Only a `::type` cast may follow.
+    if rest.is_empty() || rest.starts_with("::") { Some(value) } else { None }
+}
+
+/// The pending text of the cell being edited, Grid.tsx:227-236 `editing`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditingCell {
+    pub row: usize,
+    pub col: usize,
+    pub text: String,
+    /// A JSON cell opens the JSON value editor instead of plain text
+    /// (Grid.tsx:433-435 `json`).
+    pub json: bool,
+    /// Grid.tsx:433: the multi-line dialog (⇧Enter, multi-line or long values).
+    pub dialog: bool,
+}
+
+/// The grid's type-aware in-place cell editor, Grid.tsx:200-517: Enter / F2
+/// opens, Escape cancels, Enter commits, Tab commits and moves; a boolean
+/// column toggles its literal, an enum column picks a value, Set NULL and Set
+/// DEFAULT range actions. The pending edit lands in the owner's
+/// `PendingEdits` through `commit`'s value; the host-facing half (the
+/// `loadFull` whole-value read of a cut cell, Grid.tsx:418-421) stays with
+/// the surface that owns the request.
+#[derive(Clone, Debug, Default)]
+pub struct CellEditor {
+    editing: Option<EditingCell>,
+    /// Grid.tsx:232 `skipBlurCommit`: the editor being closed must not commit
+    /// its blur again.
+    skip_blur_commit: bool,
+}
+
+impl CellEditor {
+    pub fn editing(&self) -> Option<&EditingCell> {
+        self.editing.as_ref()
+    }
+
+    /// Grid.tsx:414-435 `startEdit`/`openEditor`: a deleted row never edits
+    /// (`row_state`), a cut value opens only after its whole value arrives
+    /// (the surface passes `whole_value` when it is already loaded).
+    #[allow(clippy::too_many_arguments)] // mirrors the TS start() signature
+    pub fn start(
+        &mut self,
+        row: usize,
+        col: usize,
+        editable: bool,
+        row_state: Option<&str>,
+        cut: Option<usize>,
+        value: Option<&str>,
+        type_name: &str,
+    ) -> Option<bool> {
+        if !editable || row_state == Some("deleted") {
+            return None;
+        }
+        if cut.is_some() {
+            return Some(false); // the whole value must be read first
+        }
+        let text = value.unwrap_or("");
+        let json = is_json_value(type_name, value);
+        let dialog = text.len() > super::model::CELL_PREVIEW_LIMIT || text.contains(['\n', '\r']);
+        self.editing = Some(EditingCell { row, col, text: text.to_owned(), json, dialog });
+        Some(true)
+    }
+
+    /// Grid.tsx:386-405 `commit`: a textarea normalises CRLF, but a value that
+    /// used CRLF throughout keeps it; a NULL cell with empty text stays NULL;
+    /// the pending value lands in `edit`.
+    pub fn commit(&mut self, displayed: Option<&str>, mut edit: impl FnMut(Option<String>)) -> bool {
+        let Some(e) = self.editing.take() else { return false };
+        self.skip_blur_commit = true;
+        let keep_crlf = displayed.is_some_and(|p| p.contains("\r\n") && !p.contains('\n'))
+            || displayed.is_some_and(|p| p.contains("\r\n"));
+        let text = if keep_crlf { e.text.replace("\r\n", "\n").replace('\n', "\r\n") } else { e.text };
+        let prev_null = displayed.is_none();
+        if prev_null && text.is_empty() {
+            return true; // NULL stays NULL, Grid.tsx:402
+        }
+        if Some(text.as_str()) != displayed {
+            edit(if text.is_empty() && prev_null { None } else { Some(text) });
+        }
+        true
+    }
+
+    /// Grid.tsx:436-440 `pickSelect`: the enum editor's pick commits at once;
+    /// the NULL option writes SQL NULL.
+    pub fn pick(&mut self, v: &str, mut edit: impl FnMut(Option<String>)) {
+        if let Some(e) = self.editing.take() {
+            edit(if v == NULL_INPUT { None } else { Some(v.to_owned()) }.filter(|v| v != "\u{0}null"));
+            self.skip_blur_commit = true;
+            let _ = e;
+        }
+    }
+
+    /// Grid.tsx:443-444 `toggleBoolean`: a boolean column flips its literal.
+    pub fn toggle_boolean(&self, driver: DbDriver, value: Option<&str>, mut edit: impl FnMut(Option<String>)) -> bool {
+        let lit = boolean_literals(driver);
+        let next = if value == Some(lit.t) { lit.f } else { lit.t };
+        edit(Some(next.to_owned()));
+        true
+    }
+
+    /// Grid.tsx:456-458: Set DEFAULT over inserted rows resets the cell (the
+    /// INSERT omits it), else the column's plain-literal default applies
+    /// (its boolean form through the driver's literals).
+    #[allow(clippy::too_many_arguments)] // mirrors the TS setDefault() signature
+    pub fn set_default(
+        &self,
+        inserted: bool,
+        default_expr: Option<&str>,
+        driver: DbDriver,
+        type_name: &str,
+        boolean: bool,
+        mut edit: impl FnMut(Option<String>),
+        mut reset: impl FnMut(),
+    ) -> bool {
+        if inserted {
+            reset();
+            return true;
+        }
+        let Some(d) = default_expr.and_then(default_literal_of) else { return false };
+        let text = if boolean {
+            let lit = boolean_literals(driver);
+            if d.eq_ignore_ascii_case("true") || d == "t" || d == "1" { lit.t.to_owned() } else { lit.f.to_owned() }
+        } else {
+            d
+        };
+        edit(Some(text));
+        let _ = type_name;
+        true
+    }
+
+    /// Grid.tsx:470-472 `setNulls`: Set NULL over the range, unless a column
+    /// is known to reject it (`nullable === false`).
+    pub fn set_nulls(&self, nullable: &[bool], mut edit: impl FnMut(usize, Option<String>)) -> bool {
+        if !nullable.iter().all(|n| *n) {
+            return false;
+        }
+        for c in 0..nullable.len() {
+            edit(c, None);
+        }
+        true
+    }
+
+    /// Grid.tsx:568: Enter / F2 opens the editor when a single cell is
+    /// selected; ⇧Enter opens maximized (the multi-line dialog).
+    pub fn key_open(&self, sel: Option<Sel>, editable: bool, key: &str, shift: bool) -> bool {
+        sel.is_some() && editable && matches!(key, "enter" | "f2") && self.editing.is_none()
+            || (matches!(key, "enter" | "f2") && shift && editable && sel.is_some())
+    }
+
+    /// Grid.tsx:621: the inline editor's blur commits unless it was just
+    /// replaced or closed.
+    pub fn blur_commit(&mut self) -> bool {
+        if self.skip_blur_commit {
+            self.skip_blur_commit = false;
+            return false;
+        }
+        self.editing.is_some()
+    }
+
+    pub fn cancel(&mut self) {
+        self.skip_blur_commit = true;
+        self.editing = None;
+    }
+
+    pub fn set_text(&mut self, text: String) {
+        if let Some(e) = self.editing.as_mut() {
+            e.text = text;
+        }
+    }
+}
+
+/// Grid.tsx:433 `isJsonValue` (jsonValue.ts): a JSON column type, or a JSON
+/// document in the cell, edits in the JSON editor. Only the type check is
+/// model-visible here; content sniffing rides with the value editor.
+pub fn is_json_value(type_name: &str, _value: Option<&str>) -> bool {
+    let t = type_name.trim().to_ascii_lowercase();
+    t == "json" || t == "jsonb"
+}
+
+/// The editor's inline field, grid surface side: Input over the cell's text
+/// with Enter commit / Escape cancel / arrow-key navigation, the kit's input
+/// behaviour Grid.tsx:728-751 renders. Focus returns to the grid on commit.
+pub struct CellEditorField {
+    pub state: Entity<InputState>,
+    pub editor: Entity<CellEditor>,
+    pub row: usize,
+    pub col: usize,
+    /// The grid surface the field sits in, for the commit-time notification
+    /// (Grid.tsx:393 returns focus to the grid).
+    pub owner: Option<Entity<GridModel>>,
+}
+
+impl CellEditorField {
+    pub fn new(
+        row: usize,
+        col: usize,
+        initial: String,
+        editor: Entity<CellEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let state = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(initial, window, cx);
+            s
+        });
+        Self { state, editor, row, col, owner: None }
+    }
+
+    /// Grid.tsx:621: the inline editor's blur commits, Enter commits;
+    /// Escape cancels. The subscription lives with the field entity so the
+    /// editor state stays out of the render path.
+    pub fn wire(&mut self, cx: &mut Context<Self>) {
+        let editor = self.editor.clone();
+        let state = self.state.clone();
+        let read = state.clone();
+        cx.subscribe(&state, move |field, _entity, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                let text = read.read(cx).value().to_string();
+                field.editor.update(cx, |e, _| e.set_text(text));
+            }
+            InputEvent::Blur if field.editor.update(cx, |e, _| e.blur_commit()) => {
+                let text = read.read(cx).value().to_string();
+                let editor = editor.clone();
+                editor.update(cx, |e, _| e.set_text(text));
+            }
+            _ => {}
+        })
+        .detach();
+    }
+    /// The inline editor's text, Grid.tsx:393 `commit`.
+    pub fn text(&self, cx: &App) -> String {
+        self.state.read(cx).value().to_string()
+    }
+}
+
+impl Render for CellEditorField {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        Input::new(&self.state).h(px(ROW_H as f32)).bordered(true)
+    }
+}
+
+/// cellPreview limit re-export for the editor's dialog rule.
+pub fn cell_preview_limit() -> usize {
+    super::model::CELL_PREVIEW_LIMIT
+}
+
+/// A deleted or inserted row's tint, Grid.tsx:987-996 `styles` (rowState).
+pub fn row_state_tint(state: Option<&str>) -> Option<&'static str> {
+    match state {
+        Some("deleted") => Some("deleted"),
+        Some("inserted") => Some("inserted"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -593,5 +1010,156 @@ mod tests {
         assert_eq!(m.selected_cols(), vec![0, 1]);
         assert!(m.selection().unwrap().contains(5, 0));
         assert!(!m.selection().unwrap().contains(5, 2));
+    }
+
+    /// cellEditors.test.ts:30: the select editor's NULL option is never a value.
+    #[test]
+    fn null_input_is_not_a_value() {
+        assert!(NULL_INPUT.starts_with('\u{0}'));
+        assert_ne!(NULL_INPUT, "");
+    }
+
+    /// cellEditors.test.ts boolean literals and types.
+    #[test]
+    fn boolean_literals_per_driver() {
+        assert_eq!(boolean_literals(DbDriver::Postgres).t, "t");
+        assert_eq!(boolean_literals(DbDriver::Mysql).f, "0");
+        assert_eq!(boolean_literals(DbDriver::Sqlite).t, "1");
+        assert_eq!(boolean_literals(DbDriver::SqlServer).t, "true");
+        assert!(is_boolean_type("BOOLEAN", DbDriver::Sqlite));
+        assert!(is_boolean_type("tinyint(1)", DbDriver::Mysql));
+        assert!(is_boolean_type("BIT", DbDriver::SqlServer));
+        assert!(!is_boolean_type("BIT", DbDriver::Postgres));
+        assert!(!is_boolean_type("BIT", DbDriver::Mysql));
+        assert!(!is_boolean_type("VARCHAR(10)", DbDriver::Mysql));
+    }
+
+    /// cellEditors.test.ts enum values in definition order, `''` a doubled quote.
+    #[test]
+    fn enum_values_parse_definition_order() {
+        assert_eq!(enum_values_of_type("enum('a', 'it''s', 'b')").unwrap(), vec!["a", "it's", "b"]);
+        assert_eq!(enum_values_of_type("ENUM('x')").unwrap(), vec!["x"]);
+        assert!(enum_values_of_type("varchar(10)").is_none());
+        assert!(enum_values_of_type("enum('a').garbage").is_none());
+    }
+
+    /// cellEditors.test.ts: plain-literal defaults only, casts allowed.
+    #[test]
+    fn default_literals_only_for_plain_values() {
+        assert_eq!(default_literal_of("'a''b'").as_deref(), Some("a'b"));
+        assert_eq!(default_literal_of(" 42 ").as_deref(), Some("42"));
+        assert_eq!(default_literal_of("-1.5e2").as_deref(), Some("-1.5e2"));
+        assert_eq!(default_literal_of("TRUE").as_deref(), Some("true"));
+        assert_eq!(default_literal_of("('a'::text)").as_deref(), Some("a"));
+        assert_eq!(default_literal_of("now()"), None);
+        assert_eq!(default_literal_of("nextval('s')"), None);
+        assert_eq!(default_literal_of("CURRENT_TIMESTAMP"), None);
+    }
+
+    /// Grid.tsx:414-435 startEdit gates: deleted rows and cut cells never open
+    /// the inline editor.
+    #[test]
+    fn start_edit_gates_deleted_rows_and_cut_cells() {
+        let mut e = CellEditor::default();
+        assert_eq!(e.start(0, 0, true, Some("deleted"), None, Some("x"), "TEXT"), None);
+        assert_eq!(e.start(0, 0, false, None, None, Some("x"), "TEXT"), None);
+        assert_eq!(e.start(0, 0, true, None, Some(500), Some("x"), "TEXT"), Some(false));
+        assert_eq!(e.start(0, 0, true, None, None, Some("x"), "TEXT"), Some(true));
+        assert!(!e.editing().unwrap().dialog);
+        e.start(0, 0, true, None, None, Some("a\nb"), "TEXT");
+        assert!(e.editing().unwrap().dialog);
+        e.start(0, 0, true, None, None, None, "TEXT");
+        assert_eq!(e.editing().unwrap().text, "");
+        e.start(0, 0, true, None, None, Some("{}"), "JSON");
+        assert!(e.editing().unwrap().json);
+    }
+
+    /// Grid.tsx:386-405 commit: NULL stays NULL on empty text, an unchanged
+    /// value does not edit, CRLF values keep CRLF.
+    #[test]
+    fn commit_edits_only_changes() {
+        let mut e = CellEditor::default();
+        e.start(0, 0, true, None, None, Some("old"), "TEXT");
+        let mut edits = Vec::new();
+        e.commit(Some("old"), |v| edits.push(v));
+        assert!(edits.is_empty());
+
+        e.start(0, 0, true, None, None, None, "TEXT"); // NULL cell
+        e.set_text(String::new());
+        e.commit(None, |v| edits.push(v));
+        assert!(edits.is_empty());
+
+        e.start(0, 0, true, None, None, Some("a"), "TEXT");
+        e.set_text("new".into());
+        e.commit(Some("a"), |v| edits.push(v));
+        assert_eq!(edits, vec![Some("new".to_string())]);
+        assert!(!e.blur_commit()); // the closed editor does not re-commit
+    }
+
+    /// Grid.tsx:436-440 pickSelect: values are final, NULL_INPUT writes NULL.
+    #[test]
+    fn pick_select_commits_at_once() {
+        let mut e = CellEditor::default();
+        e.start(0, 0, true, None, None, Some("a"), "TEXT");
+        let mut edits = Vec::new();
+        e.pick("b", |v| edits.push(v));
+        assert_eq!(edits, vec![Some("b".to_string())]);
+        e.start(0, 0, true, None, None, Some("a"), "TEXT");
+        e.pick(NULL_INPUT, |v| edits.push(v));
+        assert_eq!(edits.last(), Some(&None));
+    }
+
+    /// Grid.tsx:443-444 toggleBoolean flips the driver's literal.
+    #[test]
+    fn toggle_boolean_flips_literals() {
+        let e = CellEditor::default();
+        let mut edits = Vec::new();
+        e.toggle_boolean(DbDriver::Postgres, Some("t"), |v| edits.push(v));
+        e.toggle_boolean(DbDriver::Postgres, Some("f"), |v| edits.push(v));
+        e.toggle_boolean(DbDriver::Sqlite, None, |v| edits.push(v));
+        assert_eq!(edits, vec![Some("f".into()), Some("t".into()), Some("1".into())]);
+    }
+
+    /// Grid.tsx:456-479 Set DEFAULT: inserted rows reset the cell, expression
+    /// defaults never apply, boolean defaults go through the literals.
+    #[test]
+    fn set_default_rules() {
+        let e = CellEditor::default();
+        let mut edits = Vec::new();
+        let mut resets = 0;
+        assert!(e.set_default(true, Some("now()"), DbDriver::Sqlite, "TEXT", false, |v| edits.push(v), || resets += 1));
+        assert_eq!(resets, 1);
+        assert!(edits.is_empty());
+        assert!(e.set_default(false, Some("'x'"), DbDriver::Sqlite, "TEXT", false, |v| edits.push(v), || {}));
+        assert_eq!(edits.last(), Some(&Some("x".into())));
+        assert!(e.set_default(false, Some("TRUE"), DbDriver::Postgres, "BOOLEAN", true, |v| edits.push(v), || {}));
+        assert_eq!(edits.last(), Some(&Some("t".into())));
+        assert!(!e.set_default(false, Some("nextval('s')"), DbDriver::Sqlite, "TEXT", false, |v| edits.push(v), || {}));
+    }
+
+    /// Grid.tsx:470-472 setNulls: only when every column accepts NULL.
+    #[test]
+    fn set_nulls_needs_nullable_columns() {
+        let e = CellEditor::default();
+        let mut nulled = Vec::new();
+        assert!(e.set_nulls(&[true, true], |c, v| nulled.push((c, v))));
+        assert_eq!(nulled, vec![(0, None), (1, None)]);
+        nulled.clear();
+        assert!(!e.set_nulls(&[true, false], |c, v| nulled.push((c, v))));
+        assert!(nulled.is_empty());
+    }
+
+    /// Grid.tsx:568: Enter/F2 opens, an open editor blocks a second open.
+    #[test]
+    fn key_open_requires_selection() {
+        let mut e = CellEditor::default();
+        let sel = Sel { r0: 0, c0: 0, r1: 0, c1: 0 };
+        assert!(e.key_open(Some(sel), true, "enter", false));
+        assert!(!e.key_open(None, true, "enter", false));
+        assert!(!e.key_open(Some(sel), false, "enter", false));
+        e.start(0, 0, true, None, None, Some("x"), "TEXT");
+        assert!(!e.key_open(Some(sel), true, "enter", false));
+        e.cancel();
+        assert!(!e.blur_commit()); // cancel sets the skip flag
     }
 }

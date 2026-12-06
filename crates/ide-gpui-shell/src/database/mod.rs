@@ -2,6 +2,7 @@
 //! primitive first, then data sources + schema tree, then query console.
 
 pub mod console;
+pub mod data;
 pub mod grid;
 pub mod model;
 pub mod objects;
