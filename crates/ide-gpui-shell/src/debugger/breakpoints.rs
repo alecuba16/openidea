@@ -288,6 +288,18 @@ impl BreakpointStore {
         }
     }
 
+    /// Every file's list, cloned (the dialog snapshot's row source;
+    /// BTreeMap keeps the paths sorted, build_rows' iteration order).
+    pub fn by_file_snapshot(&self) -> BTreeMap<PathBuf, Vec<BreakpointEntry>> {
+        self.by_file.clone()
+    }
+
+    /// The verification states, cloned (the dialog snapshot's
+    /// `line_status` source).
+    pub fn statuses(&self) -> BTreeMap<u64, BreakpointStatus> {
+        self.status.clone()
+    }
+
     /// The mute flag (store.ts's `setMuted`:298). Muting does not touch the
     /// entries: the backend mapping turns them all off, like toBackend.
     pub fn muted(&self) -> bool {
@@ -729,6 +741,34 @@ mod tests {
         assert_eq!(gutter_click_kind(B::Middle, false), None);
         assert_eq!(gutter_click_kind(B::Right, true), Edit);
         assert_eq!(gutter_click_kind(B::Right, false), None);
+    }
+
+    #[test]
+    fn by_file_snapshot_is_an_independent_clone() {
+        let mut store = BreakpointStore::new();
+        let a = Path::new("/p/a.rs");
+        let b = Path::new("/p/b.rs");
+        store.toggle(a, 1);
+        store.toggle(b, 2);
+        let snapshot = store.by_file_snapshot();
+        assert_eq!(snapshot.keys().collect::<Vec<_>>(), store.by_file.keys().collect::<Vec<_>>());
+        store.toggle(a, 9);
+        assert_eq!(snapshot[a].len(), 1, "later store edits leave the snapshot alone");
+        assert_eq!(store.by_file_snapshot()[a].len(), 2);
+    }
+
+    #[test]
+    fn statuses_returns_a_copy_keyed_by_id() {
+        let mut store = BreakpointStore::new();
+        let path = Path::new("/p/a.rs");
+        store.toggle(path, 1);
+        store.apply_states(path, vec![BreakpointState { line: 1, verified: false, message: None }]);
+        let statuses = store.statuses();
+        let id = store.for_doc(path)[0].id;
+        assert!(!statuses[&id].verified);
+        store.apply_states(path, vec![BreakpointState { line: 1, verified: true, message: None }]);
+        assert!(!statuses[&id].verified, "the snapshot does not track later updates");
+        assert!(store.statuses()[&id].verified);
     }
 
     #[test]

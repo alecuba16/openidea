@@ -19,6 +19,7 @@
 //! until the tree expands rows.
 
 use super::attach::{self, AttachMode, AttachPopup, MissingAdapter};
+use super::breakpoints_dialog::{self, BreakpointsDialog, BreakpointsDialogEvent, DialogSnapshot};
 use super::console::{DebugCategory, DebugConsoleModel, DebugLine, ExpressionHistory};
 use super::session::{self, DebugSession, EventOutcome, LaunchOutcome, SessionState};
 use super::variables::VariablesFetcher;
@@ -256,6 +257,10 @@ pub struct DebugPane {
     /// on Refresh. The shell owns the entity while it renders (the
     /// Recent Projects popup's shape).
     attach_popup: Option<Entity<AttachPopup>>,
+    /// The View Breakpoints dialog (Overlays.tsx's BreakpointsDialog,
+    /// C7): open while Some; the shell renders it like the attach popup's
+    /// entity (an overlay slot), the pane only owns open/close.
+    breakpoints_dialog: Option<Entity<BreakpointsDialog>>,
     /// The launch-config picker (Overlays.tsx's ConfigChooser): open
     /// while Some, one row per debug-adapter-carrying config.
     config_chooser: Option<Entity<ConfigChooser>>,
@@ -268,10 +273,24 @@ pub struct DebugPane {
     _jvm_listen_request: Option<ide_core::RequestId>,
 }
 
-/// The attach popup's decisions, drained by the pane (the shell only
-/// routes focus): `Attach` starts the session and closes, `Closed` is
-/// Escape or an outside click (RecentPopupEvent's shape). The event
-/// type itself lives with the popup (attach.rs `AttachEvent`).
+// The attach popup's decisions are drained by the pane (the shell only
+// routes focus): `Attach` starts the session and closes, `Closed` is
+// Escape or an outside click (RecentPopupEvent's shape). The event
+// type itself lives with the popup (attach.rs `AttachEvent`).
+
+/// The pane's decisions the shell drains (the dialog's store writes
+/// and the Go to Source route). Boxed: the dialog event tree is large
+/// and every event rides listeners.
+pub enum DebugPaneEvent {
+    /// The toolbar's View Breakpoints click: the shell builds the
+    /// snapshot and calls [`DebugPane::open_breakpoints_dialog`].
+    OpenBreakpointsDialog,
+    BreakpointsDialog(Box<BreakpointsDialogEvent>),
+    BreakpointsDialogDrafts(BTreeMap<SharedString, breakpoints_dialog::DraftFields>),
+}
+
+impl EventEmitter<DebugPaneEvent> for DebugPane {}
+
 impl DebugPane {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let repl_input = cx.new(|cx| {
@@ -296,6 +315,7 @@ impl DebugPane {
             repl_input,
             scroll: ScrollHandle::new(),
             attach_popup: None,
+            breakpoints_dialog: None,
             config_chooser: None,
             _configs: None,
             _jvm_listen_request: None,
@@ -458,6 +478,67 @@ impl DebugPane {
                 Err(_) => pane.model.started(Err("listing processes failed".into())),
             });
         }));
+    }
+
+    /// The View Breakpoints dialog's data at open or refresh: the shell
+    /// owns both stores (main.rs `DebuggerState` breakpoints + the
+    /// special lane), so it builds the rows and statuses and hands the
+    /// snapshot over (Overlays.tsx:508-530 reads the stores directly;
+    /// the port's pane never touches the shell's locks).
+    pub fn open_breakpoints_dialog(&mut self, snapshot: DialogSnapshot, window: &mut Window, cx: &mut Context<Self>) {
+        let running = self.is_running();
+        let dialog = cx.new(|cx| BreakpointsDialog::new(snapshot, running, window, cx));
+        cx.subscribe_in(&dialog, window, |pane, _, event: &BreakpointsDialogEvent, window, cx| {
+            pane.drain_breakpoints_dialog_event((*event).clone(), window, cx);
+        })
+        .detach();
+        self.breakpoints_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// The dialog's store-side decisions (the dialog never locks the
+    /// stores itself): every event goes to the shell, which owns the
+    /// store writes and the host sync and calls
+    /// [`BreakpointsDialog::refresh`] back through
+    /// [`Self::refresh_breakpoints_dialog`]. Closed/GoToSource also
+    /// commit the drafts first (:535 commitRef at every close path).
+    fn drain_breakpoints_dialog_event(
+        &mut self,
+        event: BreakpointsDialogEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let closes = matches!(event, BreakpointsDialogEvent::Closed | BreakpointsDialogEvent::GoToSource { .. });
+        if closes {
+            self.commit_dialog_drafts(window, cx);
+        }
+        cx.emit(DebugPaneEvent::BreakpointsDialog(Box::new(event)));
+        if closes {
+            self.breakpoints_dialog = None;
+        }
+        cx.notify();
+    }
+
+    /// The drafts of every touched row (commitRef, :535): typed text
+    /// the store has not seen yet, shipped to the shell with the event
+    /// so the close commits like TS (`commitText` :262-283).
+    fn commit_dialog_drafts(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.breakpoints_dialog.clone() else { return };
+        let drafts = dialog.read(cx).drafts().clone();
+        cx.emit(DebugPaneEvent::BreakpointsDialogDrafts(drafts));
+    }
+
+    /// The shell's fold-back after a store change: rebuild the dialog's
+    /// rows from the fresh snapshot (Overlays.tsx's re-render on store
+    /// writes).
+    pub fn refresh_breakpoints_dialog(
+        &mut self,
+        snapshot: DialogSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialog) = self.breakpoints_dialog.clone() else { return };
+        dialog.update(cx, |dialog, cx| dialog.refresh(snapshot, window, cx));
     }
 
     /// The attach failure the popup's toast carries (Overlays.tsx
@@ -772,6 +853,28 @@ impl DebugPane {
         self.model.notice.as_ref()
     }
 
+    /// The toolbar's View Breakpoints click: the shell owns the store
+    /// locks, so the pane only asks; the dialog opens on the shell's
+    /// snapshot via [`Self::open_breakpoints_dialog`] (Overlays.tsx
+    /// reads the stores at :508; the round-trip is the port's lock
+    /// discipline).
+    pub fn request_open_breakpoints_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(DebugPaneEvent::OpenBreakpointsDialog);
+        cx.notify();
+    }
+
+    /// Whether the View Breakpoints dialog is open, for the uitest's
+    /// read verb.
+    pub fn breakpoints_dialog_open(&self) -> bool {
+        self.breakpoints_dialog.is_some()
+    }
+
+    /// The dialog entity, for the shell's overlay slot (the Recent
+    /// Projects popup's shape: the shell owns the render).
+    pub fn breakpoints_dialog(&self) -> Option<Entity<BreakpointsDialog>> {
+        self.breakpoints_dialog.clone()
+    }
+
     /// Whether the Attach to Process popup is open, for the uitest's
     /// read verb (the Recent Projects popup has no shell-side flag; the
     /// pane's own field is the honest source).
@@ -1026,6 +1129,37 @@ impl DebugPane {
                     }))
                     .child(
                         Label::new(i18n::text_catalogs(cx).tx("Attach to Process…", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            )
+            // C7's View Breakpoints (debug.viewBreakpoints, actions.ts
+            // :1330): opens the Breakpoints dialog. The snapshot comes
+            // from the shell's stores through the event round-trip (the
+            // pane never touches the shell's locks).
+            .child(
+                div()
+                    .id("debug-view-breakpoints-button")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .h(px(22.0))
+                    .px(px(IslandsTheme::SPACING.one))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
+                        pane.request_open_breakpoints_dialog(window, cx);
+                    }))
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                        if key_activates(event) {
+                            pane.request_open_breakpoints_dialog(window, cx);
+                        }
+                    }))
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("View Breakpoints", &[]))
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small)),
                     ),

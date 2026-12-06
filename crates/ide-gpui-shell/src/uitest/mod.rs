@@ -711,6 +711,7 @@ pub fn known_overlay(name: &str) -> bool {
             | "codeActions"
             | "breakpointDialog"
             | "attachPopup"
+            | "breakpointsDialog"
     )
 }
 

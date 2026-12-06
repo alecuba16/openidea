@@ -594,6 +594,14 @@ impl Shell {
             });
         })
         .detach();
+        // The pane's dialog decisions (pane.rs DebugPaneEvent): the shell
+        // owns the store writes and the host sync, and folds the fresh
+        // snapshot back into the dialog (Overlays.tsx's close/write flow).
+        let debug_dialog_pane = debug.clone();
+        cx.subscribe_in(&debug_dialog_pane, window, |shell, pane, event, window, cx| {
+            shell.drain_debug_pane_event(pane, event, window, cx);
+        })
+        .detach();
         let agents = agents_pane(window, cx);
         agents.update(cx, |pane, cx| pane.fetch(cx));
         let github = github_pane(window, cx);
@@ -1780,6 +1788,520 @@ impl Shell {
         self.open_diff_input(DiffInput::Source(source), window, cx);
     }
 
+    /// The Debug pane's dialog events (pane.rs DebugPaneEvent): the shell
+    /// owns the store writes and the host sync, then folds the fresh
+    /// snapshot back into the dialog (Overlays.tsx :497-803's close and
+    /// write re-render).
+    fn drain_debug_pane_event(
+        &mut self,
+        pane: &Entity<debugger::pane::DebugPane>,
+        event: &debugger::pane::DebugPaneEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            debugger::pane::DebugPaneEvent::OpenBreakpointsDialog => {
+                let Some(snapshot) = self.debugger.lock().ok().map(|lane| lane.dialog_snapshot()) else {
+                    return;
+                };
+                pane.update(cx, |pane, cx| pane.open_breakpoints_dialog(snapshot, window, cx));
+            }
+            debugger::pane::DebugPaneEvent::BreakpointsDialogDrafts(drafts) => {
+                self.apply_breakpoint_dialog_drafts(pane, drafts, window, cx);
+            }
+            debugger::pane::DebugPaneEvent::BreakpointsDialog(event) => {
+                self.drain_breakpoints_dialog_event(pane, (**event).clone(), window, cx);
+            }
+        }
+    }
+
+    /// One write through the breakpoints dialog ends with a host sync
+    /// shaped like TS's close path (Overlays.tsx:535 commitRef →
+    /// scheduleSync): the store write already happened at draft time, so
+    /// the sync sends the current lists and folds the fresh states back
+    /// (store.ts's applyStates) before the dialog re-renders.
+    fn sync_debug_breakpoints(
+        &mut self,
+        pane: &Entity<debugger::pane::DebugPane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lists = {
+            let Ok(store) = self.debugger.lock() else { return };
+            store.breakpoints.to_backend_all()
+        };
+        let pane = pane.clone();
+        let host = ipc::host(cx).clone();
+        let debugger = self.debugger.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let runtime = host.runtime.clone();
+            for (path, list) in lists {
+                let host = host.clone();
+                let sync_path = path.clone();
+                let breakpoints = debugger.clone();
+                let states = runtime
+                    .spawn(async move {
+                        ide_host::ops::debug::debug_set_breakpoints(
+                            &host,
+                            debugger::breakpoints::MAIN_WINDOW,
+                            sync_path.clone(),
+                            list,
+                        )
+                        .await
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+                if let (Ok(states), Ok(mut store)) = (states, breakpoints.lock()) {
+                    store.breakpoints.apply_states(&path, states);
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.refresh_breakpoints_dialog(&pane, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The special sync (special.ts:125-141 syncSpecial): methods and
+    /// fields go to the host in parallel in TS; the port sends them
+    /// sequentially — the host is the same session either way, the lists
+    /// are small, and the fold-back is one lock section. TS sends both
+    /// calls unconditionally (the empty list clears on the DAP), so the
+    /// port does too. Muted gates `enabled` on the wire shape, not the
+    /// store (`to_function_breakpoints` and `to_data_breakpoints`,
+    /// special.ts:64-79); the states fold back by position
+    /// (special.ts:133-140).
+    fn sync_debug_special(
+        &mut self,
+        pane: &Entity<debugger::pane::DebugPane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (methods, fields) = {
+            let Ok(store) = self.debugger.lock() else { return };
+            let muted = store.breakpoints.muted();
+            (store.special.sync_methods(muted), store.special.sync_fields(muted))
+        };
+        let pane = pane.clone();
+        let host = ipc::host(cx).clone();
+        let debugger = self.debugger.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut statuses = BTreeMap::new();
+            let runtime = host.runtime.clone();
+            let host_for_methods = host.clone();
+            let states = runtime
+                .spawn(async move {
+                    ide_host::ops::debug::debug_set_function_breakpoints(
+                        &host_for_methods,
+                        debugger::breakpoints::MAIN_WINDOW,
+                        methods,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            // The states fold back by list position (special.ts:133-140
+            // `m[i]`), line straight from the entry (`b.line ?? 0`): the
+            // store is read after the call, so additions and removals
+            // during the round trip cannot skew the zip — TS's fold has
+            // the same read-after-await shape.
+            if let (Ok(states), Ok(store)) = (states, debugger.lock()) {
+                let entries: Vec<(u64, Option<u32>)> = store.special.methods().iter().map(|m| (m.id, m.line)).collect();
+                for ((id, line), state) in entries.iter().zip(states.iter()) {
+                    statuses.insert(
+                        *id,
+                        debugger::breakpoints::BreakpointStatus {
+                            verified: state.verified,
+                            message: state.message.clone(),
+                            line: line.unwrap_or(0),
+                        },
+                    );
+                }
+            }
+            let host_for_fields = host.clone();
+            let states = runtime
+                .spawn(async move {
+                    ide_host::ops::debug::debug_set_data_breakpoints(
+                        &host_for_fields,
+                        debugger::breakpoints::MAIN_WINDOW,
+                        fields,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            if let (Ok(states), Ok(store)) = (states, debugger.lock()) {
+                let entries: Vec<(u64, Option<u32>)> = store.special.fields().iter().map(|f| (f.id, f.line)).collect();
+                for ((id, line), state) in entries.iter().zip(states.iter()) {
+                    statuses.insert(
+                        *id,
+                        debugger::breakpoints::BreakpointStatus {
+                            verified: state.verified,
+                            message: state.message.clone(),
+                            line: line.unwrap_or(0),
+                        },
+                    );
+                }
+            }
+            if let Ok(mut store) = debugger.lock() {
+                store.special.merge_statuses(statuses);
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.refresh_breakpoints_dialog(&pane, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The exception-class sync (exceptionClasses.ts:81-93 scheduleSync →
+    /// debugSetExceptionClassBreakpoints): one wire call with the
+    /// muted-gated shape; the op returns no states, so nothing folds
+    /// back (TS's list state is its own truth).
+    fn sync_debug_classes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let list = {
+            let Ok(store) = self.debugger.lock() else { return };
+            let muted = store.breakpoints.muted();
+            store.special.sync_classes(muted)
+        };
+        let host = ipc::host(cx).clone();
+        cx.spawn_in(window, async move |_this, _cx| {
+            let runtime = host.runtime.clone();
+            let host_for_classes = host.clone();
+            let _ = runtime
+                .spawn(async move {
+                    ide_host::ops::debug::debug_set_exception_class_breakpoints(&host_for_classes, list).await
+                })
+                .await;
+        })
+        .detach();
+    }
+
+    /// The exception-filters sync (exceptions.ts:159-168 push): one
+    /// windowless op with the choices map, after every filter flip.
+    fn sync_debug_exception_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let choices = {
+            let Ok(store) = self.debugger.lock() else { return };
+            store.special.exception_choices().clone()
+        };
+        let host = ipc::host(cx).clone();
+        cx.spawn_in(window, async move |_this, _cx| {
+            let runtime = host.runtime.clone();
+            let host_for_filters = host.clone();
+            let _ = runtime
+                .spawn(async move {
+                    ide_host::ops::debug::debug_set_exception_breakpoints(&host_for_filters, choices).await
+                })
+                .await;
+        })
+        .detach();
+    }
+
+    /// The dialog's fold-back (Overlays.tsx's re-render on store
+    /// writes): rebuild the snapshot under the lock, hand it to the
+    /// pane, which refreshes the dialog entity.
+    fn refresh_breakpoints_dialog(
+        &mut self,
+        pane: &Entity<debugger::pane::DebugPane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = self.debugger.lock().ok().map(|store| store.dialog_snapshot());
+        if let Some(snapshot) = snapshot {
+            pane.update(cx, |pane, cx| pane.refresh_breakpoints_dialog(snapshot, window, cx));
+        }
+    }
+
+    /// The Add arms' row selection (Overlays.tsx:595/:601
+    /// `setSelected(addMethodBreakpoint("").id)`): route through the
+    /// pane's dialog entity.
+    fn select_breakpoints_dialog_row(
+        &mut self,
+        pane: &Entity<debugger::pane::DebugPane>,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialog) = pane.read(cx).breakpoints_dialog() else { return };
+        dialog.update(cx, |dialog, cx| dialog.select(id.to_string().into(), window, cx));
+    }
+
+    /// One decision through the breakpoints dialog (the pane already
+    /// committed the drafts before Close events, pane.rs
+    /// `drain_breakpoints_dialog_event`): the shell owns the store
+    /// writes, then syncs the touched lane to the host and folds the
+    /// fresh snapshot back. TS debounces each store's sync by 120ms
+    /// (store.ts:100, special.ts:120, exceptionClasses.ts:83); the
+    /// port syncs immediately after the event — the write already
+    /// happened, the debounce only coalesces bursts the dialog's
+    /// single-commit edits do not produce.
+    fn drain_breakpoints_dialog_event(
+        &mut self,
+        pane: &Entity<debugger::pane::DebugPane>,
+        event: debugger::breakpoints_dialog::BreakpointsDialogEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use debugger::breakpoints_dialog::BreakpointsDialogEvent as E;
+        match event {
+            E::Closed => {}
+            E::GoToSource { path, line } => self.open_editor_at(path, line, 0, window, cx),
+            E::RemoveLine { path, line } => {
+                if let Ok(mut store) = self.debugger.lock() {
+                    store.breakpoints.remove_at(&path, line);
+                }
+                self.sync_debug_breakpoints(pane, window, cx);
+                self.refresh_breakpoints_dialog(pane, window, cx);
+            }
+            E::RemoveSpecial { key } => {
+                if let Ok(mut store) = self.debugger.lock() {
+                    store.special.remove(key);
+                }
+                self.sync_debug_special(pane, window, cx);
+                self.refresh_breakpoints_dialog(pane, window, cx);
+            }
+            E::RemoveClass { key } => {
+                if let Ok(mut store) = self.debugger.lock() {
+                    store.special.remove_class(key);
+                }
+                self.sync_debug_classes(window, cx);
+                self.refresh_breakpoints_dialog(pane, window, cx);
+            }
+            // setMuted reschedules every file's sync (store.ts:302) and
+            // the special/class subscribers re-push their lists
+            // (special.ts:299, exceptionClasses.ts:153).
+            E::SetMuted(on) => {
+                if let Ok(mut store) = self.debugger.lock() {
+                    store.breakpoints.set_muted(on);
+                }
+                self.sync_debug_breakpoints(pane, window, cx);
+                self.sync_debug_special(pane, window, cx);
+                self.sync_debug_classes(window, cx);
+                self.refresh_breakpoints_dialog(pane, window, cx);
+            }
+            // The Add buttons select the fresh row (Overlays.tsx:595
+            // `setSelected(addMethodBreakpoint("").id)`), and setLists
+            // schedules the sync (special.ts:159).
+            E::AddMethod => {
+                let id = self.debugger.lock().ok().map(|mut store| store.special.add_method_blank());
+                if let Some(id) = id {
+                    self.refresh_breakpoints_dialog(pane, window, cx);
+                    self.select_breakpoints_dialog_row(pane, id, window, cx);
+                    self.sync_debug_special(pane, window, cx);
+                }
+            }
+            // Overlays.tsx:601 `setSelected(addExceptionClass("").id)`;
+            // setList schedules the sync (exceptionClasses.ts:123).
+            E::AddExceptionClass => {
+                let id = self.debugger.lock().ok().map(|mut store| store.special.add_class_blank());
+                if let Some(id) = id {
+                    self.refresh_breakpoints_dialog(pane, window, cx);
+                    self.select_breakpoints_dialog_row(pane, id, window, cx);
+                    self.sync_debug_classes(window, cx);
+                }
+            }
+            // Remove All Breakpoints (:562-566) clears all three stores
+            // (`removeAllBreakpoints` + `removeAllExceptionClasses`).
+            E::RemoveAll => {
+                if let Ok(mut store) = self.debugger.lock() {
+                    store.breakpoints.remove_all();
+                    store.special.remove_all_special();
+                }
+                self.sync_debug_breakpoints(pane, window, cx);
+                self.sync_debug_special(pane, window, cx);
+                self.sync_debug_classes(window, cx);
+                self.refresh_breakpoints_dialog(pane, window, cx);
+            }
+
+            // A checkbox flipped an entry's enabled flag (:661/:677/:703): the
+            // store write re-renders the dialog and reschedules the
+            // store's sync (setFile/setLists/setList).
+            E::SetLineEnabled { path, line, enabled } => {
+                if let Ok(mut store) = self.debugger.lock() {
+                    store.breakpoints.update_at(
+                        &path,
+                        line,
+                        debugger::breakpoints::BreakpointPatch { enabled: Some(enabled), ..Default::default() },
+                    );
+                }
+                self.sync_debug_breakpoints(pane, window, cx);
+                self.refresh_breakpoints_dialog(pane, window, cx);
+            }
+            E::SetSpecialEnabled { key, enabled } => {
+                if let Ok(mut store) = self.debugger.lock() {
+                    store.special.update_method(
+                        key,
+                        debugger::special::MethodPatch { enabled: Some(enabled), ..Default::default() },
+                    );
+                    store.special.update_field(
+                        key,
+                        debugger::special::FieldPatch { enabled: Some(enabled), ..Default::default() },
+                    );
+                }
+                self.sync_debug_special(pane, window, cx);
+                self.refresh_breakpoints_dialog(pane, window, cx);
+            }
+            E::SetClassEnabled { key, enabled } => {
+                if let Ok(mut store) = self.debugger.lock() {
+                    store.special.update_class(
+                        key,
+                        debugger::special::ExceptionClassPatch { enabled: Some(enabled), ..Default::default() },
+                    );
+                }
+                self.sync_debug_classes(window, cx);
+                self.refresh_breakpoints_dialog(pane, window, cx);
+            }
+            // The any-exception row: both filters together (:669-676,
+            // exceptions.ts:122 `setAnyException` → push).
+            E::SetAnyException(on) => {
+                if let Ok(mut store) = self.debugger.lock() {
+                    store.special.set_any_exception(on);
+                }
+                self.sync_debug_exception_filters(window, cx);
+                self.refresh_breakpoints_dialog(pane, window, cx);
+            }
+            // ExceptionClassDetail.tsx:109-113/:116-119: class toggles
+            // write the entry and reschedule the class sync (:123).
+            E::SetClassCaught { key, on } => {
+                if let Ok(mut store) = self.debugger.lock() {
+                    store.special.update_class(
+                        key,
+                        debugger::special::ExceptionClassPatch { caught: Some(on), ..Default::default() },
+                    );
+                }
+                self.sync_debug_classes(window, cx);
+                self.refresh_breakpoints_dialog(pane, window, cx);
+            }
+            E::SetClassUncaught { key, on } => {
+                if let Ok(mut store) = self.debugger.lock() {
+                    store.special.update_class(
+                        key,
+                        debugger::special::ExceptionClassPatch { uncaught: Some(on), ..Default::default() },
+                    );
+                }
+                self.sync_debug_classes(window, cx);
+                self.refresh_breakpoints_dialog(pane, window, cx);
+            }
+            E::SetClassFiltersEnabled { key, on } => {
+                if let Ok(mut store) = self.debugger.lock() {
+                    store.special.update_class(
+                        key,
+                        debugger::special::ExceptionClassPatch {
+                            class_filters_enabled: Some(on),
+                            ..Default::default()
+                        },
+                    );
+                }
+                self.sync_debug_classes(window, cx);
+                self.refresh_breakpoints_dialog(pane, window, cx);
+            }
+            // One adapter filter's checkbox (:788, exceptions.ts:136
+            // `setExceptionFilter` → push, :159-168).
+            E::SetExceptionFilter { adapter, filter, enabled } => {
+                if let Ok(mut store) = self.debugger.lock() {
+                    store.special.set_exception_filter(&adapter, &filter, enabled);
+                }
+                self.sync_debug_exception_filters(window, cx);
+                self.refresh_breakpoints_dialog(pane, window, cx);
+            }
+        }
+    }
+
+    /// Applies the drafts of every touched row (commitRef, :535): the row
+    /// kind decides the slot layout — line rows condition/hit/log with
+    /// `log_eval` gating the log slot (:262-283, :274), special rows
+    /// name/condition/hit (:845-857), class rows class name/filters
+    /// (ExceptionClassDetail.tsx:72-90). TS writes by id into the store
+    /// that owns it, and every write reschedules its store's sync
+    /// (scheduleSync); the port's ids come from per-store counters, so
+    /// the write targets the first store whose id matches. Blank text
+    /// clears the attribute (commitText's `trim() || null`).
+    fn apply_breakpoint_dialog_drafts(
+        &mut self,
+        pane: &Entity<debugger::pane::DebugPane>,
+        drafts: &BTreeMap<SharedString, debugger::breakpoints_dialog::DraftFields>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut touched_lines = false;
+        let mut touched_special = false;
+        let mut touched_classes = false;
+        {
+            let mut lane = match self.debugger.lock() {
+                Ok(lane) => lane,
+                Err(_) => return,
+            };
+            for (key, draft) in drafts {
+                let Ok(id) = key.parse::<u64>() else {
+                    continue; // the any-exception row has no editors
+                };
+                let line_row = lane
+                    .breakpoints
+                    .by_file_snapshot()
+                    .into_iter()
+                    .find_map(|(path, list)| list.iter().find(|bp| bp.id == id).cloned().map(|bp| (bp, path)));
+                if let Some((bp, path)) = line_row {
+                    let patch = debugger::breakpoints::BreakpointPatch {
+                        condition: debugger::breakpoints_dialog::trimmed_draft(&draft.text_a),
+                        hit_condition: debugger::breakpoints_dialog::trimmed_draft(&draft.text_b),
+                        log_message: draft
+                            .log_eval
+                            .then(|| debugger::breakpoints_dialog::trimmed_draft(&draft.text_c))
+                            .flatten(),
+                        ..Default::default()
+                    };
+                    let _ = lane.breakpoints.update_at(&path, bp.line, patch);
+                    touched_lines = true;
+                    continue;
+                }
+                if lane.special.methods().iter().any(|m| m.id == id) {
+                    let _ = lane.special.update_method(
+                        id,
+                        debugger::special::MethodPatch {
+                            name: Some(draft.text_a.clone()),
+                            condition: debugger::breakpoints_dialog::trimmed_draft(&draft.text_b),
+                            hit_condition: debugger::breakpoints_dialog::trimmed_draft(&draft.text_c),
+                            ..Default::default()
+                        },
+                    );
+                    touched_special = true;
+                    continue;
+                }
+                if lane.special.fields().iter().any(|f| f.id == id) {
+                    let _ = lane.special.update_field(
+                        id,
+                        debugger::special::FieldPatch {
+                            condition: debugger::breakpoints_dialog::trimmed_draft(&draft.text_a),
+                            hit_condition: debugger::breakpoints_dialog::trimmed_draft(&draft.text_b),
+                            ..Default::default()
+                        },
+                    );
+                    touched_special = true;
+                    continue;
+                }
+                if lane.special.classes().iter().any(|c| c.id == id) {
+                    let _ = lane.special.update_class(
+                        id,
+                        debugger::special::ExceptionClassPatch {
+                            class_name: Some(draft.text_a.clone()),
+                            class_filters: Some(draft.text_b.clone()),
+                            ..Default::default()
+                        },
+                    );
+                    touched_classes = true;
+                }
+            }
+        }
+        if touched_lines {
+            self.sync_debug_breakpoints(pane, window, cx);
+        }
+        if touched_special {
+            self.sync_debug_special(pane, window, cx);
+        }
+        if touched_classes {
+            self.sync_debug_classes(window, cx);
+        }
+        self.refresh_breakpoints_dialog(pane, window, cx);
+    }
     /// Shows raw before/after texts as a diff (the replace preview's
     /// compareTexts, diffViewer.ts): the same surface, the texts never
     /// touch the worktree.
@@ -2679,6 +3201,12 @@ impl Shell {
             "breakpointDialog" => self.uitest_editor().is_some_and(|pane| pane.read(cx).breakpoint_dialog_open()),
             "attachPopup" => match &self.state {
                 ShellState::Ready { debug, .. } => debug.read(cx).attach_popup_open(),
+                _ => false,
+            },
+            // The View Breakpoints dialog (Overlays.tsx's DebuggerOverlays):
+            // the Debug pane owns the entity, the shell renders the overlay.
+            "breakpointsDialog" => match &self.state {
+                ShellState::Ready { debug, .. } => debug.read(cx).breakpoints_dialog_open(),
                 _ => false,
             },
             _ => false, // parse validated; unreachable arm for safety
@@ -4031,6 +4559,17 @@ impl Render for Shell {
                 self.highlighting_level_menu
                     .clone()
                     .map(|menu| div().absolute().top_0().left_0().size_full().child(menu)),
+            )
+            .children(
+                // The breakpoints dialog (Overlays.tsx mounts DebuggerOverlays
+                // above the workbench): the pane owns the entity, the shell
+                // renders it in the overlay slot so it paints above everything.
+                if let ShellState::Ready { debug, .. } = &self.state {
+                    debug.read(cx).breakpoints_dialog()
+                } else {
+                    None
+                }
+                .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             );
         root
     }

@@ -18,10 +18,7 @@
 use ide_core::DebugSessionId;
 use ide_dap::{DataBreakpoint, DataBreakpointInfo, ExceptionClassBreakpoint, ExceptionFilter, FunctionBreakpoint};
 use ide_host::Host;
-use ide_host::ops::debug::{
-    debug_data_breakpoint_info, debug_exception_filters, debug_set_data_breakpoints, debug_set_exception_breakpoints,
-    debug_set_exception_class_breakpoints, debug_set_function_breakpoints,
-};
+use ide_host::ops::debug::{debug_data_breakpoint_info, debug_exception_filters};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -337,6 +334,25 @@ impl SpecialStore {
         self.status.get(&id)
     }
 
+    /// The verification states, cloned (the dialog snapshot's
+    /// `special_status` source).
+    pub fn statuses(&self) -> BTreeMap<u64, BreakpointStatus> {
+        self.status.clone()
+    }
+
+    /// The choices map `debugSetExceptionBreakpoints` pushes
+    /// (exceptions.ts:159-168), adapter-scoped keys (`choice_key` shape).
+    pub fn exception_choices(&self) -> &BTreeMap<String, bool> {
+        &self.exception_choices
+    }
+
+    /// Merges verification states by id: the sync-free half of
+    /// [`Self::sync`], for callers that hold the states from their own host
+    /// call (the shell owns the async discipline).
+    pub fn merge_statuses(&mut self, statuses: BTreeMap<u64, BreakpointStatus>) {
+        self.status.extend(statuses);
+    }
+
     // --- method breakpoints (special.ts's add/toggle) ----------------------
 
     /// Adds a method breakpoint, name trimmed (`addMethodBreakpoint`,
@@ -353,6 +369,13 @@ impl SpecialStore {
         };
         self.methods.push(bp.clone());
         bp
+    }
+
+    /// The dialog's Add Method Breakpoint button (`addMethodBreakpoint("")`,
+    /// Overlays.tsx:591): a blank entry the detail editor fills in. Returns
+    /// the id so the dialog can select it.
+    pub fn add_method_blank(&mut self) -> u64 {
+        self.add_method("", None).id
     }
 
     /// Toggles the method breakpoint on `path:line` (adds `name` when there
@@ -431,6 +454,21 @@ impl SpecialStore {
         None
     }
 
+    /// Patches a method breakpoint (`updateSpecial`, Overlays.tsx:682).
+    /// Returns the patched entry, or `None` when there is no such one.
+    pub fn update_method(&mut self, id: u64, patch: MethodPatch) -> Option<&MethodBreakpoint> {
+        let entry = self.methods.iter_mut().find(|m| m.id == id)?;
+        patch.apply(entry);
+        Some(entry)
+    }
+
+    /// Patches a field watchpoint the same way.
+    pub fn update_field(&mut self, id: u64, patch: FieldPatch) -> Option<&FieldWatchpoint> {
+        let entry = self.fields.iter_mut().find(|f| f.id == id)?;
+        patch.apply(entry);
+        Some(entry)
+    }
+
     /// Removes one special breakpoint either list (`removeSpecial`,
     /// special.ts:201). Returns `true` when one was there.
     pub fn remove(&mut self, id: u64) -> bool {
@@ -459,6 +497,14 @@ impl SpecialStore {
         }
     }
 
+    /// Clears every list: methods, watchpoints and exception classes (the
+    /// dialog's Remove All Breakpoints, Overlays.tsx:562-566). The shell
+    /// then syncs the three empty lists; exception choices are untouched.
+    pub fn remove_all_special(&mut self) {
+        self.remove_all();
+        self.remove_all_classes();
+    }
+
     /// The method breakpoints / watchpoints whose gutter icon is in `path`
     /// (`specialAt`, special.ts:223).
     pub fn at(&self, path: &Path) -> Vec<u32> {
@@ -482,6 +528,15 @@ impl SpecialStore {
         true
     }
 
+    /// The any-exception checkbox sets both filters together (Overlays.tsx's
+    /// `anyException` handler, :638-642). Returns `true` when either choice
+    /// changed.
+    pub fn set_any_exception(&mut self, on: bool) -> bool {
+        let a = self.set_exception_filter(ANY_EXCEPTION_ADAPTER, "caught", on);
+        let b = self.set_exception_filter(ANY_EXCEPTION_ADAPTER, "uncaught", on);
+        a || b
+    }
+
     /// Pulls the filters of live sessions into the cache
     /// (`refreshExceptionFilters`, exceptions.ts:144). Returns the changed
     /// adapters, the dialog's re-render signal.
@@ -497,12 +552,6 @@ impl SpecialStore {
         }
         self.exception_known = merge_known(std::mem::take(&mut self.exception_known), &reports);
         Ok(changed)
-    }
-
-    /// Mirrors the choices to the backend, which applies them to every
-    /// session (`push`, exceptions.ts:130).
-    pub async fn push_exception_choices(&self, host: &Host) -> ide_core::IdeResult<()> {
-        debug_set_exception_breakpoints(host, self.exception_choices.clone()).await
     }
 
     // --- exception classes (addExceptionClass et al.) -----------------------
@@ -521,6 +570,13 @@ impl SpecialStore {
         };
         self.classes.push(bp.clone());
         bp
+    }
+
+    /// The dialog's Add Java Exception Breakpoint button
+    /// (`addExceptionClass("")`, exceptionClasses.ts:126). Returns the id so
+    /// the dialog can select it.
+    pub fn add_class_blank(&mut self) -> u64 {
+        self.add_class("").id
     }
 
     /// Flips caught/uncaught/enabled of one class entry (`updateExceptionClass`'s
@@ -544,35 +600,87 @@ impl SpecialStore {
         self.classes.clear();
     }
 
-    /// Mirrors the class list to the backend, which arms it in every session
-    /// that takes it (`syncExceptionClasses`, exceptionClasses.ts:91).
-    pub async fn sync_classes(&self, host: &Host, muted: bool) -> ide_core::IdeResult<()> {
-        debug_set_exception_class_breakpoints(host, to_exception_class_breakpoints(&self.classes, muted)).await
+    // --- sync payloads (the shell sends them; the host call stays out) ----
+
+    /// The methods payload for `debug_set_function_breakpoints`; the shell
+    /// owns the call and stores the returned states via
+    /// [`Self::merge_statuses`].
+    pub fn sync_methods(&self, muted: bool) -> Vec<FunctionBreakpoint> {
+        to_function_breakpoints(&self.methods, muted)
     }
 
-    // --- backend sync (special.ts's syncSpecial) ---------------------------
-
-    /// Mirrors both lists to the backend (`syncSpecial`, special.ts:101) and
-    /// stores the returned verification states, index-aligned (the lists go
-    /// in insertion order, so the store order is the sent order).
-    pub async fn sync(&mut self, host: &Host, window: &str, muted: bool) -> ide_core::IdeResult<()> {
-        let states =
-            debug_set_function_breakpoints(host, window, to_function_breakpoints(&self.methods, muted)).await?;
-        for (bp, state) in self.methods.iter_mut().zip(states) {
-            self.status.insert(
-                bp.id,
-                BreakpointStatus { verified: state.verified, message: state.message, line: bp.line.unwrap_or(0) },
-            );
-        }
-        let states = debug_set_data_breakpoints(host, window, to_data_breakpoints(&self.fields, muted)).await?;
-        for (bp, state) in self.fields.iter_mut().zip(states) {
-            self.status.insert(
-                bp.id,
-                BreakpointStatus { verified: state.verified, message: state.message, line: bp.line.unwrap_or(0) },
-            );
-        }
-        Ok(())
+    /// The watchpoints payload for `debug_set_data_breakpoints`.
+    pub fn sync_fields(&self, muted: bool) -> Vec<DataBreakpoint> {
+        to_data_breakpoints(&self.fields, muted)
     }
+
+    /// The class list payload for `debug_set_exception_class_breakpoints`.
+    pub fn sync_classes(&self, muted: bool) -> Vec<ExceptionClassBreakpoint> {
+        to_exception_class_breakpoints(&self.classes, muted)
+    }
+
+    /// The choices map for `debug_set_exception_breakpoints`
+    /// (exceptions.ts:159-168).
+    pub fn sync_exception_choices(&self) -> BTreeMap<String, bool> {
+        self.exception_choices.clone()
+    }
+}
+
+/// The editable attributes of a method breakpoint (`updateSpecial`,
+/// Overlays.tsx:682): `Partial<Omit<MethodBreakpoint, "id">>` minus the
+/// source location. Blank strings mean "unset", like commitText's trim.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MethodPatch {
+    pub enabled: Option<bool>,
+    pub name: Option<String>,
+    pub condition: Option<String>,
+    pub hit_condition: Option<String>,
+}
+
+impl MethodPatch {
+    fn apply(&self, entry: &mut MethodBreakpoint) {
+        if let Some(enabled) = self.enabled {
+            entry.enabled = enabled;
+        }
+        if let Some(name) = &self.name {
+            entry.name = name.trim().to_owned();
+        }
+        if let Some(condition) = &self.condition {
+            entry.condition = normalize_text(condition);
+        }
+        if let Some(hit_condition) = &self.hit_condition {
+            entry.hit_condition = normalize_text(hit_condition);
+        }
+    }
+}
+
+/// The editable attributes of a field watchpoint: `enabled` and the two
+/// conditions (the data id is what the watch identifies).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FieldPatch {
+    pub enabled: Option<bool>,
+    pub condition: Option<String>,
+    pub hit_condition: Option<String>,
+}
+
+impl FieldPatch {
+    fn apply(&self, entry: &mut FieldWatchpoint) {
+        if let Some(enabled) = self.enabled {
+            entry.enabled = enabled;
+        }
+        if let Some(condition) = &self.condition {
+            entry.condition = normalize_text(condition);
+        }
+        if let Some(hit_condition) = &self.hit_condition {
+            entry.hit_condition = normalize_text(hit_condition);
+        }
+    }
+}
+
+/// commitText's `trim() || null`: a blank field clears the attribute.
+fn normalize_text(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 /// The editable attributes of a class entry, `Partial<Omit<
@@ -581,6 +689,9 @@ impl SpecialStore {
 /// "no filters" state, like `parseClassFilters("")`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExceptionClassPatch {
+    /// The class name as typed and trimmed by the detail's commit
+    /// (ExceptionClassDetail.tsx:77 `className.trim()`).
+    pub class_name: Option<String>,
     pub caught: Option<bool>,
     pub uncaught: Option<bool>,
     pub enabled: Option<bool>,
@@ -590,6 +701,9 @@ pub struct ExceptionClassPatch {
 
 impl ExceptionClassPatch {
     fn apply(&self, entry: &mut ExceptionClassEntry) {
+        if let Some(class_name) = &self.class_name {
+            entry.class_name = class_name.trim().to_owned();
+        }
         if let Some(caught) = self.caught {
             entry.caught = caught;
         }
@@ -937,6 +1051,115 @@ mod tests {
         lines.sort_unstable();
         assert_eq!(lines, vec![4, 9]);
         assert!(store.at(b).is_empty());
+    }
+
+    #[test]
+    fn set_any_exception_flips_both_choices() {
+        let mut store = SpecialStore::new();
+        assert!(store.set_any_exception(true));
+        assert_eq!(store.exception_choices().get("java-debug:caught"), Some(&true));
+        assert_eq!(store.exception_choices().get("java-debug:uncaught"), Some(&true));
+        assert!(!store.set_any_exception(true), "same choices are a no-op");
+        assert!(store.set_any_exception(false));
+        assert_eq!(store.exception_choices().get("java-debug:caught"), Some(&false));
+        assert_eq!(store.exception_choices().get("java-debug:uncaught"), Some(&false));
+        assert_eq!(store.exception_choices().len(), 2);
+    }
+
+    #[test]
+    fn remove_all_special_empties_all_three_lists() {
+        let mut store = SpecialStore::new();
+        store.add_method("main", None);
+        store.toggle_field_at(Path::new("/p/a.rs"), 1, "pkg.A#f", "A.f");
+        store.add_class("java.lang.Error");
+        store.remove_all_special();
+        assert!(store.methods().is_empty() && store.fields().is_empty() && store.classes().is_empty());
+        // Exception choices survive the clear.
+        store.set_any_exception(true);
+        store.remove_all_special();
+        assert_eq!(store.exception_choices().len(), 2);
+    }
+
+    #[test]
+    fn sync_payloads_apply_mute_and_match_the_lists() {
+        let mut store = SpecialStore::new();
+        let m = store.add_method("main.run", None);
+        store.toggle_field_at(Path::new("/p/a.rs"), 1, "pkg.A#f", "A.f");
+        let c = store.add_class("java.lang.IllegalStateException");
+        store.add_class("  ");
+        let methods = store.sync_methods(false);
+        assert_eq!(methods.len(), 1);
+        assert_eq!(methods[0].name, m.name);
+        assert!(methods[0].enabled);
+        assert!(store.sync_fields(false)[0].enabled);
+        let classes = store.sync_classes(false);
+        assert_eq!(classes.len(), 1, "blank class names stay out of the payload");
+        assert_eq!(classes[0].class_name, c.class_name);
+        assert!(classes[0].enabled);
+        // Muted: enabled && !muted turns everything off.
+        assert!(store.sync_methods(true).iter().all(|b| !b.enabled));
+        assert!(store.sync_fields(true).iter().all(|b| !b.enabled));
+        assert!(store.sync_classes(true).iter().all(|b| !b.enabled));
+    }
+
+    #[test]
+    fn sync_exception_choices_returns_the_live_map() {
+        let mut store = SpecialStore::new();
+        store.set_exception_filter("codelldb", "rust_panic", false);
+        let choices = store.sync_exception_choices();
+        assert_eq!(choices, store.exception_choices().clone());
+        store.set_exception_filter("codelldb", "rust_panic", true);
+        assert_eq!(choices.len(), 1, "the payload is a snapshot");
+        assert!(store.sync_exception_choices()["codelldb:rust_panic"]);
+        // The earlier payload is a snapshot, not a live view.
+        assert!(!choices["codelldb:rust_panic"], "the first payload keeps the old choice");
+    }
+
+    #[test]
+    fn update_method_and_update_field_apply_patches() {
+        let mut store = SpecialStore::new();
+        let m = store.add_method(" main.run ", None).id;
+        store
+            .update_method(
+                m,
+                MethodPatch { name: Some(" main.parse ".into()), condition: Some(" x ".into()), ..Default::default() },
+            )
+            .unwrap();
+        store
+            .update_method(m, MethodPatch { condition: Some("   ".into()), enabled: Some(false), ..Default::default() })
+            .unwrap();
+        let method = &store.methods()[0];
+        assert_eq!(method.name, "main.parse", "the name patch trims");
+        assert_eq!(method.condition, None, "a blank patch clears");
+        assert!(!method.enabled);
+        store.toggle_field_at(Path::new("/p/a.rs"), 1, "pkg.A#f", "A.f");
+        let f = store.fields()[0].id;
+        store.update_field(f, FieldPatch { hit_condition: Some(" >= 2 ".into()), ..Default::default() }).unwrap();
+        assert_eq!(store.fields()[0].hit_condition.as_deref(), Some(">= 2"));
+        assert!(store.fields()[0].enabled, "unset patch fields keep their values");
+        assert!(store.update_method(999, MethodPatch::default()).is_none());
+        assert!(store.update_field(999, FieldPatch::default()).is_none());
+    }
+
+    #[test]
+    fn blank_adds_return_selectable_ids() {
+        let mut store = SpecialStore::new();
+        let m = store.add_method_blank();
+        let c = store.add_class_blank();
+        assert!(m != c, "one id counter serves both");
+        assert_eq!(store.methods()[0].name, "");
+        assert_eq!(store.classes()[0].class_name, "");
+    }
+
+    #[test]
+    fn merge_statuses_folds_verification_states_by_id() {
+        let mut store = SpecialStore::new();
+        let m = store.add_method("main", None).id;
+        let mut states = BTreeMap::new();
+        states.insert(m, BreakpointStatus { verified: false, message: Some("not found".into()), line: 0 });
+        store.merge_statuses(states);
+        assert_eq!(store.status_of(m).and_then(|s| s.message.clone()), Some("not found".into()));
+        assert_eq!(store.statuses().len(), 1);
     }
 
     // --- data breakpoint info ------------------------------------------------
