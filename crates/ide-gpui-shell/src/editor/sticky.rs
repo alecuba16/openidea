@@ -17,14 +17,77 @@
 //! `FoldCandidate` list (the same feed `code.fold` walks), so sticky needs
 //! no second host round-trip; with no feed yet it falls back to indent.
 //!
-//! Out of scope here: rainbow-bracket colouring of the pinned rows (no
-//! rainbow renderer exists yet, C3), and selection painting inside the
-//! rows (needs the kit's paint stage, rides the same overlay hook).
+//! Out of scope here: selection painting inside the rows (needs the kit's
+//! paint stage, rides the same overlay hook).
+//!
+//! Pinned-row bracket colours live in [`overlay_row_runs`]: the overlay
+//! renderer feeds each header line's rainbow marks through and the rows
+//! paint round/square/curly brackets in their source-line colours, the
+//! port of stickyScroll's `renderLineContent(state, n, el, scanner?.marks(...))
+//! (stickyScroll.ts:287-288, renderLineContent.ts:49-58).
 
 use crate::editor::folding::{CandidateKind, FoldCandidate};
 use gpui_kit::component::input::{EditorOverlayLayout, EditorOverlayRow};
 use gpui_kit::gpui::{App, Bounds, Hsla, SharedString, TextRun, Window, point, size};
 use std::rc::Rc;
+
+/// One pinned row's text runs: `(len, color)` pairs covering the row.
+pub type RowRuns = Vec<(usize, Hsla)>;
+
+/// A pinned row's base colours: `fg` the plain text, `bg` the band.
+#[derive(Clone, Copy)]
+pub struct RowColors {
+    pub fg: Hsla,
+    pub bg: Hsla,
+}
+
+/// Supplies one header row's text runs given its line number and source text.
+pub type RowRunsFn<'a> = &'a dyn Fn(usize, &str) -> RowRuns;
+
+/// `MAX_PREVIEW_LINE_LENGTH` (renderLineContent.ts:10): a pinned row's text
+/// renders no further than this many source bytes.
+pub const MAX_PREVIEW_LINE_LENGTH: usize = 400;
+
+/// The text runs of one pinned row: `len` bytes at `color`. Pure mapping from
+/// a header line plus its rainbow marks (a mark's byte offset against the
+/// line start) into run boundaries, the shape `renderLineContent`'s DOM walk
+/// produces (renderLineContent.ts:63+): bracket bytes get the rainbow colour
+/// of their depth, everything between stays `fg`.
+///
+/// `marks` carries `[offset_in_line, depth]` pairs; an offset at or past
+/// `text.len()` (or the preview cap) is dropped, depth below zero paints the
+/// unmatched colour. Beyond the cap the row runs plain `fg`, same as the TS
+/// preview that stops mid-line (renderLineContent.ts:53).
+pub fn overlay_row_runs(
+    text: &str,
+    marks: &[(usize, i64)],
+    fg: Hsla,
+    bracket: impl Fn(i64) -> Hsla,
+) -> Vec<(usize, Hsla)> {
+    let cap = text.len().min(MAX_PREVIEW_LINE_LENGTH);
+    let mut marks: Vec<(usize, i64)> = marks.iter().copied().filter(|(at, _)| *at < cap).collect();
+    marks.sort_unstable();
+    let mut runs: Vec<(usize, Hsla)> = Vec::new();
+    let mut pos = 0usize;
+    for (at, depth) in marks {
+        if at > pos {
+            // Plain bytes between brackets always come back to fg.
+            runs.push((at - pos, fg));
+        }
+        let color = bracket(depth);
+        if at == pos && runs.last().is_some_and(|(_, c)| *c == color) {
+            // Adjacent same-colour bracket bytes merge into one run.
+            runs.last_mut().unwrap().0 += 1;
+        } else {
+            runs.push((1, color));
+        }
+        pos = at + 1;
+    }
+    if pos < cap {
+        runs.push((cap - pos, fg));
+    }
+    runs
+}
 
 /// `stickyMaxLines`' default (stickyScroll.ts:23): 5 when no setting
 /// provides one.
@@ -123,14 +186,16 @@ pub fn render_overlay_rows(
     layout: EditorOverlayLayout,
     headers: &[usize],
     line_text: &dyn Fn(usize) -> String,
-    fg: Hsla,
-    bg: Hsla,
+    row_runs: Option<RowRunsFn<'_>>,
+    colors: RowColors,
     window: &mut Window,
     _cx: &App,
 ) -> Vec<EditorOverlayRow> {
     if headers.is_empty() {
         return Vec::new();
     }
+    let fg = colors.fg;
+    let bg = colors.bg;
     let style = window.text_style();
     let font = style.font();
     let font_size = style.font_size.to_pixels(window.rem_size());
@@ -143,17 +208,23 @@ pub fn render_overlay_rows(
                 point(layout.code_bounds.origin.x, top),
                 size(layout.code_bounds.size.width, layout.line_height),
             );
-            let text: SharedString = line_text(*header).into();
-            let len = text.len().max(1);
-            let run = TextRun {
-                len,
-                font: font.clone(),
-                color: fg,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
+            let source: SharedString = line_text(*header).into();
+            let (text, runs): (SharedString, Vec<(usize, Hsla)>) = match row_runs {
+                Some(runs_of) => (source.clone(), runs_of(*header, &source)),
+                None => (source.clone(), vec![(source.len().max(1), fg)]),
             };
-            let line = window.text_system().shape_line(text, font_size, &[run], None);
+            let runs: Vec<TextRun> = runs
+                .into_iter()
+                .map(|(len, color)| TextRun {
+                    len,
+                    font: font.clone(),
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                })
+                .collect();
+            let line = window.text_system().shape_line(text, font_size, &runs, None);
             EditorOverlayRow { bounds, background: bg, line: Some(line) }
         })
         .collect()
@@ -173,6 +244,8 @@ pub fn overlay_renderer(
     }
     let fg = theme.palette.fg;
     let bg = theme.island();
+    let colors = RowColors { fg, bg };
+    let theme = theme.clone();
     Some(Rc::new(move |layout: EditorOverlayLayout, window: &mut Window, cx: &mut App| {
         let Some(pane) = pane.upgrade() else { return Vec::new() };
         let (headers, text) = {
@@ -186,12 +259,14 @@ pub fn overlay_renderer(
         };
         let Some(text) = text else { return Vec::new() };
         let lines: Vec<&str> = text.lines().collect();
+        let runs_of =
+            |row: usize, line: &str| -> RowRuns { pane.read(cx).sticky_row_bracket_runs(row, line, fg, &theme) };
         render_overlay_rows(
             layout,
             &headers,
             &|row: usize| lines.get(row).copied().unwrap_or("").to_string(),
-            fg,
-            bg,
+            Some(&runs_of),
+            colors,
             window,
             cx,
         )
@@ -337,5 +412,83 @@ mod tests {
         // Shown taller than the reserve: shown wins either way.
         assert_eq!(sticky_scroll_margin(10.0, 0.0, 30.0, 45.0), 45.0);
         assert_eq!(sticky_scroll_margin(50.0, 0.0, 30.0, 45.0), 45.0);
+    }
+
+    #[test]
+    fn row_runs_colour_bracket_bytes_only() {
+        // stickyScroll.ts:287-288 / renderLineContent.ts:49-58: the header
+        // line's brackets take their rainbow colour, the rest stays fg.
+        let fg = Hsla::default();
+        let bracket = |depth: i64| Hsla { h: 1.0 + depth as f32, ..Default::default() };
+        let line = "fn a(b: Vec<[u8]>) {";
+        let open_sq = line.find('[').unwrap();
+        let close_sq = line.find(']').unwrap();
+        let curly = line.find('{').unwrap();
+        let paren = line.find('(').unwrap();
+        let close_paren = line.find(')').unwrap();
+        let marks = vec![(paren, 0i64), (close_paren, 0), (close_sq, 2), (open_sq, 1), (curly, 0)];
+        let runs = overlay_row_runs(line, &marks, fg, bracket);
+        assert_eq!(runs[0], (paren, fg));
+        assert_eq!(runs[1], (1, bracket(0)));
+        assert_eq!(runs[2], (open_sq - paren - 1, fg));
+        let mut byt = std::collections::HashMap::new();
+        for (at, depth) in &marks {
+            byt.insert(*at, *depth);
+        }
+        let total: usize = runs.iter().map(|(l, _)| l).sum();
+        assert_eq!(total, line.len());
+        // Every marked bracket byte got its depth's colour, the line's other
+        // bytes (bracket-shaped or not) stay fg.
+        let mut pos = 0usize;
+        for (len, color) in &runs {
+            for at in pos..pos + len {
+                match byt.get(&at) {
+                    Some(depth) => assert_eq!(*color, bracket(*depth), "byte {at}"),
+                    None => assert_eq!(*color, fg, "byte {at}"),
+                }
+            }
+            pos += len;
+        }
+        // The closing paren and the `{` (both depth 0, separated by `> `)
+        // come back to fg between them and colour again after.
+        let mut pos = 0usize;
+        let at_close = runs
+            .iter()
+            .find(|(l, _)| {
+                let hit = pos <= close_paren && close_paren < pos + l;
+                pos += l;
+                hit
+            })
+            .map(|(_, c)| *c)
+            .unwrap();
+        assert_eq!(at_close, bracket(0));
+    }
+
+    #[test]
+    fn row_runs_paint_unmatched_and_merge_adjacent_brackets() {
+        // A depth below zero takes the unmatched colour (BracketMark's -1);
+        // two same-depth brackets with nothing between merge into one run.
+        let fg = Hsla::default();
+        let b0 = Hsla { h: 1.0, ..Default::default() };
+        let runs = overlay_row_runs("() x", &[(0, 0), (1, 0)], fg, |d| if d == 0 { b0 } else { fg });
+        assert_eq!(runs, vec![(2, b0), (2, fg)]);
+        let inv = Hsla { h: 2.0, ..Default::default() };
+        let runs = overlay_row_runs(") ]", &[(0, -1)], fg, |d| if d < 0 { inv } else { fg });
+        assert_eq!(runs, vec![(1, inv), (2, fg)]);
+    }
+
+    #[test]
+    fn row_runs_cap_at_the_preview_length_and_drop_past_line_marks() {
+        // MAX_PREVIEW_LINE_LENGTH (renderLineContent.ts:10): bytes past the
+        // cap render plain fg; marks at or past the cap (or past the line
+        // end) are dropped.
+        assert_eq!(MAX_PREVIEW_LINE_LENGTH, 400);
+        let fg = Hsla::default();
+        let b = Hsla { h: 1.0, ..Default::default() };
+        let short = "(abc";
+        let runs = overlay_row_runs(short, &[(0, 0), (2, 0)], fg, |_| b);
+        assert_eq!(runs, vec![(1, b), (1, fg), (1, b), (1, fg)]);
+        let runs = overlay_row_runs(short, &[(0, 0), (9, 0), (99, 0)], fg, |_| b);
+        assert_eq!(runs, vec![(1, b), (3, fg)]);
     }
 }

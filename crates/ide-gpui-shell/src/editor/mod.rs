@@ -590,6 +590,10 @@ pub struct EditorPane {
     /// Marks the last paint_rainbow pushed (a future expect_rainbow_marks's
     /// surface).
     rainbow_mark_count: usize,
+    /// The visible buffer rows the last rainbow paint covered; sticky rows
+    /// repaint the window when it moves (the overlay renderer reads it each
+    /// frame and only borrows the pane, so the mutation rides the paint).
+    rainbow_rows: Option<std::ops::Range<usize>>,
     /// Breadcrumbs (breadcrumbs.rs): the file's outline from the same
     /// `doc_outline` op the Structure tool window reads. Re-asked debounced
     /// after edits (the outline's own 450ms delay, document.ts's shape).
@@ -715,6 +719,7 @@ impl EditorPane {
             rainbow: None,
             rainbow_collection: None,
             rainbow_mark_count: 0,
+            rainbow_rows: None,
             cursor: Position::new(0, 0),
             occurrence_run: None,
             _load: Some(load),
@@ -1142,15 +1147,19 @@ impl EditorPane {
         Some(rainbow::BracketScanner::from_settings(&settings.editor, comments))
     }
 
-    /// Re-scans the buffer and swaps the rainbow collection's marks. The
-    /// kit paints the whole collection through the visible rows only, so a
-    /// full-document scan is the viewport's superset and `marks` bounds the
-    /// visit itself. Skips the literal-range contract: the shell has no
-    /// tree-walk for skip ranges or angle events yet (the report's parity
-    /// note), so the scanner runs lexically — angle brackets stay
-    /// uncoloured until that walk lands, exactly the kind-off behaviour.
+    /// Re-scans the visible window and swaps the rainbow collection's marks,
+    /// the TS build's viewport-only extension paint (rainbowBrackets.ts:295,
+    /// the decoration update runs on `updateViewport`). The kit paints the
+    /// whole collection through the visible rows only, so a window scan's
+    /// marks are exactly what shows; boundaries land on line starts
+    /// (`visible_scan_window`), the same rows the kit lays out
+    /// (`visible_row_range`, sticky's own source). Skips the literal-range
+    /// contract: the shell has no tree-walk for skip ranges or angle events
+    /// yet (the report's parity note), so the scanner runs lexically — angle
+    /// brackets stay uncoloured until that walk lands, exactly the kind-off
+    /// behaviour.
     fn paint_rainbow(&mut self, cx: &mut Context<Self>) {
-        let PaneState::Ready { doc, .. } = &self.state else { return };
+        let PaneState::Ready { doc, editor, .. } = &self.state else { return };
         let Some((scanner, collection)) = self.rainbow.as_mut().zip(self.rainbow_collection.as_ref()) else {
             return;
         };
@@ -1163,7 +1172,9 @@ impl EditorPane {
         let text = doc.text.clone();
         let colors = scanner.colors();
         let len = text.len();
-        let marks = scanner.marks(&text, 0, len, |_, _| rainbow::LiteralRanges::default());
+        let rows = editor.read(cx).visible_row_range().unwrap_or(0..0);
+        let (from, to) = rainbow::visible_scan_window(&text, rows.clone(), len);
+        let marks = scanner.marks(&text, from, to, |_, _| rainbow::LiteralRanges::default());
         self.rainbow_mark_count = marks.len();
         collection.set(
             marks
@@ -1178,12 +1189,48 @@ impl EditorPane {
                 .collect(),
             cx,
         );
+        self.rainbow_rows = Some(rows);
     }
 
     /// Marks the last rainbow paint pushed (a future expect_rainbow_marks's
     /// surface).
     pub fn rainbow_mark_count(&self) -> usize {
         self.rainbow_mark_count
+    }
+
+    /// One pinned sticky row's text runs, brackets in their source-line
+    /// rainbow colours (stickyScroll.ts:287-288: `renderLineContent(...,
+    /// scanner?.marks(state, line.from, line.from + min(MAX_PREVIEW_LINE_LENGTH,
+    /// line.length)))`). The row's marks come from `marks` over
+    /// `[line_start, min(line_end, preview cap)]` - the TS build's per-row
+    /// scan window, round/square/curly only (the lexical scanner has no
+    /// angle events, the kinds-off shape); the run mapping and cap are
+    /// `sticky::overlay_row_runs`'s.
+    pub fn sticky_row_bracket_runs(
+        &self,
+        row: usize,
+        line: &str,
+        fg: gpui_kit::gpui::Hsla,
+        theme: &crate::theme::IslandsTheme,
+    ) -> Vec<(usize, gpui_kit::gpui::Hsla)> {
+        let plain = || vec![(line.len().max(1), fg)];
+        let Some(scanner) = &self.rainbow else { return plain() };
+        if !scanner.enabled() {
+            return plain();
+        }
+        let doc = match &self.state {
+            PaneState::Ready { doc, .. } => &doc.text,
+            _ => return plain(),
+        };
+        let Some(line_start) = rainbow::line_start_offset(doc, row) else {
+            return plain();
+        };
+        let to = (line_start + line.len()).min(line_start + sticky::MAX_PREVIEW_LINE_LENGTH).min(doc.len());
+        let colors = scanner.colors();
+        let mut scanner = scanner.clone();
+        let marks = scanner.marks(doc, line_start, to, |_, _| rainbow::LiteralRanges::default());
+        let marks: Vec<(usize, i64)> = marks.into_iter().map(|m| (m.from - line_start, m.depth)).collect();
+        sticky::overlay_row_runs(line, &marks, fg, |depth| rainbow::bracket_color(depth, colors, theme))
     }
 
     /// Jump to a position in the open document. `line` and `col` are 0-based

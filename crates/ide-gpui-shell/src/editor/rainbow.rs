@@ -168,7 +168,7 @@ impl Default for ScanState {
 /// A bracket matching engine for one editor, TS `BracketScanner` (:209):
 /// keeps checkpoints between viewport rescans, drops those after an edit
 /// (`invalidate`), one per editor, rebuilt when the settings change.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct BracketScanner {
     kinds: BracketKinds,
     colors: u32,
@@ -605,6 +605,38 @@ pub fn bracket_color(depth: i64, colors: u32, theme: &IslandsTheme) -> Hsla {
     }
 }
 
+/// Byte offset where line `line` (0-based) starts, or `None` when the
+/// document has no such line. Sticky rows and the viewport scan map the
+/// kit's buffer-row indices to offsets with this.
+pub fn line_start_offset(doc: &str, line: usize) -> Option<usize> {
+    if line == 0 {
+        return Some(0);
+    }
+    doc.lines().take(line).try_fold(0usize, |acc, l| Some(acc + l.len() + if l.ends_with('\r') { 2 } else { 1 }))
+}
+
+/// The byte window a viewport paint scans for the visible buffer rows
+/// `[rows.start, rows.end)`, clamped to `len`: from the first visible line's
+/// start to the last visible line's end (its break, or the document end).
+/// The TS build rescans exactly the viewport on `updateViewport`
+/// (rainbowBrackets.ts:295); the kit's `visible_row_range` is that viewport
+/// in buffer lines, so the window lands on line boundaries the scan shares
+/// with sticky scroll. An empty or inverted range yields an empty window,
+/// the paint's own clear.
+pub fn visible_scan_window(doc: &str, rows: std::ops::Range<usize>, len: usize) -> (usize, usize) {
+    if rows.start >= rows.end {
+        return (0, 0);
+    }
+    let Some(from) = line_start_offset(doc, rows.start) else {
+        return (0, 0);
+    };
+    if from >= len {
+        return (0, 0);
+    }
+    let to = line_start_offset(doc, rows.end).unwrap_or(doc.len()).min(len);
+    (from.min(to), to)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -839,5 +871,59 @@ mod tests {
         let doc = format!("{open}*/ ()");
         let mut s = BracketScanner::new(BracketKinds::default(), DEFAULT_BRACKET_COLORS, c_style());
         assert_eq!(render(&doc, s.marks(&doc, 0, doc.len(), |_, _| LiteralRanges::default())), ["(0", ")0"]);
+    }
+
+    #[test]
+    fn viewport_scan_window_covers_the_visible_lines() {
+        // rainbowBrackets.ts:295: the extension rescans the viewport; the
+        // window spans whole lines, the same rows the kit lays out.
+        let doc = "a(b\nc[d\ne)f\ng(h\ni)j";
+        let third = line_start_offset(doc, 2).unwrap();
+        assert_eq!(&doc[third..third + 1], "e");
+        let (from, to) = visible_scan_window(doc, 2..4, doc.len());
+        assert_eq!((from, to), (third, line_start_offset(doc, 4).unwrap()));
+        // Whole viewport from the top.
+        let (from, to) = visible_scan_window(doc, 0..3, doc.len());
+        assert_eq!((from, to), (0, line_start_offset(doc, 3).unwrap()));
+        // Through the last line: its end is the document end.
+        let (from, to) = visible_scan_window(doc, 4..5, doc.len());
+        assert_eq!((from, to), (line_start_offset(doc, 4).unwrap(), doc.len()));
+        // Out-of-range and empty viewports give an empty window.
+        assert_eq!(visible_scan_window(doc, 6..9, doc.len()), (0, 0));
+        assert_eq!(visible_scan_window(doc, 2..2, doc.len()), (0, 0));
+        assert_eq!(visible_scan_window(doc, 0..0, doc.len()), (0, 0));
+    }
+
+    #[test]
+    fn viewport_marks_match_the_whole_document_depths() {
+        // A window scan's marks carry the same depths as a whole-document
+        // scan (the checkpoints hold the outer state) - TS :300.
+        let doc = "a{b[c]d\ne(f)g\nh}i";
+        let mut whole = scanner();
+        let mut win = scanner();
+        let (from, to) = visible_scan_window(doc, 1..2, doc.len());
+        let windowed = win.marks(doc, from, to, |_, _| LiteralRanges::default());
+        let expected: Vec<BracketMark> = whole
+            .marks(doc, 0, doc.len(), |_, _| LiteralRanges::default())
+            .into_iter()
+            .filter(|m| (from..to).contains(&m.from))
+            .collect();
+        assert_eq!(windowed, expected);
+        // Line 1 sits inside line 0's `{` (the `[` closed on line 0): its
+        // brackets carry depth 1, the whole-document depth, not a
+        // window-local 0.
+        assert!(windowed.iter().all(|m| m.depth == 1));
+    }
+
+    #[test]
+    fn sticky_row_window_keeps_the_outer_depth() {
+        // stickyScroll.ts:287: a pinned row's marks are scanned from its own
+        // line start, so the row's brackets keep the depths their source
+        // line has in the whole document (the innermost open scope counts).
+        let doc = "fn f() {\n    a(b[1])\n}\n";
+        let row = line_start_offset(doc, 1).unwrap();
+        let mut s = scanner();
+        let marks = s.marks(doc, row, doc.len(), |_, _| LiteralRanges::default());
+        assert_eq!(render(doc, marks), ["(1", "[2", "]2", ")1", "}0"]);
     }
 }
