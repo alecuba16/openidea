@@ -349,6 +349,7 @@ impl Shell {
     /// root, refreshes its branch and renames the display name. The load +
     /// write run on the host's blocking pool; the UI thread never waits.
     fn record_recent_open(&self, cx: &App, root: PathBuf) {
+        let session_root = root.clone();
         let host = ipc::host(cx);
         let record_host = host.clone();
         cx.spawn(async move |_| {
@@ -360,12 +361,47 @@ impl Shell {
                     if project.light {
                         return Ok(());
                     }
+                    // trackSession (session.ts:69-84): the opened root is the
+                    // remembered last project, same thread as the recents
+                    // write.
+                    ide_gpui_shell::welcome::write_session_project(&app_base_dir().join("config"), Some(&session_root));
                     ide_host::ops::project::record_recent(&recent, &project)
                 })
                 .await;
             if let Err(e) = result {
                 tracing::warn!("cannot record {} in recent projects: {e}", root.display());
             }
+        })
+        .detach();
+    }
+
+    /// openProjectDialog (shellActions.ts:20-42, `file.openProject`): the
+    /// OS folder picker (one directory), then the picked path through the
+    /// same welcome-open route a recent row takes — trust prompt over
+    /// welcome, decided projects straight through. Over Ready this is a
+    /// new project open (the project-switch path). Cancel keeps the
+    /// current surface.
+    fn open_project_folder(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        // general.defaultProjectDirectory (windows.ts defaultProjectDirectory):
+        // the picker's initial folder, empty = the OS default. gpui's
+        // prompt has no default-path option, so the setting is reported
+        // as a gap; the picker opens at the OS default.
+        let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| match &shell
+                .state
+            {
+                ShellState::Welcome(_) => shell.open_from_welcome(path, window, cx),
+                ShellState::Ready { .. } => shell.open_recent_switch(path, window, cx),
+                _ => {}
+            });
         })
         .detach();
     }
@@ -1378,6 +1414,7 @@ impl Shell {
     fn on_welcome_event(&mut self, event: WelcomeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             WelcomeEvent::OpenRecent { path } => self.open_from_welcome(path, window, cx),
+            WelcomeEvent::OpenFolder => self.open_project_folder(window, cx),
             // The Customize page's theme commit: the settings-window route.
             WelcomeEvent::ThemeModeChanged(mode) => self.apply_theme(mode, cx),
             // The Configure… / All settings… links open the settings overlay.
@@ -3953,8 +3990,12 @@ fn main() {
                         let base = welcome_base.clone();
                         let pane_base = welcome_base.clone();
                         cx.spawn(async move |this, cx| {
-                            let recents = cx.background_executor().spawn(async move {
-                                ide_gpui_shell::welcome::load_recents(&base.join("config"))
+                            let session_base = base.clone();
+                            let (recents, session) = cx.background_executor().spawn(async move {
+                                (
+                                    ide_gpui_shell::welcome::load_recents(&base.join("config")),
+                                    ide_gpui_shell::welcome::read_session_project(&session_base.join("config")),
+                                )
                             }).await;
                             this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
                                 let home = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned());
@@ -3974,6 +4015,32 @@ fn main() {
                                 cx.notify();
                             })
                             .ok();
+                            // reopenLastProject (session.ts:93-118, welcome/
+                            // index.ts:44 `void reopenLastProject()`): with
+                            // no boot project, the remembered session
+                            // project reopens when the setting allows. The
+                            // host must be up for the settings read; the
+                            // same poll the boot-open spawn uses.
+                            let Some(session) = session else { return };
+                            loop {
+                                if cx.update(|cx| ide_gpui::platform::ipc::try_host(cx)).is_some() {
+                                    break;
+                                }
+                                _ = cx.background_executor().timer(std::time::Duration::from_millis(5)).await;
+                            }
+                            // AsyncApp::update returns the value directly;
+                            // the poll above guaranteed the host is up.
+                            let reopen = cx.update(|cx| {
+                                settings_get_global(ide_gpui::platform::ipc::host(cx).as_ref())
+                                    .general
+                                    .reopen_last_project
+                            });
+                            if !reopen {
+                                return;
+                            }
+                            let _ = this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                                shell.open_from_welcome(session, window, cx);
+                            });
                         })
                         .detach();
                     } else {

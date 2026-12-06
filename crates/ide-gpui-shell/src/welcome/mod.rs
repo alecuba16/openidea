@@ -41,6 +41,51 @@ pub struct RecentMatch {
     pub display_path: String,
 }
 
+/// runAnything.ts openFilter: the filter of `open` / `open <filter>`, None
+/// for any other command.
+pub fn open_filter(text: &str) -> Option<String> {
+    // The reference's /^open(?:\s+(.*))?$/i: case-insensitive.
+    let t = text.trim();
+    if !t.as_bytes().get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"open")) {
+        return None;
+    }
+    let rest = &t[4..];
+    if rest.is_empty() {
+        return Some(String::new());
+    }
+    if rest.starts_with(char::is_whitespace) {
+        return Some(rest.trim().to_string());
+    }
+    None
+}
+
+/// runAnything.ts projectItem: the Run Anything row of a recent project —
+/// name, then path (and branch) as the detail.
+pub fn run_anything_project_item(m: &RecentMatch) -> (String, Option<String>, String) {
+    let detail = match &m.project.branch {
+        Some(branch) => format!("{} · {}", m.display_path, branch),
+        None => m.display_path.clone(),
+    };
+    (m.project.name.clone(), Some(detail), format!("open {}", m.project.name))
+}
+
+/// The welcome.projects provider's items under `open`/`open <filter>`
+/// (runAnything.ts items): the loaded recents filtered the way the Projects
+/// page filters them; any other command contributes nothing. Returns
+/// (label, detail, completion) per item.
+pub fn run_anything_projects(
+    typed: &str,
+    projects: &[RecentProject],
+    loaded: bool,
+    home: Option<&str>,
+) -> Vec<(String, Option<String>, String)> {
+    let Some(filter) = open_filter(typed) else { return Vec::new() };
+    if !loaded {
+        return Vec::new();
+    }
+    filter_recent(projects, &filter, home).iter().map(run_anything_project_item).collect()
+}
+
 /// recent.ts tildify: replaces the home prefix with `~`.
 pub fn tildify(path: &str, home: Option<&str>) -> String {
     let Some(home) = home.filter(|h| !h.is_empty() && *h != "/") else { return path.to_string() };
@@ -404,6 +449,10 @@ pub struct WelcomePane {
     /// The store's directory, so the confirmed removal persists without
     /// the shell threading a path through the event.
     config_dir: PathBuf,
+    /// The Projects page Open button's tab stop (ProjectsPage's header
+    /// button is a real <button>; the div carries its own FocusHandle so
+    /// Enter/Space land without the input swallowing them).
+    open_folder_focus: FocusHandle,
     /// The Customize page's pane, built on first entry (the reference
     /// mounts CustomizePage when the route shows it).
     customize: Option<Entity<CustomizePane>>,
@@ -427,6 +476,9 @@ pub enum WelcomeEvent {
     OpenRecent {
         path: PathBuf,
     },
+    /// The Projects page's Open button (ProjectsPage.tsx:39-49 runs
+    /// `file.openProject`): the shell opens the folder picker.
+    OpenFolder,
     RemoveRecent {
         path: PathBuf,
         name: String,
@@ -1311,6 +1363,7 @@ impl WelcomePane {
             opening: None,
             pending_remove: None,
             config_dir,
+            open_folder_focus: cx.focus_handle(),
             customize: None,
         };
         pane.focus_input(window, cx);
@@ -1507,6 +1560,45 @@ impl WelcomePane {
         nav
     }
 
+    /// The Projects page's Open header action (ProjectsPage.tsx:39-49:
+    /// `file.openProject`, available unconditionally, disabled while an
+    /// open is in flight). New Project / Clone / Remote need their own
+    /// features, so only Open ships here.
+    fn open_folder_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let disabled = self.opening.is_some();
+        div()
+            .id("welcome-open-project")
+            .role(Role::Button)
+            .tab_index(0)
+            .track_focus(&self.open_folder_focus)
+            .h(px(26.0))
+            .px(px(spacing.two))
+            .flex()
+            .items_center()
+            .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+            .text_color(if disabled { theme.ink_faint() } else { theme.island() })
+            .when(!disabled, |b| b.bg(theme.accent()).focus_visible(|s| s.border_1().border_color(theme.focus_ring())))
+            .child(
+                Label::new(i18n::text_catalogs(cx).tx("Open", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small)),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if this.opening.is_none() {
+                    cx.emit(WelcomeEvent::OpenFolder);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.opening.is_none() && matches!(event.keystroke.key.as_ref(), "enter" | "space") {
+                    cx.stop_propagation();
+                    cx.emit(WelcomeEvent::OpenFolder);
+                }
+            }))
+    }
+
     /// The Projects page, ProjectsPage.tsx: search field, the recents list
     /// below (RecentList rows: name + path + branch + when), the landing
     /// texts when empty. Groups are a non-goal of this slice.
@@ -1610,6 +1702,18 @@ impl WelcomePane {
             .flex_col()
             .gap(px(spacing.one))
             .max_w(px(560.0))
+            // ProjectsPage.tsx:64's header buttons group, role=group with
+            // the aria label the reference gives it.
+            .child(
+                div()
+                    .id("welcome-project-actions")
+                    .role(Role::Group)
+                    .aria_label(tx.tx("Project actions", &[]))
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.one))
+                    .child(self.open_folder_button(cx)),
+            )
             .child(
                 div()
                     .id("welcome-search")
@@ -1715,6 +1819,32 @@ impl Render for WelcomePane {
 /// folders.
 pub fn load_recents(config_dir: &Path) -> Vec<RecentProject> {
     ide_workspace::RecentProjects::load(config_dir).list_live()
+}
+
+/// session.ts read/write(SESSION_KEY) over localStorage: the project open
+/// when the app last quit, remembered so reopenLastProject can reopen it.
+/// `None` removes the key.
+pub fn write_session_project(config_dir: &Path, path: Option<&Path>) {
+    let file = config_dir.join("session.json");
+    match path {
+        Some(p) => {
+            if let Some(parent) = file.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&file, serde_json::json!({ "openProject": p.display().to_string() }).to_string());
+        }
+        None => {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+/// session.ts lastSessionProject: the remembered project, None when the
+/// key is missing, unreadable or a non-string.
+pub fn read_session_project(config_dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(config_dir.join("session.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value.get("openProject")?.as_str().map(PathBuf::from)
 }
 
 #[cfg(test)]
@@ -1945,5 +2075,58 @@ mod tests {
         // tail option).
         settings.keymap = "mystery".into();
         assert!(keymap_options(&settings).contains(&"mystery".to_string()));
+    }
+
+    #[test]
+    fn open_filter_matches_open_commands_only() {
+        // runAnything.ts openFilter: /^open(?:\s+(.*))?$/i.
+        assert_eq!(open_filter("open"), Some(String::new()));
+        assert_eq!(open_filter("  Open  "), Some(String::new()));
+        assert_eq!(open_filter("open api"), Some("api".to_string()));
+        assert_eq!(open_filter("OPEN   api core"), Some("api core".to_string()));
+        assert_eq!(open_filter("opened"), None);
+        assert_eq!(open_filter("run tests"), None);
+        assert_eq!(open_filter(""), None);
+    }
+
+    #[test]
+    fn run_anything_projects_list_under_open_only() {
+        // runAnything.ts: items() returns nothing for other commands and
+        // before the recents load.
+        let projects = vec![project("/home/u/dev/api", "api", 3.0), project("/home/u/dev/web", "web", 2.0)];
+        assert!(run_anything_projects("run api", &projects, true, Some("/home/u")).is_empty());
+        assert!(run_anything_projects("open", &projects, false, Some("/home/u")).is_empty());
+        let items = run_anything_projects("open api", &projects, true, Some("/home/u"));
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, "api");
+        assert_eq!(items[0].1.as_deref(), Some("~/dev/api"));
+        assert_eq!(items[0].2, "open api");
+        let all = run_anything_projects("OPEN", &projects, true, None);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[1].1.as_deref(), Some("/home/u/dev/web"));
+    }
+
+    #[test]
+    fn run_anything_project_item_detail_carries_branch() {
+        // runAnything.ts projectItem: `${displayPath} · ${branch}`.
+        let mut m = filter_recent(&[project("/home/u/dev/api", "api", 3.0)], "", Some("/home/u")).remove(0);
+        m.project.branch = Some("main".to_string());
+        let (label, detail, completion) = run_anything_project_item(&m);
+        assert_eq!(label, "api");
+        assert_eq!(detail.as_deref(), Some("~/dev/api · main"));
+        assert_eq!(completion, "open api");
+    }
+
+    #[test]
+    fn session_project_round_trip() {
+        // session.ts read/write(SESSION_KEY): written paths read back,
+        // removal clears.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("config");
+        assert!(read_session_project(&config).is_none());
+        write_session_project(&config, Some(Path::new("/home/u/dev/api")));
+        assert_eq!(read_session_project(&config), Some(PathBuf::from("/home/u/dev/api")));
+        write_session_project(&config, None);
+        assert!(read_session_project(&config).is_none());
     }
 }
