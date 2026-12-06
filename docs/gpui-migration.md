@@ -252,12 +252,13 @@ agents S1-S5 (lifecycle actions + composer, interruption control + rollback
   (resume/resumeAll/dismiss/rollBackToMessage with the fork-reply turn fix),
   github create/checkout/selectOpened rows with the pane's create-tab mount,
   debug.attachToProcess/attachUnity rows, and the uitest `breakpointDialog`/
-  `attachPopup` overlay names. The debugger's C6-C7 remainder is the View
-  Breakpoints dialog itself (Overlays.tsx:497-753: sections list + detail
-  editors + the ExceptionBreakpoints adapter filters, fed by `special.rs`'s
-  SpecialStore, which lands model-first without a pane consumer) plus the
-  `debug.viewBreakpoints`/mute rows parked on it. Remaining wave-6 slices:
-  debugger breakpoints dialog, agents S6-S7, database S5/S7/S8, github S6
+  `attachPopup` overlay names. The debugger's C6-C7 View Breakpoints
+  dialog landed with its full wiring (dialog entity + shell overlay mount,
+  17-event drain with drafts, line/special/class sync, `breakpointsDialog`
+  uitest name) alongside database S8 (sql lexer/reformat/unsafe, ER diagram
+  model), database S9 (console pane wiring + explain flow) and the database
+  settings page. Remaining wave-6 slices:
+  agents S6-S7, github S6
   (review-mode editor, sequenced with the vcs diff-editor), github S7
   (issues/gist, scope candidate); database S5/S6's desktop-only ops stay
   parked on risk 15, agents S8 aux windows on risk 16, debugger S7/S8 (JVM
