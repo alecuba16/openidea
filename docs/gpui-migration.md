@@ -280,3 +280,14 @@ web target is a maintainer decision recorded for wave 7, not assumed here.
      node data (TS reads `[rainbow-brackets]` node names from
      `languages/<id>.toml`); the shell is lexical-only so far. Scoped out
      of slice B pending that data.
+9. Debugger wave-6 scope and kit API decisions needed from a maintainer:
+   - Whether wave-6 targets core parity (slices S1-S6: actions/keymap,
+     gutter interactions + conditions, watches, frames/run-to-cursor,
+     attach/launch picker, exception/function/data breakpoints) or also
+     the language-specific extras (S7/S8: JVM heap/memory/hotswap, JS
+     devtools, Flutter DevTools, disassembly, stream trace) — each a
+     project on its own.
+   - Inline variable values while suspended need an editor widget the
+     kit does not expose yet (TS valueTooltip/inline values); either a
+     new kit API or a shell overlay pattern (the rainbow collection is
+     the precedent).
