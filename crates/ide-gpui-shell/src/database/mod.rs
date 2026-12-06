@@ -3,10 +3,12 @@
 
 pub mod console;
 pub mod data;
+pub mod diagram;
 pub mod drivers;
 pub mod grid;
 pub mod model;
 pub mod objects;
 pub mod results;
 pub mod sources;
+pub mod sql;
 pub mod tree;
