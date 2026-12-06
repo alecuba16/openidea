@@ -5721,6 +5721,8 @@
   "matches": "matches",
   "Scratches": "Scratches",
   "Recent Projects": "Recent Projects",
+  "Remove Recent Project": "Remove Recent Project",
+  "Remove '{name}' from the list of recent projects?": "Remove '{name}' from the list of recent projects?",
   "Plugin navigation indexing truncated": "Plugin navigation indexing truncated",
   "1m": "1m",
   "5m": "5m",

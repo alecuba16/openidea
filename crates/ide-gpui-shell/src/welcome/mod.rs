@@ -1,7 +1,7 @@
 //! The Welcome screen (workbench/Welcome.tsx's no-project window): Projects
-//! page with the searchable recent-projects list. Read-only slice: rows,
-//! search filter and keyboard navigation; opening, removing and the
-//! Customize fields are later slices.
+//! page with the searchable recent-projects list. Rows open (through the
+//! trust prompt) and delete removes them after the confirmation; the
+//! Customize fields are a later slice.
 
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -10,12 +10,12 @@ use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
+    Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ide_gpui::platform::i18n;
 use ide_workspace::RecentProject;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The list's max height, Welcome.module.css's two-column scroll area.
 const LIST_MAX_HEIGHT: f32 = 420.0;
@@ -169,6 +169,42 @@ pub fn empty_list_text(query: &str) -> &'static str {
     if query.trim().is_empty() { "No recent projects" } else { "No matching projects" }
 }
 
+/// handleListKey's project-row arm (ProjectsPage.tsx:346-358): what Enter
+/// and the delete keys do with the active row, if there is one. `caret_at_end`
+/// is the search field's caret state; ⌘⌫ only removes when the query is
+/// empty (RecentList.tsx:366).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowAction {
+    Open,
+    Remove,
+}
+
+pub fn row_action(key: &str, meta: bool, caret_at_end: bool) -> Option<RowAction> {
+    if key == "enter" {
+        return Some(RowAction::Open);
+    }
+    if key == "delete" && caret_at_end {
+        return Some(RowAction::Remove);
+    }
+    // Backspace edits the query unless ⌘ makes it the remove gesture with
+    // nothing to edit (RecentList.tsx:366 `!field.value`).
+    if key == "backspace" && meta {
+        return Some(RowAction::Remove);
+    }
+    None
+}
+
+/// unavailableTitle (RecentList.tsx:130): a missing row's tooltip label.
+pub fn unavailable_title(path: &str, missing: bool) -> Option<String> {
+    missing.then(|| format!("{path} (unavailable)"))
+}
+
+/// askRemoveRecent's confirmation (RecentList.tsx:61-63): the dialog's
+/// title, message (its `{name}` param fills through tx) and OK label.
+pub fn remove_confirmation() -> (&'static str, &'static str, &'static str) {
+    ("Remove Recent Project", "Remove '{name}' from the list of recent projects?", "Remove")
+}
+
 /// relativeTime (RecentList.tsx:240), the `when` column: null for entries
 /// without a timestamp; "just now" under an hour, Nh ago under a day, Nd ago
 /// under 30 days, else the ISO date. Kept pure by taking `now_ms`.
@@ -221,6 +257,15 @@ pub struct WelcomePane {
     active: usize,
     focus_handle: FocusHandle,
     list_scroll: ScrollHandle,
+    /// The path being opened (recent.ts `opening`): rows show nothing
+    /// different here yet, but re-Enter joins the pending attempt.
+    opening: Option<PathBuf>,
+    /// The row whose remove confirmation is pending; `confirm_remove`
+    /// consumes it. The shell owns the dialog, the pane owns the removal.
+    pending_remove: Option<PathBuf>,
+    /// The store's directory, so the confirmed removal persists without
+    /// the shell threading a path through the event.
+    config_dir: PathBuf,
 }
 
 /// WelcomeView.tsx's pages; plugins is not contributed in the shell.
@@ -230,6 +275,156 @@ pub enum WelcomePage {
     Customize,
 }
 
+/// What the pane asks the shell to do. `OpenRecent` is Enter / double-click
+/// on a row (ProjectsPage.tsx handleListKey's open + the row's onClick);
+/// `RemoveRecent` is delete/⌘⌫, the confirmation dialog handled inside the
+/// pane; the remove dialog alone is `RemoveDialog` so the shell can layer it
+/// above the pane like every other overlay (askRemoveRecent's `before`
+/// closer, RecentList.tsx:58).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WelcomeEvent {
+    OpenRecent { path: PathBuf },
+    RemoveRecent { path: PathBuf, name: String },
+}
+
+impl EventEmitter<WelcomeEvent> for WelcomePane {}
+
+/// askRemoveRecent's confirmation dialog (RecentList.tsx:58-66): title,
+/// message, OK removes (emits `Confirmed`), Escape/Cancel closes.
+pub enum RemoveDialogEvent {
+    Confirmed,
+    Cancelled,
+}
+
+impl EventEmitter<RemoveDialogEvent> for RemoveDialog {}
+
+pub struct RemoveDialog {
+    theme: IslandsTheme,
+    /// The project the confirmation names in its message.
+    name: String,
+    focus_handle: FocusHandle,
+}
+
+impl RemoveDialog {
+    pub fn new(name: &str, cx: &mut Context<Self>) -> Self {
+        Self {
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
+            name: name.to_string(),
+            focus_handle: cx.focus_handle(),
+        }
+    }
+
+    fn button(
+        &self,
+        id: &'static str,
+        label: String,
+        primary: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        div()
+            .id(id)
+            .role(Role::Button)
+            .tab_index(0)
+            .h(px(26.0))
+            .px(px(IslandsTheme::SPACING.two))
+            .flex()
+            .items_center()
+            .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+            .text_color(if primary { theme.island() } else { theme.ink_secondary() })
+            .when(primary, |b| b.bg(theme.accent()).focus_visible(|s| s.border_1().border_color(theme.focus_ring())))
+            .when(!primary, |b| {
+                b.hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            })
+            .child(Label::new(label).font_family(typography.font_ui).text_size(px(typography.fs_small)))
+            .on_click(move |event: &ClickEvent, window, cx| on_click(event, window, cx))
+    }
+}
+
+impl Render for RemoveDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let (title, message, ok) = remove_confirmation();
+        let name = self.name.clone();
+        div()
+            .id("welcome-remove-overlay")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    cx.emit(RemoveDialogEvent::Cancelled);
+                }
+            }))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.frame().opacity(0.5))
+            .child(
+                div()
+                    .id("welcome-remove-panel")
+                    .w(px(440.0))
+                    .flex()
+                    .flex_col()
+                    .bg(theme.palette.bg_popup)
+                    .border_1()
+                    .border_color(theme.hairline())
+                    .rounded(px(IslandsTheme::RADIUS.popup))
+                    .overflow_hidden()
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .id("welcome-remove-title")
+                            .p(px(spacing.two))
+                            .border_b_1()
+                            .border_color(theme.hairline())
+                            .child(
+                                Label::new(tx.tx(title, &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_ui))
+                                    .text_color(theme.ink()),
+                            ),
+                    )
+                    .child(
+                        div().id("welcome-remove-message").p(px(spacing.two)).child(
+                            Label::new(tx.tx(message, &[("name", name.as_str())]))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink()),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .id("welcome-remove-buttons")
+                            .p(px(spacing.two))
+                            .border_t_1()
+                            .border_color(theme.hairline())
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(spacing.one))
+                            .child(self.button(
+                                "welcome-remove-cancel",
+                                tx.tx("Cancel", &[]),
+                                false,
+                                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(RemoveDialogEvent::Cancelled)),
+                            ))
+                            .child(self.button(
+                                "welcome-remove-ok",
+                                tx.tx(ok, &[]),
+                                true,
+                                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(RemoveDialogEvent::Confirmed)),
+                            )),
+                    ),
+            )
+    }
+}
+
 impl WelcomePane {
     /// loadRecent's data halves: recentProjects() + appInfo(); the branch
     /// refresh is list_live's job at the caller.
@@ -237,6 +432,7 @@ impl WelcomePane {
         projects: Vec<RecentProject>,
         home: Option<String>,
         version: Option<String>,
+        config_dir: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -263,6 +459,9 @@ impl WelcomePane {
             active: 0,
             focus_handle: cx.focus_handle(),
             list_scroll: ScrollHandle::new(),
+            opening: None,
+            pending_remove: None,
+            config_dir,
         };
         pane.focus_input(window, cx);
         pane
@@ -272,6 +471,33 @@ impl WelcomePane {
     /// starts focused on the welcome window.
     pub fn focus_input(&mut self, window: &mut Window, cx: &mut App) {
         self.query_input.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// The path an open attempt is in flight for, recent.ts `opening`.
+    pub fn opening(&self) -> Option<&Path> {
+        self.opening.as_deref()
+    }
+
+    pub fn set_opening(&mut self, path: Option<PathBuf>) {
+        self.opening = path;
+    }
+
+    /// The row whose remove confirmation is up; the shell's dialog OK
+    /// consumes it here: the in-memory drop (removeRecent's setState)
+    /// plus the persisted remove (RecentProjects::remove) on the
+    /// background executor, so the UI thread never waits on the write.
+    pub fn confirm_remove(&mut self, cx: &App) {
+        let Some(path) = self.pending_remove.take() else { return };
+        self.projects.retain(|p| *p.path != path);
+        self.active = self.active.min(self.projects.len().saturating_sub(1));
+        let config_dir = self.config_dir.clone();
+        cx.background_spawn(async move {
+            let recent = ide_workspace::RecentProjects::load(&config_dir);
+            if let Err(e) = recent.remove(&path) {
+                tracing::warn!("cannot remove {} from recent projects: {e}", path.display());
+            }
+        })
+        .detach();
     }
 
     fn matches(&self, cx: &App) -> Vec<RecentMatch> {
@@ -285,10 +511,27 @@ impl WelcomePane {
         let matches = self.matches(cx);
         let len = matches.len();
         let key = event.keystroke.key.as_ref();
-        // ProjectsPage.tsx: Enter opens the active row; opening is slice
-        // 2, so Enter is claimed (stop_propagation) but does nothing.
-        if key == "enter" {
-            cx.stop_propagation();
+        if let Some(action) = row_action(key, event.keystroke.modifiers.platform, self.caret_at_end(cx)) {
+            let current = self.active.min(len.saturating_sub(1));
+            if len > 0 {
+                cx.stop_propagation();
+                let m = matches[current].clone();
+                match action {
+                    RowAction::Open => cx.emit(WelcomeEvent::OpenRecent { path: m.project.path.clone().into() }),
+                    RowAction::Remove => {
+                        self.pending_remove = Some(m.project.path.clone().into());
+                        cx.emit(WelcomeEvent::RemoveRecent {
+                            path: m.project.path.clone().into(),
+                            name: m.project.name.clone(),
+                        })
+                    }
+                }
+            } else if key == "enter" || key == "delete" || key == "backspace" {
+                // A row action with no rows stays claimed: the reference's
+                // handleListKey returns null for Enter without a match, but
+                // the search field owns Backspace/Delete as text edits then.
+                cx.stop_propagation();
+            }
             return;
         }
         if let Some(next) = list_navigate(key, len, self.active, PAGE_SIZE) {
@@ -296,6 +539,15 @@ impl WelcomePane {
             self.active = next;
             cx.notify();
         }
+    }
+
+    /// RecentList.tsx:363's `atEnd`: both selection edges sit at the end of
+    /// the query (an empty field counts as at-end).
+    fn caret_at_end(&self, cx: &App) -> bool {
+        let state = self.query_input.read(cx);
+        let range = state.selected_range();
+        let len = state.text().len();
+        range.start == range.end && range.end == len
     }
 
     /// The nav list: WelcomeView.tsx's two NavItems. The Customize page's
@@ -366,11 +618,18 @@ impl WelcomePane {
             );
         } else {
             for (idx, m) in matches.iter().enumerate() {
+                let m = m.clone();
                 let active = idx == current;
+                let missing = m.project.missing;
+                let faint = theme.ink_faint();
+                let title = unavailable_title(&m.project.path.display().to_string(), missing)
+                    .map(|t| tx.tx_template(&t))
+                    .unwrap_or_else(|| m.project.path.display().to_string());
                 let row = div()
                     .id(SharedString::from(format!("welcome-recent-{}", m.project.path.display())))
                     .role(Role::ListItem)
-                    .aria_label(m.project.path.display().to_string())
+                    .aria_label(title)
+                    .aria_selected(active)
                     .h(px(ROW_HEIGHT))
                     .flex()
                     .items_center()
@@ -379,8 +638,19 @@ impl WelcomePane {
                     .rounded(px(IslandsTheme::RADIUS.small))
                     .text_color(if active { theme.ink() } else { theme.ink_secondary() })
                     .when(active, |row| row.bg(theme.palette.bg_tab_selected))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    // A missing row renders dimmed, the reference's
+                    // unavailable class (Welcome.module.css).
+                    .when(missing, |row| row.opacity(0.5))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         this.active = idx;
+                        // The row's onClick opens (ProjectsPage.tsx:292);
+                        // the second click of a double-click joins the
+                        // pending attempt, like openRecent's openingRecent
+                        // map.
+                        if event.click_count() >= 2 {
+                            let path: PathBuf = m.project.path.clone().into();
+                            cx.emit(WelcomeEvent::OpenRecent { path });
+                        }
                         cx.notify();
                     }))
                     .child(
@@ -393,7 +663,7 @@ impl WelcomePane {
                                 Label::new(m.project.name.clone())
                                     .font_family(typography.font_ui)
                                     .text_size(px(typography.fs_ui))
-                                    .text_color(theme.ink()),
+                                    .text_color(if missing { faint } else { theme.ink() }),
                             )
                             .child(
                                 Label::new(m.display_path.clone())
@@ -513,8 +783,9 @@ impl Render for WelcomePane {
     }
 }
 
-/// Reads the persisted recents for the shell's config dir. Read-only slice:
-/// no touch/remove here (RecentProjects::load only).
+/// Reads the persisted recents for the shell's config dir (loadRecent's
+/// recentProjects half); list_live refreshes branches and marks missing
+/// folders.
 pub fn load_recents(config_dir: &Path) -> Vec<RecentProject> {
     ide_workspace::RecentProjects::load(config_dir).list_live()
 }
@@ -597,6 +868,31 @@ mod tests {
         assert_eq!(list_navigate("pageup", 10, 8, 6), Some(2));
         assert_eq!(list_navigate("enter", 3, 0, 6), None);
         assert_eq!(list_navigate("down", 0, 0, 6), None);
+    }
+
+    #[test]
+    fn row_action_matches_handle_list_key() {
+        assert_eq!(row_action("enter", false, false), Some(RowAction::Open));
+        // Delete removes only with the caret at the query's end.
+        assert_eq!(row_action("delete", false, true), Some(RowAction::Remove));
+        assert_eq!(row_action("delete", false, false), None);
+        assert_eq!(row_action("backspace", true, false), Some(RowAction::Remove));
+        assert_eq!(row_action("backspace", false, false), None);
+        assert_eq!(row_action("down", false, false), None);
+    }
+
+    #[test]
+    fn unavailable_title_marks_missing_rows() {
+        assert_eq!(unavailable_title("/gone/app", true), Some("/gone/app (unavailable)".to_string()));
+        assert_eq!(unavailable_title("/here/app", false), None);
+    }
+
+    #[test]
+    fn remove_confirmation_names_the_project() {
+        let (title, message, ok) = remove_confirmation();
+        assert_eq!(title, "Remove Recent Project");
+        assert_eq!(message, "Remove '{name}' from the list of recent projects?");
+        assert_eq!(ok, "Remove");
     }
 
     #[test]

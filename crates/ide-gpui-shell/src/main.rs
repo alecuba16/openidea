@@ -44,6 +44,7 @@ use ide_gpui_shell::todo::{TodoToolWindow, TodoToolWindowEvent};
 use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
 use ide_gpui_shell::uitest::{self, Action};
 use ide_gpui_shell::vcs::{VcsToolWindow, VcsToolWindowEvent};
+use ide_gpui_shell::welcome::{RemoveDialog, RemoveDialogEvent, WelcomeEvent, WelcomePane};
 use ide_gpui_shell::workbench::statusbar::{self, StatusData};
 use ide_gpui_shell::workbench::{stripes, titlebar};
 use ide_host::Host;
@@ -79,6 +80,13 @@ struct Shell {
     /// The trust dialog (project-trust/index.tsx TrustDialog), shown over
     /// the workbench when the boot project is undecided.
     trust_overlay: Option<Entity<TrustOverlay>>,
+    /// The Remove Recent Project confirmation (RecentList.tsx
+    /// askRemoveRecent's `confirm`), over the welcome screen.
+    welcome_remove_dialog: Option<Entity<RemoveDialog>>,
+    /// The welcome-open path the trust dialog is deciding for
+    /// (project-trust's usePrompt.path): the row's path, so a Trusted
+    /// decision opens it and Preview/Don't keep the welcome screen.
+    welcome_trust_path: Option<PathBuf>,
     /// The New Scratch File language chooser (ScratchChooser.tsx).
     scratch_chooser: Option<Entity<ScratchChooserOverlay>>,
     /// The recently used scratch languages, store.ts recent (in-memory; TS
@@ -329,6 +337,335 @@ const STRUCTURE_HEIGHT: f32 = 260.0;
 /// draws them (Tabs.tsx:542, :577 iconSize 14 / 11); the exact lucide svg.
 const PIN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>"#;
 impl Shell {
+    /// Records the opened project in the persisted recents, the openProject
+    /// command's record_project (src-tauri/state.rs:168) and the web
+    /// server's (web_server/commands.rs:74): record_recent touches the
+    /// root, refreshes its branch and renames the display name. The load +
+    /// write run on the host's blocking pool; the UI thread never waits.
+    fn record_recent_open(&self, cx: &App, root: PathBuf) {
+        let host = ipc::host(cx);
+        let record_host = host.clone();
+        cx.spawn(async move |_| {
+            let blocking_host = record_host.clone();
+            let result = record_host
+                .blocking(move || {
+                    let recent = ide_workspace::RecentProjects::load(&app_base_dir().join("config"));
+                    let project = blocking_host.project(WindowRegistry::MAIN)?;
+                    if project.light {
+                        return Ok(());
+                    }
+                    ide_host::ops::project::record_recent(&recent, &project)
+                })
+                .await;
+            if let Err(e) = result {
+                tracing::warn!("cannot record {} in recent projects: {e}", root.display());
+            }
+        })
+        .detach();
+    }
+
+    /// openRecent (recent.ts openRecentNow) over the welcome screen: the
+    /// row's trust status first (openProject's confirmProjectTrust), an
+    /// undecided project gets the Trust dialog over the welcome screen
+    /// (promptForTrust's askOverSplash), a decided one opens straight
+    /// through. While an open of this path is already in flight the
+    /// activation joins it instead of starting another (the openingRecent
+    /// map).
+    fn open_from_welcome(&mut self, path: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.welcome_trust_path.is_some()
+            || matches!(self.state, ShellState::Ready { .. })
+            || matches!(self.state, ShellState::Opening)
+        {
+            return;
+        }
+        let joining =
+            if let ShellState::Welcome(pane) = &self.state { pane.read(cx).opening().is_some() } else { false };
+        if joining {
+            return;
+        }
+        if let ShellState::Welcome(pane) = &self.state {
+            let mark = path.clone();
+            pane.update(cx, |pane, _| pane.set_opening(Some(mark)));
+            cx.notify();
+        }
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let status_host = host.clone();
+            let status_path = path.clone();
+            let result = host
+                .blocking(move || {
+                    let status = ide_host::ops::project::project_trust_status(&status_host, status_path.clone())?;
+                    Ok::<_, ide_core::IdeError>(status)
+                })
+                .await;
+            this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                let opening = if let ShellState::Welcome(pane) = &shell.state {
+                    pane.read(cx).opening().map(Path::to_path_buf)
+                } else {
+                    None
+                };
+                match result {
+                    Ok(status) => {
+                        // confirmProjectTrust -> promptForTrust: only an
+                        // undecided, untrusted project asks; a decided one
+                        // (trusted or restricted) opens as-is.
+                        if needs_prompt(&status) {
+                            if shell.trust_overlay.is_none() {
+                                shell.welcome_trust_path = Some(path.clone());
+                                let root: PathBuf = status.root.clone().into();
+                                let overlay = cx.new(|cx| TrustOverlay::new(&root, window, cx));
+                                cx.subscribe_in(&overlay, window, |shell, _, event, window, cx| {
+                                    shell.on_trust_event(event.clone(), window, cx);
+                                })
+                                .detach();
+                                shell.trust_overlay = Some(overlay);
+                            }
+                            cx.notify();
+                        } else if opening.as_deref() == Some(path.as_path()) {
+                            shell.open_ready(window, cx);
+                        }
+                    }
+                    Err(e) => {
+                        // The row's folder is gone or unreadable: the
+                        // recent entry is flagged live (list_live), and the
+                        // open failure keeps the welcome screen up, exactly
+                        // openRecent's error path (which offers removal;
+                        // the shell removes through delete/⌘⌫).
+                        tracing::warn!("cannot open recent project {}: {e}", path.display());
+                        if let ShellState::Welcome(pane) = &shell.state {
+                            pane.update(cx, |pane, _| pane.set_opening(None));
+                        }
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The workbench construction after an open succeeded: the boot Ready
+    /// arm extracted so boot and the welcome-open path share one code path
+    /// (the welcome pane drops when Ready lands, the TS welcome route
+    /// disappearing when a project opens). `snapshot` is the opened
+    /// project; the caller records the recent afterwards.
+    fn construct_ready(
+        &mut self,
+        snapshot: ide_gpui_shell::tree::ProjectSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = snapshot.name.clone();
+        let root = snapshot.root.clone();
+        let tree: Entity<ProjectTree> = cx.new(|cx| ProjectTree::new(snapshot, cx));
+        let find: Entity<FindToolWindow> = cx.new(|cx| FindToolWindow::new(window, cx));
+        let vcs: Entity<VcsToolWindow> = cx.new(|cx| VcsToolWindow::new(window, cx));
+        cx.subscribe_in(&vcs, window, move |shell, vcs, event, window, cx| match event {
+            VcsToolWindowEvent::OpenFile(path) => {
+                shell.open_editor(path.clone(), window, cx);
+            }
+            VcsToolWindowEvent::OpenDiff { path, staged } => {
+                let chain = vcs.read(cx).diff_sources().unwrap_or_default();
+                shell.open_diff(DiffSource { path: path.clone(), staged: *staged }, window, cx);
+                if let Some(view) = &shell.diff_view {
+                    view.update(cx, |view, cx| view.set_chain(chain, cx));
+                }
+            }
+        })
+        .detach();
+        let problems: Entity<ProblemsToolWindow> = cx.new(|cx| ProblemsToolWindow::new(root.clone(), window, cx));
+        cx.subscribe_in(&problems, window, move |shell, _, event, window, cx| {
+            let ProblemsToolWindowEvent::OpenFile { path, line, col } = event;
+            shell.open_editor_at(path.clone(), *line, *col, window, cx);
+        })
+        .detach();
+        let todo: Entity<TodoToolWindow> = cx.new(|cx| TodoToolWindow::new(root.clone(), window, cx));
+        cx.subscribe_in(&todo, window, move |shell, _, event, window, cx| {
+            let TodoToolWindowEvent { path, line, col } = event;
+            shell.open_editor_at(path.clone(), *line, *col, window, cx);
+        })
+        .detach();
+        let history: Entity<HistoryToolWindow> = cx.new(|cx| HistoryToolWindow::new(window, cx));
+        let history_host = ide_gpui::platform::ipc::host(cx);
+        cx.subscribe_in(&history, window, move |shell, _, event, window, cx| {
+            let HistoryToolWindowEvent::OpenCommitFileDiff { commit_id, short_id, parent, path, old_path, kind } =
+                event;
+            let root =
+                history_host.project(WindowRegistry::MAIN).map(|project| project.root.clone()).unwrap_or_default();
+            let joined = root.join(path);
+            let before_path = old_path.as_ref().map(|old| root.join(old)).unwrap_or_else(|| joined.clone());
+            shell.open_commit_file_diff(
+                history_host.clone(),
+                commit_id.clone(),
+                short_id.clone(),
+                parent.clone(),
+                joined,
+                before_path,
+                (*kind).into(),
+                window,
+                cx,
+            );
+        })
+        .detach();
+        let structure: Entity<StructureToolWindow> = cx.new(|cx| StructureToolWindow::new(window, cx));
+        cx.subscribe_in(&structure, window, move |shell, _, event, window, cx| {
+            let StructureToolWindowEvent::GotoSymbol { path, line, col } = event;
+            shell.open_editor_at(path.clone(), *line, *col, window, cx);
+        })
+        .detach();
+        let terminal: Entity<TerminalPane> = cx.new(|cx| TerminalPane::new(window, cx));
+        let run: Entity<RunPane> = cx.new(|cx| RunPane::new(window, cx));
+        let run_host = ide_gpui::platform::ipc::host(cx);
+        let run_pane = run.clone();
+        cx.spawn(async move |this, cx| {
+            let run_inner = run_host.clone();
+            let configs = run_host
+                .blocking(move || ide_host::ops::run::configs(&run_inner, WindowRegistry::MAIN))
+                .await
+                .ok()
+                .and_then(|configs| default_selection(&configs));
+            let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
+                run_pane.update(cx, |run, cx| run.set_default_config(configs, cx));
+            });
+        })
+        .detach();
+        let debug: Entity<debugger::pane::DebugPane> = cx.new(|cx| debugger::pane::DebugPane::new(window, cx));
+        let debug_host = ide_gpui::platform::ipc::host(cx);
+        let debug_pane = debug.clone();
+        cx.spawn(async move |this, cx| {
+            let debug_inner = debug_host.clone();
+            let configs = debug_host
+                .blocking(move || ide_host::ops::run::configs(&debug_inner, WindowRegistry::MAIN))
+                .await
+                .ok()
+                .and_then(|configs| default_selection(&configs));
+            let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
+                debug_pane.update(cx, |debug, cx| debug.set_default_config(configs, cx));
+            });
+        })
+        .detach();
+        let agents = agents_pane(window, cx);
+        agents.update(cx, |pane, cx| pane.fetch(cx));
+        let github = github_pane(window, cx);
+        let database = database_tree(window, cx);
+        cx.subscribe_in(&find, window, move |shell, _, event, window, cx| match event {
+            FindToolWindowEvent::OpenFile { path, line, col } => {
+                shell.open_editor_at(path.clone(), *line, *col, window, cx);
+            }
+            FindToolWindowEvent::ReplacePreview { path: _, before, after, line } => {
+                shell.open_diff_input(DiffInput::compare_texts(before.clone(), after.clone(), Some(*line)), window, cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&tree, window, move |shell, _, event, window, cx| {
+            let ProjectTreeEvent::OpenFile(path) = event;
+            shell.open_editor(path.clone(), window, cx);
+        })
+        .detach();
+        let status_host = ide_gpui::platform::ipc::host(cx);
+        let project_name = name.clone();
+        cx.spawn(async move |this, cx| {
+            let branch = statusbar::collect_branch(&status_host).await;
+            this.update_in(cx, |shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>| {
+                if let ShellState::Ready { name, status, .. } = &mut shell.state
+                    && *name == project_name
+                {
+                    **status = StatusData::new(name.clone(), branch);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        let theme_host = ide_gpui::platform::ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let runtime = theme_host.runtime.clone();
+            let mode = runtime
+                .spawn_blocking(move || {
+                    ide_host::ops::project::settings_get(&theme_host, ide_gpui::platform::window::WindowRegistry::MAIN)
+                        .appearance
+                        .theme
+                        .to_string()
+                })
+                .await
+                .unwrap_or_else(|_| "light".to_string());
+            this.update_in(cx, |shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>| {
+                shell.apply_theme(mode, cx);
+            })
+            .ok();
+        })
+        .detach();
+        self.state = ShellState::Ready {
+            name,
+            tree,
+            find,
+            vcs,
+            problems,
+            todo,
+            history,
+            structure,
+            run,
+            terminal,
+            debug,
+            agents,
+            github,
+            database,
+            editor: None,
+            tabs: TabsList::new(),
+            sessions: BTreeMap::new(),
+            timelines: BTreeMap::new(),
+            status: Box::new(StatusData::default()),
+        };
+        // Boot focus lands on the tree, the reference's
+        // startup state: without it no node holds focus
+        // and GPUI drops every keystroke until a click.
+        self.focus_tree_after_overlay(window, cx);
+    }
+
+    /// The welcome-open path after a trust decision (or a decided status):
+    /// open the row's project through the same host open boot uses, build
+    /// Ready and record the recent.
+    fn open_ready(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.welcome_trust_path.clone().or_else(|| self.welcome_opening_path(cx)) else {
+            return;
+        };
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let opened = open_boot_project(&host, path.clone()).await;
+            this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                match opened {
+                    Ok((snapshot, status)) => {
+                        shell.welcome_trust_path = None;
+                        shell.construct_ready(snapshot, window, cx);
+                        if needs_prompt(&status) {
+                            let root: PathBuf = status.root.clone().into();
+                            let overlay = cx.new(|cx| TrustOverlay::new(&root, window, cx));
+                            cx.subscribe_in(&overlay, window, |shell, _, event, window, cx| {
+                                shell.on_trust_event(event.clone(), window, cx);
+                            })
+                            .detach();
+                            shell.trust_overlay = Some(overlay);
+                        }
+                        shell.record_recent_open(cx, path);
+                    }
+                    Err(e) => {
+                        tracing::warn!("cannot open recent project {}: {e}", path.display());
+                        if let ShellState::Welcome(pane) = &shell.state {
+                            pane.update(cx, |pane, _| pane.set_opening(None));
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn welcome_opening_path(&self, cx: &App) -> Option<PathBuf> {
+        if let ShellState::Welcome(pane) = &self.state { pane.read(cx).opening().map(PathBuf::from) } else { None }
+    }
+
     /// Refocuses the project tree after an overlay closes. GPUI drops key
     /// delivery entirely when no node holds focus, and the removed overlay
     /// was the focused node; the tree is always present in the Ready state.
@@ -980,28 +1317,83 @@ impl Shell {
     /// The trust dialog's decision (project-trust/index.tsx project.trust /
     /// previewRestricted / dontOpen). `project_trust_set` itself emits
     /// ProjectTrustChanged and flips LSP execution on the host (trust.rs:
-    /// 349-366/450), so a Trusted decision just persists and the dialog
-    /// closes; PreviewRestricted and DontOpen keep the boot project open in
-    /// Restricted Mode (the shell has no close-project path yet).
+    /// 349-366/450), so a Trusted decision persists and, over the welcome
+    /// screen, opens the project it was deciding for; PreviewRestricted and
+    /// DontOpen keep the boot project open in Restricted Mode (the shell
+    /// has no close-project path), and over welcome they keep the welcome
+    /// screen exactly like the TS dialog over the splash.
     fn on_trust_event(&mut self, event: TrustEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(overlay) = self.trust_overlay.take() else { return };
         let root: PathBuf = overlay.read(cx).root().into();
+        let welcome_path = self.welcome_trust_path.take();
         match event {
             TrustEvent::Trusted { folder } => {
                 let host = ipc::host(cx);
                 cx.spawn(async move |this, cx| {
                     let set_root = root;
                     let _ = ide_host::ops::project::project_trust_set(&host, set_root, true, folder).await;
-                    let _ = this.update(cx, |_, cx| cx.notify());
+                    this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                        // decide(true) -> pending.finish(true): over the
+                        // welcome screen the decision finishes the open.
+                        if let Some(path) = welcome_path {
+                            shell.welcome_trust_path = Some(path);
+                            shell.open_ready(window, cx);
+                        }
+                        cx.notify();
+                    })
+                    .ok();
                 })
                 .detach();
             }
             TrustEvent::PreviewRestricted | TrustEvent::DontOpen => {
-                // Both leave trust undecided; the project stays open,
-                // untrusted (restricted), exactly as TS's preview leaves it.
+                // Both leave trust undecided; the boot project stays open,
+                // untrusted (restricted), exactly as TS's preview leaves
+                // it. Over welcome the row stays unopened: DontOpen is the
+                // dialog's cancel, PreviewRestricted would need the row
+                // open to mean anything.
+                if let ShellState::Welcome(pane) = &self.state {
+                    let clear = welcome_path.is_none();
+                    pane.update(cx, |pane, _| {
+                        if clear {
+                            pane.set_opening(None);
+                        }
+                    });
+                }
             }
         }
         cx.notify();
+    }
+
+    /// The welcome pane's row activations. OpenRecent mirrors the TS
+    /// openRecent; RemoveRecent is delete/⌘⌫'s askRemoveRecent, so the
+    /// confirmation dialog layers above the pane first.
+    fn on_welcome_event(&mut self, event: WelcomeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            WelcomeEvent::OpenRecent { path } => self.open_from_welcome(path, window, cx),
+            WelcomeEvent::RemoveRecent { path: _, name } => {
+                if self.welcome_remove_dialog.is_some() {
+                    return;
+                }
+                let dialog = cx.new(|cx| RemoveDialog::new(&name, cx));
+                cx.subscribe_in(&dialog, window, |shell, _, event, _window, cx| {
+                    if shell.welcome_remove_dialog.take().is_none() {
+                        return;
+                    }
+                    match event {
+                        RemoveDialogEvent::Confirmed => {
+                            if let ShellState::Welcome(pane) = &shell.state {
+                                pane.update(cx, |pane, cx| pane.confirm_remove(cx));
+                            }
+                        }
+                        RemoveDialogEvent::Cancelled => {}
+                    }
+                    cx.notify();
+                })
+                .detach();
+                self.welcome_remove_dialog = Some(dialog);
+                cx.notify();
+            }
+        }
     }
 
     /// Opens the New Scratch File language chooser (newScratchFile ->
@@ -2973,6 +3365,15 @@ impl Render for Shell {
                 // first (SE renders above settings, which renders above goto,
                 // the render order below).
                 if k.key == "escape" && k.modifiers == gpui_kit::Modifiers::default() {
+                    if shell.welcome_remove_dialog.is_some() {
+                        shell.welcome_remove_dialog = None;
+                        if let ShellState::Welcome(pane) = &shell.state {
+                            pane.update(cx, |pane, cx| pane.focus_input(window, cx));
+                        }
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
                     if shell.search_everywhere.is_some() {
                         shell.search_everywhere = None;
                         shell.focus_editor_after_overlay(window, cx);
@@ -3068,6 +3469,11 @@ impl Render for Shell {
                 self.trust_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.welcome_remove_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
                 self.scratch_chooser
                     .clone()
                     .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
@@ -3093,6 +3499,15 @@ fn parse_window_size(spec: &str) -> Option<(f32, f32)> {
     let w: f32 = w.parse().ok()?;
     let h: f32 = h.parse().ok()?;
     (w > 0.0 && h > 0.0).then_some((w, h))
+}
+
+/// The shell's fixed data base (the boot `base`, main.rs's `HOME`-rooted
+/// `.openidea-gpui`): recents live under its `config` dir.
+fn app_base_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|h| h.join(".openidea-gpui"))
+        .unwrap_or_else(|| std::env::temp_dir().join("openidea-gpui"))
 }
 
 /// Opens the boot project. The open runs on the host's blocking pool;
@@ -3359,17 +3774,29 @@ fn main() {
                         // --welcome: no boot project. The host still builds
                         // (the app owns recents through it later); the shell
                         // renders the welcome screen with the persisted
-                        // recents list (RecentProjects::load, read-only).
+                        // recents list (RecentProjects::load). Row
+                        // activations route to the shell (open through the
+                        // trust prompt, remove after the confirmation).
                         let base = welcome_base.clone();
+                        let pane_base = welcome_base.clone();
                         cx.spawn(async move |this, cx| {
                             let recents = cx.background_executor().spawn(async move {
                                 ide_gpui_shell::welcome::load_recents(&base.join("config"))
                             }).await;
                             this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
                                 let home = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned());
-                                let pane = cx.new(|cx| {
-                                    ide_gpui_shell::welcome::WelcomePane::new(recents, home, None, window, cx)
-                                });
+                                let pane = cx.new(|cx| WelcomePane::new(
+                                    recents,
+                                    home,
+                                    None,
+                                    pane_base.join("config"),
+                                    window,
+                                    cx,
+                                ));
+                                cx.subscribe_in(&pane, window, |shell, _, event, window, cx| {
+                                    shell.on_welcome_event(event.clone(), window, cx);
+                                })
+                                .detach();
                                 shell.state = ShellState::Welcome(pane);
                                 cx.notify();
                             })
@@ -3390,291 +3817,11 @@ fn main() {
                             }
                             _ = cx.background_executor().timer(std::time::Duration::from_millis(5)).await;
                         };
-                        let opened = open_boot_project(&host, project).await;
+                        let opened = open_boot_project(&host, project.clone()).await;
                         this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
                             match opened {
                                 Ok((snapshot, status)) => {
-                                    let name = snapshot.name.clone();
-                                    let root = snapshot.root.clone();
-                                    let tree: Entity<ProjectTree> =
-                                        cx.new(|cx| ProjectTree::new(snapshot, cx));
-                                    let find: Entity<FindToolWindow> =
-                                        cx.new(|cx| FindToolWindow::new(window, cx));
-                                    // VCS changes dock with the tree (left, order 1);
-                                    // a changed file row opens like a tree row.
-                                    let vcs: Entity<VcsToolWindow> =
-                                        cx.new(|cx| VcsToolWindow::new(window, cx));
-                                    cx.subscribe_in(&vcs, window, move |shell, vcs, event, window, cx| match event {
-                                        VcsToolWindowEvent::OpenFile(path) => {
-                                            shell.open_editor(path.clone(), window, cx);
-                                        }
-                                        VcsToolWindowEvent::OpenDiff { path, staged } => {
-                                            // openVcsDiff's chain: the whole
-                                            // loaded group's diffable files
-                                            // (chainNeighbour walks it on the
-                                            // armed F7 press, diffInput.ts:
-                                            // 185-191); deer's accessor feeds
-                                            // it, the click's source opens.
-                                            let chain = vcs.read(cx).diff_sources().unwrap_or_default();
-                                            shell.open_diff(
-                                                DiffSource { path: path.clone(), staged: *staged },
-                                                window,
-                                                cx,
-                                            );
-                                            if let Some(view) = &shell.diff_view {
-                                                view.update(cx, |view, cx| view.set_chain(chain, cx));
-                                            }
-                                        }
-                                    })
-                                    .detach();
-                                    // Problems dock on the right; a row opens its
-                                    // file at the problem's line (find-match path).
-                                    let problems: Entity<ProblemsToolWindow> =
-                                        cx.new(|cx| ProblemsToolWindow::new(root.clone(), window, cx));
-                                    cx.subscribe_in(&problems, window, move |shell, _, event, window, cx| {
-                                        let ProblemsToolWindowEvent::OpenFile { path, line, col } = event;
-                                        shell.open_editor_at(path.clone(), *line, *col, window, cx);
-                                    })
-                                    .detach();
-                                    // TODO window, features/todo/index.ts:33's
-                                    // registerToolWindow (id "todo", anchor
-                                    // bottom); a row opens its item's line.
-                                    let todo: Entity<TodoToolWindow> =
-                                        cx.new(|cx| TodoToolWindow::new(root.clone(), window, cx));
-                                    cx.subscribe_in(&todo, window, move |shell, _, event, window, cx| {
-                                        let TodoToolWindowEvent { path, line, col } = event;
-                                        shell.open_editor_at(path.clone(), *line, *col, window, cx);
-                                    })
-                                    .detach();
-                                    // History window, GitLog's log list: loads the
-                                    // first page itself on open, rows expand their
-                                    // changed files in place. A changed-file row's
-                                    // click diffs that file at the commit (the
-                                    // reference's commitFileDiffData flow).
-                                    let history: Entity<HistoryToolWindow> =
-                                        cx.new(|cx| HistoryToolWindow::new(window, cx));
-                                    let history_host = ide_gpui::platform::ipc::host(cx);
-                                    cx.subscribe_in(&history, window, move |shell, _, event, window, cx| {
-                                        let HistoryToolWindowEvent::OpenCommitFileDiff {
-                                            commit_id,
-                                            short_id,
-                                            parent,
-                                            path,
-                                            old_path,
-                                            kind,
-                                        } = event;
-                                        // The payload is repo-relative (that is what
-                                        // vcs_commit_files returns); the diff reads
-                                        // both sides via vcs_file_at, so join the
-                                        // project root here, not in the tool window
-                                        // (diffInput.ts:337-358).
-                                        let root = history_host
-                                            .project(WindowRegistry::MAIN)
-                                            .map(|project| project.root.clone())
-                                            .unwrap_or_default();
-                                        let joined = root.join(path);
-                                        let before_path = old_path
-                                            .as_ref()
-                                            .map(|old| root.join(old))
-                                            .unwrap_or_else(|| joined.clone());
-                                        shell.open_commit_file_diff(
-                                            history_host.clone(),
-                                            commit_id.clone(),
-                                            short_id.clone(),
-                                            parent.clone(),
-                                            joined,
-                                            before_path,
-                                            (*kind).into(),
-                                            window,
-                                            cx,
-                                        );
-                                    })
-                                    .detach();
-                                    // Structure window, the outline tool: the shell
-                                    // feeds it the active doc on editor changes,
-                                    // rows route back through open_editor_at.
-                                    let structure: Entity<StructureToolWindow> =
-                                        cx.new(|cx| StructureToolWindow::new(window, cx));
-                                    cx.subscribe_in(&structure, window, move |shell, _, event, window, cx| {
-                                        let StructureToolWindowEvent::GotoSymbol { path, line, col } = event;
-                                        shell.open_editor_at(path.clone(), *line, *col, window, cx);
-                                    })
-                                    .detach();
-                                    // Terminal shares the bottom dock with Find
-                                    // (bottom, order 10); it spawns its shell itself.
-                                    let terminal: Entity<TerminalPane> =
-                                        cx.new(|cx| TerminalPane::new(window, cx));
-                                    // Run console, bottom dock order 5 (reference
-                                    // registerToolWindow anchor "bottom", order 5,
-                                    // index.ts:561-570): the shell loads the
-                                    // project's detected configs off-thread and
-                                    // hands the pane the defaultSelection pick
-                                    // (store.ts:377); Start runs it, Stop stops it.
-                                    // No config picker yet, honestly.
-                                    let run: Entity<RunPane> = cx.new(|cx| RunPane::new(window, cx));
-                                    let run_host = ide_gpui::platform::ipc::host(cx);
-                                    let run_pane = run.clone();
-                                    cx.spawn(async move |this, cx| {
-                                        let run_inner = run_host.clone();
-                                        let configs = run_host
-                                            .blocking(move || {
-                                                ide_host::ops::run::configs(&run_inner, WindowRegistry::MAIN)
-                                            })
-                                            .await
-                                            .ok()
-                                            .and_then(|configs| default_selection(&configs));
-                                        let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
-                                            run_pane.update(cx, |run, cx| run.set_default_config(configs, cx));
-                                        });
-                                    })
-                                    .detach();
-                                    // Debug tool window, bottom dock (registerToolWindow
-                                    // anchor "bottom", order 20, debugger/index.ts:106-
-                                    // 116): same config feed as the run pane — TS's
-                                    // Debug action starts the selected configuration
-                                    // (debugSelected, run/index.ts:328-340), so the pane
-                                    // gets the same defaultSelection pick to hold.
-                                    let debug: Entity<debugger::pane::DebugPane> =
-                                        cx.new(|cx| debugger::pane::DebugPane::new(window, cx));
-                                    let debug_host = ide_gpui::platform::ipc::host(cx);
-                                    let debug_pane = debug.clone();
-                                    cx.spawn(async move |this, cx| {
-                                        let debug_inner = debug_host.clone();
-                                        let configs = debug_host
-                                            .blocking(move || {
-                                                ide_host::ops::run::configs(&debug_inner, WindowRegistry::MAIN)
-                                            })
-                                            .await
-                                            .ok()
-                                            .and_then(|configs| default_selection(&configs));
-                                        let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
-                                            debug_pane.update(cx, |debug, cx| debug.set_default_config(configs, cx));
-                                        });
-                                    })
-                                    .detach();
-                                    // The Agents tool window (B2): constructed with
-                                    // the window like every pane; `fetch` starts the
-                                    // subscribe + drain cycle once the host global
-                                    // is live (store.ts:570 connect on activate).
-                                    let agents = agents_pane(window, cx);
-                                    agents.update(cx, |pane, cx| pane.fetch(cx));
-                                    // The Pull Requests tool window (B9): same
-                                    // construction shape; refreshConnection +
-                                    // reloadList run on first activation
-                                    // (PullRequestsToolWindow.tsx's useEffect).
-                                    let github = github_pane(window, cx);
-                                    // The Database tool window (B7): the
-                                    // schema tree; sources load on first
-                                    // show (the activate_left_window
-                                    // show-arm).
-                                    let database = database_tree(window, cx);
-                                    // A match row opens its file in the editor, the
-                                    // same path a tree row takes.
-                                    cx.subscribe_in(&find, window, move |shell, _, event, window, cx| {
-                                        match event {
-                                            FindToolWindowEvent::OpenFile { path, line, col } => {
-                                                // A match opens its file at the match, the
-                                                // deep-link the reference's openLocation does.
-                                                shell.open_editor_at(path.clone(), *line, *col, window, cx);
-                                            }
-                                            // Replace Preview: before/after texts in the diff
-                                            // surface, scrolled to the match line (the reference's
-                                            // compareTexts + replaceFlow.ts preview).
-                                            FindToolWindowEvent::ReplacePreview { path: _, before, after, line } => {
-                                                shell.open_diff_input(
-                                                    DiffInput::compare_texts(
-                                                        before.clone(),
-                                                        after.clone(),
-                                                        Some(*line),
-                                                    ),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
-                                        }
-                                    })
-                                    .detach();
-                                    // Opening a file row swaps the editor pane.
-                                    // `EditorPane` needs a window at construction,
-                                    // so the handler runs in window context.
-                                    cx.subscribe_in(&tree, window, move |shell, _, event, window, cx| {
-                                        let ProjectTreeEvent::OpenFile(path) = event;
-                                        shell.open_editor(path.clone(), window, cx);
-                                    })
-                                    .detach();
-                                    // Status bar loads its real data off the render thread.
-                                    let status_host = ide_gpui::platform::ipc::host(cx);
-                                    let project_name = name.clone();
-                                    cx.spawn(async move |this, cx| {
-                                        let branch = statusbar::collect_branch(&status_host).await;
-                                        this.update_in(
-                                            cx,
-                                            |shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>| {
-                                                if let ShellState::Ready { name, status, .. } = &mut shell.state
-                                                    && *name == project_name
-                                                {
-                                                    **status = StatusData::new(name.clone(), branch);
-                                                }
-                                                cx.notify();
-                                            },
-                                        )
-                                        .ok();
-                                    })
-                                    .detach();
-                                    // The persisted theme applies on boot like the
-                                    // reference's startup settings read: light is
-                                    // only the pre-load placeholder. The read runs
-                                    // on the host's tokio runtime, like every other
-                                    // host op: cx.spawn is GPUI's executor, not tokio.
-                                    let theme_host = host.clone();
-                                    cx.spawn(async move |this, cx| {
-                                        let runtime = theme_host.runtime.clone();
-                                        let mode = runtime
-                                            .spawn_blocking(move || {
-                                                ide_host::ops::project::settings_get(
-                                                    &theme_host,
-                                                    ide_gpui::platform::window::WindowRegistry::MAIN,
-                                                )
-                                                .appearance
-                                                .theme
-                                                .to_string()
-                                            })
-                                            .await
-                                            .unwrap_or_else(|_| "light".to_string());
-                                        this.update_in(
-                                            cx,
-                                            |shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>| {
-                                                shell.apply_theme(mode, cx);
-                                            },
-                                        )
-                                        .ok();
-                                    })
-                                    .detach();
-                                    shell.state = ShellState::Ready {
-                                        name,
-                                        tree,
-                                        find,
-                                        vcs,
-                                        problems,
-                                        todo,
-                                        history,
-                                        structure,
-                                        run,
-                                        terminal,
-                                        debug,
-                                        agents,
-                                        github,
-                                        database,
-                                        editor: None,
-                                        tabs: TabsList::new(),
-                                        sessions: BTreeMap::new(),
-                                        timelines: BTreeMap::new(),
-                                        status: Box::new(StatusData::default()),
-                                    };
-                                    // Boot focus lands on the tree, the reference's
-                                    // startup state: without it no node holds focus
-                                    // and GPUI drops every keystroke until a click.
-                                    shell.focus_tree_after_overlay(window, cx);
+                                    shell.construct_ready(snapshot, window, cx);
                                     // An undecided project gets the trust dialog
                                     // (project-trust/index.tsx promptForTrust):
                                     // trusted or already-decided projects open
@@ -3690,6 +3837,9 @@ fn main() {
                                         .detach();
                                         shell.trust_overlay = Some(overlay);
                                     }
+                                    // The openProject command's record_project:
+                                    // the opened project lands in the recents.
+                                    shell.record_recent_open(cx, project.clone());
                                 }
                                 Err(e) => shell.state = ShellState::Failed(e.to_string()),
                             }
@@ -3763,6 +3913,8 @@ fn main() {
                         scratch_recent: Vec::new(),
                         scratch_buffer: 0,
                         trust_overlay: None,
+                        welcome_remove_dialog: None,
+                        welcome_trust_path: None,
                         run_anything_history: Vec::new(),
                         diff_view: None,
                         double_shift: DoubleShift::default(),
@@ -4406,6 +4558,8 @@ mod tests {
             search_everywhere: None,
             run_anything: None,
             trust_overlay: None,
+            welcome_remove_dialog: None,
+            welcome_trust_path: None,
             scratch_chooser: None,
             scratch_recent: Vec::new(),
             scratch_buffer: 0,
