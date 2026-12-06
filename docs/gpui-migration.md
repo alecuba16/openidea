@@ -268,3 +268,15 @@ web target is a maintainer decision recorded for wave 7, not assumed here.
    `push_batch`, filed upstream. TS `sharedHistory` is not a CM6 option
    here — it is the app's own slot/attachment routing flag
    (attachment.ts:56) and moves to the attachment-feature parity list.
+8. Wave-6 parity decisions needed from a maintainer:
+   - Rainbow-bracket default: Rust `rainbow_brackets` defaults to false
+     (ide-core settings.rs), TS defaults on (DEFAULT_RAINBOW_OPTIONS,
+     rainbowBrackets.ts:53). Matching TS flips a persisted default.
+   - Per-language sticky-scroll exclusions need a list-type settings row
+     the shell's settings model has no RowKind for — a new control
+     pattern ("Show sticky lines for:", zh.json:3733 only). Deferred
+     until the list row kind is decided.
+   - Rainbow angle brackets (`<`/`>` kind) need per-language syntax-tree
+     node data (TS reads `[rainbow-brackets]` node names from
+     `languages/<id>.toml`); the shell is lexical-only so far. Scoped out
+     of slice B pending that data.
