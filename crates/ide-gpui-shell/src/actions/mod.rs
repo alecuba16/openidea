@@ -142,6 +142,10 @@ pub enum ShellAction {
     /// `file.newScratchBuffer` (scratch/index.ts:120-130): cycles the next
     /// plain-text buffer and opens it.
     NewScratchBuffer,
+    /// `welcome.recentProjects` / `file.openRecent` (welcome/index.ts:26-37:
+    /// both run showRecentProjectsPopup, no default keybinding): the Recent
+    /// Projects popup over whatever state the shell is in.
+    OpenRecentProjects,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -469,6 +473,31 @@ fn install_file(cx: &App) {
     register(
         cx,
         spec("file.newScratchBuffer", "New Scratch Buffer", Some("projectOpen"), None, ShellAction::NewScratchBuffer),
+    );
+    // welcome/index.ts:26-37: two palette rows, one popup. The titles are
+    // the TS literals ("Recent Projects…" / "Open Recent…"), category File;
+    // no default keybinding.
+    register(
+        cx,
+        ActionSpec {
+            id: "welcome.recentProjects".into(),
+            title: "Recent Projects…".into(),
+            category: Some("File".into()),
+            keymap: true,
+            run: Some(Box::new(|_| push(ShellAction::OpenRecentProjects))),
+            ..Default::default()
+        },
+    );
+    register(
+        cx,
+        ActionSpec {
+            id: "file.openRecent".into(),
+            title: "Open Recent…".into(),
+            category: Some("File".into()),
+            keymap: true,
+            run: Some(Box::new(|_| push(ShellAction::OpenRecentProjects))),
+            ..Default::default()
+        },
     );
 }
 

@@ -10,8 +10,8 @@ use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
-    Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ide_gpui::platform::i18n;
 use ide_workspace::RecentProject;
@@ -142,6 +142,17 @@ pub fn filter_recent(projects: &[RecentProject], query: &str, home: Option<&str>
     }
     by_name.extend(by_path);
     by_name
+}
+
+/// RecentList.tsx's exclude prop: `p.path !== exclude` drops the open
+/// project's root from the popup's rows (welcome.test.tsx:335 pins it to
+/// exactly that root; the remote-location nuance is not applicable
+/// shell-side).
+pub fn exclude_recent(projects: &[RecentProject], exclude: Option<&Path>) -> Vec<RecentProject> {
+    match exclude {
+        Some(root) => projects.iter().filter(|p| p.path.as_ref() != root).cloned().collect(),
+        None => projects.to_vec(),
+    }
 }
 
 /// ui/List.tsx listNavigate: the next active index for a navigation key, or
@@ -288,6 +299,287 @@ pub enum WelcomeEvent {
 }
 
 impl EventEmitter<WelcomeEvent> for WelcomePane {}
+
+/// RecentProjectsPopup's decisions, drained by the Shell: a row's open
+/// closes the popup first (onOpened) and opens the project; `Closed` is
+/// Escape or an outside click.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecentPopupEvent {
+    Opened { path: PathBuf },
+    RemoveRecent { path: PathBuf, name: String },
+    Closed,
+}
+
+impl EventEmitter<RecentPopupEvent> for RecentProjectsPopup {}
+
+/// The Recent Projects popup (RecentProjectsPopup.tsx, the
+/// "welcome.recentProjects" / "file.openRecent" overlay): compact
+/// recents with the search auto-focused, the open project's root excluded.
+pub struct RecentProjectsPopup {
+    theme: IslandsTheme,
+    projects: Vec<RecentProject>,
+    home: Option<String>,
+    query_input: Entity<InputState>,
+    active: usize,
+    focus_handle: FocusHandle,
+    list_scroll: ScrollHandle,
+}
+
+/// RecentList's compact pageSize (RecentList.tsx:383).
+const POPUP_PAGE_SIZE: usize = 8;
+/// RecentProjectsPopup.tsx: Dialog width 560, position top; the popup's
+/// height min(460px, 70vh) (Welcome.module.css .popup).
+const POPUP_WIDTH: f32 = 560.0;
+const POPUP_MAX_HEIGHT: f32 = 460.0;
+const POPUP_TOP: f32 = 72.0;
+
+impl RecentProjectsPopup {
+    /// loadRecent's data halves plus the exclude pass (RecentList's
+    /// visibleProjects memo).
+    pub fn new(
+        projects: Vec<RecentProject>,
+        exclude: Option<&Path>,
+        home: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
+        let query_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Search projects", &[])));
+        cx.subscribe(&query_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.active = 0;
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            theme,
+            projects: exclude_recent(&projects, exclude),
+            home,
+            query_input,
+            active: 0,
+            focus_handle: cx.focus_handle(),
+            list_scroll: ScrollHandle::new(),
+        }
+    }
+
+    /// autoFocus: the search field starts focused.
+    pub fn focus_input(&mut self, window: &mut Window, cx: &mut App) {
+        self.query_input.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// The confirmed removal on the popup's own list (removeRecent's
+    /// in-memory drop); the persisted write is the caller's, same split
+    /// as WelcomePane::confirm_remove.
+    pub fn confirm_remove(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.projects.retain(|p| p.path.as_ref() != path);
+        self.active = self.active.min(self.projects.len().saturating_sub(1));
+        cx.notify();
+    }
+
+    fn matches(&self, cx: &App) -> Vec<RecentMatch> {
+        let query = self.query_input.read(cx).value().to_string();
+        filter_recent(&self.projects, &query, self.home.as_deref())
+    }
+
+    fn caret_at_end(&self, cx: &App) -> bool {
+        let state = self.query_input.read(cx);
+        let range = state.selected_range();
+        let len = state.text().len();
+        range.start == range.end && range.end == len
+    }
+
+    fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let matches = self.matches(cx);
+        let len = matches.len();
+        let key = event.keystroke.key.as_ref();
+        if let Some(action) = row_action(key, event.keystroke.modifiers.platform, self.caret_at_end(cx)) {
+            cx.stop_propagation();
+            let current = self.active.min(len.saturating_sub(1));
+            if len > 0 {
+                let m = matches[current].clone();
+                match action {
+                    RowAction::Open => {
+                        cx.emit(RecentPopupEvent::Opened { path: m.project.path.clone().into() });
+                    }
+                    RowAction::Remove => {
+                        let path: PathBuf = m.project.path.clone().into();
+                        cx.emit(RecentPopupEvent::RemoveRecent { path, name: m.project.name.clone() });
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(next) = list_navigate(key, len, self.active, POPUP_PAGE_SIZE) {
+            cx.stop_propagation();
+            self.active = next;
+            cx.notify();
+        }
+    }
+
+    fn row(&self, idx: usize, m: &RecentMatch, cx: &Context<Self>) -> gpui_kit::AnyElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let active = idx == self.active;
+        let missing = m.project.missing;
+        let faint = theme.ink_faint();
+        let title = unavailable_title(&m.project.path.display().to_string(), missing)
+            .map(|t| tx.tx_template(&t))
+            .unwrap_or_else(|| m.project.path.display().to_string());
+        let m = m.clone();
+        let row = div()
+            .id(SharedString::from(format!("recent-popup-{}", m.project.path.display())))
+            .role(Role::ListItem)
+            .aria_label(title)
+            .aria_selected(active)
+            .h(px(ROW_HEIGHT))
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .rounded(px(IslandsTheme::RADIUS.small))
+            .text_color(if active { theme.ink() } else { theme.ink_secondary() })
+            .when(active, |row| row.bg(theme.palette.bg_tab_selected))
+            .when(missing, |row| row.opacity(0.5))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.active = idx;
+                if event.click_count() >= 2 {
+                    let path: PathBuf = m.project.path.clone().into();
+                    cx.emit(RecentPopupEvent::Opened { path });
+                }
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("recent-popup-text")
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(
+                        Label::new(m.project.name.clone())
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(if missing { faint } else { theme.ink() }),
+                    )
+                    .child(
+                        Label::new(m.display_path.clone())
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint()),
+                    ),
+            );
+        match &m.project.branch {
+            Some(branch) => row
+                .child(
+                    Label::new(branch.clone())
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint()),
+                )
+                .into_any_element(),
+            None => row.into_any_element(),
+        }
+    }
+}
+
+impl Render for RecentProjectsPopup {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        // .popup's min(460px, 70vh): the window height bounds the panel.
+        let height = POPUP_MAX_HEIGHT.min(window.bounds().size.height.as_f32() * 0.7);
+        let vw = window.bounds().size.width.as_f32();
+        let left = ((vw - POPUP_WIDTH) / 2.0).max(0.0);
+        let matches = self.matches(cx);
+        let mut list = div()
+            .id("recent-popup-list")
+            .role(Role::ListBox)
+            .aria_label(tx.tx("Recent Projects", &[]))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.list_scroll)
+            .py(px(spacing.one))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.handle_key(event, window, cx)));
+        if matches.is_empty() {
+            let query = self.query_input.read(cx).value().to_string();
+            list = list.child(
+                div().id("recent-popup-empty").px(px(spacing.two)).child(
+                    Label::new(tx.tx(empty_list_text(&query), &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint()),
+                ),
+            );
+        } else {
+            for (idx, m) in matches.iter().enumerate() {
+                list = list.child(self.row(idx, m, cx));
+            }
+        }
+        div()
+            .id("recent-popup-overlay")
+            .aria_label(tx.tx("Recent Projects", &[]))
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.handle_key(event, window, cx)))
+            .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(RecentPopupEvent::Closed);
+                }),
+            )
+            .child(
+                div().id("recent-popup-anchor").absolute().left(px(left)).top(px(POPUP_TOP)).child(
+                    div()
+                        .id("recent-popup-panel")
+                        .w(px(POPUP_WIDTH))
+                        .h(px(height))
+                        .flex()
+                        .flex_col()
+                        .bg(theme.palette.bg_popup)
+                        .border_1()
+                        .border_color(theme.hairline())
+                        .rounded(px(IslandsTheme::RADIUS.popup))
+                        .overflow_hidden()
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .id("recent-popup-header")
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .px(px(spacing.two))
+                                .h(px(28.0))
+                                .border_b_1()
+                                .border_color(theme.hairline())
+                                .child(
+                                    Label::new(tx.tx("Recent Projects", &[]))
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_small))
+                                        .text_color(theme.ink_muted()),
+                                ),
+                        )
+                        .child(
+                            div().id("recent-popup-search").flex().flex_none().p(px(spacing.one)).child(
+                                Input::new(&self.query_input)
+                                    .aria_label(tx.tx("Search projects", &[]))
+                                    .h(px(ROW_HEIGHT))
+                                    .bordered(true)
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small)),
+                            ),
+                        )
+                        .child(list),
+                ),
+            )
+    }
+}
 
 /// askRemoveRecent's confirmation dialog (RecentList.tsx:58-66): title,
 /// message, OK removes (emits `Confirmed`), Escape/Cancel closes.
@@ -804,6 +1096,16 @@ mod tests {
             branch: None,
             missing: false,
         }
+    }
+
+    #[test]
+    fn exclude_recent_drops_only_the_open_root() {
+        let projects = vec![project("/home/u/dev/api", "api", 3.0), project("/home/u/dev/web", "web", 2.0)];
+        let kept = exclude_recent(&projects, Some(Path::new("/home/u/dev/api")));
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].name, "web");
+        // No exclude (the welcome state) keeps everything, order preserved.
+        assert_eq!(exclude_recent(&projects, None).len(), 2);
     }
 
     #[test]

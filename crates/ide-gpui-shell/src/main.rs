@@ -44,7 +44,9 @@ use ide_gpui_shell::todo::{TodoToolWindow, TodoToolWindowEvent};
 use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
 use ide_gpui_shell::uitest::{self, Action};
 use ide_gpui_shell::vcs::{VcsToolWindow, VcsToolWindowEvent};
-use ide_gpui_shell::welcome::{RemoveDialog, RemoveDialogEvent, WelcomeEvent, WelcomePane};
+use ide_gpui_shell::welcome::{
+    RecentPopupEvent, RecentProjectsPopup, RemoveDialog, RemoveDialogEvent, WelcomeEvent, WelcomePane,
+};
 use ide_gpui_shell::workbench::statusbar::{self, StatusData};
 use ide_gpui_shell::workbench::{stripes, titlebar};
 use ide_host::Host;
@@ -89,6 +91,10 @@ struct Shell {
     welcome_trust_path: Option<PathBuf>,
     /// The New Scratch File language chooser (ScratchChooser.tsx).
     scratch_chooser: Option<Entity<ScratchChooserOverlay>>,
+    /// The Recent Projects popup (RecentProjectsPopup.tsx), opened by
+    /// "welcome.recentProjects" / "file.openRecent" over both Ready and
+    /// Welcome states.
+    recent_projects_popup: Option<Entity<RecentProjectsPopup>>,
     /// The recently used scratch languages, store.ts recent (in-memory; TS
     /// persists to browser localStorage, which the shell lacks).
     scratch_recent: Vec<String>,
@@ -1394,6 +1400,150 @@ impl Shell {
                 cx.notify();
             }
         }
+    }
+
+    /// Opens the Recent Projects popup (showRecentProjectsPopup,
+    /// RecentProjectsPopup.tsx). The exclude is the open project's root
+    /// (Ready) or None (Welcome); recents load on the background executor,
+    /// loadRecent's refresh on open.
+    fn open_recent_projects(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.recent_projects_popup.is_some() {
+            return;
+        }
+        let exclude = if matches!(self.state, ShellState::Ready { .. }) {
+            ipc::host(cx).project(WindowRegistry::MAIN).ok().map(|p| p.root.clone())
+        } else {
+            None
+        };
+        let base = app_base_dir();
+        cx.spawn(async move |this, cx| {
+            let recents = cx
+                .background_executor()
+                .spawn(async move { ide_gpui_shell::welcome::load_recents(&base.join("config")) })
+                .await;
+            this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                let home = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned());
+                let popup = cx.new(|cx| RecentProjectsPopup::new(recents, exclude.as_deref(), home, window, cx));
+                cx.subscribe_in(&popup, window, |shell, _, event, window, cx| {
+                    shell.on_recent_popup_event(event.clone(), window, cx);
+                })
+                .detach();
+                popup.update(cx, |popup, cx| popup.focus_input(window, cx));
+                shell.recent_projects_popup = Some(popup);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The popup's decisions. A row's open closes the popup first
+    /// (onOpened), then routes by state: Welcome opens through
+    /// open_from_welcome; Ready takes the project-switch path
+    /// (recent.ts openRecent with a current project), the same
+    /// open_boot_project + construct_ready flow boot uses, with the
+    /// trust-status check. Remove keeps the popup up and layers the same
+    /// RemoveDialog the welcome pane uses (askRemoveRecent's `before`
+    /// closer passes the popup's own close, RecentList.tsx:58).
+    fn on_recent_popup_event(&mut self, event: RecentPopupEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            RecentPopupEvent::Opened { path } => {
+                self.recent_projects_popup = None;
+                cx.notify();
+                match &self.state {
+                    ShellState::Welcome(_) => self.open_from_welcome(path, window, cx),
+                    ShellState::Ready { .. } => self.open_recent_switch(path, window, cx),
+                    _ => {}
+                }
+            }
+            RecentPopupEvent::Closed => {
+                self.recent_projects_popup = None;
+                if matches!(self.state, ShellState::Ready { .. }) {
+                    self.focus_editor_after_overlay(window, cx);
+                } else if let ShellState::Welcome(pane) = &self.state {
+                    pane.update(cx, |pane, cx| pane.focus_input(window, cx));
+                }
+                cx.notify();
+            }
+            RecentPopupEvent::RemoveRecent { path, name } => {
+                if self.welcome_remove_dialog.is_some() {
+                    return;
+                }
+                let dialog = cx.new(|cx| RemoveDialog::new(&name, cx));
+                cx.subscribe_in(&dialog, window, move |shell, _, event, _window, cx| {
+                    if shell.welcome_remove_dialog.take().is_none() {
+                        return;
+                    }
+                    match event {
+                        RemoveDialogEvent::Confirmed => {
+                            // removeRecent on the popup's own row: the
+                            // in-memory drop is the popup's list, the
+                            // persisted remove runs on the background
+                            // executor.
+                            if let Some(popup) = &shell.recent_projects_popup {
+                                popup.update(cx, |popup, cx| popup.confirm_remove(&path, cx));
+                            }
+                            let config_dir = app_base_dir().join("config");
+                            let persist_path = path.clone();
+                            cx.background_spawn(async move {
+                                let recent = ide_workspace::RecentProjects::load(&config_dir);
+                                if let Err(e) = recent.remove(&persist_path) {
+                                    tracing::warn!(
+                                        "cannot remove {} from recent projects: {e}",
+                                        persist_path.display()
+                                    );
+                                }
+                            })
+                            .detach();
+                        }
+                        RemoveDialogEvent::Cancelled => {}
+                    }
+                    cx.notify();
+                })
+                .detach();
+                self.welcome_remove_dialog = Some(dialog);
+                cx.notify();
+            }
+        }
+    }
+
+    /// The Ready-state row open (recent.ts openRecentNow's current-project
+    /// arm): the chosen path replaces the open project through the same
+    /// open_boot_project + construct_ready boot uses; an undecided trust
+    /// status gets the Trust dialog, a failed open keeps the current
+    /// project.
+    fn open_recent_switch(&mut self, path: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN)
+            && project.root == path
+        {
+            // openRecentNow: the open project's row is a no-op.
+            return;
+        }
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let opened = open_boot_project(&host, path.clone()).await;
+            this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                match opened {
+                    Ok((snapshot, status)) => {
+                        shell.construct_ready(snapshot, window, cx);
+                        if needs_prompt(&status) {
+                            let root: PathBuf = status.root.clone().into();
+                            let overlay = cx.new(|cx| TrustOverlay::new(&root, window, cx));
+                            cx.subscribe_in(&overlay, window, |shell, _, event, window, cx| {
+                                shell.on_trust_event(event.clone(), window, cx);
+                            })
+                            .detach();
+                            shell.trust_overlay = Some(overlay);
+                        }
+                        shell.record_recent_open(cx, path);
+                    }
+                    Err(e) => tracing::warn!("cannot open recent project {}: {e}", path.display()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Opens the New Scratch File language chooser (newScratchFile ->
@@ -3119,6 +3269,7 @@ impl Shell {
             // chooser; file.newScratchBuffer cycles the plain-text buffers.
             A::OpenScratchChooser => self.open_scratch_chooser(window, cx),
             A::NewScratchBuffer => self.new_scratch_buffer(window, cx),
+            A::OpenRecentProjects => self.open_recent_projects(window, cx),
         }
     }
 
@@ -3374,6 +3525,17 @@ impl Render for Shell {
                         cx.stop_propagation();
                         return;
                     }
+                    if shell.recent_projects_popup.is_some() {
+                        shell.recent_projects_popup = None;
+                        if matches!(shell.state, ShellState::Ready { .. }) {
+                            shell.focus_editor_after_overlay(window, cx);
+                        } else if let ShellState::Welcome(pane) = &shell.state {
+                            pane.update(cx, |pane, cx| pane.focus_input(window, cx));
+                        }
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
                     if shell.search_everywhere.is_some() {
                         shell.search_everywhere = None;
                         shell.focus_editor_after_overlay(window, cx);
@@ -3467,6 +3629,11 @@ impl Render for Shell {
             )
             .children(
                 self.trust_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
+                self.recent_projects_popup
+                    .clone()
+                    .map(|popup| div().absolute().top_0().left_0().size_full().child(popup)),
             )
             .children(
                 self.welcome_remove_dialog
@@ -3910,6 +4077,7 @@ fn main() {
                         search_everywhere: None,
                         run_anything: None,
                         scratch_chooser: None,
+                        recent_projects_popup: None,
                         scratch_recent: Vec::new(),
                         scratch_buffer: 0,
                         trust_overlay: None,
@@ -4561,6 +4729,7 @@ mod tests {
             welcome_remove_dialog: None,
             welcome_trust_path: None,
             scratch_chooser: None,
+            recent_projects_popup: None,
             scratch_recent: Vec::new(),
             scratch_buffer: 0,
             run_anything_history: Vec::new(),
