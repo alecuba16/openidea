@@ -25,6 +25,8 @@ pub mod semantic;
 pub mod signature;
 pub mod snippet;
 pub mod sticky;
+#[cfg(test)]
+pub mod undo;
 
 use crate::debugger;
 use crate::editor::find_strip::FindStrip;
