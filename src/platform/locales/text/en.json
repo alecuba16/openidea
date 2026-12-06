@@ -7605,5 +7605,8 @@
   "Archived": "Archived",
   "Workers": "Workers",
   "Interrupted": "Interrupted",
-  "Waiting for network": "Waiting for network"
+  "Waiting for network": "Waiting for network",
+  "Agent notice: error": "Error",
+  "Agent notice: warning": "Warning",
+  "Agent notice: information": "Information"
 }
