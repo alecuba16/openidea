@@ -2,6 +2,7 @@
 //! kit code editor. Keeps the host document in sync with every edit batch,
 //! like the React frontend's live CM6 change forwarding.
 
+pub mod banner;
 pub mod breadcrumbs;
 pub mod code_actions;
 pub mod completion;
@@ -66,11 +67,15 @@ pub struct DocHandle {
     /// (large / too-large banners, document.ts bannerFor), which skip live
     /// sync and the LSP providers.
     pub syncs: bool,
+    /// large_file.rs: keeps_code_insight of the opened document, the
+    /// banner's second input.
+    pub keeps_code_insight: bool,
 }
 
 impl DocHandle {
     pub fn new(info: DocumentInfo) -> Self {
         let syncs = large_file::starts_live_sync(&info);
+        let keeps_code_insight = large_file::keeps_code_insight(&info);
         Self {
             id: info.id,
             text: info.text,
@@ -78,6 +83,7 @@ impl DocHandle {
             language: info.language,
             read_only: info.read_only,
             syncs,
+            keeps_code_insight,
         }
     }
 
@@ -1678,6 +1684,13 @@ impl EditorPane {
         }));
     }
 
+    /// The document banner, bannerFor's large-file slice
+    /// (banner.rs): too-large wins, then code-insight-disabled.
+    fn banner(&self) -> Option<banner::DocumentBanner> {
+        let PaneState::Ready { doc, .. } = &self.state else { return None };
+        banner::banner_for(large_file::editable_of(doc.read_only, doc.keeps_code_insight), doc.keeps_code_insight)
+    }
+
     /// The breadcrumb crumbs for the pane's cached caret, None while the
     /// outline is empty (no chain to paint).
     pub fn breadcrumb_crumbs(&self) -> Option<Vec<breadcrumbs::Crumb>> {
@@ -2265,6 +2278,11 @@ impl Render for EditorPane {
                 // caret, above every other inline strip.
                 let breadcrumb_strip =
                     self.breadcrumb_crumbs().map(|crumbs| breadcrumbs::render_strip(&crumbs, &theme, cx));
+                let document_banner_text_key = self.banner().map(banner::text_key);
+                let document_banner = document_banner_text_key.map(|key| {
+                    let text = i18n::text_catalogs(cx).tx(key, &[]);
+                    banner::render_strip(&text, &theme)
+                });
                 // signature.ts:122-189 signatureTooltip: the popup above the
                 // caret while the state is open and the editor holds focus.
                 // Anchored from the kit's prepaint caret geometry (the kit's
@@ -2303,6 +2321,7 @@ impl Render for EditorPane {
                         .flex()
                         .flex_col()
                         .relative()
+                        .children(document_banner)
                         .children(breadcrumb_strip)
                         .children(merge_strip)
                         .children(strip)

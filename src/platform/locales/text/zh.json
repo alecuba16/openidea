@@ -1624,6 +1624,7 @@
   "{width} spaces": "{width} 个空格",
   "Tab ({tabSize})": "制表符（{tabSize}）",
   "Code breadcrumbs": "代码痕迹导航",
+  "This file is too large: editing and code insight are disabled.": "此文件过大：编辑和代码洞察已禁用。",
   "Collapse": "折叠",
   "Collapse All": "全部折叠",
   "Collapse Unchanged Fragments": "折叠未更改的片段",

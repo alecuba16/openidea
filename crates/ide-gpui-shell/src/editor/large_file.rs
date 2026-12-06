@@ -15,9 +15,16 @@ pub fn keeps_code_insight(info: &DocumentInfo) -> bool {
 }
 
 /// Whether the document may be edited and synced. `bannerFor` "tooLarge":
-/// `info.tooLarge ?? (info.readOnly && info.large)`.
+/// `info.tooLarge ?? (info.readOnly && info.large)` — a read-only large
+/// document is too large, other read-only states keep their own banner.
 pub fn editable(info: &DocumentInfo) -> bool {
-    !info.read_only && !info.too_large
+    !info.read_only || (!info.large && !info.too_large)
+}
+
+/// The editable flag from the pane's cached doc state (read_only plus the
+/// code-insight flag a read-only large document loses).
+pub fn editable_of(read_only: bool, keeps_code_insight: bool) -> bool {
+    !read_only || keeps_code_insight
 }
 
 /// Whether live sync (DocSync) should start for the document: only editable
