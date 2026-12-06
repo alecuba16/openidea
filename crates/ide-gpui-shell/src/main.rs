@@ -3313,6 +3313,53 @@ impl Shell {
             A::OpenScratchChooser => self.open_scratch_chooser(window, cx),
             A::NewScratchBuffer => self.new_scratch_buffer(window, cx),
             A::OpenRecentProjects => self.open_recent_projects(window, cx),
+            // The agents S1/S2 rows: every arm reads the Agents pane's
+            // selected task (TS's focusedTaskListSelection semantics), the
+            // composer arms reach the open session's stream.
+            A::NewAgentTask => {
+                let agents = self.ready_agents();
+                agents.update(cx, |pane, cx| pane.create_task(String::new(), cx));
+            }
+            // TS closes the editor's session tab (closeActiveTask,
+            // store.ts:1582); registered-inert until the session-tab close
+            // surface exists.
+            A::CloseAgentTask => {}
+            A::ArchiveAgentTasks => {
+                let agents = self.ready_agents();
+                agents.update(cx, |pane, cx| pane.archive_selected(cx));
+            }
+            A::ForkAgentTask => {
+                let agents = self.ready_agents();
+                agents.update(cx, |pane, cx| pane.fork_selected(cx));
+            }
+            // The reply's turn resolution arrives with the rollback slice;
+            // the whole-conversation fork matches forkTask(id, null).
+            A::ForkAgentReply => {
+                let agents = self.ready_agents();
+                agents.update(cx, |pane, cx| pane.fork_reply(None, cx));
+            }
+            A::DeleteAgentTasks => {
+                let agents = self.ready_agents();
+                agents.update(cx, |pane, cx| pane.delete_selected_confirm(cx));
+            }
+            A::MarkAgentTasksRead => {
+                let agents = self.ready_agents();
+                agents.update(cx, |pane, cx| pane.mark_selected_read(cx));
+            }
+            A::MarkAgentTasksUnread => {
+                let agents = self.ready_agents();
+                agents.update(cx, |pane, cx| pane.mark_selected_unread(cx));
+            }
+            // TODO pane wiring: renameTask needs the prompt-input dialog
+            // (no shell prompt surface yet); pane.rename_selected(title)
+            // is ready once one exists.
+            A::RenameAgentTask => {}
+            A::JumpToLatest => {
+                let agents = self.ready_agents();
+                agents.update(cx, |pane, cx| pane.jump_to_latest(cx));
+            }
+            A::FocusAgentInput => self.focus_agent_input(window, cx),
+            A::CycleAgentEffort => self.cycle_agent_effort(cx),
         }
     }
 
@@ -3320,6 +3367,44 @@ impl Shell {
     /// live editor, and the drain keeps that honesty for dispatch intents.
     fn ready_editor(&self) -> Option<Entity<EditorPane>> {
         if let ShellState::Ready { editor: Some(pane), .. } = &self.state { Some(pane.clone()) } else { None }
+    }
+
+    /// The Ready Agents pane (the S1 arms' target); the drain only runs in
+    /// Ready, so an absent pane means the project never opened.
+    fn ready_agents(&self) -> Entity<ide_gpui_shell::agents::list::AgentsPane> {
+        let ShellState::Ready { agents, .. } = &self.state else { unreachable!("the drain runs in Ready") };
+        agents.clone()
+    }
+
+    /// The open session's stream, keyed by the Agents pane's selected task
+    /// (inputSession()'s focused-surface read, index.ts:386).
+    fn open_session_stream(&self, cx: &App) -> Option<Entity<SessionStream>> {
+        let ShellState::Ready { agents, sessions, .. } = &self.state else { return None };
+        let task = agents.read(cx).selected()?.to_owned();
+        sessions.get(&task).cloned()
+    }
+
+    /// agents.focusInput: the open session's composer, focused without
+    /// moving the caret (index.ts:392).
+    fn focus_agent_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(stream) = self.open_session_stream(cx) {
+            stream.update(cx, |stream, cx| stream.focus_composer(window, cx));
+        }
+    }
+
+    /// agents.cycleEffort: the open session's effort option cycled through
+    /// its task's config (effortFocus.ts:9's focused surface).
+    fn cycle_agent_effort(&mut self, cx: &mut Context<Self>) {
+        let config = self
+            .ready_agents()
+            .read(cx)
+            .selected()
+            .and_then(|task| self.ready_agents().read(cx).store().task(task))
+            .map(|task| task.config.clone());
+        let Some(config) = config else { return };
+        if let Some(stream) = self.open_session_stream(cx) {
+            stream.update(cx, |stream, cx| stream.cycle_effort(&config, cx));
+        }
     }
 }
 

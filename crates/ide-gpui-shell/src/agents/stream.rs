@@ -14,9 +14,11 @@
 //! Ruling 3: rendering gates ride `agent_import_session` (ops/agent.rs:487)
 //! with canned fixture sessions; `agent_send_prompt` defers.
 
+use super::composer::{self, ComposerDraft, SendPath};
 use super::model::subagent_key;
 use super::session::SessionInput;
 use crate::theme::IslandsTheme;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::accesskit::Role;
@@ -434,6 +436,15 @@ pub struct SessionStream {
     theme: IslandsTheme,
     input: SessionInput,
     store: ConversationStore,
+    /// The composer draft (SessionComposer's `text`, Composer.tsx:360);
+    /// pure state, the send decision rides `composer::send_path`.
+    draft: ComposerDraft,
+    /// The composer input element (the kit's InputState, the reference's
+    /// CodeMirror field).
+    composer: Entity<InputState>,
+    /// The context-usage chip's snapshot (ContextMeter's report state),
+    /// fetched through `agent_context_usage`.
+    usage: Option<(u32, u32)>,
     /// The tail cap (`shown`, Stream.tsx:338).
     shown: usize,
     queue: Arc<EventQueue>,
@@ -457,11 +468,18 @@ async fn load_entries(host: Arc<Host>, task: String) -> ide_core::IdeResult<Vec<
 }
 
 impl SessionStream {
-    pub fn new(input: SessionInput, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(input: SessionInput, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The idle placeholder (SessionComposer.tsx:617's `!busy` arm);
+        // the queued/steered variants land with S3's banners.
+        let composer =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Reply to the agent", &[])));
         let stream = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             input,
             store: ConversationStore::new(),
+            draft: ComposerDraft::empty(),
+            composer,
+            usage: None,
             shown: ENTRY_BATCH,
             queue: Arc::default(),
             loading: true,
@@ -620,6 +638,100 @@ impl SessionStream {
         runtime.spawn(async move {
             let _ =
                 ide_host::ops::agent::agent_answer_question(&host, WindowRegistry::MAIN, task, question, answer).await;
+        });
+    }
+
+    /// The composer draft (Composer.tsx's controlled `text`).
+    pub fn draft(&self) -> &ComposerDraft {
+        &self.draft
+    }
+
+    pub fn set_draft(&mut self, draft: ComposerDraft) {
+        self.draft = draft;
+    }
+
+    /// The composer input element (the kit's InputState).
+    pub fn composer(&self) -> &Entity<InputState> {
+        &self.composer
+    }
+
+    /// `agents.focusInput` (index.ts:386): focuses the message input.
+    pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// `sendMessage`, store.ts:2062: the send decision over the draft — a
+    /// `!` line runs `agent_shell` in the task's folder, a message goes to
+    /// `agent_prompt` (queued while the agent works, `now` interrupts the
+    /// turn). Clears the composer on send (clearSubmittedComposer).
+    pub fn send_message(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = composer::send_path(&self.draft) else { return };
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = self.input.task.clone();
+        match path {
+            SendPath::Shell(command) => {
+                let request = ide_gpui::platform::ipc::next_request_id();
+                runtime.spawn(async move {
+                    let _ =
+                        ide_host::ops::agent::agent_shell(&host, WindowRegistry::MAIN, task, command, request).await;
+                });
+            }
+            SendPath::Prompt(prompt) => {
+                runtime.spawn(async move {
+                    let _ = ide_host::ops::agent::agent_prompt(&host, WindowRegistry::MAIN, task, prompt, now).await;
+                });
+            }
+        }
+        self.draft = ComposerDraft::empty();
+        self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// `respond`, store.ts:2446 (`agentRespond`): answers a permission
+    /// request; `option: None` cancels it.
+    pub fn respond(&mut self, permission: u32, option: Option<String>, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = self.input.task.clone();
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_respond(&host, WindowRegistry::MAIN, task, permission, option);
+        });
+    }
+
+    /// `agent_set_config` (ConfigPickers' onChange): a session setting —
+    /// model, mode, effort. The Task event that follows updates the task's
+    /// config (agentEffortAvailable rides it).
+    pub fn set_config(&mut self, option: String, value: String, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = self.input.task.clone();
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_set_config(&host, WindowRegistry::MAIN, task, option, value).await;
+        });
+    }
+
+    /// `agents.cycleEffort` (index.ts:397, effortFocus.ts:9): the effort
+    /// option's next value, applied through `agent_set_config`. The task's
+    /// config arrives through Task events; the shell hands it in here
+    /// (`SessionStream` carries no task map, the pane does).
+    pub fn cycle_effort(&mut self, config: &[ide_agent::AgentConfigOption], cx: &mut Context<Self>) {
+        let Some(option) = composer::effort_option(config) else { return };
+        let Some(next) = composer::next_value(option, option.current.as_deref()) else { return };
+        self.set_config(option.id.clone(), next, cx);
+    }
+
+    /// The context-usage chip (SessionComposer.tsx:896 ComposerContextMeter
+    /// over ContextMeter): `agent_context_usage` when the task reports the
+    /// capability, else the usage snapshot; the label rides
+    /// `composer::context_meter`.
+    pub fn refresh_context_usage(&mut self, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = self.input.task.clone();
+        self.usage = None;
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_context_usage(&host, WindowRegistry::MAIN, task).await;
         });
     }
 
@@ -1029,11 +1141,95 @@ impl Render for SessionStream {
             .flex()
             .flex_col()
             .child(body)
+            .child(self.render_composer(cx))
             .child(Scrollbar::vertical(&self.scroll).id("stream-scrollbar-thumb").styles(|styles| {
                 styles
                     .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
                     .thumb(|thumb| thumb.inset(px(2.)).radius(px(5.)).bg(theme.palette.scrollbar_thumb))
             }))
+    }
+}
+
+impl SessionStream {
+    /// The composer row (SessionComposer.tsx:719-733): the context-usage
+    /// chip and the message input; Enter sends (Composer.tsx:1556
+    /// sendKeyAction's plain-Enter arm).
+    fn render_composer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let mut row = div()
+            .id("session-composer")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .py(px(spacing.one));
+        // The context-usage chip (ContextMeter.tsx:60): the label rides
+        // `composer::context_meter` over the usage snapshot.
+        if let Some((label, _percent)) = composer::context_meter(self.usage, None) {
+            row = row.child(
+                div()
+                    .id("context-usage-chip")
+                    .flex_none()
+                    .h(px(20.0))
+                    .px(px(spacing.one))
+                    .flex()
+                    .items_center()
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .bg(theme.palette.bg_tree_hover)
+                    .child(
+                        Label::new(tx.tx("Context window", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_muted()),
+                    )
+                    .child(
+                        Label::new(label)
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint()),
+                    ),
+            );
+        }
+        row.child(
+            div()
+                .id("composer-input-wrap")
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(&self.composer).h(px(28.0)).cleanable(false)),
+        )
+        .child(
+            div()
+                .id("composer-send")
+                .role(Role::Button)
+                .tab_index(0)
+                .flex_none()
+                .h(px(24.0))
+                .px(px(spacing.two))
+                .flex()
+                .items_center()
+                .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                .text_color(theme.island())
+                .bg(theme.accent())
+                .hover(|s| s.opacity(0.9))
+                .on_click(cx.listener(move |pane, _e: &ClickEvent, window, cx| {
+                    pane.sync_draft(cx);
+                    pane.send_message(false, window, cx);
+                }))
+                .child(
+                    Label::new(tx.tx("Send", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small)),
+                ),
+        )
+        .into_any_element()
+    }
+
+    /// Folds the kit input's text into the draft (Composer.tsx's controlled
+    /// `text` state).
+    fn sync_draft(&mut self, cx: &App) {
+        self.draft.text = self.composer.read(cx).value().to_string();
     }
 }
 

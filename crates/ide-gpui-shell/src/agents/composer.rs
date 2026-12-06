@@ -1024,3 +1024,178 @@ mod tests {
         assert!(!at_edge_line(text, 1, false));
     }
 }
+
+use ide_agent::{AgentConfigOption, AgentContextUsage};
+
+/// `nextValue`, composerModel.ts:799: the value after `current` in
+/// `option.values`, wrapping to the head; `None` when there is nothing to
+/// cycle (no values, or an empty list).
+pub fn next_value(option: &AgentConfigOption, current: Option<&str>) -> Option<String> {
+    if option.values.is_empty() {
+        return None;
+    }
+    let current = current.unwrap_or(option.current.as_deref().unwrap_or(""));
+    let i = option.values.iter().position(|v| v.value == current);
+    Some(option.values[(i.map(|i| i + 1).unwrap_or(0)) % option.values.len()].value.clone())
+}
+
+/// The effort option, effortFocus.ts:21: the `thought_level` config entry
+/// with values.
+pub fn effort_option(config: &[AgentConfigOption]) -> Option<&AgentConfigOption> {
+    config.iter().find(|entry| entry.category.as_deref() == Some("thought_level") && !entry.values.is_empty())
+}
+
+/// The composer send decision, store.ts:2062 `sendMessage`: a `!` line goes
+/// to the task's shell, anything else is a prompt. `None` cannot send
+/// (`canSend`, composerModel.ts:571).
+#[derive(Clone, Debug, PartialEq)]
+pub enum SendPath {
+    /// `runShell`, store.ts:1909: the command after `!`.
+    Shell(String),
+    /// `commands.agentPrompt`, store.ts:2064.
+    Prompt(AgentPrompt),
+}
+
+pub fn send_path(draft: &ComposerDraft) -> Option<SendPath> {
+    if !can_send(draft) {
+        return None;
+    }
+    match shell_command(draft) {
+        Some(command) => Some(SendPath::Shell(command)),
+        None => Some(SendPath::Prompt(to_prompt(draft))),
+    }
+}
+
+/// `tokens`, composerModel.ts:993: `167k`, `1M`, `42` — 1 decimal under
+/// 100k, none above, trailing `.0` dropped (TS `+x.toFixed(1)`).
+pub fn tokens(n: u32) -> String {
+    if n >= 1_000_000 {
+        let v = (n as f64 / 1_000_000.0 * 10.0).round() / 10.0;
+        return format!("{}M", v);
+    }
+    if n >= 1_000 {
+        let v = (n as f64 / 1_000.0 * 10.0).round() / 10.0;
+        return format!("{}k", v);
+    }
+    format!("{n}")
+}
+
+/// `usageLabel`, composerModel.ts:817: "167k/1M (17%)" of the context
+/// window. `None` when the window size is unknown.
+pub fn usage_label(used: u32, size: u32) -> Option<(String, u32)> {
+    if size == 0 {
+        return None;
+    }
+    let percent = (used as f64 / size as f64 * 100.0).round() as u32;
+    let percent = percent.min(100);
+    Some((format!("{}/{} ({percent}%)", tokens(used), tokens(size)), percent))
+}
+
+/// The context-usage chip's numbers, ContextMeter.tsx:196-200: the
+/// breakdown report's counts override the task's usage snapshot.
+pub fn context_meter(usage: Option<(u32, u32)>, report: Option<&AgentContextUsage>) -> Option<(String, u32)> {
+    let (used, size) = match report {
+        Some(report) => (report.total_tokens, report.max_tokens),
+        None => usage?,
+    };
+    usage_label(used, size)
+}
+
+#[cfg(test)]
+mod send_tests {
+    use super::*;
+    use ide_agent::{AgentConfigValue, AgentConfigVia};
+
+    fn option(values: &[&str], current: Option<&str>) -> AgentConfigOption {
+        AgentConfigOption {
+            id: "effort".to_owned(),
+            name: "Effort".to_owned(),
+            description: None,
+            category: Some("thought_level".to_owned()),
+            current: current.map(str::to_owned),
+            default_value: None,
+            values: values
+                .iter()
+                .map(|v| AgentConfigValue {
+                    value: (*v).to_owned(),
+                    name: (*v).to_owned(),
+                    description: None,
+                    cost_category: None,
+                    usage_multiplier: None,
+                    pricing: None,
+                })
+                .collect(),
+            via: AgentConfigVia::default(),
+        }
+    }
+
+    // effortFocus.ts:24-29 / composerModel.ts:799-803: the cycle wraps and
+    // rides `option.current` when the caller passes none.
+    #[test]
+    fn next_value_cycles_and_wraps() {
+        let opt = option(&["low", "medium", "high"], Some("medium"));
+        assert_eq!(next_value(&opt, None).as_deref(), Some("high"));
+        assert_eq!(next_value(&opt, Some("high")).as_deref(), Some("low"));
+        assert_eq!(next_value(&opt, Some("low")).as_deref(), Some("medium"));
+        // A current outside the list lands on the head (findIndex -1).
+        assert_eq!(next_value(&opt, Some("gone")).as_deref(), Some("low"));
+        let empty = option(&[], Some("x"));
+        assert_eq!(next_value(&empty, None), None);
+    }
+
+    #[test]
+    fn effort_option_picks_thought_level() {
+        let config = vec![option(&["low"], None)];
+        assert!(effort_option(&config).is_some());
+        let other = AgentConfigOption { category: Some("model".to_owned()), ..option(&["m"], None) };
+        assert!(effort_option(&[other]).is_none());
+    }
+
+    // store.ts:2062-2071 sendMessage: `!` lines shell, the rest prompt;
+    // canSend gates both.
+    #[test]
+    fn send_path_shells_bang_lines_and_prompts_the_rest() {
+        let bang = ComposerDraft { text: "!cargo test".to_owned(), files: vec![] };
+        assert_eq!(send_path(&bang), Some(SendPath::Shell("cargo test".to_owned())));
+        let msg = ComposerDraft { text: "fix it".to_owned(), files: vec![] };
+        assert_eq!(
+            send_path(&msg),
+            Some(SendPath::Prompt(AgentPrompt { text: "fix it".to_owned(), files: vec![], images: vec![] }))
+        );
+        assert_eq!(send_path(&ComposerDraft::empty()), None);
+    }
+
+    // composerModel.ts:993-998 tokens.
+    #[test]
+    fn tokens_formats_k_and_m() {
+        assert_eq!(tokens(42), "42");
+        assert_eq!(tokens(167_000), "167k");
+        assert_eq!(tokens(1_000_000), "1M");
+        assert_eq!(tokens(1_500_000), "1.5M");
+    }
+
+    // composerModel.ts:817-825 usageLabel.
+    #[test]
+    fn usage_label_formats_short_form() {
+        assert_eq!(usage_label(167_000, 1_000_000).unwrap(), ("167k/1M (17%)".to_owned(), 17));
+        assert_eq!(usage_label(1_000_000, 1_000_000).unwrap(), ("1M/1M (100%)".to_owned(), 100));
+        assert_eq!(usage_label(0, 0), None);
+    }
+
+    // ContextMeter.tsx:196-199: the report's counts win over the snapshot.
+    #[test]
+    fn context_meter_prefers_the_report() {
+        assert_eq!(context_meter(Some((10, 100)), None).unwrap().1, 10);
+        let report = AgentContextUsage {
+            categories: vec![],
+            total_tokens: 50,
+            max_tokens: 100,
+            model: "m".to_owned(),
+            is_auto_compact_enabled: None,
+            auto_compact_threshold: None,
+            reserved_tokens: None,
+        };
+        assert_eq!(context_meter(Some((10, 100)), Some(&report)).unwrap().1, 50);
+        assert_eq!(context_meter(None, None), None);
+    }
+}

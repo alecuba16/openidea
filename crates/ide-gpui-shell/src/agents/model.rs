@@ -350,6 +350,13 @@ pub fn task_event(task: AgentTask) -> AgentEvent {
     AgentEvent::Task { task: Box::new(task) }
 }
 
+/// `canForkTask`, model.ts:367: while a turn runs the copy drops it, so
+/// it needs rollback; archived tasks never fork.
+pub fn can_fork_task(task: &AgentTask) -> bool {
+    let (fork, rollback) = (task.capabilities.fork, task.capabilities.rollback);
+    task.status != AgentStatus::Archived && fork && (!is_busy(task.status) || rollback)
+}
+
 /// A minimal `AgentTask` for tests: the fields the store reads, defaults
 /// elsewhere. Real events come from `agent_subscribe`'s shapes; this only
 /// fills them.
@@ -393,6 +400,21 @@ pub fn test_task(id: &str, status: AgentStatus) -> AgentTask {
 mod tests {
     use super::*;
     use ide_agent::{AgentAttentionReason, AgentInterrupted, InterruptionReason};
+
+    // model.ts:367-370 canForkTask: capabilities gate + archived/busy rules.
+    #[test]
+    fn can_fork_task_matches_model_ts() {
+        let mut task = test_task("t", AgentStatus::Ready);
+        assert!(!can_fork_task(&task));
+        task.capabilities.fork = true;
+        assert!(can_fork_task(&task));
+        task.status = AgentStatus::Archived;
+        assert!(!can_fork_task(&task));
+        task.status = AgentStatus::Running;
+        assert!(!can_fork_task(&task));
+        task.capabilities.rollback = true;
+        assert!(can_fork_task(&task));
+    }
 
     fn store_with(tasks: Vec<AgentTask>) -> TaskStore {
         let mut store = TaskStore::new();

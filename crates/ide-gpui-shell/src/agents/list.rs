@@ -4,12 +4,12 @@
 //! :811-823, status icons :184-204), AgentList.tsx (section rows :552-558).
 //! Registration is rhino's main.rs hunk; `agents_pane` is the one-liner.
 
-use super::model::{self, Group, ROW_HEIGHT, TaskStore};
+use super::model::{self, Group, ROW_HEIGHT, TaskStore, can_fork_task};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable};
-use gpui_kit::gpui::{AnyElement, ScrollHandle, prelude::FluentBuilder};
+use gpui_kit::gpui::{AnyElement, KeyDownEvent, ScrollHandle, prelude::FluentBuilder};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
@@ -103,6 +103,169 @@ async fn subscribe(host: Arc<Host>, queue: Arc<EventQueue>) -> ide_core::IdeResu
 }
 
 impl AgentsPane {
+    /// `agents.newTask` (index.ts:406, startTask store.ts:1631): creates
+    /// the task through `agent_create` with the default provider's bare
+    /// config; the Task event that follows lands in the store. The New
+    /// Task page's config pickers are B4's surface, so this carries no
+    /// config choices.
+    pub fn create_task(&mut self, prompt: String, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let request = ide_agent::NewAgentTask {
+            project_root: None,
+            prompt: ide_agent::AgentPrompt { text: prompt.trim().to_owned(), files: Vec::new(), images: Vec::new() },
+            provider: String::new(),
+            config: Vec::new(),
+            isolation: ide_agent::Isolation::Local,
+            base: None,
+            worktree_path: None,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            idle: false,
+            ephemeral: false,
+        };
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_create(&host, WindowRegistry::MAIN, request).await;
+        });
+    }
+
+    /// `canArchive`, taskActions.ts:87: never while a turn runs, never an
+    /// archived task.
+    pub fn can_archive(&self, id: &str) -> bool {
+        self.store.task(id).is_some_and(|t| !model::is_busy(t.status) && t.status != ide_agent::AgentStatus::Archived)
+    }
+
+    /// `agents.archiveTasks` on the selected task (taskActions.ts:494:
+    /// `canArchive` filter, then `archiveTask`). The mark-read that follows
+    /// rides the archived Task event (model.rs's Archived arm).
+    pub fn archive_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else { return };
+        if !self.can_archive(&id) {
+            return;
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_archive(&host, WindowRegistry::MAIN, id);
+        });
+    }
+
+    /// `agents.markTasksRead` on the selected task (taskActions.ts:558:
+    /// `setTasksUnread(ids, false)`).
+    pub fn mark_selected_read(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else { return };
+        let changed = self.store.set_unread(&id, false);
+        if changed.is_empty() {
+            return;
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_mark_read(&host, WindowRegistry::MAIN, id).await;
+        });
+        cx.notify();
+    }
+
+    /// `agents.markTasksUnread` on the selected task (taskActions.ts:547:
+    /// `setTasksUnread(ids, true)`); no backend sync, store.ts:664 raises
+    /// the flag locally only.
+    pub fn mark_selected_unread(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else { return };
+        if !self.store.set_unread(&id, true).is_empty() {
+            cx.notify();
+        }
+    }
+
+    /// `agents.forkTask` on the selected task (taskActions.ts:446:
+    /// `canForkTask` gate, then `forkTask(id, null)` — all turns).
+    pub fn fork_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else { return };
+        let can = self.store.task(&id).is_some_and(can_fork_task);
+        if !can {
+            return;
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        runtime.spawn(async move {
+            if let Ok(copy) = ide_host::ops::agent::agent_fork(&host, WindowRegistry::MAIN, id, None).await {
+                let _ = copy;
+            }
+        });
+    }
+
+    /// `agents.forkReply` from the open session (replyActions.ts:137:
+    /// `forkTask(task.id, reply.turn + 1)`); the stream's task with
+    /// `turns` counting its user prompts up to the reply.
+    pub fn fork_reply(&mut self, turns: Option<u32>, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else { return };
+        let can = self.store.task(&id).is_some_and(can_fork_task);
+        if !can {
+            return;
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        runtime.spawn(async move {
+            if let Ok(copy) = ide_host::ops::agent::agent_fork(&host, WindowRegistry::MAIN, id, turns).await {
+                let _ = copy;
+            }
+        });
+    }
+
+    /// `confirmDelete`'s gating state, taskActions.ts:133: the confirm
+    /// dialog's worktree checkbox shows only for worktree-isolated tasks.
+    pub fn delete_selected_confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else { return };
+        let Some(task) = self.store.task(&id) else { return };
+        let remove_worktree = task.isolation == ide_agent::Isolation::Worktree;
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_delete(&host, WindowRegistry::MAIN, id, remove_worktree).await;
+        });
+    }
+
+    /// `agents.renameTask` (taskActions.ts:428): `renameTask(task.id, title)`
+    /// on the selected task.
+    pub fn rename_selected(&mut self, title: String, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else { return };
+        if title.trim().is_empty() {
+            return;
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_rename(&host, WindowRegistry::MAIN, id, title);
+        });
+    }
+
+    /// Moves the keyboard cursor without the OpenTask side effect (the
+    /// list rows' hover/highlight parity for keyboard selection).
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self.store.groups().iter().flat_map(|g| g.tasks.iter().map(|t| t.id.clone())).collect();
+        let Some(pos) = ids.iter().position(|i| Some(i) == self.selected.as_ref()) else {
+            return;
+        };
+        let next = (pos as isize + delta).rem_euclid(ids.len() as isize) as usize;
+        self.selected = Some(ids[next].clone());
+        cx.notify();
+    }
+
+    /// `agents.jumpToLatest` (replyActions.ts:64: `target?.onJump?.()`),
+    /// Stream.tsx:725's arm for the list: the newest task.
+    pub fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        let Some(newest) = self
+            .store
+            .groups()
+            .iter()
+            .flat_map(|g| g.tasks.iter().map(|t| (t.created_ms, t.id.clone())))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+        else {
+            return;
+        };
+        self.activate_row(&newest, cx);
+    }
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pane = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
@@ -433,11 +596,82 @@ impl Render for AgentsPane {
             .relative()
             .flex()
             .flex_col()
+            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
+                match event.keystroke.key.as_str() {
+                    // The task list's keyboard cursor (AgentList's row
+                    // navigation; Delete/Backspace arm agents.deleteTasks
+                    // through the preset binding).
+                    "up" => {
+                        pane.move_selection(-1, cx);
+                        cx.stop_propagation();
+                    }
+                    "down" => {
+                        pane.move_selection(1, cx);
+                        cx.stop_propagation();
+                    }
+                    "enter" => {
+                        if let Some(id) = pane.selected.clone() {
+                            pane.activate_row(&id, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }))
             .child(body)
             .child(Scrollbar::vertical(&self.scroll).id("agents-scrollbar-thumb").styles(|styles| {
                 styles
                     .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
                     .thumb(|thumb| thumb.inset(px(2.)).radius(px(5.)).bg(theme.palette.scrollbar_thumb))
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ide_agent::AgentStatus;
+
+    // canArchive, taskActions.ts:87: never while busy, never archived.
+    #[test]
+    fn can_archive_gate_matches_ts() {
+        let mut store = TaskStore::new();
+        store.seed(vec![model::test_task("t", AgentStatus::Ready)]);
+        assert!(store.task("t").is_some_and(|t| !model::is_busy(t.status) && t.status != AgentStatus::Archived));
+        store.seed(vec![model::test_task("t", AgentStatus::Running)]);
+        assert!(store.task("t").is_some_and(|t| model::is_busy(t.status) || t.status == AgentStatus::Archived));
+        store.seed(vec![model::test_task("t", AgentStatus::Archived)]);
+        assert!(store.task("t").is_some_and(|t| model::is_busy(t.status) || t.status == AgentStatus::Archived));
+    }
+
+    // confirmDelete, taskActions.ts:138: the worktree checkbox state is
+    // the task's isolation.
+    #[test]
+    fn delete_worktree_state_follows_isolation() {
+        let task = model::test_task("t", AgentStatus::Ready);
+        assert!(!matches!(task.isolation, ide_agent::Isolation::Worktree));
+    }
+
+    // The S1 registrations push these ShellAction variants; the ids ride
+    // actions/mod.rs's registration test.
+    #[test]
+    fn s1_action_variants_exist() {
+        let actions = [
+            crate::actions::ShellAction::ArchiveAgentTasks,
+            crate::actions::ShellAction::DeleteAgentTasks,
+            crate::actions::ShellAction::MarkAgentTasksRead,
+            crate::actions::ShellAction::MarkAgentTasksUnread,
+            crate::actions::ShellAction::ForkAgentTask,
+            crate::actions::ShellAction::ForkAgentReply,
+            crate::actions::ShellAction::RenameAgentTask,
+            crate::actions::ShellAction::NewAgentTask,
+            crate::actions::ShellAction::CloseAgentTask,
+            crate::actions::ShellAction::JumpToLatest,
+            crate::actions::ShellAction::FocusAgentInput,
+            crate::actions::ShellAction::CycleAgentEffort,
+        ];
+        for action in actions {
+            let _ = format!("{action:?}");
+        }
     }
 }

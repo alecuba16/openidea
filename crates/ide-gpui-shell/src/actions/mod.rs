@@ -146,6 +146,21 @@ pub enum ShellAction {
     /// both run showRecentProjectsPopup, no default keybinding): the Recent
     /// Projects popup over whatever state the shell is in.
     OpenRecentProjects,
+    /// The agents task-lifecycle ids (taskActions.ts / replyActions.ts /
+    /// index.ts). Every handler acts on the Agents pane's selected task
+    /// (TS's `focusedTaskListSelection`); the drain resolves it.
+    NewAgentTask,
+    CloseAgentTask,
+    ArchiveAgentTasks,
+    ForkAgentTask,
+    ForkAgentReply,
+    DeleteAgentTasks,
+    MarkAgentTasksRead,
+    MarkAgentTasksUnread,
+    RenameAgentTask,
+    JumpToLatest,
+    FocusAgentInput,
+    CycleAgentEffort,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -202,6 +217,7 @@ pub fn install(cx: &mut App) {
     install_file(cx);
     install_debug(cx);
     install_notebook(cx);
+    install_agents(cx);
 }
 
 /// The toolwindow.* family, the settings row and the run config chooser
@@ -640,6 +656,70 @@ fn install_notebook(cx: &App) {
     );
 }
 
+/// The agents.* task-lifecycle rows (features/agents: index.ts:386-446,
+/// taskActions.ts:428-569, replyActions.ts:64/:137). Titles are the TS
+/// literals; keyWhen clauses verbatim where TS has one. The drain resolves
+/// the pane's selected task (`RunFn` carries no arg).
+fn install_agents(cx: &App) {
+    // index.ts:406, presets bind Meta+Shift+I (intellij) / Ctrl+Shift+I (vscode).
+    register(cx, spec("agents.newTask", "New Agent Task", Some("projectOpen"), None, ShellAction::NewAgentTask));
+    // index.ts:438 (closeActiveTask, store.ts:1582).
+    register(cx, spec("agents.closeTask", "Close Agent Task", Some("projectOpen"), None, ShellAction::CloseAgentTask));
+    // taskActions.ts:494, presets bind Meta+Shift+E; the port pairs it
+    // with a mark-read sync like closeTask's archive+read flow.
+    register(
+        cx,
+        spec(
+            "agents.archiveTasks",
+            "Archive Agent Tasks",
+            None,
+            Some("agentTaskListFocus"),
+            ShellAction::ArchiveAgentTasks,
+        ),
+    );
+    // taskActions.ts:446, hidden, canForkTask gate at the drain.
+    register(cx, spec("agents.forkTask", "Fork Agent Task", None, None, ShellAction::ForkAgentTask));
+    // replyActions.ts:137, hidden, the reply's turn + 1.
+    register(cx, spec("agents.forkReply", "Fork Conversation from Here", None, None, ShellAction::ForkAgentReply));
+    // taskActions.ts:516, hidden, presets bind Delete / Meta+Backspace.
+    register(
+        cx,
+        spec(
+            "agents.deleteTasks",
+            "Delete Agent Tasks",
+            None,
+            Some("agentTaskListFocus"),
+            ShellAction::DeleteAgentTasks,
+        ),
+    );
+    // taskActions.ts:558 / :547, hidden.
+    register(cx, spec("agents.markTasksRead", "Mark Agent Tasks as Read", None, None, ShellAction::MarkAgentTasksRead));
+    register(
+        cx,
+        spec("agents.markTasksUnread", "Mark Agent Tasks as Unread", None, None, ShellAction::MarkAgentTasksUnread),
+    );
+    // taskActions.ts:428, hidden (promptInput dialog is the drain's).
+    register(cx, spec("agents.renameTask", "Rename Agent Task", None, None, ShellAction::RenameAgentTask));
+    // replyActions.ts:64, hidden (target.onJump).
+    register(cx, spec("agents.jumpToLatest", "Jump to Latest", None, None, ShellAction::JumpToLatest));
+    // index.ts:386, presets bind Meta+L / Ctrl+L.
+    register(
+        cx,
+        spec("agents.focusInput", "Focus Agent Input", Some("agentInputAvailable"), None, ShellAction::FocusAgentInput),
+    );
+    // index.ts:397, presets bind Alt+T.
+    register(
+        cx,
+        spec(
+            "agents.cycleEffort",
+            "Cycle Agent Effort",
+            Some("agentEffortAvailable"),
+            None,
+            ShellAction::CycleAgentEffort,
+        ),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,6 +742,23 @@ mod tests {
             let reg = ide_gpui::platform::actions::registry(cx);
             assert!(reg.with_action("file.settings", |a| a.title()).is_some());
             assert!(reg.with_action("toolwindow.project", |a| a.title()).is_some());
+            // The agents S1/S2 ids (TS registrations, features/agents).
+            for id in [
+                "agents.newTask",
+                "agents.closeTask",
+                "agents.archiveTasks",
+                "agents.forkTask",
+                "agents.forkReply",
+                "agents.deleteTasks",
+                "agents.markTasksRead",
+                "agents.markTasksUnread",
+                "agents.renameTask",
+                "agents.jumpToLatest",
+                "agents.focusInput",
+                "agents.cycleEffort",
+            ] {
+                assert!(reg.with_action(id, |a| a.title()).is_some(), "missing {id}");
+            }
             // Enough spot checks to pin the register path itself ran.
         });
     }
