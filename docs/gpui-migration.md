@@ -291,3 +291,13 @@ web target is a maintainer decision recorded for wave 7, not assumed here.
      kit does not expose yet (TS valueTooltip/inline values); either a
      new kit API or a shell overlay pattern (the rainbow collection is
      the precedent).
+10. Completion item commands (signature slice follow-up): the kit's
+    `insert_completion` never runs item `command`s, so
+    `editor.action.triggerParameterHints` (completion.ts:647) cannot fire
+    after accepting a parameterized completion — needs a kit completion
+    command hook or a shell-side runner (maintainer: kit API vs shell).
+    `parameter_info_or_leave` is ported with tests but has no call-site
+    until snippet completions insert `()`. The java debug smoke baseline
+    needs Maven on PATH (brew install maven; CI installs it via apt) and
+    `OPENIDEA_SERVER=$PWD/target/release/openidea-server` (the harness
+    defaults to target/debug, smoke/server.ts:21).
