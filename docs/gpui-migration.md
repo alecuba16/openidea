@@ -301,3 +301,11 @@ web target is a maintainer decision recorded for wave 7, not assumed here.
     needs Maven on PATH (brew install maven; CI installs it via apt) and
     `OPENIDEA_SERVER=$PWD/target/release/openidea-server` (the harness
     defaults to target/debug, smoke/server.ts:21).
+11. Debug adapter error clarity: with no jdtls on PATH the java debug
+    adapter falls back to `java-analyzer` and the start error names
+    java-analyzer instead of the actually-missing jdtls
+    (languages/java.toml:76-84 fallback; ide-host/ops/java.rs:957-969;
+    ide-dap/adapter.rs:629). The smoke itself passes with the CI-pinned
+    jdtls on PATH (JDTLS=1.63.0, language-smoke.yml:281-287); possible
+    hint polish so the error points at the missing prerequisite
+    (maintainer: copy question, not a parity gap).
