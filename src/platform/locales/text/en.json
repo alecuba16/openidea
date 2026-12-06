@@ -5685,6 +5685,7 @@
   "Previous Comment": "Previous Comment",
   "Next Comment": "Next Comment",
   "Review comment": "Review comment",
+  "#{n}: {name}": "#{n}: {name}",
   "Connected": "Connected",
   "No data sources": "No data sources",
   "Cannot read data sources": "Cannot read data sources",

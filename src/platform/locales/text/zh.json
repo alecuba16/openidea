@@ -3454,6 +3454,7 @@
   "Revert Commit": "还原提交",
   "Reverts the last file move or rename and its reference updates": "还原上一次文件移动或重命名及其引用更新",
   "Review comment": "审查评论",
+  "#{n}: {name}": "#{n}: {name}",
   "Reviewers": "审查者",
   "Revision": "修订",
   "Revisions": "修订",

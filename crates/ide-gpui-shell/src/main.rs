@@ -30,7 +30,8 @@ use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::highlighting_level::{HighlightingLevelMenu, HighlightingLevelMenuEvent};
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
-use ide_gpui_shell::github::list::{GithubPane, github_pane};
+use ide_gpui_shell::github::list::{GithubPane, GithubPaneEvent, github_pane};
+use ide_gpui_shell::github::review::{ReviewHook, ReviewHookEvent, review_hook};
 use ide_gpui_shell::github::timeline::{TimelineEditor, timeline_editor};
 use ide_gpui_shell::history::{HistoryToolWindow, HistoryToolWindowEvent};
 use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
@@ -112,6 +113,10 @@ struct Shell {
     /// Enter/double-click, CommitView.tsx:278 openNode → openVcsDiff). One at
     /// a time; opening a file replaces it, Escape closes it (DiffWindow.tsx:210).
     diff_view: Option<Entity<DiffView>>,
+    /// The review hook of the PR diff currently in review mode
+    /// (reviewDiff.tsx's ReviewDiff role): mounted lazily by
+    /// open_pr_file_diff, renders beside the diff while review is active.
+    review_hook: Option<Entity<ReviewHook>>,
     /// Detects the double-shift that opens Search Everywhere; kept on Shell
     /// because the root key handler sees every unclaimed key-down.
     double_shift: DoubleShift,
@@ -605,6 +610,23 @@ impl Shell {
         let agents = agents_pane(window, cx);
         agents.update(cx, |pane, cx| pane.fetch(cx));
         let github = github_pane(window, cx);
+        // CheckedOut (list.rs GithubPaneEvent): the checked-out branch's PR
+        // becomes the review hook's PR (reviewMode state.ts tracks
+        // prOnCurrentBranch); the diff itself opens from the timeline or
+        // the verb, not here.
+        cx.subscribe_in(&github, window, |shell, _pane, event: &GithubPaneEvent, _window, cx| {
+            if let GithubPaneEvent::CheckedOut { number } = event {
+                let Some(hook) = shell.review_hook.clone() else {
+                    return;
+                };
+                hook.update(cx, |hook, _cx| {
+                    hook.state.number = Some(*number);
+                    hook.state.branch = None;
+                });
+                cx.notify();
+            }
+        })
+        .detach();
         let database = database_tree(window, cx);
         cx.subscribe_in(&find, window, move |shell, _, event, window, cx| match event {
             FindToolWindowEvent::OpenFile { path, line, col } => {
@@ -886,6 +908,17 @@ impl Shell {
         // githubConnected (state.ts:530-532): the repo's gate is ready — the
         // same read the TS `View Timeline` when-clause gates on.
         live.set("githubConnected", ide_gpui::platform::context::ContextValue::Bool(github_connected));
+        // githubReviewDiff (reviewDiff.tsx's mount gate, the
+        // github.pullRequest.diff.* when-clauses): the review hook is active
+        // with the diff open. githubReviewEditor never publishes here (the
+        // editor inlay surface is a later slice); unknown keys evaluate
+        // false (context.rs WhenExpr::evaluate). githubCurrentBranchPullRequest
+        // (reviewMode/index.ts:138) is true while the hook tracks a PR.
+        let review_active = self.diff_view.is_some()
+            && self.review_hook.as_ref().is_some_and(|hook| hook.read(cx).state.diff_review_active());
+        let current_branch_pr = self.review_hook.as_ref().is_some_and(|hook| hook.read(cx).state.number.is_some());
+        live.set("githubReviewDiff", ide_gpui::platform::context::ContextValue::Bool(review_active));
+        live.set("githubCurrentBranchPullRequest", ide_gpui::platform::context::ContextValue::Bool(current_branch_pr));
     }
 
     /// Shows a bottom window, showToolWindow (store.ts:578-604): the slot
@@ -2334,6 +2367,200 @@ impl Shell {
         cx.notify();
     }
 
+    /// Opens one file of a pull request's diff in review mode
+    /// (openPullRequestFileDiff, local.ts:159 → fileDiffData, local.ts:116):
+    /// the review hook owns the PR state and the navigation cursor; this
+    /// open loads its details/comments, prepares the revisions
+    /// (`gh_pr_prepare_diff`), then reads both sides with vcs_file_at at
+    /// base ↔ head on the host runtime (old path for renames, local.ts:133)
+    /// and shows the compare pair titled `#{n}: {name}` (local.ts:139). A
+    /// canned hook (uitest seed) skips every host hop.
+    fn open_pr_file_diff(
+        &mut self,
+        number: u32,
+        path: String,
+        line: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hook = match &self.review_hook {
+            Some(hook) => hook.clone(),
+            None => {
+                let hook = review_hook(window, cx);
+                self.subscribe_shell_review(&hook, window, cx);
+                self.review_hook = Some(hook.clone());
+                hook
+            }
+        };
+        // Review mode is on by default (settings.ts:19) and the opened PR
+        // is the reviewed one (state.ts number).
+        let (canned, details_missing, revisions_missing) = hook.update(cx, |hook, _cx| {
+            hook.state.number = Some(number);
+            hook.state.enabled = true;
+            (hook.is_canned(), hook.details.is_none(), hook.revisions.is_none())
+        });
+        if canned {
+            // The canned pair (uitest): seeded texts, seeded hunks — no
+            // host hop, the diff parses the same way.
+            let (before, after) = hook.read(cx).canned_pair().expect("canned hook");
+            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+            let title = ide_gpui::platform::i18n::text_catalogs(cx)
+                .tx("#{n}: {name}", &[("n", number.to_string().as_str()), ("name", name.as_str())]);
+            let input = DiffInput::compare_texts_titled(before, after, line, title);
+            self.open_diff_input(input, window, cx);
+            cx.notify();
+            return;
+        }
+        if details_missing {
+            hook.update(cx, |hook, cx| hook.load(cx));
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let path = path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            // Prepare-diff needs the loaded details (review.rs:338); wait
+            // for the revisions the same way TS awaits its two hops
+            // (loadPullRequestData + prepareDiff, local.ts:162-167).
+            let mut waited = 0u32;
+            let revisions = loop {
+                if let Some(revisions) = this
+                    .update_in(cx, |shell: &mut Shell, _window, cx| {
+                        let revisions = shell.review_hook.as_ref().and_then(|hook| hook.read(cx).revisions.clone());
+                        if revisions.is_none()
+                            && let Some(hook) = shell.review_hook.clone()
+                        {
+                            hook.update(cx, |hook, cx| {
+                                if hook.revisions.is_none() && hook.details.is_some() {
+                                    hook.prepare_diff(cx);
+                                }
+                            });
+                        }
+                        revisions
+                    })
+                    .ok()
+                    .flatten()
+                {
+                    break revisions;
+                }
+                waited += 1;
+                if waited > 120 {
+                    // ~6s without the revisions: the honest no-op, the
+                    // reference shows prepareDiff's error notification.
+                    return;
+                }
+                _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            };
+            let _ = revisions_missing;
+            // fileDiffData (local.ts:116-135): the file among the revisions,
+            // old path for renames, added → empty left, deleted → empty
+            // right (the labels ride the title here, the pair carries the
+            // sides; the empty-side note reads "(does not exist)"/
+            // "(deleted)" in TS, the port's compare pair shows the sides
+            // as-is).
+            let file = revisions.files.iter().find(|f| f.path == path).cloned().unwrap_or(ide_vcs::ChangedFile {
+                path: path.clone(),
+                kind: ide_vcs::ChangeKind::Modified,
+                old_path: None,
+                link: None,
+            });
+            let root = revisions.root.into_path_buf();
+            let before_path = file.old_path.clone().map(|old| root.join(old)).unwrap_or_else(|| root.join(&file.path));
+            let after_path = root.join(&file.path);
+            let left = if matches!(file.kind, ide_vcs::ChangeKind::Added) {
+                Ok(Some(String::new()))
+            } else {
+                ide_host::ops::vcs::vcs_file_at(
+                    host.as_ref(),
+                    ide_gpui::platform::window::WindowRegistry::MAIN,
+                    before_path,
+                    Some(revisions.base.clone()),
+                )
+                .await
+            };
+            let right = if matches!(file.kind, ide_vcs::ChangeKind::Deleted) {
+                Ok(None)
+            } else {
+                ide_host::ops::vcs::vcs_file_at(
+                    host.as_ref(),
+                    ide_gpui::platform::window::WindowRegistry::MAIN,
+                    after_path,
+                    Some(revisions.head.clone()),
+                )
+                .await
+            };
+            let (Ok(before), Ok(right)) = (left, right) else { return };
+            let before = before.unwrap_or_default();
+            let after = right.unwrap_or_default();
+            // The hook's positions are this one file's hunks (reviewDiff
+            // shows one file at a time): the same rows the diff view parses
+            // (unified_diff + parse_diff are the compare pair's producers),
+            // each hunk giving (0-based first right change, added count) —
+            // a deletion-only hunk anchors at the hunk's new-side start
+            // (review.rs ChangePosition.right's rule).
+            let parsed = ide_gpui_shell::diff::parser::parse_diff(&ide_gpui_shell::diff::unified_diff(&before, &after));
+            let mut hunks: Vec<(u32, u32)> = Vec::new();
+            let mut start: Option<u32> = None;
+            let mut count = 0u32;
+            for row in &parsed.rows {
+                match row.kind {
+                    ide_gpui_shell::diff::parser::RowKind::HunkHeader => {
+                        if let Some(s) = start.take() {
+                            hunks.push((s, count));
+                        }
+                        count = 0;
+                        start = row.new_line.map(|l| l - 1);
+                    }
+                    ide_gpui_shell::diff::parser::RowKind::Added => {
+                        if let Some(line) = row.new_line {
+                            if start.is_none() {
+                                start = Some(line - 1);
+                            }
+                            count += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(s) = start {
+                hunks.push((s, count));
+            }
+            let file_path = file.path.clone();
+            let _ = this.update_in(cx, move |shell: &mut Shell, window, cx| {
+                // `#{n}: {name}` (fileDiffData, local.ts:139).
+                let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_owned();
+                let title = ide_gpui::platform::i18n::text_catalogs(cx)
+                    .tx("#{n}: {name}", &[("n", number.to_string().as_str()), ("name", name.as_str())]);
+                let input = DiffInput::compare_texts_titled(before, after, line, title);
+                shell.open_diff_input(input, window, cx);
+                if let Some(hook) = shell.review_hook.clone() {
+                    hook.update(cx, |hook, cx| hook.set_diff(vec![file_path], vec![hunks], cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The review hook's shell wiring: Moved scrolls the diff to the
+    /// change's hunk (gotoComment, editor.tsx:507 rides the diff's own
+    /// jump in TS; the port maps the right line to the hunk header row).
+    fn subscribe_shell_review(&mut self, hook: &Entity<ReviewHook>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.subscribe_in(hook, window, |shell, _hook, event: &ReviewHookEvent, _window, cx| match event {
+            ReviewHookEvent::Moved { line, .. } => {
+                if let Some(diff) = shell.diff_view.clone() {
+                    let row = diff.update(cx, |view, _| view.hunk_row_of_line(*line));
+                    if let Some(row) = row {
+                        diff.update(cx, |view, cx| {
+                            view.scroll_to_row(row);
+                            cx.notify();
+                        });
+                    }
+                }
+            }
+            ReviewHookEvent::ReviewSubmitted { .. } | ReviewHookEvent::Failed { .. } => cx.notify(),
+        })
+        .detach();
+    }
+
     /// Opens one changed file's diff at a commit (logChanges.ts →
     /// commitFileDiffData → openDiff): first parent ↔ commit, both sides
     /// read with vcs_file_at. Root/added files have no left side; deleted
@@ -3052,6 +3279,40 @@ impl Shell {
                     Ok(())
                 } else {
                     Err(format!("expect_timeline_rows: expected {want} rows, timeline shows {got}"))
+                }
+            }
+            // The review-diff verbs (S6): the verb path seeds the hook with
+            // canned texts (no host hop) and opens the PR's file diff, the
+            // rail assert reads the same gate the render uses.
+            Action::OpenPrDiff(number) => {
+                let hook = match &self.review_hook {
+                    Some(hook) => hook.clone(),
+                    None => {
+                        let hook = review_hook(window, cx);
+                        self.subscribe_shell_review(&hook, window, cx);
+                        self.review_hook = Some(hook.clone());
+                        hook
+                    }
+                };
+                hook.update(cx, |hook, _| {
+                    hook.seed_canned(
+                        *number,
+                        "src/lib.rs",
+                        "one\ntwo\nthree\n",
+                        "one\nTWO\nthree\nfour\n",
+                        vec![(1, 2)],
+                    );
+                });
+                self.open_pr_file_diff(*number, "src/lib.rs".to_owned(), Some(0), window, cx);
+                Ok(())
+            }
+            Action::ExpectReviewToolbar(want) => {
+                let got = self.diff_view.is_some()
+                    && self.review_hook.as_ref().is_some_and(|hook| hook.read(cx).state.diff_review_active());
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_review_toolbar: review rail renders {got}, expected {want}"))
                 }
             }
             // The Pull Requests verbs (B9): github.pullRequests opens the
@@ -3925,6 +4186,37 @@ impl Shell {
                     self.open_kind_tab(TabKind::AgentSession { task }, window, cx);
                 }
             }
+            // github.pullRequest.diff.previousComment / nextComment
+            // (diff/index.ts:55-68): the review hook's navigation over the
+            // open PR diff; palette-only in TS (no default binding).
+            A::ReviewPreviousComment => {
+                if let Some(hook) = self.review_hook.clone() {
+                    hook.update(cx, |hook, cx| {
+                        if hook.state.diff_review_active() {
+                            hook.previous_change(cx);
+                        }
+                    });
+                }
+            }
+            A::ReviewNextComment => {
+                if let Some(hook) = self.review_hook.clone() {
+                    hook.update(cx, |hook, cx| {
+                        if hook.state.diff_review_active() {
+                            hook.next_change(cx);
+                        }
+                    });
+                }
+            }
+            // github.pullRequest.reviewMode.showDiff (reviewMode/index.ts:150):
+            // opens the current file's review diff; the port needs the
+            // hook's PR number and an active editor file, none exists yet
+            // (the timeline/uitest paths are the real entries) — the honest
+            // log-trace no-op.
+            A::ShowReviewDiff => {
+                if self.review_hook.is_none() {
+                    tracing::trace!("showReviewDiff: no review hook mounted, nothing to show");
+                }
+            }
             // github.pullRequest.showTimeline (index.ts:220-226): the
             // pane's selected row mounts its timeline tab.
             A::OpenPrTimeline => {
@@ -4262,7 +4554,19 @@ impl Render for Shell {
                     // The diff surface: a preview editor tab's content
                     // (openDiff, diffInput.ts:203-207), titled by the view
                     // itself; it sits above the editor area without a tab.
-                    self.island(None).child(diff.clone())
+                    // A review-active PR diff carries the review rail beside
+                    // it (diff/index.ts:34's github.review provider mounts
+                    // reviewDiff.tsx's toolbar on PR-context diffs).
+                    let review_rail = self.review_hook.as_ref().filter(|hook| hook.read(cx).state.diff_review_active());
+                    let island = self.island(None);
+                    match review_rail {
+                        Some(hook) => {
+                            island.flex().flex_row().child(div().flex_1().min_w_0().child(diff.clone())).child(
+                                div().w(px(260.0)).border_l_1().border_color(self.theme.hairline()).child(hook.clone()),
+                            )
+                        }
+                        None => island.child(diff.clone()),
+                    }
                 } else {
                     // The kind surfaces: the active tab mounts a session or
                     // a timeline instead of the file pane (EditorArea's
@@ -4508,6 +4812,9 @@ impl Render for Shell {
                 // — the reference returns to whatever hosted the preview.
                 if k.key == "escape" && shell.diff_view.is_some() {
                     shell.diff_view = None;
+                    // The review rail goes with the diff (reviewDiff.tsx
+                    // unmounts with its diff surface).
+                    shell.review_hook = None;
                     if let ShellState::Ready { editor: Some(pane), .. } = &shell.state {
                         pane.update(cx, |pane, cx| pane.focus(window, cx));
                     }
@@ -5039,6 +5346,7 @@ fn main() {
                         welcome_trust_path: None,
                         run_anything_history: Vec::new(),
                         diff_view: None,
+                        review_hook: None,
                         double_shift: DoubleShift::default(),
                         theme_mode: "light".to_string(),
                         stripe_focus: cx.focus_handle(),
@@ -5689,6 +5997,7 @@ mod tests {
             scratch_buffer: 0,
             run_anything_history: Vec::new(),
             diff_view: None,
+            review_hook: None,
             double_shift: DoubleShift::default(),
             theme_mode: "light".to_string(),
             stripe_focus: cx.focus_handle(),

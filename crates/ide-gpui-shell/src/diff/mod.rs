@@ -582,6 +582,33 @@ impl DiffView {
             .unwrap_or_default()
     }
 
+    /// The row index of the first row of the hunk a right-side line falls
+    /// in (the review hook's Moved line -> the hunk's header row; the
+    /// parser's numbers are 1-based, the hook's line 0-based).
+    pub fn hunk_row_of_line(&self, new_side_line: u32) -> Option<usize> {
+        let rows = self.state.rows()?;
+        let target = new_side_line + 1;
+        // The last hunk header whose range covers the line: the first row
+        // at-or-after that header carrying the new-side number.
+        let mut header = None;
+        for (i, row) in rows.iter().enumerate() {
+            if row.kind == RowKind::HunkHeader {
+                header = Some(i);
+            }
+            if header.is_some() && row.new_line == Some(target) {
+                return header;
+            }
+        }
+        None
+    }
+
+    /// Scrolls a row to the top of the rows list, the same scroll
+    /// navigate_hunk performs (the shell's review hook rides it for its
+    /// Moved jumps).
+    pub fn scroll_to_row(&mut self, row: usize) {
+        self.scroll.scroll_to_top_of_item(row);
+    }
+
     /// `diff.nextDifference` / `diff.prevDifference`: F7 / Shift+F7, the
     /// same keys in the IntelliJ and VS Code keymaps (intellij-macos.ts:449-450,
     /// vscode-macos.ts:485,492). First press starts at the first/last chunk,
@@ -1561,6 +1588,37 @@ index 111..222 100644
             &apply_policy(after, WhitespacePolicy::Trim),
         ));
         assert!(trimmed.rows.is_empty());
+    }
+
+    #[test]
+    fn a_moved_line_maps_to_its_hunk_header_row() {
+        // The review hook's Moved line (0-based right side) maps to the
+        // hunk's first row: the header (gotoComment, editor.tsx:507 rides
+        // the diff's own jump). The pure rule the view method walks,
+        // pinned without an entity through the same parsed shape.
+        let text = "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n@@ -8,2 +8,3 @@\n d\n-e\n+f\n+g\n";
+        let parsed = parser::parse_diff(text);
+        let starts: Vec<usize> =
+            parsed.rows.iter().enumerate().filter(|(_, r)| r.kind == RowKind::HunkHeader).map(|(i, _)| i).collect();
+        // 0-based input, +1 to the parser's 1-based numbers.
+        let hunk_row_of_line = |line: u32| -> Option<usize> {
+            let target = line + 1;
+            let mut header = None;
+            for (i, row) in parsed.rows.iter().enumerate() {
+                if row.kind == RowKind::HunkHeader {
+                    header = Some(i);
+                }
+                if header.is_some() && row.new_line == Some(target) {
+                    return header;
+                }
+            }
+            None
+        };
+        assert_eq!(hunk_row_of_line(0), Some(starts[0]), "line 1 lands in hunk 1");
+        assert_eq!(hunk_row_of_line(1), Some(starts[0]), "the +c row's hunk");
+        assert_eq!(hunk_row_of_line(7), Some(starts[1]), "the d context row's hunk");
+        assert_eq!(hunk_row_of_line(9), Some(starts[1]), "the +g row's hunk");
+        assert_eq!(hunk_row_of_line(99), None, "no hunk carries line 100");
     }
 
     #[test]

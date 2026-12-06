@@ -188,6 +188,9 @@ pub struct ReviewHook {
     hunks: Vec<Vec<(u32, u32)>>,
     /// File paths, parallel to `hunks` (the positions' path join key).
     paths: Vec<String>,
+    /// Uitest canned side pair (seed_canned): the open skips the host hop
+    /// and diffs these texts directly.
+    canned_texts: Option<(String, String)>,
     error: Option<String>,
     focus_handle: FocusHandle,
     submit_handle: FocusHandle,
@@ -226,6 +229,7 @@ impl ReviewHook {
             repo: None,
             hunks: Vec::new(),
             paths: Vec::new(),
+            canned_texts: None,
             error: None,
             focus_handle: cx.focus_handle(),
             submit_handle: crate::tabbable(cx),
@@ -385,6 +389,53 @@ impl ReviewHook {
             });
         });
         self._prepare = Some(task);
+    }
+
+    /// The verb path's canned seed (timeline.rs seed_canned's shape): the
+    /// state, details, revisions, the reviewed file's hunk positions and
+    /// the side texts all arrive together, so `open_pr_file_diff` skips
+    /// every host hop and the diff still parses + navigates.
+    pub fn seed_canned(&mut self, number: u32, path: &str, before: &str, after: &str, hunks: Vec<(u32, u32)>) {
+        self.state = ReviewState {
+            number: Some(number),
+            branch: Some("fix".into()),
+            update_required: false,
+            enabled: true,
+            unresolved_only: false,
+            position: None,
+        };
+        let mut details = crate::github::timeline::canned_timeline(number);
+        details.files = vec![ide_github::PrFile {
+            path: path.to_owned(),
+            additions: 1,
+            deletions: 1,
+            change_type: "MODIFIED".into(),
+        }];
+        self.details = Some(details);
+        self.revisions = Some(PrDiffRevisions {
+            base: "base".into(),
+            head: "head".into(),
+            files: vec![ide_vcs::ChangedFile {
+                path: path.to_owned(),
+                kind: ide_vcs::ChangeKind::Modified,
+                old_path: None,
+                link: None,
+            }],
+            root: ide_core::IpcPath(std::path::PathBuf::from("/repo")),
+        });
+        self.paths = vec![path.to_owned()];
+        self.hunks = vec![hunks];
+        self.canned_texts = Some((before.to_owned(), after.to_owned()));
+    }
+
+    /// Whether seed_canned fed the hook (the shell's open skips the host).
+    pub fn is_canned(&self) -> bool {
+        self.canned_texts.is_some()
+    }
+
+    /// The seeded side pair (seed_canned's texts).
+    pub fn canned_pair(&self) -> Option<(String, String)> {
+        self.canned_texts.clone()
     }
 
     /// A toolbar button's action (the button's id: a listener cannot
@@ -555,6 +606,7 @@ impl Render for ReviewHook {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{Bounds, WindowBounds, WindowOptions, px, size};
     use ide_github::PrReviewComment;
 
     fn comment(id: u64, path: &str, line: u32, created: &str) -> PrReviewComment {
@@ -624,6 +676,55 @@ mod tests {
         assert!(state.diff_review_active());
         state.update_required = true;
         assert!(!state.diff_review_active());
+    }
+
+    #[gpui_kit::test]
+    fn seed_canned_sets_state_details_revisions_and_texts(cx: &mut gpui_kit::TestAppContext) {
+        // timeline.rs seed_canned's posture: the verb path feeds the hook
+        // everything, no host hop runs (openPullRequestFileDiff canned).
+        let bounds = Bounds { origin: Default::default(), size: size(px(400.), px(300.)) };
+        let (window, hook) = cx
+            .update(|cx| {
+                gpui_kit::init(cx);
+                ide_gpui::platform::theme::init(cx, crate::theme::IslandsTheme::new(crate::theme::ThemeMode::Light));
+                let _ = ide_gpui::platform::i18n::init(
+                    cx,
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+                    None,
+                    "en",
+                );
+                gpui_kit::open_window(
+                    WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+                    cx,
+                    review_hook,
+                )
+            })
+            .unwrap();
+        cx.update_window(window, |_, _window, cx| {
+            hook.update(cx, |hook, _| {
+                hook.seed_canned(7, "src/lib.rs", "one\ntwo\n", "one\nTWO\nfour\n", vec![(1, 2)]);
+            });
+            let hook = hook.read(cx);
+            assert!(hook.is_canned());
+            assert_eq!(hook.canned_pair(), Some(("one\ntwo\n".into(), "one\nTWO\nfour\n".into())));
+            assert!(hook.state.diff_review_active());
+            assert!(hook.details.is_some());
+            assert!(hook.revisions.is_some());
+            assert_eq!(hook.positions(), vec![ChangePosition { file: 0, path_index: 0, right: 1 }]);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn pr_diff_title_is_the_reference_pair() {
+        // fileDiffData (local.ts:139): `#{n}: {name}`, name is the last
+        // path segment (local.ts:137).
+        let title = |n: u32, path: &str| {
+            let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+            format!("#{n}: {name}")
+        };
+        assert_eq!(title(7, "src/lib.rs"), "#7: lib.rs");
+        assert_eq!(title(42, "a/b/c.rs"), "#42: c.rs");
     }
 
     #[test]

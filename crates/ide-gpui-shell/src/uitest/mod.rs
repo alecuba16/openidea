@@ -86,6 +86,11 @@
 //!                             expected-red until the publisher wiring
 //!                             lands (runbook Step 9's scripted form)
 //! dump_png <name>             write <name>.png under the uitest dump dir
+//! open_pr_diff <n>            open PR <n>'s canned file diff with the review
+//!                             rail (review mode, local.ts
+//!                             openPullRequestFileDiff; no host hop)
+//! review_toolbar              assert the review rail renders with the diff
+//! no_review_toolbar           assert it does not
 //! ```
 //!
 //! The runner lives in main.rs's splice: it needs the Shell entity and its
@@ -219,6 +224,13 @@ pub enum Action {
     /// The timeline tab's row assert: how many items the open timeline
     /// editor paints right now.
     ExpectTimelineRows(usize),
+    /// Opens a PR's canned file diff (the `github.review` diff-viewer
+    /// surface, local.ts openPullRequestFileDiff): the review hook seeds
+    /// canned texts, no host hop.
+    OpenPrDiff(u32),
+    /// The review rail assert: the review hook renders with the diff (1)
+    /// or not (0).
+    ExpectReviewToolbar(bool),
 }
 
 impl Action {
@@ -273,6 +285,8 @@ impl Action {
             Action::OpenTimeline(_) => "open_timeline",
             Action::ExpectConversationRows(_) => "expect_conversation_rows",
             Action::ExpectTimelineRows(_) => "expect_timeline_rows",
+            Action::OpenPrDiff(_) => "open_pr_diff",
+            Action::ExpectReviewToolbar(_) => "expect_review_toolbar",
         }
     }
 }
@@ -582,6 +596,23 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                         return Err(format!("line {}: expect_timeline_rows needs a count, got '{}'", idx + 1, n));
                     }
                 }
+            }
+            "open_pr_diff" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u32>() {
+                    Ok(n) => Action::OpenPrDiff(n),
+                    Err(_) => {
+                        return Err(format!("line {}: open_pr_diff needs a PR number, got '{}'", idx + 1, n));
+                    }
+                }
+            }
+            "review_toolbar" => {
+                no_arg(verb, rest, idx)?;
+                Action::ExpectReviewToolbar(true)
+            }
+            "no_review_toolbar" => {
+                no_arg(verb, rest, idx)?;
+                Action::ExpectReviewToolbar(false)
             }
             "expect_agent_tasks" => {
                 let n = arg(verb, rest, idx)?;

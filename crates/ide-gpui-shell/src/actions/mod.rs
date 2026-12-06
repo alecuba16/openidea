@@ -178,6 +178,13 @@ pub enum ShellAction {
     /// registered-inert like TS's hidden row without an argument surface.
     AttachToProcess,
     AttachUnityProcess,
+    /// github.pullRequest.diff.previousComment / nextComment
+    /// (diff/index.ts:55-68) and reviewMode/index.ts:150
+    /// (github.pullRequest.reviewMode.showDiff): the review hook's palette
+    /// surface; no default keybinding exists in TS, none invented here.
+    ReviewPreviousComment,
+    ReviewNextComment,
+    ShowReviewDiff,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -698,6 +705,43 @@ fn install_debug(cx: &App) {
             ShellAction::OpenPrTimeline,
         ),
     );
+    // The review-mode rows. WHEN is the TS registration's clause verbatim
+    // (diff/index.ts:48 WHEN); githubReviewEditor never publishes (the
+    // editor contribution is a later slice), unknown keys evaluate false
+    // (context.rs WhenExpr::evaluate). showDiff (reviewMode/index.ts:150,
+    // title "Show Review Diff") opens the current file's review diff; the
+    // port needs a hook PR number, so the drain is a no-op without one.
+    let review_when = "projectOpen && githubConnected && (githubReviewDiff || githubReviewEditor)";
+    register(
+        cx,
+        spec(
+            "github.pullRequest.diff.previousComment",
+            "Previous Comment",
+            Some(review_when),
+            None,
+            ShellAction::ReviewPreviousComment,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "github.pullRequest.diff.nextComment",
+            "Next Comment",
+            Some(review_when),
+            None,
+            ShellAction::ReviewNextComment,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "github.pullRequest.reviewMode.showDiff",
+            "Show Review Diff",
+            Some("projectOpen && githubConnected && githubCurrentBranchPullRequest"),
+            None,
+            ShellAction::ShowReviewDiff,
+        ),
+    );
 }
 
 /// The notebook rows, inert by construction (sabertooth's wave-5 memo §3
@@ -858,6 +902,9 @@ mod tests {
                 "github.createPullRequest",
                 "github.checkoutPullRequest",
                 "github.selectOpenedPullRequest",
+                "github.pullRequest.diff.previousComment",
+                "github.pullRequest.diff.nextComment",
+                "github.pullRequest.reviewMode.showDiff",
                 "debug.attachToProcess",
                 "debug.attachUnity",
             ] {
