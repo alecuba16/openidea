@@ -4,6 +4,7 @@
 pub mod console;
 pub mod grid;
 pub mod model;
+pub mod objects;
 pub mod results;
 pub mod sources;
 pub mod tree;

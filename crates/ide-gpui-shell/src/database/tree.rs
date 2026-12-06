@@ -7,21 +7,25 @@
 //! tree/mod.rs idioms. Render is plain rows; the shell tree/ primitive's
 //! full kit table lands with rhino's registration review.
 
+use super::objects::{self, ObjectDialog, ObjectDialogEvent, SourceView};
 use super::sources::{SourceStore, lists_databases};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable};
-use gpui_kit::gpui::{AnyElement, ScrollHandle, prelude::FluentBuilder};
+use gpui_kit::gpui::{AnyElement, ClipboardItem, ScrollHandle, prelude::FluentBuilder};
 use gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use ide_db::{DataSource, TableDetails, TableInfo};
+use ide_db::{DataSource, DbDriver, TableDetails, TableInfo};
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::Host;
+use ide_host::ops::db as db_ops;
+use ide_host::ops::fs as fs_ops;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -371,6 +375,9 @@ pub struct DatabaseTree {
     store: Arc<std::sync::Mutex<SourceStore>>,
     selected: Option<String>,
     loading: bool,
+    /// The open object dialog (New/Drop Database), rendered over the tree
+    /// until its event drains (ObjectDialogs.tsx's `openDialog`).
+    dialog: Option<Entity<ObjectDialog>>,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
@@ -402,6 +409,7 @@ impl DatabaseTree {
             store: Arc::default(),
             selected: None,
             loading: true,
+            dialog: None,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         };
@@ -749,8 +757,341 @@ impl DatabaseTree {
         .detach();
     }
 
+    /// The row's context menu (treeMenu.ts:296 per-kind), the S1 subset:
+    /// New Database / Drop database on source and database nodes,
+    /// Navigation ▸ Go to DDL and SQL Scripts ▸ Generate DDL to Clipboard /
+    /// Query Console on table nodes (treeActions.ts:456/:704/:715). The
+    /// builder runs on the menu's own entity context, so it holds the
+    /// pane weakly and updates it per item.
+    fn build_menu(
+        weak: gpui_kit::WeakEntity<DatabaseTree>,
+        menu: PopupMenu,
+        node: &NodeKind,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let tx = i18n::text_catalogs(cx);
+        let refresh_label = tx.tx("Refresh", &[]);
+        let new_database_label = tx.tx("New Database", &[]);
+        let drop_database_label = tx.tx("Drop database", &[]);
+        let navigation_label = tx.tx("Navigation", &[]);
+        let sql_scripts_label = tx.tx("SQL Scripts", &[]);
+        let mut menu = menu
+            .item(PopupMenuItem::new(refresh_label).on_click({
+                let weak = weak.clone();
+                let node = node.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |pane, cx| {
+                        pane.refresh_node(&node, cx);
+                    })
+                    .ok();
+                }
+            }))
+            .separator();
+        match node {
+            NodeKind::Source { id, .. } => {
+                // New ▸ Database: only sources that create databases
+                // (treeMenu.ts:343 `createsDatabases`), never read-only.
+                let source = weak
+                    .read_with(cx, |pane, _| {
+                        pane.store
+                            .lock()
+                            .unwrap()
+                            .source(id)
+                            .map(|s| SourceView { driver: s.driver, read_only: s.read_only })
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(source) = source.filter(objects::creates_databases) {
+                    menu = menu.item(PopupMenuItem::new(new_database_label).disabled(source.read_only).on_click({
+                        let weak = weak.clone();
+                        let id = id.clone();
+                        move |_, window, cx| {
+                            weak.update(cx, |pane, cx| {
+                                pane.open_create_database(id.clone(), source.clone(), window, cx);
+                            })
+                            .ok();
+                        }
+                    }));
+                }
+            }
+            NodeKind::Database { target, name, current } => {
+                // Drop database: never the connected one, never read-only
+                // (treeMenu.ts:379, treeActions.ts:509).
+                let (id, _database) = super::sources::split_target(target);
+                let source = weak
+                    .read_with(cx, |pane, _| {
+                        pane.store
+                            .lock()
+                            .unwrap()
+                            .source(id)
+                            .map(|s| SourceView { driver: s.driver, read_only: s.read_only })
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(source) = source.filter(objects::creates_databases) {
+                    let id = id.to_owned();
+                    let name = name.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(drop_database_label).disabled(*current || source.read_only).on_click({
+                            let weak = weak.clone();
+                            move |_, window, cx| {
+                                weak.update(cx, |pane, cx| {
+                                    pane.open_drop_database(id.clone(), name.clone(), source.clone(), window, cx);
+                                })
+                                .ok();
+                            }
+                        }),
+                    );
+                }
+            }
+            NodeKind::Table { target, schema, name, .. } => {
+                // Navigation ▸ Go to DDL + SQL Scripts ▸ Generate DDL to
+                // Clipboard / Query Console (treeMenu.ts:421, sqlScripts'
+                // first two entries :128; the console write rides the
+                // console lane's openConsoleWith, deferred there).
+                let go_to = std::rc::Rc::new((weak.clone(), target.clone(), schema.clone(), name.clone()));
+                let to_clipboard = go_to.clone();
+                let to_console = go_to.clone();
+                menu = menu
+                    .separator()
+                    .submenu(navigation_label, window, cx, move |menu, _window, cx| {
+                        let tx = i18n::text_catalogs(cx);
+                        let go_to = go_to.clone();
+                        menu.item(PopupMenuItem::new(tx.tx("Go to DDL", &[])).on_click(move |_, window, cx| {
+                            let (weak, target, schema, name) =
+                                (go_to.0.clone(), go_to.1.clone(), go_to.2.clone(), go_to.3.clone());
+                            weak.update(cx, |pane, cx| {
+                                pane.go_to_ddl(target, schema, name, window, cx);
+                            })
+                            .ok();
+                        }))
+                    })
+                    .submenu(sql_scripts_label, window, cx, move |menu, _window, cx| {
+                        let tx = i18n::text_catalogs(cx);
+                        let to_clipboard = to_clipboard.clone();
+                        let to_console = to_console.clone();
+                        menu.item(PopupMenuItem::new(tx.tx("Generate DDL to Clipboard", &[])).on_click(
+                            move |_, _window, cx| {
+                                let (weak, target, schema, name) = (
+                                    to_clipboard.0.clone(),
+                                    to_clipboard.1.clone(),
+                                    to_clipboard.2.clone(),
+                                    to_clipboard.3.clone(),
+                                );
+                                weak.update(cx, |pane, cx| {
+                                    pane.ddl_to_clipboard(target, schema, name, cx);
+                                })
+                                .ok();
+                            },
+                        ))
+                        .item(
+                            PopupMenuItem::new(tx.tx("Generate DDL to Query Console", &[])).on_click(
+                                move |_, _window, cx| {
+                                    let (weak, target, schema, name) = (
+                                        to_console.0.clone(),
+                                        to_console.1.clone(),
+                                        to_console.2.clone(),
+                                        to_console.3.clone(),
+                                    );
+                                    weak.update(cx, |pane, cx| {
+                                        pane.ddl_to_console(target, schema, name, cx);
+                                    })
+                                    .ok();
+                                },
+                            ),
+                        )
+                    });
+            }
+            _ => {}
+        }
+        menu
+    }
+
+    /// The data source a node hangs off (driver + read-only),
+    /// ObjectDialogs.tsx:120 `driverOf` + the store's `readOnly`.
+    fn source_view(&self, id: &str) -> Option<SourceView> {
+        self.store.lock().unwrap().source(id).map(|s| SourceView { driver: s.driver, read_only: s.read_only })
+    }
+
+    /// Refresh: reload the node's cached level (`db.refresh`, treeMenu's
+    /// `refresh` -> store.ts's `refresh(id)` — this slice's subset drops the
+    /// node's cache so the next expand refetches).
+    fn refresh_node(&mut self, node: &NodeKind, cx: &mut Context<Self>) {
+        let key = node.key();
+        self.model.set_children(&key, Vec::new());
+        self.model.collapse(&key);
+        cx.notify();
+    }
+
+    /// `db.newDatabase`: the New Database dialog over the tree
+    /// (ObjectDialogs.tsx:1573 `case "createDatabase"`).
+    fn open_create_database(&mut self, id: String, source: SourceView, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(|cx| ObjectDialog::new_database(&id, source, window, cx));
+        self.hold_dialog(dialog, cx);
+    }
+
+    /// `db.drop` on a database node: the Confirm Drop dialog
+    /// (ObjectDialogs.tsx:1577 `case "dropDatabase"`).
+    fn open_drop_database(
+        &mut self,
+        id: String,
+        database: String,
+        source: SourceView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog = cx.new(|cx| ObjectDialog::drop_database(&id, &database, source, window, cx));
+        self.hold_dialog(dialog, cx);
+    }
+
+    /// Subscribes the dialog's decisions: Confirmed refreshes the owning
+    /// source's level (refresh(id), store.ts:1955), both close.
+    fn hold_dialog(&mut self, dialog: Entity<ObjectDialog>, cx: &mut Context<Self>) {
+        cx.subscribe(&dialog, |pane, _, event: &ObjectDialogEvent, cx| match event {
+            ObjectDialogEvent::Confirmed => {
+                pane.dialog = None;
+                pane.reload_roots(cx);
+                cx.notify();
+            }
+            ObjectDialogEvent::Closed => {
+                pane.dialog = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        self.dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// A fresh sources read (loadSources' `db_sources` + `db_connected`
+    /// pair, store.ts:513) — what `refresh` ends with.
+    fn reload_roots(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        self.fetch(cx);
+    }
+
+    /// `db.goToDdl` (treeActions.ts:456 -> openDdl, store.ts:2058): the
+    /// table's DDL written to `<schema>.<name>.sql` next to the console
+    /// (`db_console_path`), then opened — the open lands with the editor
+    /// lane's registration; here the write is the observable effect.
+    fn go_to_ddl(
+        &mut self,
+        target: String,
+        schema: String,
+        table: String,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ipc::host(cx).clone();
+        let runtime = host.runtime.clone();
+        let (id, _database) = super::sources::split_target(&target);
+        let id = id.to_owned();
+        let driver = self.source_view(&id).map(|s| s.driver);
+        let name = table.clone();
+        let error_key = format!("{schema}/{name}");
+        cx.spawn(async move |this: gpui_kit::WeakEntity<DatabaseTree>, cx| {
+            let result = runtime
+                .spawn(async move {
+                    let text = objects::ops::table_ddl(&host, id.clone(), schema.clone(), table).await?;
+                    let text = objects::readable_ddl(&text, driver.unwrap_or(DbDriver::Sqlite));
+                    let console = db_ops::db_console_path(&host, id)?;
+                    let path = objects::ddl_path(&console, &schema, &name);
+                    objects::ops::write_ddl(&host, path, text).await?;
+                    Ok::<_, ide_core::IdeError>(())
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update(cx, |pane, cx| {
+                if result.is_err() {
+                    // openDdl's catch (store.ts:2077).
+                    pane.model.set_error(&error_key, "Cannot get the DDL".to_string());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `db.ddlToClipboard` (treeActions.ts:704 over `ddlOf`, :244): the
+    /// table's DDL onto the clipboard; `copy`'s failure title is the
+    /// notification's (:711).
+    fn ddl_to_clipboard(&mut self, target: String, schema: String, table: String, cx: &mut Context<Self>) {
+        let host = ipc::host(cx).clone();
+        let runtime = host.runtime.clone();
+        let (id, _database) = super::sources::split_target(&target);
+        let id = id.to_owned();
+        let driver = self.source_view(&id).map(|s| s.driver);
+        let error_key = format!("{schema}/{table}");
+        cx.spawn(async move |this: gpui_kit::WeakEntity<DatabaseTree>, cx| {
+            let result = runtime
+                .spawn(async move {
+                    let text = objects::ops::table_ddl(&host, id, schema, table).await?;
+                    Ok(objects::readable_ddl(&text, driver.unwrap_or(DbDriver::Sqlite)))
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update(cx, |pane, cx| match result {
+                Ok(ddl) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(ddl));
+                }
+                Err(_e) => {
+                    pane.model.set_error(&error_key, "Cannot copy the DDL".to_string());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `db.ddlToConsole` (treeActions.ts:715 -> openConsoleWith,
+    /// store.ts:2009): the DDL appended to the source's console with a
+    /// blank-line separator and selected. The selection lands with the
+    /// editor view once the console lane's openConsole registers; here
+    /// the append writes the file, matching openConsoleWith's insert
+    /// (:2022-2027) minus the editor-side selection.
+    fn ddl_to_console(&mut self, target: String, schema: String, table: String, cx: &mut Context<Self>) {
+        let host = ipc::host(cx).clone();
+        let runtime = host.runtime.clone();
+        let (id, _database) = super::sources::split_target(&target);
+        let id = id.to_owned();
+        let driver = self.source_view(&id).map(|s| s.driver);
+        let error_key = format!("{schema}/{table}");
+        cx.spawn(async move |this: gpui_kit::WeakEntity<DatabaseTree>, cx| {
+            let result = runtime
+                .spawn(async move {
+                    let text = objects::ops::table_ddl(&host, id.clone(), schema.clone(), table).await?;
+                    let text = objects::readable_ddl(&text, driver.unwrap_or(DbDriver::Sqlite));
+                    let console = db_ops::db_console_path(&host, id)?;
+                    let path = console.into_path_buf();
+                    let doc = fs_ops::fs_read_text(&host, WindowRegistry::MAIN, path.clone()).await.unwrap_or_default();
+                    let sep = if doc.is_empty() || doc.ends_with("\n\n") {
+                        ""
+                    } else if doc.ends_with('\n') {
+                        "\n"
+                    } else {
+                        "\n\n"
+                    };
+                    objects::ops::write_ddl(&host, path, format!("{doc}{sep}{text}")).await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update(cx, |pane, cx| {
+                if result.is_err() {
+                    // openConsoleWith's console-path catch (store.ts:2014).
+                    pane.model.set_error(&error_key, "Cannot open the query console".to_string());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// A row's element, tree/mod.rs's render_row over node keys.
-    fn render_row(&self, node: &NodeKind, depth: usize, idx: usize, cx: &Context<Self>) -> AnyElement {
+    fn render_row(&self, node: &NodeKind, depth: usize, idx: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let key = node.key();
@@ -767,7 +1108,7 @@ impl DatabaseTree {
         // Loading / error rows carry the spinner glyph (Loading…) like the
         // project tree's transient rows; their icon() is None.
         let glyph = node.icon().unwrap_or(SPINNER_SVG);
-        div()
+        let row = div()
             .id(("db-row", idx))
             .h(px(ROW_HEIGHT))
             .flex_none()
@@ -806,8 +1147,13 @@ impl DatabaseTree {
                         .bg(theme.success())
                         .aria_label(i18n::text_catalogs(cx).tx("Connected", &[])),
                 )
-            })
-            .into_any_element()
+            });
+        // The row's context menu (right-click / Shift+F10), treeMenu.ts.
+        let menu_node = node.clone();
+        let weak = cx.entity().downgrade();
+        let row = row
+            .context_menu(move |menu, window, cx| DatabaseTree::build_menu(weak.clone(), menu, &menu_node, window, cx));
+        row.into_any_element()
     }
 }
 
@@ -889,6 +1235,7 @@ impl Render for DatabaseTree {
             .flex()
             .flex_col()
             .child(body)
+            .when_some(self.dialog.clone(), |el, dialog| el.child(dialog))
             .child(Scrollbar::vertical(&self.scroll).id("db-scrollbar-thumb").styles(|styles| {
                 styles
                     .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
