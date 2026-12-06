@@ -36,30 +36,30 @@ as slices are defined, never delete history — supersede instead.
 
 ## Wave-6 slices
 
-| Slice                                                                             | Status      | Landed as                                                                                                                                                                         |
-| --------------------------------------------------------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| debugger S1-S4 (actions/keymap, gutter+conditions, watches, frames/run-to-cursor) | Done        | 504fb6174, 340f11f69, 9d94a6e62, 4cdbb1b73                                                                                                                                        |
-| debugger S5-S6 (attach popup, exception/function/data breakpoints)                | Done        | b15c95811 (attach popup + config chooser), 9d94a6e62 (exception filters + watchpoints)                                                                                            |
-| debugger C6-C7 (View Breakpoints dialog)                                          | Done        | 0a2985f86                                                                                                                                                                         |
-| agents S1-S2 (lifecycle actions + composer send/prompt)                           | Done        | b893b99d7                                                                                                                                                                         |
-| agents S3 (interruption control)                                                  | Done        | 728a7f05b                                                                                                                                                                         |
-| agents S4 (changes review depth: rollback + branch checkout)                      | Done        | 728a7f05b                                                                                                                                                                         |
-| agents S5 (MCP registry+skills+plugins marketplace+custom agents)                 | Done        | 8417b4fdc                                                                                                                                                                         |
-| agents S6 (automations editor+schedules)                                          | Done        | ef79fd61a                                                                                                                                                                         |
-| agents S7 (assets, external/import, HomeEditor, unread)                           | Done        | 10affe420 (external_sessions/import/base_text in assets.rs; unread badge main.rs:1027; home.rs HomeEditor port)                                                                   |
-| agents S8 (aux task windows + login/CLI PTY)                                      | Blocked     | risk 16 (aux-window ruling), survey agents.md S8                                                                                                                                  |
-| database S1-S4 (catalog/DDL, results tabs+explain, transactions, data editing)    | Done        | d901e392d, 9c395e297, 856a07b49                                                                                                                                                   |
-| database S5 (source dialogs: JDBC profiles, ducklake, tunnel approve)             | Partial     | drivers landed (65e0a0a3f); external-tunnel/desktop-only portion blocked on risk 15                                                                                               |
-| database S6 (export/dump tooling)                                                 | Blocked     | risk 15 (10 desktop-only ops in src-tauri db.rs)                                                                                                                                  |
-| database S7 (editor execution marks + console run state)                          | Done        | b431fd213                                                                                                                                                                         |
-| database S8 (sql lexer/reformat/unsafe + ER diagram)                              | Done        | a1229295e                                                                                                                                                                         |
-| database S9 (console pane wiring + explain flow)                                  | Done        | b23412435 + d3d362e8f (plan title i18n fix)                                                                                                                                       |
-| database settings page                                                            | Done        | c783f709b                                                                                                                                                                         |
-| github S1-S5 (gate, list depth, timeline, PR create, changes tree)                | Done        | 243111eef, 7d3d627fd, 146039b9e, f53dcde51                                                                                                                                        |
-| github S6 (review-mode editor wiring)                                             | Action      | `github/review.rs` model + hook API done (28ad9b650); `ReviewHook` has zero consumers outside github module — wire it into the diff view (rhino's lane checkpoint never happened) |
-| github S7 (issues tool window + share/gist)                                       | Not started | scope candidate, survey github.md S7                                                                                                                                              |
-| welcome 5-6                                                                       | Done        | 1cd70f8a3                                                                                                                                                                         |
-| debugger S7/S8 (JVM heap/memory, language-specific)                               | Blocked     | survey scope question, doc :316-321                                                                                                                                               |
+| Slice                                                                             | Status      | Landed as                                                                                                                  |
+| --------------------------------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------- |
+| debugger S1-S4 (actions/keymap, gutter+conditions, watches, frames/run-to-cursor) | Done        | 504fb6174, 340f11f69, 9d94a6e62, 4cdbb1b73                                                                                 |
+| debugger S5-S6 (attach popup, exception/function/data breakpoints)                | Done        | b15c95811 (attach popup + config chooser), 9d94a6e62 (exception filters + watchpoints)                                     |
+| debugger C6-C7 (View Breakpoints dialog)                                          | Done        | 0a2985f86                                                                                                                  |
+| agents S1-S2 (lifecycle actions + composer send/prompt)                           | Done        | b893b99d7                                                                                                                  |
+| agents S3 (interruption control)                                                  | Done        | 728a7f05b                                                                                                                  |
+| agents S4 (changes review depth: rollback + branch checkout)                      | Done        | 728a7f05b                                                                                                                  |
+| agents S5 (MCP registry+skills+plugins marketplace+custom agents)                 | Done        | 8417b4fdc                                                                                                                  |
+| agents S6 (automations editor+schedules)                                          | Done        | ef79fd61a                                                                                                                  |
+| agents S7 (assets, external/import, HomeEditor, unread)                           | Done        | 10affe420 (external_sessions/import/base_text in assets.rs; unread badge main.rs:1027; home.rs HomeEditor port)            |
+| agents S8 (aux task windows + login/CLI PTY)                                      | Blocked     | risk 16 (aux-window ruling), survey agents.md S8                                                                           |
+| database S1-S4 (catalog/DDL, results tabs+explain, transactions, data editing)    | Done        | d901e392d, 9c395e297, 856a07b49                                                                                            |
+| database S5 (source dialogs: JDBC profiles, ducklake, tunnel approve)             | Partial     | drivers landed (65e0a0a3f); external-tunnel/desktop-only portion blocked on risk 15                                        |
+| database S6 (export/dump tooling)                                                 | Blocked     | risk 15 (10 desktop-only ops in src-tauri db.rs)                                                                           |
+| database S7 (editor execution marks + console run state)                          | Done        | b431fd213                                                                                                                  |
+| database S8 (sql lexer/reformat/unsafe + ER diagram)                              | Done        | a1229295e                                                                                                                  |
+| database S9 (console pane wiring + explain flow)                                  | Done        | b23412435 + d3d362e8f (plan title i18n fix)                                                                                |
+| database settings page                                                            | Done        | c783f709b                                                                                                                  |
+| github S1-S5 (gate, list depth, timeline, PR create, changes tree)                | Done        | 243111eef, 7d3d627fd, 146039b9e, f53dcde51                                                                                 |
+| github S6 (review-mode editor wiring)                                             | Done        | 6f9e6bc8c (ReviewHook wired into the diff view: open_pr_file_diff + rail + actions; editor-inlay half is a separate slice) |
+| github S7 (issues tool window + share/gist)                                       | Not started | scope candidate, survey github.md S7                                                                                       |
+| welcome 5-6                                                                       | Done        | 1cd70f8a3                                                                                                                  |
+| debugger S7/S8 (JVM heap/memory, language-specific)                               | Blocked     | survey scope question, doc :316-321                                                                                        |
 
 ## Wave-6 parity checklists (survey `parity-checklists.md`)
 
@@ -82,37 +82,29 @@ on user ask.
 
 ## Todo (next actions)
 
-1. **github S6 finish — wire `ReviewHook` into the diff view.** The hook API
-   exists (`github/review.rs`: `ReviewHook` entity :175, `review_hook()` :202,
-   `ReviewHookEvent::Moved { file, line }` :155 + `ReviewSubmitted` :425,
-   next/prev thread navigation model done, TS ref `reviewMode/editor.tsx:507`).
-   No consumer exists anywhere. Wiring points: the diff view mounts in
-   `main.rs:2309-2330` (`open_diff_input`, subscription at :2323 handles only
-   `DiffViewEvent::JumpToSource`); the review flow needs the hook created at
-   boot/review-entry, `prepare_diff` revisions fed as `DiffInput` through the
-   same `open_diff_input` path, and the shell subscribing to
-   `ReviewHookEvent::Moved` to move the diff cursor. Files: `main.rs` (shared,
-   hunk-stage), `github/review.rs` (owner lane). Proof: nextest + uitest.
-2. **Settings keymap page** — from parity checklists. TS `settingsPages.ts` +
+1. **Settings keymap page** — from parity checklists. TS `settingsPages.ts` +
    pages/keymap. Files: `settings/model.rs` (page registry), new
    `settings/keymap_page.rs`. Blocks the debugger config picker breadth too.
-3. **VCS branch ops** — BranchWidget + branch create/checkout/stash/push/pull
+2. **VCS branch ops** — BranchWidget + branch create/checkout/stash/push/pull
    via `vcs/` ops. TS branchOps.ts 1941 LOC as reference.
-4. **Terminal link detection** — OSC 8 + URL click in `terminal/grid.rs`.
+3. **Terminal link detection** — OSC 8 + URL click in `terminal/grid.rs`.
    Smallest terminal gap.
-5. **Run config editor** — EditConfigsDialog port. Blocks debugger launch
+4. **Run config editor** — EditConfigsDialog port. Blocks debugger launch
    picker and the producers' full parity.
+5. **Github S6 editor-inlay follow-up** — review mode's editor contribution
+   (inlays/gutters in text editors, reviewMode/editor.tsx) + arming
+   `github.pullRequest.reviewMode.showDiff`; the diff-view half landed
+   (6f9e6bc8c).
 6. **Github S7 (issues/gist)** — after maintainer scope ruling; lowest value
    per survey.
 7. **Agents S8 + database S5/S6 + debugger S7/S8** — parked on risks 15/16
    and the scope question; revisit after maintainer rulings.
 
-Sizing note: items 1-5 are each one worker lane, roughly a session each;
-item 1 is smallest and self-contained, item 5 is largest (TS dialogs ~2800
-LOC). Before spawning any worker: read the update rules above, brief with
-exact paths and TS file:line citations, verify the worker's tree state with
-`git status` + `git diff --stat` yourself, gate the lane standalone, commit
-by hunks on shared files.
+Sizing note: items 1-4 are each one worker lane, roughly a session each;
+item 4 is largest (TS dialogs ~2800 LOC). Before spawning any worker: read
+the update rules above, brief with exact paths and TS file:line citations,
+verify the worker's tree state with `git status` + `git diff --stat` yourself,
+gate the lane standalone, commit by hunks on shared files.
 
 ## Gate battery
 
