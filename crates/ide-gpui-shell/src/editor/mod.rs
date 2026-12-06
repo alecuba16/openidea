@@ -2,6 +2,7 @@
 //! kit code editor. Keeps the host document in sync with every edit batch,
 //! like the React frontend's live CM6 change forwarding.
 
+pub mod breadcrumbs;
 pub mod code_actions;
 pub mod completion;
 pub mod diagnostics_render;
@@ -573,6 +574,15 @@ pub struct EditorPane {
     /// Marks the last paint_rainbow pushed (a future expect_rainbow_marks's
     /// surface).
     rainbow_mark_count: usize,
+    /// Breadcrumbs (breadcrumbs.rs): the file's outline from the same
+    /// `doc_outline` op the Structure tool window reads. Re-asked debounced
+    /// after edits (the outline's own 450ms delay, document.ts's shape).
+    outline: Vec<ide_core::text::OutlineItem>,
+    /// Held so the async doc_outline fetch is not dropped mid-flight.
+    _outline: Option<Task<()>>,
+    /// The pending debounce timer task for the outline re-fetch; replacing
+    /// it cancels the older one.
+    _outline_debounce: Option<Task<()>>,
     /// The last editorTextFocus value published, so render publishes
     /// transitions only (the terminalFocus cache shape, terminal/pane.rs).
     published_focus: bool,
@@ -719,6 +729,9 @@ impl EditorPane {
             signature_provider: None,
             _signature_debounce: None,
             _signature_fetch: None,
+            outline: Vec::new(),
+            _outline: None,
+            _outline_debounce: None,
             published_focus: false,
         }
     }
@@ -879,6 +892,7 @@ impl EditorPane {
                 // document.ts:390 scheduleRefresh(0): the first folding
                 // ranges arrive right after open, no debounce.
                 self.refresh_folds(cx);
+                self.refresh_outline(cx);
                 self.paint_rainbow(cx);
             }
             Err(e) => self.state = PaneState::Failed(e.to_string()),
@@ -921,6 +935,7 @@ impl EditorPane {
         // replies too (C1 reanchor collision flag 1).
         self.fold_guard.edited();
         self.schedule_fold_refresh(cx);
+        self.schedule_outline_refresh(cx);
         self.paint_rainbow(cx);
         cx.notify();
     }
@@ -1604,6 +1619,52 @@ impl EditorPane {
         cx.stop_propagation();
     }
 
+    /// document.ts's outline half of refresh(): ask `doc_outline` for this
+    /// doc and keep the answer for the breadcrumb chain. The fold stamp
+    /// gates answers that raced an edit batch, the same rule as the folding
+    /// feed above.
+    fn refresh_outline(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, .. } = &self.state else { return };
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let doc_id = doc.id;
+        let stamp = self.fold_guard.stamp();
+        self._outline = Some(cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move { ide_host::ops::doc::doc_outline(&host, WindowRegistry::MAIN, doc_id).await })
+                .await
+                .unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
+            let _ = this.update(cx, move |pane, cx| {
+                let Ok(items) = result else { return };
+                if !pane.fold_guard.still_current(stamp) {
+                    return;
+                }
+                pane.outline = items;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Debounced outline re-fetch after edits (the folding feed's 450ms
+    /// shape, one pending timer at a time).
+    fn schedule_outline_refresh(&mut self, cx: &mut Context<Self>) {
+        self._outline_debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(folding::REFRESH_DELAY_MS)).await;
+            let _ = this.update(cx, |pane, cx| pane.refresh_outline(cx));
+        }));
+    }
+
+    /// The breadcrumb crumbs for the pane's cached caret, None while the
+    /// outline is empty (no chain to paint).
+    pub fn breadcrumb_crumbs(&self) -> Option<Vec<breadcrumbs::Crumb>> {
+        if self.outline.is_empty() {
+            return None;
+        }
+        let chain = breadcrumbs::symbol_chain(&self.outline, self.cursor.line, self.cursor.character);
+        let crumbs = breadcrumbs::crumbs(&chain);
+        (!crumbs.is_empty()).then_some(crumbs)
+    }
+
     /// actions.ts:1232 code.foldAll (⇧⌘-): every candidate, nested included
     /// (collapseAllEffects); the kit's fold_all sets the folded set whole.
     pub fn fold_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2098,6 +2159,10 @@ impl Render for EditorPane {
                     let summary = merge::MergeSummary::of(&self.merge_blocks);
                     merge_toolbar::render_toolbar(&summary, &theme, cx)
                 });
+                // StatusItems.tsx CodeBreadcrumbs: the symbol path at the
+                // caret, above every other inline strip.
+                let breadcrumb_strip =
+                    self.breadcrumb_crumbs().map(|crumbs| breadcrumbs::render_strip(&crumbs, &theme, cx));
                 // signature.ts:122-189 signatureTooltip: the popup above the
                 // caret while the state is open and the editor holds focus.
                 // Anchored from the kit's prepaint caret geometry (the kit's
@@ -2136,6 +2201,7 @@ impl Render for EditorPane {
                         .flex()
                         .flex_col()
                         .relative()
+                        .children(breadcrumb_strip)
                         .children(merge_strip)
                         .children(strip)
                         .child(
