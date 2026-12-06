@@ -77,6 +77,11 @@ pub enum ShellAction {
     UnfoldAtCaret,
     FoldAll,
     UnfoldAll,
+    /// editing.ts occurrence commands (code.addCaretNextOccurrence /
+    /// code.selectAllOccurrences / code.unselectOccurrence).
+    AddCaretNextOccurrence,
+    SelectAllOccurrences,
+    UnselectOccurrence,
     /// Merge editor: resolve the conflict block at the caret, or step the
     /// caret between blocks (merge.rs / merge_toolbar.rs). TS registers all
     /// five palette-only; editorTextFocus gates them.
@@ -126,6 +131,10 @@ pub enum ShellAction {
     /// `github.pullRequest.showTimeline` (github/index.ts:222): opens the
     /// selected PR's timeline tab; the drain reads the PR pane's selection.
     OpenPrTimeline,
+    /// `runAnything.show` (run-anything/index.ts): opens the Run Anything
+    /// popup; the drain owns the overlay, the run pane and the command
+    /// history.
+    OpenRunAnything,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -241,6 +250,11 @@ fn install_navigate(cx: &App) {
         cx,
         spec("navigate.recentFiles", "Recent Files", Some("projectOpen"), None, ShellAction::OpenSearchEverywhere),
     );
+    // run-anything/index.ts: `runAnything.show`, "Run Anything…", gated on
+    // projectOpen like the TS registration; the intellij presets already
+    // bind Ctrl Ctrl (presets.json runAnything.show rows), which the
+    // dispatcher's DoubleModifierRecognizer drives.
+    register(cx, spec("runAnything.show", "Run Anything…", Some("projectOpen"), None, ShellAction::OpenRunAnything));
 }
 
 /// The editor-pane keys (diff-plan §1b rows). Every handler is a queue
@@ -314,6 +328,39 @@ fn install_editor_keys(cx: &App) {
     register(cx, spec("code.unfold", "Expand", Some(EDITOR_WHEN), None, ShellAction::UnfoldAtCaret));
     register(cx, spec("code.foldAll", "Collapse All", Some(EDITOR_WHEN), None, ShellAction::FoldAll));
     register(cx, spec("code.unfoldAll", "Expand All", Some(EDITOR_WHEN), None, ShellAction::UnfoldAll));
+    // actions.ts:1256-1257, 1546: the occurrence commands. Titles are the TS
+    // literals; the preset bindings (⌃G / ⌃⌘G / ⌃⇧G on intellij-macos) ride
+    // presets.json's rows, which already ship the ids.
+    register(
+        cx,
+        spec(
+            "code.addCaretNextOccurrence",
+            "Add Selection for Next Occurrence",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::AddCaretNextOccurrence,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "code.selectAllOccurrences",
+            "Select All Occurrences",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::SelectAllOccurrences,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "code.unselectOccurrence",
+            "Unselect Occurrence",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::UnselectOccurrence,
+        ),
+    );
     // actions.ts:1485-1495: registered-inert — TS's own run() is empty (the
     // mouse selection style owns alt-click), and the kit implements the
     // caret add/remove natively (gpui-base add_cursor_at, Alt+Left). The

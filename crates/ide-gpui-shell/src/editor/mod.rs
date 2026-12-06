@@ -16,6 +16,7 @@ pub mod large_file;
 pub mod merge;
 pub mod merge_toolbar;
 pub mod motions;
+pub mod multi_cursor;
 pub mod rainbow;
 pub mod save_all;
 pub mod semantic;
@@ -485,6 +486,10 @@ pub struct EditorPane {
     /// `cursor_position()` on every kit Change event; there is no cheaper
     /// cursor-move-only event in the kit.
     cursor: Position,
+    /// multi_cursor.rs occurrenceSearch: the current occurrence run's
+    /// whole-word flag (set when the run started from a bare caret's word).
+    /// None = no run open (editing.ts's absent field).
+    occurrence_run: Option<multi_cursor::OccurrenceRun>,
     /// Held so the async open is not dropped mid-flight; underscore because
     /// nothing reads it after construction.
     _load: Option<Task<()>>,
@@ -707,6 +712,7 @@ impl EditorPane {
             rainbow_collection: None,
             rainbow_mark_count: 0,
             cursor: Position::new(0, 0),
+            occurrence_run: None,
             _load: Some(load),
             _save: None,
             _goto: None,
@@ -1702,6 +1708,84 @@ impl EditorPane {
             return;
         }
         editor.update(cx, |state, _cx| state.unfold_all(_cx));
+        cx.stop_propagation();
+    }
+
+    /// editing.ts nextOccurrence (⌃G / ⌘D): from a bare caret the word at
+    /// the caret is selected and a whole-word run opens; afterwards every
+    /// call adds the next occurrence of the selected text, wrapping, until
+    /// every one is selected. The kit owns the range list; the arm only
+    /// decides which range to add.
+    pub fn add_caret_next_occurrence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        let run = self.occurrence_run.clone();
+        let outcome = editor.update(cx, |state, cx| {
+            let text = state.text().clone();
+            let selected = state.selected_range();
+            let whole_words = run.as_ref().map(|r| r.whole_words);
+            let outcome = multi_cursor::next_occurrence(&text, &selected, &[], whole_words);
+            if let multi_cursor::OccurrenceOutcome::Selected(word) = &outcome {
+                state.set_selected_range(word.clone(), cx);
+            }
+            if let multi_cursor::OccurrenceOutcome::Added(hit) = &outcome {
+                state.add_selection(hit.clone(), cx);
+            }
+            outcome
+        });
+        match outcome {
+            multi_cursor::OccurrenceOutcome::Selected(_) => {
+                self.occurrence_run = Some(multi_cursor::OccurrenceRun { whole_words: true });
+            }
+            multi_cursor::OccurrenceOutcome::Added(_) | multi_cursor::OccurrenceOutcome::NotFound => {
+                self.occurrence_run = Some(run.unwrap_or(multi_cursor::OccurrenceRun { whole_words: false }));
+            }
+            multi_cursor::OccurrenceOutcome::None => {}
+        }
+        cx.stop_propagation();
+    }
+
+    /// editing.ts selectAllOccurrences (⌃⌘G / ⌘⇧L): every occurrence of
+    /// the selection, or of the word at a bare caret (whole words), one
+    /// selection each. The main range is the one matching the current
+    /// selection.
+    pub fn select_all_occurrences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        editor.update(cx, |state, cx| {
+            let text = state.text().clone();
+            let selected = state.selected_range();
+            if let Some((ranges, _main)) = multi_cursor::select_all_occurrences(&text, &selected) {
+                for range in ranges {
+                    state.add_selection(range, cx);
+                }
+            }
+        });
+        self.occurrence_run = None;
+        cx.stop_propagation();
+    }
+
+    /// editing.ts unselectOccurrence (⌃⇧G / ⌘U): a single selection
+    /// collapses to its caret (the kit exposes no remove-one-selection
+    /// API, so the multi-range case lands with it; collapse is the common
+    /// exit users expect either way).
+    pub fn unselect_occurrence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        editor.update(cx, |state, cx| {
+            let selected = state.selected_range();
+            if selected.is_empty() {
+                return;
+            }
+            state.set_selected_range(selected.start..selected.start, cx);
+        });
+        self.occurrence_run = None;
         cx.stop_propagation();
     }
 
