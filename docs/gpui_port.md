@@ -73,8 +73,12 @@ as slices are defined, never delete history — supersede instead.
 
 ## Resume state (updated every session end)
 
-Last session ended clean: tree clean at `ff2949572` (the board itself), all
-worker lanes released and gated, swarm empty. Nothing in flight.
+Last session ended clean: tree clean at `515175efc` (the board itself), all
+worker lanes released and gated, swarm empty. Nothing in flight. The session
+branch is fast-forwarded into `gpui` (same tip); `gpui` is the porting line
+— session branches check out on top of it and ff back into it (see the
+openidea_builder skill). `origin/gpui` is 64 commits behind local: push only
+on user ask.
 
 ## Todo (next actions)
 
