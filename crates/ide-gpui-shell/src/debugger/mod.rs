@@ -19,6 +19,7 @@ pub mod console;
 pub mod pane;
 pub mod session;
 pub mod variables;
+pub mod watches;
 
 use std::path::{Path, PathBuf};
 

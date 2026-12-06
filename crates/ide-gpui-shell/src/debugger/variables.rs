@@ -24,7 +24,10 @@
 use ide_core::{DebugSessionId, IdeResult};
 use ide_dap::{Scope, StackFrame, StepKind, Variable};
 use ide_host::Host;
-use ide_host::ops::debug::{debug_evaluate_in, debug_scopes, debug_stack_trace, debug_step, debug_variables};
+use ide_host::ops::debug::{
+    debug_evaluate_in, debug_resolve_variable, debug_scopes, debug_set_variable, debug_stack_trace, debug_step,
+    debug_variables,
+};
 use std::sync::Arc;
 use tokio::runtime::Handle;
 
@@ -312,6 +315,11 @@ pub struct VariableRow {
     pub reference: i64,
     /// `variablesReference` of the parent container, for Set Value.
     pub container: i64,
+    /// DAP `evaluateName`, the expression Set Value falls back to
+    /// (`setExpression`) when the adapter has no container-based set.
+    pub evaluate_name: Option<String>,
+    /// The value's DAP type; the pane maps it into shownValue's label.
+    pub type_name: Option<String>,
     pub lazy: bool,
 }
 
@@ -333,8 +341,23 @@ impl VariableRow {
             kind,
             reference: v.variables_reference,
             container,
+            evaluate_name: v.evaluate_name.clone(),
+            type_name: v.type_name.clone(),
             lazy: v.lazy,
         }
+    }
+
+    /// VariablesView.tsx `editable`:328 — Set Value needs a container to
+    /// set into or an evaluate name to set the expression on. Message and
+    /// scope rows never qualify.
+    pub fn editable(&self) -> bool {
+        self.container > 0 || self.evaluate_name.is_some()
+    }
+
+    /// A Set Value typed back verbatim changes nothing
+    /// (VariablesView.tsx `commitEdit`:331-339 keeps the row).
+    pub fn value_unchanged(&self, typed: &str) -> bool {
+        typed == self.value
     }
 }
 
@@ -470,6 +493,32 @@ pub fn group_frames(
     out
 }
 
+/// The pane's result/error console lines for a REPL evaluate
+/// (DebugConsole.tsx `submit`:341-367): the value as one line, the
+/// error's message as one line. Values keep their multi-line shape in
+/// the dialog surfaces; the console flattens them (`oneLine`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalLine {
+    pub text: String,
+    pub error: bool,
+}
+
+/// `evaluate_line`: a successful evaluation renders the value; a failed
+/// one renders the error the host returned. DebugConsole.tsx:360-364.
+pub fn eval_line(result: &IdeResult<Variable>) -> EvalLine {
+    match result {
+        Ok(v) => EvalLine { text: v.value.clone(), error: false },
+        Err(e) => EvalLine { text: e.message.clone(), error: true },
+    }
+}
+
+/// A scoped variable row for the pane's tree (`VarRoot` kind "var",
+/// VariablesView.tsx:37-38): the first non-expensive scope is the
+/// locals' container (`frameLocals`, DebugToolWindow.tsx:775).
+pub fn scope_container(scopes: &[ScopeRow]) -> i64 {
+    scopes.iter().find(|s| !s.expensive).map(|s| s.reference).unwrap_or(0)
+}
+
 /// The fetch-side half. Pure data plus the host fetches, the
 /// hover.rs/completion.rs provider idiom: the ops run on the host runtime
 /// through a `Handle`, never on the GPUI executor thread (the editor
@@ -532,6 +581,46 @@ impl VariablesFetcher {
         let context = context.to_string();
         self.runtime
             .spawn(async move { debug_evaluate_in(&host, session, frame_id, expression, Some(context)).await })
+            .await
+            .map_err(never)?
+    }
+
+    /// Ops :724 `debug_set_variable` — Set Value (F2 in the tree,
+    /// state.ts `setVariableValue`:1612): set in `container`, or as the
+    /// expression `evaluate_name` names when the adapter prefers it. The
+    /// fresh Variable comes back for the row's repaint.
+    pub async fn set_value(
+        &self,
+        container: i64,
+        name: &str,
+        evaluate_name: Option<&str>,
+        frame_id: Option<i64>,
+        value: &str,
+    ) -> IdeResult<Variable> {
+        let host = self.host.clone();
+        let session = self.session;
+        let name = name.to_string();
+        let evaluate_name = evaluate_name.map(str::to_string);
+        let value = value.to_string();
+        self.runtime
+            .spawn(async move {
+                debug_set_variable(&host, session, container, name, evaluate_name, frame_id, value).await
+            })
+            .await
+            .map_err(never)?
+    }
+
+    /// Ops :545 `debug_resolve_variable` — a lazy row's value (the tree's
+    /// `(…)` Compute button, VariablesView.tsx `computeLazy`:190-197): the
+    /// single variable the row's own reference holds. A result still
+    /// flagged lazy means the adapter gave no single value; the row then
+    /// opens as an ordinary one.
+    pub async fn resolve_lazy(&self, variable: &Variable) -> IdeResult<Variable> {
+        let host = self.host.clone();
+        let session = self.session;
+        let variable = variable.clone();
+        self.runtime
+            .spawn(async move { debug_resolve_variable(&host, session, variable).await })
             .await
             .map_err(never)?
     }
@@ -647,6 +736,42 @@ mod tests {
         assert!(row.value.contains("java.util.HashMap"));
         assert_eq!(row.reference, 3);
         assert_eq!(row.container, 7);
+        assert_eq!(row.evaluate_name, o.evaluate_name);
+    }
+
+    #[test]
+    fn set_value_needs_a_container_or_an_evaluate_name() {
+        let with_container = VariableRow::from_variable("0:1", &var("x", "1", None, 0), 5);
+        assert!(with_container.editable(), "VariablesView.tsx:328 container > 0");
+
+        let named = VariableRow { evaluate_name: Some("this.x".into()), container: 0, ..with_container.clone() };
+        assert!(named.editable(), "an evaluate name carries Set Value alone");
+
+        let bare = VariableRow::from_variable("0:1", &var("x", "1", None, 0), 0);
+        assert!(!bare.editable());
+        assert!(bare.value_unchanged("1"));
+        assert!(!bare.value_unchanged("2"));
+    }
+
+    #[test]
+    fn eval_lines_render_value_or_error() {
+        let ok: IdeResult<Variable> = Ok(var("r", "42", None, 0));
+        assert_eq!(eval_line(&ok).text, "42");
+        assert!(!eval_line(&ok).error);
+
+        let err = eval_line(&Err(ide_core::IdeError::internal("no stack")));
+        assert!(err.error);
+        assert_eq!(err.text, "no stack");
+    }
+
+    #[test]
+    fn first_non_expensive_scope_holds_the_locals() {
+        let scopes = vec![
+            ScopeRow { name: "Registers".into(), expensive: true, reference: 2 },
+            ScopeRow { name: "Locals".into(), expensive: false, reference: 1 },
+        ];
+        assert_eq!(scope_container(&scopes), 1);
+        assert_eq!(scope_container(&[]), 0, "no scope: no container to set into");
     }
 
     #[test]
