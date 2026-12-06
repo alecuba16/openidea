@@ -255,8 +255,8 @@ mod tests {
         assert!(status.running);
 
         // The quit path: bounded, synchronous, idempotent when nothing runs.
-        server.stop_within(&runtime.handle(), std::time::Duration::from_secs(3));
+        server.stop_within(runtime.handle(), std::time::Duration::from_secs(3));
         assert!(!server.is_running());
-        server.stop_within(&runtime.handle(), std::time::Duration::from_secs(3));
+        server.stop_within(runtime.handle(), std::time::Duration::from_secs(3));
     }
 }
