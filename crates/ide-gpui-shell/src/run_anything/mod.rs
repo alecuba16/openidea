@@ -434,13 +434,13 @@ impl RunAnythingOverlay {
             })
     }
 
-    fn row(&self, idx: usize, cx: &Context<Self>) -> AnyElement {
+    fn row(&self, row: &Row, idx: usize, cx: &Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let tx = i18n::text_catalogs(cx);
         let active = self.selected == idx as i64;
-        match &self.rows[idx] {
+        match row {
             Row::Header(header) => div()
                 .id(SharedString::from(format!("run-anything-header-{}", header.key())))
                 .h(px(ROW_HEIGHT))
@@ -507,7 +507,7 @@ impl RunAnythingOverlay {
                 .flex()
                 .flex_col()
                 .py(px(spacing.half))
-                .children(rows.iter().enumerate().map(|(idx, _)| self.row(idx, cx)))
+                .children(rows.iter().enumerate().map(|(idx, row)| self.row(row, idx, cx)))
                 .child(
                     div()
                         .id("run-anything-footer")
