@@ -19,10 +19,11 @@
 //! session entry the `Started { parent }` event names.
 
 use ide_core::{DebugSessionId, IdeResult};
-use ide_dap::{LaunchConfig, Scope, StackFrame, StepKind, ThreadInfo};
+use ide_dap::{DebugCapabilities, LaunchConfig, Scope, StackFrame, StepInTarget, StepKind, ThreadInfo};
 use ide_host::Host;
 use ide_host::ops::debug::{
-    debug_pause, debug_resume, debug_scopes, debug_stack_trace, debug_start, debug_step, debug_stop, debug_threads,
+    debug_capabilities, debug_pause, debug_restart_frame, debug_resume, debug_run_to, debug_scopes, debug_stack_trace,
+    debug_start, debug_step, debug_step_in_target, debug_step_in_targets, debug_stop, debug_threads,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -114,6 +115,25 @@ pub struct FrameRow {
     pub subtle: bool,
 }
 
+/// A frame's source position to open, the `revealFrame` argument shape
+/// (state.ts:1503). `line` is 0-based, the IPC rule; the editor reveal
+/// adds 1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameLocation {
+    pub path: PathBuf,
+    /// 0-based, the IPC rule.
+    pub line: u32,
+}
+
+impl FrameRow {
+    /// The frame's jump-to-source target, `None` when the frame carries no
+    /// file (the frames view renders the name alone, FramesPane's disabled
+    /// "Jump to Source", DebugToolWindow.tsx:612).
+    pub fn location(&self) -> Option<FrameLocation> {
+        self.path.as_ref().map(|p| FrameLocation { path: p.clone(), line: self.line })
+    }
+}
+
 /// `StackFrame` → row, the frames view's mapping. A frame without source
 /// keeps `path: None` and the view renders the name alone.
 pub fn frame_row(frame: &StackFrame) -> FrameRow {
@@ -125,6 +145,30 @@ pub fn frame_row(frame: &StackFrame) -> FrameRow {
         column: frame.column,
         subtle: frame.presentation_hint.as_deref() == Some("subtle"),
     }
+}
+
+/// The suspended position the editor highlights, `useExecutionPoint`'s
+/// shape (state.ts:1510 `updateExecutionPoint`): the selected frame's
+/// file/line plus whether it is the topmost frame (the editor anchors
+/// smart step and inline values on `top`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutionPoint {
+    pub path: PathBuf,
+    /// 0-based, the IPC rule.
+    pub line: u32,
+    pub top: bool,
+}
+
+/// The paused half `begin_resume` snapshots before a command that resumes
+/// execution (`resumeExecution`, state.ts:1527): on failure, and only when
+/// no newer state arrived meanwhile, the session rolls back to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PausedSnapshot {
+    pub thread: i64,
+    pub reason: String,
+    pub frames: Vec<FrameRow>,
+    pub selected_frame_id: Option<i64>,
+    pub execution_point: Option<ExecutionPoint>,
 }
 
 /// One thread row the threads view paints, `ThreadInfo` plus the
@@ -189,12 +233,120 @@ pub struct DebugSession {
     /// The current thread's frames (cleared on resume, refetched per
     /// stop, state.ts:101 `frames`).
     pub frames: Vec<FrameRow>,
+    /// The frame the frames view selected (`selectedFrame`, state.ts:100;
+    /// the top frame while nothing was picked).
+    pub selected_frame_id: Option<i64>,
+    /// The editor's execution point, `updateExecutionPoint`'s output
+    /// (state.ts:1510) for the selected frame.
+    pub execution_point: Option<ExecutionPoint>,
     /// The top frame's scopes (C7 reads them for the variables tree).
     pub scopes: Vec<ScopeRow>,
     /// Adapter console output, `Output` events concatenated (the pane
     /// feeds its own console model from these; kept here so the drain can
     /// batch them, state.ts's `console` map).
     pub output: String,
+}
+
+/// The frame a stop selects: the first with a file and not a `label`
+/// hint, else the first frame (`topFrame`, state.ts:1308).
+fn top_frame(frames: &[FrameRow]) -> Option<&FrameRow> {
+    frames.iter().find(|f| f.path.is_some() && !f.subtle).or_else(|| frames.first())
+}
+
+impl DebugSession {
+    /// The selected frame, the top one while nothing was picked
+    /// (`selectedFrame`, state.ts:1303).
+    pub fn selected_frame(&self) -> Option<&FrameRow> {
+        let by_id = self.selected_frame_id.and_then(|id| self.frames.iter().find(|f| f.id == id));
+        by_id.or_else(|| self.frames.first())
+    }
+
+    /// Selects a frame (FramesPane's click/arrow keys, `selectFrame`
+    /// state.ts:1366) and recomputes the execution point: the selected
+    /// frame's file/line plus whether it is the topmost frame
+    /// (`updateExecutionPoint`, state.ts:1510).
+    pub fn select_frame(&mut self, frame_id: i64) {
+        if !self.frames.iter().any(|f| f.id == frame_id) {
+            return;
+        }
+        self.selected_frame_id = Some(frame_id);
+        self.update_execution_point();
+    }
+
+    /// Recomputes the execution point from the selected frame
+    /// (`updateExecutionPoint`, state.ts:1510): `None` for a frame without
+    /// a file or when nothing is selected.
+    pub fn update_execution_point(&mut self) {
+        let top = self.frames.first().map(|f| f.id);
+        self.execution_point = self.selected_frame().and_then(|f| {
+            f.path.as_ref().map(|path| ExecutionPoint { path: path.clone(), line: f.line, top: top == Some(f.id) })
+        });
+    }
+
+    /// The frames visible for arrow navigation: hidden library runs do
+    /// not participate (FramesPane's `onKeyDown`, DebugToolWindow.tsx:555).
+    pub fn selectable_frame_ids(&self, root: Option<&std::path::Path>, show_all: bool) -> Vec<i64> {
+        super::frames::visible_frame_ids(self, root, show_all)
+    }
+
+    /// Arrow navigation over the visible frames (FramesPane's ArrowUp/
+    /// ArrowDown, DebugToolWindow.tsx:554-563): one step within the shown
+    /// frames, `None` at either end (TS keeps the selection there).
+    pub fn step_selection(&mut self, down: bool, root: Option<&std::path::Path>, show_all: bool) -> Option<i64> {
+        let ids = self.selectable_frame_ids(root, show_all);
+        let current = self.selected_frame().map(|f| f.id);
+        let next = ids
+            .iter()
+            .position(|id| Some(*id) == current)
+            .and_then(|i| if down { ids.get(i + 1) } else { i.checked_sub(1).and_then(|p| ids.get(p)) });
+        if let Some(id) = next {
+            self.select_frame(*id);
+        }
+        next.copied()
+    }
+
+    /// Snapshots the paused half before a command that resumes execution
+    /// (`resumeExecution`'s `before`, state.ts:1527-1543): the session moves
+    /// to Running with suspended data cleared first, so a stop arriving
+    /// during the request owns the newer state.
+    pub fn begin_resume(&mut self) -> Option<PausedSnapshot> {
+        if !self.state.is_paused() {
+            return None;
+        }
+        let snapshot = match &self.state {
+            SessionState::Paused { thread, reason } => PausedSnapshot {
+                thread: *thread,
+                reason: reason.clone(),
+                frames: self.frames.clone(),
+                selected_frame_id: self.selected_frame_id,
+                execution_point: self.execution_point.clone(),
+            },
+            _ => unreachable!("is_paused only allows Paused"),
+        };
+        self.state = SessionState::Running;
+        self.current_thread = None;
+        self.frames.clear();
+        self.selected_frame_id = None;
+        self.execution_point = None;
+        self.scopes.clear();
+        Some(snapshot)
+    }
+
+    /// Rolls a failed resume command back (`resumeExecution`'s catch,
+    /// state.ts:1534-1543): only while still Running with no newer state,
+    /// so a stop/continue/termination that arrived during the request
+    /// wins.
+    pub fn rollback_resume(&mut self, snapshot: PausedSnapshot) -> bool {
+        if self.state != SessionState::Running || !self.frames.is_empty() {
+            return false;
+        }
+        self.state = SessionState::Paused { thread: snapshot.thread, reason: snapshot.reason };
+        self.current_thread = Some(snapshot.thread);
+        self.frames = snapshot.frames;
+        self.selected_frame_id = snapshot.selected_frame_id;
+        self.execution_point = snapshot.execution_point;
+        true
+    }
 }
 
 impl DebugSession {
@@ -208,6 +360,8 @@ impl DebugSession {
             state: SessionState::Starting,
             current_thread: None,
             frames: Vec::new(),
+            selected_frame_id: None,
+            execution_point: None,
             scopes: Vec::new(),
             output: String::new(),
         }
@@ -241,6 +395,8 @@ impl DebugSession {
                     self.state = new_state;
                     self.current_thread = Some(*thread_id);
                     self.frames.clear();
+                    self.selected_frame_id = None;
+                    self.execution_point = None;
                     self.scopes.clear();
                     return EventOutcome::Paused;
                 }
@@ -252,6 +408,8 @@ impl DebugSession {
                     self.state = new_state;
                     self.current_thread = None;
                     self.frames.clear();
+                    self.selected_frame_id = None;
+                    self.execution_point = None;
                     self.scopes.clear();
                     return EventOutcome::Running;
                 }
@@ -512,6 +670,64 @@ pub fn pause(host: &Arc<Host>, runtime: &tokio::runtime::Handle, session: DebugS
     });
 }
 
+/// Run to cursor (`debug_run_to` at ops/debug.rs:600, the
+/// `debug.runToCursor`/`debug.forceRunToCursor` bodies actions.ts:1256/
+/// :1272): continues to the caret's line without planting a breakpoint;
+/// `force` ignores breakpoints on the way. The session must already have
+/// moved to Running (`begin_resume`) before this is sent, so a stop that
+/// arrives during the request owns the newer state.
+pub fn run_to(
+    host: &Arc<Host>,
+    runtime: &tokio::runtime::Handle,
+    session: DebugSessionId,
+    thread: i64,
+    location: FrameLocation,
+    force: bool,
+) {
+    let host = host.clone();
+    runtime.spawn(async move {
+        let _ = debug_run_to(&host, session, thread, location.path, location.line, force).await;
+    });
+}
+
+/// The calls on the paused frame's line (`debug_step_in_targets` at
+/// ops/debug.rs:744), Smart Step Into's target list (actions.ts:249).
+pub async fn step_in_targets(host: &Host, session: DebugSessionId, frame_id: i64) -> IdeResult<Vec<StepInTarget>> {
+    debug_step_in_targets(host, session, frame_id).await
+}
+
+/// Steps into one target of the paused line (`debug_step_in_target` at
+/// ops/debug.rs:753, actions.ts:262). Same begin-resume rule as `run_to`.
+pub fn step_in_target(
+    host: &Arc<Host>,
+    runtime: &tokio::runtime::Handle,
+    session: DebugSessionId,
+    thread: i64,
+    target_id: i64,
+) {
+    let host = host.clone();
+    runtime.spawn(async move {
+        let _ = debug_step_in_target(&host, session, thread, target_id).await;
+    });
+}
+
+/// Reset Frame / Drop Frame (`debug_restart_frame` at ops/debug.rs:764,
+/// the `debug.resetFrame` body actions.ts:1193-1204): returns the selected
+/// frame's method to its start. Same begin-resume rule as `run_to`.
+pub fn restart_frame(host: &Arc<Host>, runtime: &tokio::runtime::Handle, session: DebugSessionId, frame_id: i64) {
+    let host = host.clone();
+    runtime.spawn(async move {
+        let _ = debug_restart_frame(&host, session, frame_id).await;
+    });
+}
+
+/// The session's adapter capabilities (`debug_capabilities` at
+/// ops/debug.rs:813), `sessionSupports`'s data (state.ts:1284): gates Reset
+/// Frame (`restart_frame`) and Smart Step Into (`step_in_targets`).
+pub fn capabilities(host: &Host, session: DebugSessionId) -> IdeResult<DebugCapabilities> {
+    debug_capabilities(host, session)
+}
+
 /// One call's threads (`debug_threads` at ops/debug.rs:519), awaited on
 /// the host runtime like hover_at (editor/hover.rs:80): the pane's drain
 /// task owns the fold, this is the pure bridge.
@@ -543,6 +759,11 @@ pub async fn refresh_paused(host: &Host, session: &mut DebugSession) -> IdeResul
     } else {
         session.scopes.clear();
     }
+    // A stop selects the first frame with a file (state.ts:1400-1405).
+    if let Some(top) = top_frame(&session.frames) {
+        session.selected_frame_id = Some(top.id);
+    }
+    session.update_execution_point();
     Ok(())
 }
 
@@ -813,5 +1034,72 @@ mod tests {
         let (before, after) = split_at_dash_dash(&b);
         assert_eq!(before, vec!["run"]);
         assert!(after.is_empty());
+    }
+
+    fn frame_row_with(id: i64, path: Option<&str>, line: u32) -> FrameRow {
+        FrameRow { id, name: format!("f{id}"), path: path.map(PathBuf::from), line, column: 0, subtle: false }
+    }
+
+    #[test]
+    fn selection_defaults_to_the_top_frame_with_a_file() {
+        let mut s = session(SessionState::Paused { thread: 1, reason: "breakpoint".into() });
+        s.frames = vec![frame_row_with(1, None, 0), frame_row_with(2, Some("/p/src/main.rs"), 25)];
+        assert_eq!(s.selected_frame().map(|f| f.id), Some(1), "selected_frame falls back to the first row");
+        s.select_frame(2);
+        assert_eq!(s.selected_frame_id, Some(2));
+        let point = s.execution_point.clone().expect("a frame with a file sets the execution point");
+        assert_eq!(point.path, PathBuf::from("/p/src/main.rs"));
+        assert_eq!(point.line, 25);
+        assert!(!point.top);
+        s.select_frame(99);
+        assert_eq!(s.selected_frame_id, Some(2), "an unknown frame id changes nothing");
+    }
+
+    #[test]
+    fn execution_point_tracks_the_top_flag_and_missing_files() {
+        let mut s = session(SessionState::Paused { thread: 1, reason: "breakpoint".into() });
+        s.frames = vec![frame_row_with(1, Some("/p/a.rs"), 4), frame_row_with(2, None, 9)];
+        s.update_execution_point();
+        let point = s.execution_point.as_ref().unwrap();
+        assert!(point.top, "the first row is the top frame");
+        s.select_frame(2);
+        assert!(s.execution_point.is_none(), "a frame without a file has no execution point");
+    }
+
+    #[test]
+    fn arrow_navigation_steps_within_the_visible_frames() {
+        let mut s = session(SessionState::Paused { thread: 1, reason: "breakpoint".into() });
+        s.frames = vec![frame_row_with(1, Some("/p/a.rs"), 1), frame_row_with(2, Some("/p/b.rs"), 2)];
+        let root = std::path::Path::new("/p");
+        assert_eq!(s.step_selection(true, Some(root), false), Some(2));
+        assert_eq!(s.selected_frame().map(|f| f.id), Some(2));
+        assert_eq!(s.step_selection(true, Some(root), false), None, "at the end the selection stays");
+        assert_eq!(s.selected_frame().map(|f| f.id), Some(2));
+        assert_eq!(s.step_selection(false, Some(root), false), Some(1));
+    }
+
+    #[test]
+    fn begin_resume_clears_and_rollback_restores_only_untouched_state() {
+        let mut s = session(SessionState::Paused { thread: 3, reason: "step".into() });
+        s.frames = vec![frame_row_with(1, Some("/p/a.rs"), 7)];
+        s.select_frame(1);
+        let snapshot = s.begin_resume().expect("a paused session snapshots");
+        assert_eq!(s.state, SessionState::Running);
+        assert!(s.frames.is_empty());
+        assert!(s.execution_point.is_none());
+        assert!(s.begin_resume().is_none(), "a running session has nothing to snapshot");
+        assert!(s.rollback_resume(snapshot.clone()));
+        assert_eq!(s.state, SessionState::Paused { thread: 3, reason: "step".into() });
+        assert_eq!(s.selected_frame().map(|f| f.id), Some(1));
+        // A stop that arrived meanwhile owns the newer state: no rollback.
+        let snapshot = s.begin_resume().unwrap();
+        s.apply(&DebugEvent::Stopped {
+            thread_id: 5,
+            reason: "breakpoint".into(),
+            description: None,
+            all_threads_stopped: false,
+        });
+        assert!(!s.rollback_resume(snapshot));
+        assert_eq!(s.current_thread, Some(5));
     }
 }

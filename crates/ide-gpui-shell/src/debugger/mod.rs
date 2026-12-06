@@ -16,6 +16,7 @@ pub mod attach;
 pub mod breakpoint_dialog;
 pub mod breakpoints;
 pub mod console;
+pub mod frames;
 pub mod pane;
 pub mod session;
 pub mod variables;
