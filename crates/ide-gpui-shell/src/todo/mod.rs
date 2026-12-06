@@ -1,0 +1,445 @@
+//! TODO tool window (src/features/todo): the project's TODO/FIXME-style
+//! comments, found by one `search_start` scan with the TS query
+//! (platform/todo.ts buildTodoQuery: enabled keywords, word-bounded
+//! alternation, commentsOnly). Rows grouped by file, arrow navigation,
+//! Enter/click opens the item's line — the problems pane's list machinery
+//! on the find search feed.
+
+use crate::theme::IslandsTheme;
+use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::gpui::accesskit::Role;
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
+};
+use ide_core::RequestId;
+use ide_gpui::platform::i18n;
+use ide_gpui::platform::ipc;
+use ide_gpui::platform::window::WindowRegistry;
+use ide_host::ops::search::SearchEvent;
+use ide_search::{SearchQuery, SearchScope};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// todo.ts DEFAULT_PATTERNS: the shipped enabled keywords.
+pub const DEFAULT_KEYWORDS: [&str; 4] = ["TODO", "FIXME", "HACK", "XXX"];
+
+/// Row height, the problems pane's --h-row rhythm.
+pub const ROW_HEIGHT: f32 = 24.0;
+
+/// One TODO comment, todo.ts TodoItem.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TodoItem {
+    pub path: PathBuf,
+    /// 0-based line.
+    pub line: u32,
+    /// UTF-16 column of the keyword.
+    pub col: u32,
+    pub keyword: String,
+    /// Comment preview beginning at the keyword, closing markers trimmed
+    /// (todo.ts cleanText).
+    pub text: String,
+}
+
+/// todo.ts todoRegexSource: longest-first, word-bounded alternation of the
+/// enabled keywords, escaped; None when no keyword is active.
+pub fn todo_regex(keywords: &[&str]) -> Option<String> {
+    let mut kws: Vec<&str> = keywords.iter().map(|k| k.trim()).filter(|k| !k.is_empty()).collect();
+    kws.sort_by_key(|k| std::cmp::Reverse(k.len()));
+    if kws.is_empty() {
+        return None;
+    }
+    let escaped: Vec<String> = kws
+        .iter()
+        .map(|k| k.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_string() } else { format!("\\{c}") }).collect())
+        .collect();
+    Some(format!(r"\b({})\b", escaped.join("|")))
+}
+
+/// buildTodoQuery (todo.ts): the project-scope scan the tool window runs.
+pub fn todo_query(keywords: &[&str]) -> Option<SearchQuery> {
+    let pattern = todo_regex(keywords)?;
+    Some(SearchQuery {
+        pattern,
+        is_regex: true,
+        case_sensitive: true,
+        whole_word: false,
+        include: Vec::new(),
+        exclude: Vec::new(),
+        scope: SearchScope::Project,
+        max_matches: 0,
+        context: Default::default(),
+        include_excluded: false,
+        skip_large_files: true,
+    })
+}
+
+/// todo.ts looksLikeComment, commentsOnly: the text before the keyword must
+/// carry a comment marker. Simplified to the marker set: // /* <!-- # -- {-
+/// (* anywhere after whitespace, or * ; % """ ''' at line start.
+pub fn looks_like_comment(prefix: &str) -> bool {
+    let inline = ["//", "/*", "<!--", "#", "--", "{-", "("].iter().any(|m| {
+        prefix.contains(m) && (prefix.trim_start().starts_with(m.trim()) || has_leading_space_before(prefix, m))
+    });
+    let line_start = ["*", ";", "%"].iter().any(|m| prefix.trim_start().starts_with(*m))
+        || prefix.contains("\"\"\"")
+        || prefix.contains("'''");
+    inline || line_start
+}
+
+fn has_leading_space_before(prefix: &str, marker: &str) -> bool {
+    match prefix.find(marker) {
+        Some(i) => prefix[..i].chars().rev().any(|c| c.is_whitespace()),
+        None => false,
+    }
+}
+
+/// todo.ts cleanText: trailing closing markers and whitespace trimmed.
+pub fn clean_text(text: &str) -> String {
+    let trimmed = text.trim_end();
+    ["*/", "-->", "-}", "*)", "\"\"\"", "'''"]
+        .iter()
+        .find_map(|m| trimmed.strip_suffix(m))
+        .unwrap_or(trimmed)
+        .trim_end()
+        .to_string()
+}
+
+/// itemsFromMatches (todo.ts): a file's search matches become TODO items
+/// when the matched keyword is one of the configured ones and, commentsOnly,
+/// its prefix looks like a comment.
+pub fn items_from_matches(path: &Path, file: &ide_search::FileMatches) -> Vec<TodoItem> {
+    let mut out = Vec::new();
+    for lm in &file.matches {
+        for (start, end) in &lm.ranges {
+            let matched = &lm.text[(*start as usize)..(*end as usize)];
+            let Some(keyword) = DEFAULT_KEYWORDS.iter().find(|k| **k == matched) else { continue };
+            if !looks_like_comment(&lm.text[..(*start as usize)]) {
+                continue;
+            }
+            out.push(TodoItem {
+                path: path.to_path_buf(),
+                line: lm.line,
+                col: lm.text_offset + *start,
+                keyword: keyword.to_string(),
+                text: clean_text(&lm.text[(*start as usize)..]),
+            });
+        }
+    }
+    out
+}
+
+/// The window's flat rows, grouped by file (TodoView groups by path).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TodoRows {
+    pub files: BTreeMap<PathBuf, Vec<TodoItem>>,
+}
+
+impl TodoRows {
+    pub fn count(&self) -> usize {
+        self.files.values().map(Vec::len).sum()
+    }
+
+    pub fn push(&mut self, items: Vec<TodoItem>) {
+        for item in items {
+            self.files.entry(item.path.clone()).or_default().push(item);
+        }
+    }
+
+    /// Flat selection order: file group, then line order inside it.
+    pub fn flat(&self) -> Vec<&TodoItem> {
+        self.files.values().flat_map(|v| v.iter()).collect()
+    }
+}
+
+/// Open-file event, the problems pane's OpenFile shape.
+pub struct TodoToolWindowEvent {
+    pub path: PathBuf,
+    pub line: u32,
+    pub col: u32,
+}
+
+/// The tool window: scan on open, list grouped by file, keyboard rows.
+pub struct TodoToolWindow {
+    theme: IslandsTheme,
+    focus_handle: FocusHandle,
+    scroll_handle: ScrollHandle,
+    root: PathBuf,
+    rows: TodoRows,
+    selected: usize,
+    scanning: bool,
+    request: Option<RequestId>,
+    error: Option<String>,
+}
+
+impl EventEmitter<TodoToolWindowEvent> for TodoToolWindow {}
+
+impl TodoToolWindow {
+    pub fn new(root: PathBuf, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
+        let mut pane = Self {
+            theme,
+            focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
+            root,
+            rows: TodoRows::default(),
+            selected: 0,
+            scanning: false,
+            request: None,
+            error: None,
+        };
+        pane.scan(cx);
+        pane
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    pub fn is_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.focus_handle.contains_focused(window, cx)
+    }
+
+    /// One search_start scan (store.ts scanProject): streamed file matches
+    /// fold into `rows` batched, the summary ends the run.
+    fn scan(&mut self, cx: &mut Context<Self>) {
+        let Some(query) = todo_query(&DEFAULT_KEYWORDS) else {
+            self.error = Some("no TODO keywords".into());
+            return;
+        };
+        let request = ipc::next_request_id();
+        self.request = Some(request);
+        self.scanning = true;
+        self.rows = TodoRows::default();
+        self.selected = 0;
+        let host = ipc::host(cx);
+        let queue: Arc<Mutex<Vec<SearchEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let stream = ipc::Stream::new(cx, request);
+        let events = queue.clone();
+        let subscription = stream.subscribe(Arc::new(move |value: &serde_json::Value| {
+            let Ok(event) = serde_json::from_value::<SearchEvent>(value.clone()) else { return };
+            events.lock().unwrap().push(event);
+        }));
+        let channel = stream.ops_channel::<SearchEvent>();
+        let root = self.root.clone();
+        cx.spawn(async move |this, cx| {
+            let _subscription = subscription;
+            let _ = ide_host::ops::search::search_start(&host, WindowRegistry::MAIN, request, query, channel).await;
+            let events: Vec<SearchEvent> = std::mem::take(&mut *queue.lock().unwrap());
+            let _ = this.update(cx, move |pane, cx| {
+                pane.scanning = false;
+                pane.request = None;
+                for event in &events {
+                    if let SearchEvent::File { file } = event {
+                        pane.rows.push(items_from_matches(&root, file));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let flat = self.rows.flat();
+        if flat.is_empty() {
+            return;
+        }
+        match event.keystroke.key.as_ref() {
+            "down" | "up" => {
+                let delta = if event.keystroke.key == "down" { 1 } else { usize::MAX };
+                self.selected = self.selected.wrapping_add(delta) % flat.len();
+                cx.notify();
+            }
+            "enter" => self.open_selected(window, cx),
+            _ => {}
+        }
+    }
+
+    fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let flat = self.rows.flat();
+        let Some(item) = flat.get(self.selected) else { return };
+        cx.emit(TodoToolWindowEvent { path: item.path.clone(), line: item.line, col: item.col });
+        window.prevent_default();
+    }
+
+    fn row(&self, index: usize, item: &TodoItem, cx: &Context<Self>) -> gpui_kit::gpui::AnyElement {
+        let theme = &self.theme;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let selected = index == self.selected;
+        let index_for_click = index;
+        let path = item.path.clone();
+        let line = item.line;
+        let col = item.col;
+        div()
+            .id(("todo-row", index))
+            .role(Role::ListItem)
+            .flex()
+            .flex_none()
+            .h(px(ROW_HEIGHT))
+            .items_center()
+            .gap(px(spacing.two))
+            .px(px(spacing.two))
+            .when(selected, |s| s.bg(theme.palette.bg_stripe_hover))
+            .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.selected = index_for_click;
+                cx.emit(TodoToolWindowEvent { path: path.clone(), line, col });
+                window.prevent_default();
+            }))
+            .child(
+                Label::new(item.keyword.clone())
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.accent()),
+            )
+            .child(
+                Label::new(item.text.clone())
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink_secondary()),
+            )
+            .child(
+                div().flex_1().child(
+                    Label::new(item.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink_muted()),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for TodoToolWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let title = i18n::text_catalogs(cx).tx("TODO", &[]);
+        let status_text = if self.scanning {
+            i18n::text_catalogs(cx).tx("Loading…", &[])
+        } else {
+            format!("{} {}", self.rows.count(), title)
+        };
+        let rows: Vec<_> = self.rows.flat().iter().enumerate().map(|(i, item)| self.row(i, item, cx)).collect();
+        div()
+            .id("todo-tool-window")
+            .role(Role::Group)
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.island())
+            .child(
+                div()
+                    .id("todo-header")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(spacing.two))
+                    .px(px(spacing.two))
+                    .h(px(28.))
+                    .child(
+                        Label::new(title)
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .font_weight(gpui_kit::gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.ink()),
+                    )
+                    .child(
+                        div().flex_1().child(
+                            Label::new(status_text)
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_ui))
+                                .text_color(theme.ink_muted()),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("todo-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .flex()
+                    .flex_col()
+                    .children(rows)
+                    .child(
+                        div().id("todo-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                            Scrollbar::vertical(&self.scroll_handle)
+                                .id("todo-scrollbar-thumb")
+                                .styles(|styles| {
+                                    styles
+                                        .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                        .thumb(|thumb| {
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb)
+                                        })
+                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                })
+                                .viewport_from_layout(),
+                        ),
+                    ),
+            )
+            .children(self.error.as_ref().map(|error| {
+                div().id("todo-error").flex_none().px(px(spacing.two)).child(
+                    Label::new(error.clone())
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.danger()),
+                )
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(path: &str, line: u32, keyword: &str) -> TodoItem {
+        TodoItem { path: PathBuf::from(path), line, col: 0, keyword: keyword.into(), text: format!("{keyword} later") }
+    }
+
+    #[test]
+    fn regex_orders_longest_first_and_bounds_words() {
+        assert_eq!(todo_regex(&["FIXME", "TODO"]), Some(r"\b(FIXME|TODO)\b".into()));
+        assert_eq!(todo_regex(&["AB", "ABC"]), Some(r"\b(ABC|AB)\b".into()));
+        assert_eq!(todo_regex(&["", " "]), None);
+    }
+
+    #[test]
+    fn comment_rule_accepts_markers_and_rejects_code() {
+        assert!(looks_like_comment("// "));
+        assert!(looks_like_comment("  # "));
+        assert!(looks_like_comment("* "));
+        assert!(!looks_like_comment("let x = "));
+        assert!(!looks_like_comment("TODO elsewhere"));
+    }
+
+    #[test]
+    fn clean_text_trims_closing_markers() {
+        assert_eq!(clean_text("TODO fix it */"), "TODO fix it");
+        assert_eq!(clean_text("TODO fix it"), "TODO fix it");
+        assert_eq!(clean_text("TODO fix it   "), "TODO fix it");
+    }
+
+    #[test]
+    fn rows_group_by_file_and_count() {
+        let mut rows = TodoRows::default();
+        rows.push(vec![item("/p/a.rs", 3, "TODO"), item("/p/b.rs", 1, "FIXME")]);
+        rows.push(vec![item("/p/a.rs", 9, "XXX")]);
+        assert_eq!(rows.count(), 3);
+        assert_eq!(rows.files.len(), 2);
+        let flat = rows.flat();
+        assert_eq!(flat[0].line, 3);
+        assert_eq!(flat[1].line, 9);
+        assert_eq!(flat[2].line, 1);
+    }
+}

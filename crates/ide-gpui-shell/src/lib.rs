@@ -20,6 +20,7 @@ pub mod tabs;
 pub mod terminal;
 #[cfg(test)]
 pub mod test_host;
+pub mod todo;
 pub mod tree;
 pub mod uitest;
 pub mod vcs;
