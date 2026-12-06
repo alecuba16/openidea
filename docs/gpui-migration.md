@@ -191,9 +191,24 @@ presets unchanged (commit 5b6872cb3). Large-file gating landed: `document.ts`
 LSP providers (commit a19b7cdf8). Run Anything landed: the palette from
 `src/features/run-anything/` with model.ts's filtering/groups, `runAnything.show`
 action, routing into RunPane configs and temporary shell commands, in-memory
-history for now (commit 5b71cb6d2). Remaining wave-5 work: IME,
-undo/redo depth, the too-large banner UI, project-trust, todo, scratch,
-welcome overlays, and the uitest/keyboard-walkthrough evidence round.
+history for now (commit 5b71cb6d2). Wave-5 hardening and small features
+landed: IME and undo/redo pinned as contract tests (verified-existing vs
+CM6, two vendor-only divergences documented in `editor/undo.rs` and risk
+7 — commits 5dd40a645, c38388379), the too-large banner
+(`editor/banner.rs`), project-trust prompt replacing boot auto-trust
+(`project_trust/`, commit f709d994e), the TODO tool window
+(`todo/mod.rs`, commit 21069b371) and scratch files with the language
+chooser (`scratch/mod.rs`, commit 121814919). The keyboard-walkthrough
+evidence round ran the todo/scratch/run-anything flows through `--uitest`
+against the release binary and caught a real run-anything list panic
+(fixed, commit 69f818fc3); uitest learned the `runAnything`,
+`projectTrustDialog` and `scratchChooser` overlay names. Welcome slice 1
+landed (`welcome/mod.rs`, commit f03700067): `--welcome` boots the
+no-project welcome screen with the read-only recents list (search,
+keyboard nav, empty states; `RecentProjects::load` over
+`~/.openidea-gpui/config/recent.json`). Remaining wave-5 work: welcome
+slices 2-6 (record/open recent, actions + popup, customize page,
+run-anything provider, dependency-gated reopen-last and folder picker).
 
 Wave-4 progress (branch `gpui`): action-title localization landed with TS-parity
 semantics — `ActionRegistry` resolves source titles through `tx` at registration,
