@@ -80,13 +80,13 @@ describe("agent chat settings", () => {
       username: "user",
       password: "user",
       token: "",
-      port: 8080,
+      port: 8787,
       host: "127.0.0.1",
     });
     const stored = validateSettings({ webServer: { port: 9000, host: "0.0.0.0", token: "abc" } }).webServer;
     expect(stored).toEqual({ username: "user", password: "user", token: "abc", port: 9000, host: "0.0.0.0" });
     const invalid = validateSettings({ webServer: { port: "x", username: null } }).webServer;
-    expect(invalid).toEqual({ username: "user", password: "user", token: "", port: 8080, host: "127.0.0.1" });
+    expect(invalid).toEqual({ username: "user", password: "user", token: "", port: 8787, host: "127.0.0.1" });
     expect(validateSettings({ webServer: { port: 99999 } }).webServer.port).toBe(65535);
   });
 
