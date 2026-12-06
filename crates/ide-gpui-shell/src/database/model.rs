@@ -2,7 +2,7 @@
 //! `QueryResult` (the type `ops/db.rs` returns), mirroring
 //! `src/features/database/model.ts` and `Grid.tsx`'s cell semantics.
 
-use ide_db::{ResultColumn, TruncatedCell};
+use ide_db::{DbDriver, ResultColumn, TruncatedCell};
 use std::collections::HashMap;
 
 /// The grid's truncation limit before a cell shows `…` (Grid.tsx
@@ -47,6 +47,12 @@ pub fn is_numeric_column(type_name: &str, sample: &[Option<String>]) -> bool {
         let values: Vec<&String> = sample.iter().flatten().collect();
         !values.is_empty() && values.iter().all(|v| v.parse::<f64>().map(|f| f.is_finite()).unwrap_or(false))
     }
+}
+
+/// model.ts:172 `supportsExplain`: every driver but JDBC, except a
+/// DuckDB vendor.
+pub fn supports_explain(driver: DbDriver, vendor: Option<&str>) -> bool {
+    driver != DbDriver::Jdbc || vendor.is_some_and(|v| v.eq_ignore_ascii_case("duckdb"))
 }
 
 /// A whole-value length (UTF-16) of a cell shown cut short, Grid.tsx:73

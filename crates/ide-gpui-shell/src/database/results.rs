@@ -14,11 +14,12 @@
 use super::grid::GridModel;
 use super::model::GridData;
 use gpui_kit::gpui::App;
+use ide_db::DbDriver;
 use ide_db::split::SqlStatement;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::Channel;
-use ide_host::ops::db::{ExecutionEvent, StatementOutcome, db_execute, db_release_result, db_result_row};
+use ide_host::ops::db::{ExecutionEvent, StatementOutcome, db_execute, db_explain, db_release_result, db_result_row};
 use std::sync::Arc;
 
 /// store.ts:96 `MAX_TABS`: unpinned tabs beyond it drop, oldest first.
@@ -76,6 +77,8 @@ pub struct ResultTab {
     pub pinned: bool,
     /// A page read in flight.
     pub busy: bool,
+    /// The Query Plan tab's plan (store.ts:109); `None`: a result tab.
+    pub plan: Option<Vec<ide_db::PlanNode>>,
 }
 
 /// The pure store of the result views: result tabs, the active tab, the
@@ -192,6 +195,7 @@ impl ResultsModel {
                     total: None,
                     pinned: false,
                     busy: false,
+                    plan: None,
                 };
                 // The console's new result takes the place of its previous
                 // runs' unpinned tabs, where the first of them was
@@ -200,9 +204,9 @@ impl ResultsModel {
                 let at = self
                     .tabs
                     .iter()
-                    .position(|t| t.path == path && !t.pinned && t.run != run_number)
+                    .position(|t| t.path == path && !t.pinned && t.plan.is_none() && t.run != run_number)
                     .unwrap_or(self.tabs.len());
-                self.tabs.retain(|t| !(t.path == path && !t.pinned && t.run != run_number));
+                self.tabs.retain(|t| !(t.path == path && !t.pinned && t.plan.is_none() && t.run != run_number));
                 self.tabs.insert(at.min(self.tabs.len()), tab);
                 self.cap_tabs();
                 self.active = id;
@@ -243,6 +247,58 @@ impl ResultsModel {
             let drop = self.output.len() - MAX_OUTPUT;
             self.output.drain(..drop);
         }
+    }
+
+    /// Publishes the plan, selecting its tab only if Explain still owns
+    /// the selection (store.ts:2362 `showPlan`): it replaces the console's
+    /// existing unpinned plan tab where it was, keeps its id and title.
+    /// Returns the tab id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_plan(
+        &mut self,
+        path: &str,
+        source_id: &str,
+        statement: SqlStatement,
+        schema: Option<&str>,
+        plan: Vec<ide_db::PlanNode>,
+        select: bool,
+        t: Tx,
+    ) -> u64 {
+        let title = t("Query Plan", &[]);
+        let old = self.tabs.iter_mut().find(|r| r.path == path && r.plan.is_some() && !r.pinned);
+        let id = match old {
+            Some(old) => {
+                old.outcome.statement = statement;
+                old.schema = schema.map(str::to_owned);
+                old.plan = Some(plan);
+                old.id
+            }
+            None => {
+                self.next_tab += 1;
+                let id = self.next_tab;
+                self.tabs.push(ResultTab {
+                    id,
+                    title,
+                    path: path.to_string(),
+                    source_id: source_id.to_string(),
+                    schema: schema.map(str::to_owned),
+                    outcome: StatementOutcome { statement, result: None, error: None },
+                    run: self.next_run,
+                    page: 0,
+                    page_size: 0,
+                    total: None,
+                    pinned: false,
+                    busy: false,
+                    plan: Some(plan),
+                });
+                self.cap_tabs();
+                id
+            }
+        };
+        if select {
+            self.active = id;
+        }
+        id
     }
 
     /// Selects tab `id` (`selectResult`, store.ts:2770).
@@ -300,6 +356,31 @@ impl ResultsModel {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
             tab.busy = busy;
         }
+    }
+
+    /// Re-explains the plan tab (store.ts:2480 `rerunResult`'s plan branch).
+    /// `driver` gates the postgres console scope (store.ts:1829); run on the
+    /// host runtime.
+    pub async fn reexplain_plan(
+        host: Arc<ide_host::Host>,
+        tab: &ResultTab,
+        driver: DbDriver,
+        manual: Option<bool>,
+        schema: Option<String>,
+    ) -> ide_core::IdeResult<Vec<ide_db::PlanNode>> {
+        let console = (driver == DbDriver::Postgres).then(|| tab.path.clone());
+        let manual = if console.is_some() { manual } else { None };
+        db_explain(
+            &host,
+            WindowRegistry::MAIN,
+            ipc::next_request_id(),
+            tab.source_id.clone(),
+            tab.outcome.statement.text.clone(),
+            schema,
+            console,
+            manual,
+        )
+        .await
     }
 
     /// `db_release_result` for a closed tab, on the host runtime so the
@@ -586,6 +667,67 @@ impl ExecutionStream {
 
 fn now_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0)
+}
+
+/// The plan tab's operation tree for rendering (ResultsView.tsx:724
+/// `PlanResult`): IDEA roots the operations in the statement itself, whose
+/// operation is the statement's first word capitalized; every node lists
+/// its children by `parent` index. All nodes start expanded; `selected`
+/// picks whose properties the side table shows (-1: the statement root).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanRow {
+    /// -1: the statement root.
+    pub index: i32,
+    pub operation: String,
+    /// The object it works on and its key details (`table: o;`).
+    pub params: String,
+    pub properties: Vec<ide_db::PlanProperty>,
+    /// ResultsView.tsx:716 `planIcon`: `db-key` for index lookups,
+    /// `db-table` for scans, `arrow-left` for the statement itself;
+    /// `None`: no icon.
+    pub icon: Option<&'static str>,
+    pub children: Vec<u32>,
+}
+
+/// The rows of a plan tab's tree (ResultsView.tsx:725-743): the statement
+/// root first, then each plan node; children reference rows by position.
+pub fn plan_rows(statement: &str, plan: &[ide_db::PlanNode]) -> Vec<PlanRow> {
+    let kind = statement
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .find(|s| !s.is_empty())
+        .unwrap_or("statement")
+        .to_ascii_lowercase();
+    let operation = format!("{}{}", kind[..1].to_ascii_uppercase(), &kind[1..]);
+    let roots: Vec<u32> = plan.iter().enumerate().filter(|(_, n)| n.parent.is_none()).map(|(i, _)| i as u32).collect();
+    let mut rows = vec![PlanRow {
+        index: -1,
+        operation,
+        params: String::new(),
+        properties: vec![ide_db::PlanProperty { name: "Operation".into(), value: kind }],
+        icon: Some("arrow-left"),
+        children: roots,
+    }];
+    for (index, node) in plan.iter().enumerate() {
+        let children: Vec<u32> =
+            plan.iter().enumerate().filter(|(_, n)| n.parent == Some(index as u32)).map(|(i, _)| i as u32).collect();
+        let lowered = node.operation.to_ascii_lowercase();
+        let icon = if lowered.contains("index") {
+            Some("db-key")
+        } else if lowered.contains("scan") {
+            Some("db-table")
+        } else {
+            None
+        };
+        rows.push(PlanRow {
+            index: index as i32,
+            operation: node.operation.clone(),
+            params: node.params.clone(),
+            properties: node.properties.clone(),
+            icon,
+            children,
+        });
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -968,6 +1110,118 @@ mod tests {
         assert!(matches!(taken[0], ExecutionEvent::Started { index: 0 }));
         assert!(matches!(taken[1], ExecutionEvent::Done { error: None }));
         assert!(queue.take().is_empty());
+    }
+
+    /// store.ts:2362 `showPlan`: a plan tab opens titled Query Plan, and
+    /// a second explain replaces the unpinned one, keeping its id.
+    #[test]
+    fn plan_tab_replaces_its_unpinned_predecessor() {
+        let mut m = ResultsModel::default();
+        let plan = vec![ide_db::PlanNode {
+            parent: None,
+            operation: "SCAN items".into(),
+            params: "".into(),
+            properties: Vec::new(),
+        }];
+        let first = m.show_plan(
+            "a.sql",
+            "fixture-sqlite",
+            SqlStatement { from: 0, to: 6, text: "select 1".into() },
+            None,
+            plan.clone(),
+            true,
+            &t_en,
+        );
+        assert_eq!(m.tab(first).unwrap().title, "Query Plan");
+        assert_eq!(m.active(), first);
+        let second = m.show_plan(
+            "a.sql",
+            "fixture-sqlite",
+            SqlStatement { from: 0, to: 6, text: "select 2".into() },
+            None,
+            plan,
+            true,
+            &t_en,
+        );
+        assert_eq!(first, second, "the old plan tab is reused");
+        // Pinned plan tabs stay; a new one opens instead.
+        m.pin(first, true);
+        let third = m.show_plan(
+            "a.sql",
+            "fixture-sqlite",
+            SqlStatement { from: 0, to: 6, text: "select 3".into() },
+            None,
+            vec![],
+            false,
+            &t_en,
+        );
+        assert_ne!(first, third);
+        assert_ne!(m.active(), third, "select=false keeps the selection");
+    }
+
+    /// A run's new results never evict a plan tab (store.ts:2328
+    /// `replaced`: `!r.plan`), and closing one reports its statement.
+    #[test]
+    fn result_runs_keep_plan_tabs() {
+        let mut m = ResultsModel::default();
+        m.show_plan(
+            "a.sql",
+            "fixture-sqlite",
+            SqlStatement { from: 0, to: 6, text: "select 1".into() },
+            None,
+            vec![],
+            false,
+            &t_en,
+        );
+        let n = m.begin_run();
+        m.outcome(
+            n,
+            1,
+            "a.sql",
+            "fixture-sqlite",
+            None,
+            500,
+            outcome(&[("n", "INTEGER")], vec![vec![Some("1".into())]], false),
+            &t_en,
+        );
+        assert_eq!(m.tabs().len(), 2, "the plan tab survives the run");
+        let plan_id = m.tabs()[0].id;
+        assert_eq!(m.close(plan_id).unwrap().statement, "select 1");
+    }
+
+    /// ResultsView.tsx:724-743: the statement roots the tree, operations
+    /// nest by `parent`, icons follow the operation name.
+    #[test]
+    fn plan_rows_tree() {
+        let plan = vec![
+            ide_db::PlanNode {
+                parent: None,
+                operation: "SEARCH items USING COVERING INDEX".into(),
+                params: "".into(),
+                properties: Vec::new(),
+            },
+            ide_db::PlanNode {
+                parent: Some(0),
+                operation: "USE TEMP B-TREE".into(),
+                params: "order by".into(),
+                properties: Vec::new(),
+            },
+        ];
+        let rows = plan_rows("  select * from items", &plan);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].operation, "Select");
+        assert_eq!(rows[0].icon, Some("arrow-left"));
+        assert_eq!(rows[0].children, vec![0]);
+        assert_eq!(rows[0].properties[0].name, "Operation");
+        assert_eq!(rows[0].properties[0].value, "select");
+        assert_eq!(rows[1].icon, Some("db-key"));
+        assert_eq!(rows[1].children, vec![1]);
+        assert_eq!(rows[2].children, Vec::<u32>::new());
+        assert_eq!(rows[2].icon, None);
+        assert_eq!(rows[2].params, "order by");
+        assert!(plan_rows("select 1", &[]).len() == 1, "an empty plan shows just the statement");
+        // The statement's first word is its operation (ResultsView.tsx:729).
+        assert_eq!(plan_rows("WITH t AS (select 1) select * from t", &[])[0].operation, "With");
     }
 
     mod gate {

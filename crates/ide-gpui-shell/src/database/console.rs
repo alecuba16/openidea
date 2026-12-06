@@ -10,22 +10,41 @@
 //! limit (console.tsx:105 `ROW_LIMITS`). The editor-kind registration is
 //! rhino's hunk (frozen editors/, actions/, main.rs files).
 //!
-//! Deferred with B8's slice: transaction mode pickers (Tx: Auto/Manual,
-//! Commit/Roll Back — `db_set_console_manual_commit` /
-//! `db_finish_console_transaction`), Explain Plan (`db_explain`, the
-//! Query Plan tab), Snowflake session pickers, CSV mode.
+//! Transaction controls (console.tsx:520-548): the Tx: Auto/Manual pick,
+//! Commit / Roll Back, the pending flag a write statement raises
+//! (store.ts:1681 `consolePendingTx`), and the Snowflake session pickers
+//! (`db_session_context`, console.tsx:709). History removal is
+//! `db_remove_history` (DataDialogs.tsx:53).
 
 use super::results::ExecutionStream;
 use gpui_kit::gpui::App;
 use ide_db::split::SqlStatement;
-use ide_db::{CompletionModel, DbDriver, HistoryEntry};
+use ide_db::{CompletionModel, DbDriver, HistoryEntry, SessionContext};
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
-use ide_host::ops::db::{db_completion, db_execute_stream, db_history, db_statements};
+use ide_host::ops::db::{
+    db_completion, db_execute_stream, db_explain, db_finish_console_transaction, db_finish_transaction, db_history,
+    db_remove_history, db_session_context, db_set_console_manual_commit, db_set_manual_commit, db_statements,
+};
 use std::sync::Arc;
 
 /// console.tsx:105 `ROW_LIMITS`: what the row-limit select offers.
 pub const ROW_LIMITS: [u32; 5] = [100, 500, 1000, 5000, 50000];
+
+/// store.ts:2668 `READS`: statements that only read, so they leave a
+/// manual transaction clean.
+const READS: [&str; 8] = ["select", "show", "pragma", "explain", "describe", "desc", "values", "table"];
+
+/// store.ts:2668: whether a statement only reads.
+pub fn reads_only(text: &str) -> bool {
+    text.split_whitespace()
+        .next()
+        .map(|first| READS.contains(&first.trim_start_matches('(').to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// The transaction mode labels console.tsx:526-527 offers.
+pub const TX_MODES: [&str; 2] = ["Tx: Auto", "Tx: Manual"];
 
 /// store.ts:361: the console's default row limit.
 pub const DEFAULT_MAX_ROWS: u32 = 500;
@@ -604,6 +623,21 @@ pub struct ConsoleModel {
     pub driver: SqlDriver,
     /// The request id of the running execution; `None` when idle.
     pub running: Option<ide_core::RequestId>,
+    /// Manual-commit mode (store.ts:283 `manualCommit` / :285
+    /// `consoleModes`); toggled through `set_manual_commit`.
+    pub manual: bool,
+    /// Statements not yet committed (store.ts:284-285 `pendingTx` /
+    /// `consolePendingTx`); Commit / Roll Back clear it.
+    pub pending: bool,
+    /// The Snowflake session's warehouse and role (console.tsx:735
+    /// `dbSessionContext`); `None` on other drivers or before it loads.
+    pub session: Option<SessionContext>,
+    /// Whether the bound source's driver offers transactions
+    /// (console.tsx:437: not ClickHouse, not JDBC).
+    pub supports_transactions: bool,
+    /// Whether the bound source can explain (model.ts:172
+    /// `supportsExplain`).
+    pub can_explain: bool,
 }
 
 impl ConsoleModel {
@@ -617,18 +651,39 @@ impl ConsoleModel {
             completion: None,
             driver: SqlDriver::Sqlite,
             running: None,
+            manual: false,
+            pending: false,
+            session: None,
+            supports_transactions: true,
+            can_explain: true,
         }
     }
 
     /// Rebinds the console (`rebindConsole`, store.ts): another data
     /// source, its dialect; the schema pick and metadata of the old one
-    /// go.
+    /// go. Store.ts:899: a `transaction: manual` source starts in manual
+    /// commit (the whole-source mode; the option's default is auto).
     pub fn rebind(&mut self, source: String, driver: SqlDriver) {
         self.source = Some(source);
         self.driver = driver;
         self.schema = None;
         self.history.clear();
         self.completion = None;
+        self.manual = false;
+        self.pending = false;
+        self.session = None;
+    }
+
+    /// console.tsx:437: ClickHouse and JDBC offer no transaction controls.
+    /// The caller folds the source's driver into `supports_transactions`.
+    pub fn note_source(&mut self, driver: DbDriver, vendor: Option<&str>, transaction_manual: bool) {
+        self.supports_transactions = driver != DbDriver::Clickhouse && driver != DbDriver::Jdbc;
+        self.can_explain = super::model::supports_explain(driver, vendor);
+        if transaction_manual && self.supports_transactions {
+            // store.ts:899 `maybeAutoManual`: a manual-transaction source
+            // starts consoles in manual mode.
+            self.manual = true;
+        }
     }
 
     /// Whether Execute is enabled: a bound source and nothing running
@@ -649,6 +704,27 @@ impl ConsoleModel {
         self.history = history?;
         self.completion = Some(completion?);
         Ok(())
+    }
+
+    /// Loads the Snowflake session pickers' state (console.tsx:735), read
+    /// once connected and after each run; other drivers never load it.
+    /// On the host runtime, like `load_metadata`.
+    pub async fn load_session(&mut self, host: Arc<ide_host::Host>) -> ide_core::IdeResult<()> {
+        let id = self.source.clone().ok_or_else(|| ide_core::IdeError::invalid("no data source".to_string()))?;
+        self.session = Some(db_session_context(&host, WindowRegistry::MAIN, id).await?);
+        Ok(())
+    }
+
+    /// What a run's outcomes mean for the pending flag (store.ts:1681):
+    /// manual commit plus a clean scope plus a successful write statement
+    /// raises it. Call after folding a run's outcomes in.
+    pub fn note_outcomes<'a>(&mut self, mut texts: impl Iterator<Item = (String, Option<&'a str>)>) {
+        if !self.manual || self.pending {
+            return;
+        }
+        if texts.any(|(text, error)| error.is_none() && !reads_only(&text)) {
+            self.pending = true;
+        }
     }
 
     /// The console's active schema: its pick, else the connection's
@@ -773,6 +849,83 @@ pub async fn statements(
 /// id through `cancel_request`). Off-thread like the run.
 pub fn cancel(host: &Arc<ide_host::Host>, request: ide_core::RequestId) {
     host.cancel_request(request);
+}
+
+/// store.ts:2735 `setManualCommit`: the Tx: Auto/Manual pick. Postgres
+/// consoles carry their own scope (`db_set_console_manual_commit`); every
+/// other driver flips the whole source (`db_set_manual_commit`). JDBC and
+/// ClickHouse-manual never move (store.ts:2737). On the host runtime;
+/// the pane folds the flag in and logs on error.
+pub async fn set_manual_commit(
+    host: Arc<ide_host::Host>,
+    id: String,
+    path: Option<String>,
+    driver: DbDriver,
+    manual: bool,
+) -> ide_core::IdeResult<()> {
+    if driver == DbDriver::Jdbc || (driver == DbDriver::Clickhouse && manual) {
+        return Ok(());
+    }
+    match (driver == DbDriver::Postgres).then(|| path.clone()).flatten() {
+        Some(path) => {
+            db_set_console_manual_commit(&host, WindowRegistry::MAIN, id, path, manual).await?;
+        }
+        None => {
+            db_set_manual_commit(&host, WindowRegistry::MAIN, id, manual).await?;
+        }
+    }
+    Ok(())
+}
+
+/// store.ts:2694 `finishTransaction`: commits or rolls back the open
+/// transaction. Postgres consoles finish their own scope; other drivers
+/// the whole source. ClickHouse and JDBC never had one (store.ts:2695).
+/// The pane logs `commit`/`rollback` with the source prompt, the result
+/// line, and clears the pending flag on success.
+pub async fn finish_transaction(
+    host: Arc<ide_host::Host>,
+    id: String,
+    path: Option<String>,
+    driver: DbDriver,
+    commit: bool,
+) -> ide_core::IdeResult<()> {
+    if driver == DbDriver::Clickhouse || driver == DbDriver::Jdbc {
+        return Err(ide_core::IdeError::invalid("no transaction support".to_string()));
+    }
+    match (driver == DbDriver::Postgres).then(|| path.clone()).flatten() {
+        Some(path) => {
+            db_finish_console_transaction(&host, WindowRegistry::MAIN, id, path, commit).await?;
+        }
+        None => {
+            db_finish_transaction(&host, WindowRegistry::MAIN, id, commit).await?;
+        }
+    }
+    Ok(())
+}
+
+/// DataDialogs.tsx:53 `remove`: drops `texts` from the history (`None`:
+/// all of it, Clear History). On the host runtime.
+pub async fn remove_history(
+    host: Arc<ide_host::Host>,
+    id: String,
+    texts: Option<Vec<String>>,
+) -> ide_core::IdeResult<()> {
+    db_remove_history(&host, WindowRegistry::MAIN, id, texts).await
+}
+
+/// The plan of `statement` (store.ts:2405 `explain`): `db_explain` on
+/// the console's connection. The pane logs `explain <statement>` and its
+/// node-count result line, then folds the plan through
+/// [`ResultsModel::show_plan`]. On the host runtime.
+pub async fn explain(
+    host: Arc<ide_host::Host>,
+    id: String,
+    statement: String,
+    schema: Option<String>,
+    console: Option<String>,
+    manual: Option<bool>,
+) -> ide_core::IdeResult<Vec<ide_db::PlanNode>> {
+    db_explain(&host, WindowRegistry::MAIN, ipc::next_request_id(), id, statement, schema, console, manual).await
 }
 
 #[cfg(test)]
@@ -906,5 +1059,66 @@ mod tests {
     fn row_limits() {
         assert_eq!(ROW_LIMITS, [100, 500, 1000, 5000, 50000]);
         assert_eq!(ConsoleModel::new("a.sql").max_rows, DEFAULT_MAX_ROWS);
+    }
+
+    /// store.ts:2668 `READS`: reads leave a manual transaction clean.
+    #[test]
+    fn reads_only_statements() {
+        assert!(reads_only("select 1"));
+        assert!(reads_only("  (select 1)"));
+        assert!(reads_only("PRAGMA table_info(items)"));
+        assert!(reads_only("explain select 1"));
+        assert!(!reads_only("update items set quantity = 0"));
+        assert!(!reads_only("insert into items values (1)"));
+        assert!(!reads_only(""));
+    }
+
+    /// store.ts:1681: a successful write in manual mode raises pending;
+    /// reads, errors, and auto mode never do.
+    #[test]
+    fn pending_raises_on_manual_write() {
+        let mut c = ConsoleModel::new("a.sql");
+        c.rebind("s".into(), SqlDriver::Sqlite);
+        c.note_outcomes(std::iter::once(("update t set x = 1".to_string(), None)));
+        assert!(!c.pending, "auto mode never tracks pending");
+        c.manual = true;
+        c.note_outcomes(std::iter::once(("update t set x = 1".to_string(), None)));
+        assert!(c.pending);
+        // Reads and failed writes never set it.
+        let mut c2 = ConsoleModel::new("a.sql");
+        c2.manual = true;
+        c2.note_outcomes(std::iter::once(("select 1".to_string(), None)));
+        assert!(!c2.pending);
+        c2.note_outcomes(std::iter::once(("update t set x = 1".to_string(), Some("boom"))));
+        assert!(!c2.pending, "a failed write leaves the scope clean");
+    }
+
+    /// console.tsx:437 + model.ts:172: ClickHouse/JDBC lose the transaction
+    /// controls, JDBC keeps explain only for DuckDB; store.ts:899: a
+    /// `transaction: manual` source starts consoles manual.
+    #[test]
+    fn note_source_gates_transactions_and_explain() {
+        let mut c = ConsoleModel::new("a.sql");
+        c.note_source(DbDriver::Clickhouse, None, false);
+        assert!(!c.supports_transactions);
+        assert!(c.can_explain);
+        c.note_source(DbDriver::Jdbc, None, false);
+        assert!(!c.supports_transactions);
+        assert!(!c.can_explain);
+        c.note_source(DbDriver::Jdbc, Some("DuckDB"), false);
+        assert!(c.can_explain);
+        c.note_source(DbDriver::Postgres, None, true);
+        assert!(c.supports_transactions);
+        assert!(c.manual, "a manual-transaction source starts manual");
+        // Rebind clears the mode again (store.ts rebind resets).
+        c.rebind("other".into(), SqlDriver::Sqlite);
+        assert!(!c.manual && !c.pending && c.session.is_none());
+    }
+
+    /// store.ts:2735 `setManualCommit` / :2694 `finishTransaction` gates:
+    /// JDBC never moves; the routing itself needs a host (gate test).
+    #[test]
+    fn tx_mode_labels() {
+        assert_eq!(TX_MODES, ["Tx: Auto", "Tx: Manual"]);
     }
 }
