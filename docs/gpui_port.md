@@ -322,19 +322,27 @@ _browser slots), dialogs_render, panels (working copies format check
   by fold policy. Round-4 fresh 3-reviewer quorum after all lanes
   land certifies before any next-area ruling (editor 262, run 188,
   database 73, debugger 69).
+  ROUND-3 LANDED at c3ae2001a: log-depth 38 ids (monkey, merge
+  47a609deb), residue tail 10 + staged siblings 2 (snake, 8ef0a22be),
+  stashw 16 vcs ids (parrot, 240911d52; gutter/compareDirectories/
+  openStashFileDiff were report-name drift, code ids verified at
+  source), core-tail 20 ids (lizard, 298b8a224; StagedVersionDiff
+  variant disambiguation vs stashw's ShowStagedVersion — both TS ids
+  real, StagedEditor.tsx:39/:338). All merges gated on the integrated
+  tree: fmt clean, clippy 0 errors, nextest 1473/1473. Locale unions
+  verified: en 7171, zh 13137, zero overlap, monkey's 5 zh restyles
+  reverted per no-restyle rule. Lane worktrees removed; blame
+  worktree (stale duplicate, all content verified in HEAD) removed,
+  its old stash preserved at scratch/gpui-evidence/
+  blame-worktree-stash/turn_stats-pre-rebase.patch.
   ROUND-3 IN FLIGHT: branch extras (squid, ../gpui-vcs-branchextras
   — favorites store pair + update + rebaseOnto + compare editor tab
-  - checkoutAndRebase, owns vcs.log.branches.update), log-depth 38
-    ids (monkey, ../gpui-vcs-logdepth; branches.update skipped →
-    branch-extras), core-tail 20 ids (lizard, ../gpui-vcs-coretail),
-    stashw 18 ids (parrot, ../gpui-vcs-stashw), residue tail 10 ids
-    (snake, ../gpui-vcs-residue: revertResolved, mergeRebase, branch,
-    marks, shelf.showDiffNewTab, worktree.openReview + palette twins
-    rollback/showStashes/refresh + gutter group id).
-    On each report: review at source, gate on integrated tree
-    (exit-code-safe clippy), commit, board, reassign. Iterate until
-    quorum-recheck = 100%, then next area (editor 262 ids, run 188,
-    database 73, debugger 69).
+  - checkoutAndRebase, owns vcs.log.branches.update). Touches
+    ide-host + ide-vcs + i18n.rs, so its landing needs the wider gate
+    set. Remaining after it lands: full-workspace battery on a quiet
+    machine (agent_automations pair verdict), round-4 fresh 3-reviewer
+    quorum certifies 230/230 before any next-area ruling (USER decides:
+    editor 262 ids, run 188, database 73, debugger 69).
     KNOWN CATALOG DEBT (pre-existing at HEAD, verified by receiver sweep
     2026-12-07): 66 en / 5 zh tx-receivers missing catalog keys
     (stash/breakpoints/agents lanes — e.g. 'Pop Stash', 'View
