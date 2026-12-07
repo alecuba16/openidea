@@ -60,6 +60,7 @@ as slices are defined, never delete history — supersede instead.
 | A1 notifications + tree file ops + find.inPath                                              | Done        | 0a414e118 (NotificationStore + tool window + stripe badge; tree context menu New/Rename/Delete/Copy path over fs_create_file/fs_create_dir/fs_rename/fs_delete; find.inPath directory scope; 20 locale keys en+zh)                                                                                                                                                              |
 | A2 nav suite (back/forward, gotoClass/gotoSymbol, switcher, recentLocations, fileStructure) | Done        | 0a414e118 (NavHistory caret ring cap 100; NavPickerOverlay reusing SE popup machinery; nav_history.record on SE accept, picker accept, definition goto; presets already carried the bindings)                                                                                                                                                                                   |
 | A2 usages + hierarchy (find.usages/showUsages ⌥F7/⌥⌘F7, type/call hierarchy ⌃H/⌃⌥H)         | Done        | 0f93e3c40 (usages/mod.rs: UsageRow grouping, summary plurals, ReferencesIncomplete note; hierarchy/mod.rs dialog with Supertypes/Subtypes; caret_context word extraction; 12 tests; locale template collision with existing "No usages of '{name}'" resolved by reuse)                                                                                                          |
+| A2 remainder: bookmarks + tab depth + IDE zoom                                              | Done        | 54b682236 (bookmarks model+picker+tool window+gutter provider per store.ts, 0-based lines; PinTab/ReopenClosedTab ring 50/closeOthers/closeAll per tabs.ts, pinned exempt from close-others; ZOOM_STEPS+nextZoom verbatim, with_zoom scales theme fonts, ZoomChanged rides the settings commit flow; +19 shell tests, 11 en keys, zh already carried them)                      |
 | github S7 (issues tool window + share/gist)                                                 | Not started | scope candidate, survey github.md S7                                                                                                                                                                                                                                                                                                                                            |
 | Perf audit (busy loops, leaks, live CPU) + UI foundations audit (2026-12-07)                | Done        | verdicts: PASS on 800%-CPU (idle 0.1%, RSS flat ~200MB, 73 threads; perf/report.md); UI mostly well set (0 hardcoded colors, tx used, focus machinery tested; perf/ui-foundations.md). Fixes: 7565263f5 (agents drain drop-exit, Notify-wake terminal/run drains, NotificationStore cap 200) + c9cba8db3 (tab close real button, tx-wrap automations/settings, tree focus ring) |
 | welcome 5-6                                                                                 | Done        | 1cd70f8a3                                                                                                                                                                                                                                                                                                                                                                       |
@@ -77,19 +78,18 @@ as slices are defined, never delete history — supersede instead.
 
 ## Resume state (updated every session end)
 
-Last session ended clean: tree clean at `c9cba8db3` (perf+UI fix lanes landed:
-7565263f5 idle-poll/drain/cap fixes, c9cba8db3 tab button/tx/focus fixes),
-swarm empty (bear and crab stopped after their lanes gated and committed).
-Perf verdicts recorded: base implementation performant (idle 0.1% CPU), UI
-foundations mostly well set. Next: A2 remainder (bookmarks, tabs depth, font
-zoom — brief ready at ~/.jcode/scratch/gpui-evidence/wave2-remainder/brief.md
-including the appearance.zoom plumbing facts), then A3 keymap page (preset
-8 vs 12 decision still open: Rust has 8, TS has 12 = +resharper +visualstudio
-pairs). Deferred findings live in perf/ui-foundations.md (spacing sweep,
-div-button migration, vcs palette). The session branch is fast-forwarded into
-`gpui` (same tip); `gpui` is the porting line — session branches check out on
-top of it and ff back into it (see the openidea_builder skill). `origin/gpui`
-is 74 commits behind local: push only on user ask.
+Last session ended clean: tree clean at `54b682236` (A2 wave complete:
+nav suite, usages+hierarchy, bookmarks+tab depth+IDE zoom all landed; perf
+and UI audit fix lanes before them), swarm empty. Next wave: A3 settings
+parity, keymap editor page first — brief done at
+~/.jcode/scratch/gpui-evidence/keymap-survey/brief.md; preset decision still
+open (Rust 8 vs TS 12: adding the resharper + visualstudio pairs is a
+mechanical presets.json port, page schema unchanged either way). Deferred
+UI findings live in perf/ui-foundations.md (spacing sweep, div-button
+migration to a shared primitive, vcs palette). The session branch is
+fast-forwarded into `gpui` (same tip); `gpui` is the porting line — session
+branches check out on top of it and ff back into it (see the openidea_builder
+skill). `origin/gpui` is 74 commits behind local: push only on user ask.
 
 ## 2026-12-07 — Functionality waves plan (supersedes the lane order above; lanes 1-4 remain the reference briefs for A3/A4/A5 items)
 
