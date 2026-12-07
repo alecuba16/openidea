@@ -11,6 +11,7 @@ pub mod branches;
 pub mod changelists;
 pub mod clone;
 pub mod commit;
+pub mod git_extras;
 pub mod merge;
 pub mod patch;
 pub mod rebase_editor;

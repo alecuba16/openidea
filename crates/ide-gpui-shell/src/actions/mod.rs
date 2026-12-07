@@ -283,6 +283,55 @@ pub enum ShellAction {
     /// vcs.ignoreBlameRevision (Ignore Revision, annotateRevision.ts):
     /// add the caret line's commit to the blame ignore file.
     IgnoreBlameRevision,
+    /// vcs.initSubmodules / syncSubmodules / lfsPull / unshallow
+    /// (actions.tsx:701-744, slice 13): the one-shot git extras, run
+    /// through the remote overlay's op machinery.
+    GitExtra(crate::vcs::git_extras::ExtraOp),
+    /// vcs.pullRemoteBranch (branchOps.ts:1066, hidden arg action): the
+    /// split tracking ref's pull. Registered inert like TS's hidden
+    /// row — the branches row menu routes here (slice 13 declares the
+    /// entry-point deviation).
+    PullRemoteBranch {
+        remote: String,
+        branch: String,
+        rebase: bool,
+    },
+    /// vcs.showLog (actions.tsx:1260): activate the Git Log tool window.
+    ShowGitLog,
+    /// vcs.showConsole (actions.tsx:1249): the remote overlay's output
+    /// view, the shell's git console.
+    ShowGitConsole,
+    /// vcs.showCurrentRevision (actions.tsx:1288): the history window
+    /// on HEAD (the per-file focus is a declared deviation).
+    ShowCurrentRevision,
+    /// vcs.showCommit (actions.tsx:1306, hidden): the history window
+    /// (the per-commit seek seam is a declared deviation).
+    ShowCommitInLog,
+    /// vcs.showHistory / vcs.showHistoryForSelection (actions.tsx:1275,
+    /// :1297): the per-file history pane is a declared gap (svn slice's
+    /// ruling); the drain shows the honest notice.
+    ShowHistoryNotice,
+    /// vcs.showDiffInEditorTab (DiffEditor.tsx:2141, hidden): the shell
+    /// diff already lives in the editor area; the drain focuses it.
+    FocusDiffView,
+    /// vcs.showDiffInNewWindow (actions.tsx:963): the aux diff window is
+    /// a declared gap; the drain shows the honest notice.
+    ShowDiffNewWindowNotice,
+    /// vcs.stagedVersion (StagedEditor.tsx:338): the staged text of the
+    /// active editor file in a diff against the worktree copy.
+    ShowStagedVersion,
+    /// vcs.addToVcs (actions.tsx:1539): stage the untracked files under
+    /// the tree selection.
+    AddToVcs,
+    /// vcs.checkoutRevision (actions.tsx:1205): the revision chooser,
+    /// vcs_has_commit check, detached checkout.
+    CheckoutRevision,
+    /// vcs.nextChange / vcs.prevChange (actions.tsx:1034/:1047): the
+    /// focused diff's hunk step, else the editor's change-mark step.
+    StepChange(bool),
+    /// vcs.openDiff (contentTab.ts:207, hidden arg action): the active
+    /// file's diff against HEAD.
+    OpenActiveFileDiff,
     /// vcs.log.* row-action family (slice 3): run one action over the
     /// history pane's selected commit. The variant carries the log
     /// action; the ids map one-to-one in install_vcs.
@@ -1240,6 +1289,165 @@ fn install_vcs(cx: &App) {
     register(
         cx,
         spec("vcs.ignoreBlameRevision", "Ignore Revision", Some(EDITOR_WHEN), None, ShellAction::IgnoreBlameRevision),
+    );
+    // Slice 13 (core-tail): git extras, show/view family, remaining
+    // core-palette ids. All vcsAvailable unless TS narrows it.
+    use crate::vcs::git_extras::ExtraOp as E;
+    register(
+        cx,
+        spec(
+            "vcs.initSubmodules",
+            "Initialize Submodules",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::GitExtra(E::InitSubmodules),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.syncSubmodules",
+            "Sync Submodule URLs",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::GitExtra(E::SyncSubmodules),
+        ),
+    );
+    register(
+        cx,
+        spec("vcs.lfsPull", "Pull LFS Objects", Some("vcsAvailable"), None, ShellAction::GitExtra(E::PullLfs)),
+    );
+    register(
+        cx,
+        spec("vcs.unshallow", "Fetch Full History", Some("vcsAvailable"), None, ShellAction::GitExtra(E::Unshallow)),
+    );
+    // vcs.pullRemoteBranch (branchOps.ts:1066): hidden arg action in TS;
+    // registered-inert like diff.compareTexts's row (the branches row
+    // menu routes the split ref through the drain's dispatch arm).
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.pullRemoteBranch".into(),
+            title: "Pull…".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            when: Some("vcsAvailable".into()),
+            run: Some(Box::new(move |_| {
+                push(ShellAction::PullRemoteBranch { remote: String::new(), branch: String::new(), rebase: true })
+            })),
+            ..Default::default()
+        },
+    );
+    // vcs.push.fetchAndReview (actions.tsx:582): the rejected-push
+    // recovery, arg-driven and hidden in TS. Registered-inert; the
+    // PushRejected drain runs the real flow.
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.push.fetchAndReview".into(),
+            title: "Fetch and Review…".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            when: Some("vcsAvailable".into()),
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
+    );
+    register(cx, spec("vcs.showLog", "Show Git Log", Some("vcsAvailable"), None, ShellAction::ShowGitLog));
+    register(cx, spec("vcs.showConsole", "Show Git Console", Some("vcsAvailable"), None, ShellAction::ShowGitConsole));
+    register(
+        cx,
+        spec(
+            "vcs.showCurrentRevision",
+            "Show Current Revision",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::ShowCurrentRevision,
+        ),
+    );
+    // vcs.showCommit (actions.tsx:1306): hidden in TS (the blame popup's
+    // own entry); the shell's history window is the surface.
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.showCommit".into(),
+            title: "Show Commit in Git Log".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            when: Some("vcsAvailable".into()),
+            run: Some(Box::new(move |_| push(ShellAction::ShowCommitInLog))),
+            ..Default::default()
+        },
+    );
+    register(
+        cx,
+        spec("vcs.showHistory", "Show History for File", Some("vcsAvailable"), None, ShellAction::ShowHistoryNotice),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.showHistoryForSelection",
+            "Show History for Selection",
+            Some("vcsAvailable && textEditorActive"),
+            None,
+            ShellAction::ShowHistoryNotice,
+        ),
+    );
+    // vcs.showDiffInEditorTab (DiffEditor.tsx:2141): the aux-window's
+    // move button; the shell diff already lives in the editor area, so
+    // the drain focuses it.
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.showDiffInEditorTab".into(),
+            title: "Show Diff in Editor Tab".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            when: Some("vcsAvailable".into()),
+            run: Some(Box::new(move |_| push(ShellAction::FocusDiffView))),
+            ..Default::default()
+        },
+    );
+    register(
+        cx,
+        spec(
+            "vcs.showDiffInNewWindow",
+            "Show Diff in New Window",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::ShowDiffNewWindowNotice,
+        ),
+    );
+    register(
+        cx,
+        spec("vcs.stagedVersion", "Show Staged Version", Some("vcsAvailable"), None, ShellAction::ShowStagedVersion),
+    );
+    register(cx, spec("vcs.addToVcs", "Add to VCS", Some("vcsAvailable"), None, ShellAction::AddToVcs));
+    register(
+        cx,
+        spec(
+            "vcs.checkoutRevision",
+            "Checkout Tag or Revision…",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::CheckoutRevision,
+        ),
+    );
+    register(cx, spec("vcs.nextChange", "Next Change", Some("vcsAvailable"), None, ShellAction::StepChange(true)));
+    register(cx, spec("vcs.prevChange", "Previous Change", Some("vcsAvailable"), None, ShellAction::StepChange(false)));
+    // vcs.openDiff (contentTab.ts:207): hidden arg action in TS; the
+    // drain opens the active file's diff against HEAD.
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.openDiff".into(),
+            title: "Open Diff".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            when: Some("vcsAvailable".into()),
+            run: Some(Box::new(move |_| push(ShellAction::OpenActiveFileDiff))),
+            ..Default::default()
+        },
     );
     // vcs.log.* row-action family (slice 3, historyActions.tsx:384-700):
     // palette/menu entries over the history pane's selected commit; the

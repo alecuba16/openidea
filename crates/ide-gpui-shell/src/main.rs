@@ -2650,12 +2650,23 @@ impl Shell {
                     shell.refresh_notifications(cx);
                     cx.notify();
                 }
-                RemoteEvent::PushRejected { message } => {
-                    // The rejected-push recovery rounds stay a declared
-                    // non-goal; the shell names the failure (ops.ts
-                    // isPushRejected).
+                RemoteEvent::PushRejected { message, selection } => {
+                    // The rejected push's recovery round (fetchAndReviewPush,
+                    // remoteUi.tsx:1510): fetch the rejected target, then the
+                    // overlay reopens its push view for the review.
                     ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
                     shell.refresh_notifications(cx);
+                    if let Some(overlay) = shell.remote_overlay.clone() {
+                        overlay.update(cx, |overlay, cx| {
+                            overlay.run_action(
+                                ide_gpui_shell::vcs::remote::RemoteAction::FetchAndReview {
+                                    selection: selection.clone(),
+                                },
+                                window,
+                                cx,
+                            );
+                        });
+                    }
                     cx.notify();
                 }
                 RemoteEvent::Closed => {
@@ -4199,6 +4210,10 @@ impl Shell {
                         shell._revision_chooser_load = None;
                         if let Some(path) = path {
                             shell.open_rev_worktree_diff(path, revision.clone(), window, cx);
+                        } else {
+                            // vcs.checkoutRevision (branchOps.ts:593): no
+                            // file scope, the picked revision checks out.
+                            shell.run_checkout_revision(revision.clone(), window, cx);
                         }
                         cx.notify();
                     }
@@ -5491,6 +5506,193 @@ impl Shell {
         host.runtime.spawn_blocking(move || {
             let _ = ide_host::ops::nav::mark_recent(&marking, WindowRegistry::MAIN, path);
         });
+    }
+
+    /// vcs.stagedVersion (StagedEditor.tsx:338): the staged text of the
+    /// active editor file against its worktree copy — the honest shell
+    /// shape of opening the staged version (the reference shows the
+    /// staged content alone; the diff keeps both sides visible, one
+    /// `vcs.compareStagedWithLocal` step away).
+    fn open_staged_version_diff(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.ready_editor() else { return };
+        let path = pane.read(cx).path().to_path_buf();
+        let host = ipc::host(cx);
+        let title = format!(
+            "{} (Staged <-> Local)",
+            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        );
+        cx.spawn(async move |this, cx| {
+            let staged = ide_host::ops::vcs::vcs_staged_text(&host, WindowRegistry::MAIN, path.clone()).await;
+            let worktree = ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, path.clone()).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match (staged, worktree) {
+                (Ok(Some(staged)), Ok(after)) => {
+                    let input = DiffInput::compare_texts_titled(staged.text, after, None, title);
+                    shell.open_diff_input(input, window, cx);
+                }
+                (Ok(None), _) => ide_gpui_shell::notifications::notify(
+                    NotificationLevel::Info,
+                    &i18n::text_catalogs(cx).tx("The file has no staged version", &[]),
+                    None,
+                ),
+                (Err(e), _) | (_, Err(e)) => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.message, None)
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// vcs.addToVcs (actions.tsx:1539, changeOps.tsx:757-780): stage the
+    /// untracked files under the checked selection.
+    fn run_add_to_vcs(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let ShellState::Ready { vcs, .. } = &self.state else { return };
+        let selection = vcs.read(cx).checked_paths();
+        if selection.is_empty() {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Info,
+                &i18n::text_catalogs(cx).tx("Select files to add to version control", &[]),
+                None,
+            );
+            self.refresh_notifications(cx);
+            return;
+        }
+        let host = ipc::host(cx);
+        let vcs_pane = vcs.clone();
+        cx.spawn(async move |this, cx| {
+            let status = ide_host::ops::vcs::vcs_status(&host, WindowRegistry::MAIN).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                let Ok(status) = status else { return };
+                let untracked: Vec<std::path::PathBuf> = status
+                    .into_iter()
+                    .filter(|f| f.unstaged == Some(ide_vcs::ChangeKind::Untracked))
+                    .map(|f| f.path.as_ref().to_path_buf())
+                    .collect();
+                let targets: Vec<std::path::PathBuf> = selection
+                    .iter()
+                    .flat_map(|sel| untracked.iter().filter(move |u| u.starts_with(sel) || *u == sel).cloned())
+                    .collect();
+                if targets.is_empty() {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Info,
+                        &i18n::text_catalogs(cx).tx("No unversioned files under the selection", &[]),
+                        None,
+                    );
+                    shell.refresh_notifications(cx);
+                    return;
+                }
+                let host = ipc::host(cx);
+                let count = targets.len();
+                cx.spawn(async move |this, cx| {
+                    let result = ide_host::ops::vcs::vcs_stage(&host, WindowRegistry::MAIN, targets).await;
+                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                        let (level, message) = match result {
+                            Ok(()) => (
+                                NotificationLevel::Info,
+                                i18n::text_catalogs(cx)
+                                    .tx("Added {count} files to version control", &[("count", &count.to_string())]),
+                            ),
+                            Err(e) => (NotificationLevel::Error, e.message.clone()),
+                        };
+                        ide_gpui_shell::notifications::notify(level, &message, None);
+                        if let ShellState::Ready { vcs, .. } = &shell.state {
+                            vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                        }
+                        shell.refresh_notifications(cx);
+                    });
+                })
+                .detach();
+                let _ = window;
+                let _ = &vcs_pane;
+            });
+        })
+        .detach();
+    }
+
+    /// vcs.checkoutRevision (actions.tsx:1205, branchOps.ts:593): the
+    /// revision chooser over `vcs_branches`, the `vcs_has_commit`
+    /// availability check, then the detached `vcs_checkout`.
+    fn open_checkout_revision(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.revision_chooser_path = None;
+        let host = ipc::host(cx);
+        let load = cx.spawn(async move |this, cx| {
+            let branches =
+                ide_host::ops::vcs::vcs_branches(&host, WindowRegistry::MAIN, None).await.unwrap_or_default();
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                shell.open_revision_chooser(branches, window, cx);
+            });
+        });
+        self._revision_chooser_load = Some(load);
+    }
+
+    /// The chooser's checkout leg (branchOps.ts:604-632): the
+    /// `vcs_has_commit` availability check, then the detached
+    /// `vcs_checkout` with the peeled revision and the stripped label's
+    /// success notice.
+    fn run_checkout_revision(&mut self, revision: String, _window: &mut Window, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let label = ide_gpui_shell::vcs::git_extras::revision_label(&revision);
+        let target = ide_gpui_shell::vcs::git_extras::checkout_target(&revision);
+        cx.spawn(async move |this, cx| {
+            let available = ide_host::ops::vcs::vcs_has_commit(&host, WindowRegistry::MAIN, None, revision).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| match available {
+                Ok(true) => {
+                    let host = ipc::host(cx);
+                    let label = label.clone();
+                    let target = target.clone();
+                    cx.spawn(async move |this, cx| {
+                        let result = ide_host::ops::vcs::vcs_checkout(
+                            &host,
+                            WindowRegistry::MAIN,
+                            None,
+                            target,
+                            false,
+                            None,
+                            None,
+                        )
+                        .await;
+                        let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                            let tx = i18n::text_catalogs(cx);
+                            match result {
+                                Ok(_) => ide_gpui_shell::notifications::notify(
+                                    NotificationLevel::Info,
+                                    &tx.tx("Checked out {label} (detached HEAD)", &[("label", &label)]),
+                                    None,
+                                ),
+                                Err(e) => {
+                                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.message, None)
+                                }
+                            }
+                            if let ShellState::Ready { vcs, .. } = &shell.state {
+                                vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                            }
+                            shell.refresh_notifications(cx);
+                        });
+                    })
+                    .detach();
+                }
+                Ok(false) => {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Error,
+                        &i18n::text_catalogs(cx).tx("Revision was not found", &[]),
+                        None,
+                    );
+                    shell.refresh_notifications(cx);
+                }
+                Err(e) => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.message, None);
+                    shell.refresh_notifications(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// vcs.openDiff (contentTab.ts:207): the active file's diff against
+    /// HEAD — the worktree-side DiffSource the Changes window uses.
+    fn open_active_file_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.ready_editor() else { return };
+        let path = pane.read(cx).path().to_path_buf();
+        self.open_diff(DiffSource { path, staged: false }, window, cx);
     }
 
     /// Opens `path` and lands on the 0-based `line`/`col`, the deep-link a
@@ -8437,6 +8639,90 @@ impl Shell {
                     let history = history.clone();
                     history.update(cx, |history, cx| history.run_row_action(action, window, cx));
                 }
+            }
+            A::GitExtra(op) => {
+                // actions.tsx:701-744: the one-shot git extras, straight
+                // into the remote overlay's running op.
+                self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::Extra(op), window, cx);
+            }
+            A::PullRemoteBranch { remote, branch, rebase } => {
+                // branchOps.ts:1066: the split tracking ref's pull; the
+                // inert palette row (no arg plumbing) opens the Pull
+                // dialog instead, the declared entry-point deviation.
+                if remote.is_empty() || branch.is_empty() {
+                    self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::OpenPull, window, cx);
+                } else {
+                    self.open_remote(
+                        ide_gpui_shell::vcs::remote::RemoteAction::PullFrom { remote, branch, rebase },
+                        window,
+                        cx,
+                    );
+                }
+            }
+            A::ShowGitLog => self.activate_bottom_window(BottomWindow::Git, window, cx),
+            A::ShowGitConsole => {
+                // actions.tsx:1249: the remote overlay's output view is
+                // the shell's git console.
+                self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::ShowConsole, window, cx);
+            }
+            A::ShowCurrentRevision | A::ShowCommitInLog => {
+                // actions.tsx:1288/:1306: the history window on HEAD.
+                // The per-file focus (hasFileHistory's pane) and the
+                // per-commit seek are declared deviations — the window
+                // itself is the surface this architecture has.
+                self.activate_bottom_window(BottomWindow::Git, window, cx);
+            }
+            A::ShowHistoryNotice => {
+                // actions.tsx:1275/:1297: the per-file history pane is a
+                // declared gap (the svn slice's ruling); honest notice.
+                ide_gpui_shell::notifications::notify(
+                    NotificationLevel::Info,
+                    &i18n::text_catalogs(cx).tx("File history is not available in this build yet", &[]),
+                    None,
+                );
+                self.refresh_notifications(cx);
+            }
+            A::FocusDiffView => {
+                // DiffEditor.tsx:2141: the aux window's move button; the
+                // shell diff already lives in the editor area, so this
+                // focuses it.
+                if let Some(view) = self.diff_view.clone() {
+                    let handle = view.read(cx).focus_handle().clone();
+                    window.focus(&handle, cx);
+                }
+            }
+            A::ShowDiffNewWindowNotice => {
+                // actions.tsx:963: the aux diff window is a declared gap.
+                ide_gpui_shell::notifications::notify(
+                    NotificationLevel::Info,
+                    &i18n::text_catalogs(cx).tx("Diffs in a separate window are not available in this build yet", &[]),
+                    None,
+                );
+                self.refresh_notifications(cx);
+            }
+            A::ShowStagedVersion => {
+                self.open_staged_version_diff(window, cx);
+            }
+            A::AddToVcs => {
+                self.run_add_to_vcs(window, cx);
+            }
+            A::CheckoutRevision => {
+                self.open_checkout_revision(window, cx);
+            }
+            A::StepChange(forward) => {
+                // actions.tsx:1034/:1047: the focused diff's hunk step,
+                // else the editor's change-mark step.
+                if let Some(view) = self.diff_view.clone() {
+                    view.update(cx, |view, cx| view.navigate_hunk(forward, window, cx));
+                } else if let Some(pane) = self.ready_editor() {
+                    let target = pane.read(cx).step_change_hunk(forward);
+                    if let Some(row) = target {
+                        pane.update(cx, |pane, cx| pane.goto_position(row, 0, window, cx));
+                    }
+                }
+            }
+            A::OpenActiveFileDiff => {
+                self.open_active_file_diff(window, cx);
             }
             A::DiffAction(action) => self.run_diff_action(action, window, cx),
             A::LocalHistoryAction(action) => self.run_local_history_action(action, window, cx),

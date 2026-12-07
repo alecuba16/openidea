@@ -7052,5 +7052,18 @@
   "Revert {n} files under {name} to label '{label}'?": "Revert {n} files under {name} to label '{label}'?",
   "{name} reverted": "{name} reverted",
   "{n} files reverted": "{n} files reverted",
-  "Local History: {name}": "Local History: {name}"
+  "Local History: {name}": "Local History: {name}",
+  "File history is not available in this build yet": "File history is not available in this build yet",
+  "Diffs in a separate window are not available in this build yet": "Diffs in a separate window are not available in this build yet",
+  "The file has no staged version": "The file has no staged version",
+  "Select files to add to version control": "Select files to add to version control",
+  "No unversioned files under the selection": "No unversioned files under the selection",
+  "Added {count} files to version control": "Added {count} files to version control",
+  "Show Git Log": "Show Git Log",
+  "Show History for File": "Show History for File",
+  "Show History for Selection": "Show History for Selection",
+  "Add to VCS": "Add to VCS",
+  "Checkout Tag or Revision…": "Checkout Tag or Revision…",
+  "Next Change": "Next Change",
+  "Previous Change": "Previous Change"
 }

@@ -1931,6 +1931,20 @@ impl EditorPane {
         crate::vcs::blame::hunks_at_row(&self.change_hunks.borrow(), row, row)
     }
 
+    /// vcs.nextChange / vcs.prevChange (gotoChange, gutter.ts): the
+    /// first hunk strictly after / before the caret, or None when the
+    /// caret sits in the last / first hunk.
+    pub fn step_change_hunk(&self, forward: bool) -> Option<u32> {
+        let row = self.cursor.line;
+        let hunks = self.change_hunks.borrow();
+        let target = if forward {
+            hunks.iter().find(|h| h.start > row)
+        } else {
+            hunks.iter().filter(|h| h.start < row).max_by_key(|h| h.start)
+        };
+        target.map(|h| h.start)
+    }
+
     /// vcs.stageGutterChange / vcs.unstageGutterChange (gutter.ts
     /// updateStagedLines): the caret's hunks move between index and working
     /// copy. Only hunks with the matching staging flag take part; a plain
