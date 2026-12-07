@@ -62,6 +62,7 @@ as slices are defined, never delete history — supersede instead.
 | A2 usages + hierarchy (find.usages/showUsages ⌥F7/⌥⌘F7, type/call hierarchy ⌃H/⌃⌥H)         | Done        | 0f93e3c40 (usages/mod.rs: UsageRow grouping, summary plurals, ReferencesIncomplete note; hierarchy/mod.rs dialog with Supertypes/Subtypes; caret_context word extraction; 12 tests; locale template collision with existing "No usages of '{name}'" resolved by reuse)                                                                                                                                                                                                                                                                                                                                                  |
 | A2 remainder: bookmarks + tab depth + IDE zoom                                              | Done        | 54b682236 (bookmarks model+picker+tool window+gutter provider per store.ts, 0-based lines; PinTab/ReopenClosedTab ring 50/closeOthers/closeAll per tabs.ts, pinned exempt from close-others; ZOOM_STEPS+nextZoom verbatim, with_zoom scales theme fonts, ZoomChanged rides the settings commit flow; +19 shell tests, 11 en keys, zh already carried them)                                                                                                                                                                                                                                                              |
 | A3 keymap page (preset decision: 12)                                                        | Done        | 08b40d0a1 (visualstudio+resharper pairs into presets.json via the gen script, PRESET_ORDER 12, welcome titles, twelve_presets test) + c263bd8b4 (keymap_page.rs 2747 LOC: resolve/tree/conflicts/shortcut-query core, preset Select + gear menu Duplicate/Rename/Restore/Delete, search + by-shortcut toolbar, capture dialog w/ dispatcher suspend + 1200ms chord, live apply via BindingTable.with_overrides, keymapOverrides/customKeymaps persistence, 7 uitest verbs, format_binding + WhenExpr Display; +23 tests, 16 en keys zh all present; mouse shortcuts + XML import + JSON export deferred per brief gaps) |
+| A3 remainder: File Types page + Local History + language pages                              | Done        | 60183fb28 (file_types_page.rs 701 LOC: fileTypes.ts diff port effective/add/remove/apply_pattern_edit/hashbangs + tidy, Recognized/Ignored tabs w/ filter + modified badge, settings_set Global commits + settings_updated refresh; localHistoryDays 1-365 / localHistoryMaxMb 16-16384 rows on Behavior; Python/Java/JavaScript Runtime/Go row-pages w/ enum validation + scope split, jdtls trio Global, runTarget+associatedApplications skipped on record; page list 8→13, uitest titles now derived; +29 tests, en +20 keys zh +7 additive)                                                                        |
 | github S7 (issues tool window + share/gist)                                                 | Not started | scope candidate, survey github.md S7                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Perf audit (busy loops, leaks, live CPU) + UI foundations audit (2026-12-07)                | Done        | verdicts: PASS on 800%-CPU (idle 0.1%, RSS flat ~200MB, 73 threads; perf/report.md); UI mostly well set (0 hardcoded colors, tx used, focus machinery tested; perf/ui-foundations.md). Fixes: 7565263f5 (agents drain drop-exit, Notify-wake terminal/run drains, NotificationStore cap 200) + c9cba8db3 (tab close real button, tx-wrap automations/settings, tree focus ring)                                                                                                                                                                                                                                         |
 | welcome 5-6                                                                                 | Done        | 1cd70f8a3                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -73,18 +74,17 @@ as slices are defined, never delete history — supersede instead.
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
 | run              | config editor (EditConfigsDialog/ConfigForm/ConfigChooser), runList/applySettings/attach/test reports, producers, services pane rows, Tomcat/JVM panels, test tree, console links/filters, remote run | Not started |
 | vcs              | branch ops (create/checkout/rebase/stash/shelf/push/pull), log+graph, blame, shelf/patches, SVN browser, BranchWidget, commit amend/recent messages/author override, DiffEditor depth                 | Not started |
-| settings         | keymap editor page, appearance/theme pages, per-language pages, fileTypes, list row kind (risk 13)                                                                                                    | In progress |
+| settings         | keymap editor page, appearance/theme pages, per-language pages, fileTypes, list row kind (risk 13)                                                                                                    | Done (A3)   |
 | terminal         | link detection (OSC 8 + URL click), font zoom, find-in-terminal, scrollback setting, splits verify, shell-integration marks                                                                           | Not started |
 | problems/history | not surveyed (small surfaces)                                                                                                                                                                         | Unverified  |
 
 ## Resume state (updated every session end)
 
-Last session ended clean: tree clean at `c263bd8b4` (A3 keymap page
-landed: 08b40d0a1 12-preset parity + c263bd8b4 the page itself; A2 complete
-before it; perf+UI audit fix lanes before that), swarm empty. A3 next
-slices: File Types page + Local History rows + Java/Node/Go/Python
-row-pages in flight (frog lane, brief at
-`gpui-evidence/a3-settings-remainder/brief.md`). Deferred keymap items on record:
+Last session ended clean: tree clean at `60183fb28` (A3 settings parity
+landed: 08b40d0a1 + c263bd8b4 keymap page, 7d2cd6c7f board, 60183fb28
+File Types page + Local History rows + Java/Node/Go/Python row-pages;
+A2 complete before it; perf+UI audit fix lanes before that), swarm
+empty. A3 done; next wave picks from the todo below. Deferred keymap items on record:
 mouse shortcuts, IntelliJ XML import, JSON export, settings search
 dynamicLabels. Deferred UI findings live in perf/ui-foundations.md (spacing
 sweep, div-button migration to a shared primitive, vcs palette). Deferred
@@ -93,7 +93,10 @@ settings-page items on record (survey
 or no shell surface yet): appearance depth rows (showMainToolbar, showStatusBar,
 navigationBar, compact mode, main menu style), presentation assistant page,
 notifications rows + groups map, dateFormats rows; plus node.runTarget (A6),
-interpreter-list UIs, jsonSchemas page. The session
+interpreter-list UIs, jsonSchemas page, associatedApplications row (zero
+consumers). File Types page follow-ups on record: split-pane Recognized
+tab layout, dedicated uitest verbs (on request), Behavior section
+headings for Local History. The session
 branch is fast-forwarded into `gpui` (same tip); `gpui` is the porting line —
 session branches check out on top of it and ff back into it (see the
 openidea_builder skill). `origin/gpui` is 74 commits behind local: push only
@@ -131,15 +134,7 @@ menu_model ruling, keymap list row kind (risk 13).
 
 ## Todo (next actions)
 
-1. **Settings File Types + language pages** — A3 remainder in flight (frog
-   lane, brief at
-   `~/.jcode/scratch/gpui-evidence/a3-settings-remainder/brief.md`): File
-   Types page (custom body, Recognized/Ignored tabs), Local History rows,
-   Java/Node/Go/Python row-pages. Keymap page landed (08b40d0a1 +
-   c263bd8b4); appearance depth, presentation assistant, notifications,
-   dateFormats cut for honesty (no consumer or shell surface), on record in
-   the resume state.
-2. **VCS branch ops** — BranchWidget + branch create/checkout/stash/push/pull
+1. **VCS branch ops** — BranchWidget + branch create/checkout/stash/push/pull
    via `vcs/` ops. TS branchOps.ts 1941 LOC as reference. Survey brief done:
    `~/.jcode/scratch/gpui-evidence/vcs-branch-survey/brief.md`
    (ide-host already exposes every op — zero backend work; `vcs_remote` :2026
@@ -147,27 +142,27 @@ menu_model ruling, keymap list row kind (risk 13).
    branch label exists but the popup doesn't; slice order popup+checkout →
    create/rename → delete+undo → stash → fetch/pull/push → merge/rebase;
    favorites persistence needs a decision).
-3. **Terminal link detection** — OSC 8 + URL click in `terminal/grid.rs`.
+2. **Terminal link detection** — OSC 8 + URL click in `terminal/grid.rs`.
    Smallest terminal gap. Survey brief done:
    `~/.jcode/scratch/gpui-evidence/terminal-links-survey/brief.md`
    (two TS systems: OSC 8 + URL regex; plain left click opens, no modifier;
    Cell gets `link: Option<u16>` + `Grid.links` table; OSC 8 ignored today at
    grid.rs:817; no open-URL op in shell yet — OS opener in main.rs with
    https? gate; path links are a follow-up lane).
-4. **Run config editor** — EditConfigsDialog port. Blocks debugger launch
+3. **Run config editor** — EditConfigsDialog port. Blocks debugger launch
    picker and the producers' full parity. Survey brief done:
    `~/.jcode/scratch/gpui-evidence/run-config-survey/brief.md`
    (ide-host exposes full run-config CRUD incl. `run_save_configs` +
    templates + import — zero backend work; 34 builtin types in scope;
    new `run/edit_dialog.rs` + `run/config_types.rs`; trap: TS persists
    only non-detected user configs, store.ts:699).
-5. **Github S6 editor-inlay follow-up** — review mode's editor contribution
+4. **Github S6 editor-inlay follow-up** — review mode's editor contribution
    (inlays/gutters in text editors, reviewMode/editor.tsx) + arming
    `github.pullRequest.reviewMode.showDiff`; the diff-view half landed
    (6f9e6bc8c).
-6. **Github S7 (issues/gist)** — after maintainer scope ruling; lowest value
+5. **Github S7 (issues/gist)** — after maintainer scope ruling; lowest value
    per survey.
-7. **Agents S8 + database S5/S6 + debugger S7/S8** — parked on risks 15/16
+6. **Agents S8 + database S5/S6 + debugger S7/S8** — parked on risks 15/16
    and the scope question; revisit after maintainer rulings.
 
 Sizing note: items 1-4 are each one worker lane, roughly a session each;
