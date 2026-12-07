@@ -105,7 +105,12 @@ on user ask.
    grid.rs:817; no open-URL op in shell yet — OS opener in main.rs with
    https? gate; path links are a follow-up lane).
 4. **Run config editor** — EditConfigsDialog port. Blocks debugger launch
-   picker and the producers' full parity.
+   picker and the producers' full parity. Survey brief done:
+   `~/.jcode/scratch/gpui-evidence/run-config-survey/brief.md`
+   (ide-host exposes full run-config CRUD incl. `run_save_configs` +
+   templates + import — zero backend work; 34 builtin types in scope;
+   new `run/edit_dialog.rs` + `run/config_types.rs`; trap: TS persists
+   only non-detected user configs, store.ts:699).
 5. **Github S6 editor-inlay follow-up** — review mode's editor contribution
    (inlays/gutters in text editors, reviewMode/editor.tsx) + arming
    `github.pullRequest.reviewMode.showDiff`; the diff-view half landed
