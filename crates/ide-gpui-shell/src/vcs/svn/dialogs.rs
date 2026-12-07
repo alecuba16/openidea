@@ -578,7 +578,7 @@ impl SvnOverlay {
                     Ok(()) => {
                         this.error = None;
                         let t = i18n::text_catalogs(cx);
-                        cx.emit(SvnEvent::Done { title: t.tx("Relocated to {url}", &[("url", target.as_str())]) });
+                        cx.emit(SvnEvent::Done { title: t.tx("Relocated to {value}", &[("value", target.as_str())]) });
                     }
                     Err(e) => this.error = Some(e.message.clone()),
                 }
