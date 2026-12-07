@@ -32,7 +32,7 @@ use crate::database::console::{ExecutionState, RunOutcome};
 use crate::debugger;
 use crate::debugger::breakpoints::{GutterClick, GutterClickButton};
 use crate::editor::find_strip::FindStrip;
-use crate::gutter::{BreakpointLineDecorations, GutterLineDecorations, GutterMark};
+use crate::gutter::{BookmarkLineDecorations, BreakpointLineDecorations, GutterLineDecorations, GutterMark};
 use crate::theme::IslandsTheme;
 use gpui_kit::Focusable;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -598,10 +598,11 @@ async fn sync_and_save(
 pub fn editor_pane(
     path: PathBuf,
     breakpoints: Arc<Mutex<debugger::DebuggerState>>,
+    bookmarks: Arc<Mutex<Vec<crate::bookmarks::Bookmark>>>,
     window: &Window,
     cx: &mut App,
 ) -> Entity<EditorPane> {
-    cx.new(|cx| EditorPane::new(path, breakpoints, window, cx))
+    cx.new(|cx| EditorPane::new(path, breakpoints, bookmarks, window, cx))
 }
 
 /// What the editor pane tells the workbench about. The pane never renders
@@ -633,6 +634,10 @@ pub enum EditorPaneEvent {
     /// the shell runs the caret's statement through the db-side explain
     /// plumbing (`db_explain`, console.rs `explain`).
     ConsoleExplainRequested,
+    /// A bookmark changed (F3, the gutter's ⌘-click): the pane toggled on
+    /// the shared list; the shell refreshes its surfaces off the same
+    /// store, the event only carries the notify.
+    BookmarksChanged,
 }
 
 impl gpui_kit::gpui::EventEmitter<EditorPaneEvent> for EditorPane {}
@@ -739,6 +744,18 @@ pub struct EditorPane {
     /// separate from `gutter_marks` so the two diagnostics swap sites
     /// never have to preserve breakpoint entries.
     breakpoint_marks: Rc<RefCell<Vec<crate::debugger::breakpoints::BreakpointMark>>>,
+    /// The shell's shared bookmark list (bookmarks.rs Bookmark, 0-based
+    /// lines): the pane reads its file's entries into `bookmark_marks` and
+    /// toggles on it (F3 / ⌘-click); the shell's picker reads the same
+    /// store. The breakpoints Arc<Mutex> pattern.
+    bookmarks: Arc<Mutex<Vec<crate::bookmarks::Bookmark>>>,
+    /// The bookmark marks the fourth gutter provider paints
+    /// (bookmarks/gutter.ts's markers): this file's entries, refreshed
+    /// after every toggle (and on load).
+    bookmark_marks: Rc<RefCell<Vec<crate::bookmarks::Bookmark>>>,
+    /// The bookmark provider's collection (its own slot so the diagnostics
+    /// and breakpoint swap sites never touch it).
+    bookmark_collection: Option<LineDecorationCollection>,
     /// The editor's line-decoration collection the provider is registered in.
     gutter_collection: Option<LineDecorationCollection>,
     /// The breakpoint provider's own collection (create_line_decorations
@@ -902,6 +919,7 @@ impl EditorPane {
     pub fn new(
         path: PathBuf,
         breakpoints: Arc<Mutex<debugger::DebuggerState>>,
+        bookmarks: Arc<Mutex<Vec<crate::bookmarks::Bookmark>>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1023,6 +1041,7 @@ impl EditorPane {
         Self {
             host,
             breakpoints,
+            bookmarks,
             runtime,
             path,
             state: PaneState::Loading,
@@ -1053,6 +1072,8 @@ impl EditorPane {
             diagnostics_by_source: BTreeMap::new(),
             gutter_marks: Rc::new(RefCell::new(Vec::new())),
             breakpoint_marks: Rc::new(RefCell::new(Vec::new())),
+            bookmark_marks: Rc::new(RefCell::new(Vec::new())),
+            bookmark_collection: None,
             gutter_collection: None,
             breakpoint_collection: None,
             diagnostics_collection: None,
@@ -1171,6 +1192,15 @@ impl EditorPane {
                         cx,
                     )
                 });
+                // Bookmark marks, bookmarks/gutter.ts: a FOURTH provider on
+                // its own collection; the marks come from the shell's
+                // shared list (this file's entries, refresh_bookmark_marks).
+                let bookmark_collection = editor.update(cx, |state, cx| {
+                    state.create_line_decorations_collection(
+                        Rc::new(BookmarkLineDecorations::new(self.bookmark_marks.clone())),
+                        cx,
+                    )
+                });
                 // executionMarks.ts `executionMarks`: a THIRD gutter
                 // provider plus the wash and frame collections, all on
                 // their own slots so the diagnostics swap sites never
@@ -1250,10 +1280,15 @@ impl EditorPane {
                 self.rainbow_collection = rainbow_collection;
                 self.gutter_collection = Some(gutter_collection);
                 self.breakpoint_collection = Some(breakpoint_collection);
+                self.bookmark_collection = Some(bookmark_collection);
                 self.execution_collection = Some(execution_collection);
                 self.execution_washes = Some(execution_washes);
                 self.execution_frames = Some(execution_frames);
                 self.diagnostics_collection = Some(diagnostics_collection);
+                // Bookmarks may exist from an earlier session of this file
+                // (the shared list is global): paint the marks now
+                // (bookmarks/gutter.ts's create-time build).
+                self.refresh_bookmark_marks(cx);
                 // signature.rs: the per-document fetcher. doc_generation rides
                 // the fold stamp (RefreshGuard is the pane's editor-generation
                 // idiom — every handle_edits bump already invalidates in-flight
@@ -1773,6 +1808,52 @@ impl EditorPane {
         let marks = self.breakpoints.lock().map(|store| store.gutter_marks(&self.path)).unwrap_or_default();
         *self.breakpoint_marks.borrow_mut() = marks;
         cx.notify();
+    }
+
+    /// The bookmark marks for this file out of the shared list
+    /// (bookmarks/gutter.ts fileBookmarks); called on load and after every
+    /// toggle.
+    pub fn refresh_bookmark_marks(&mut self, cx: &mut Context<Self>) {
+        let marks = self
+            .bookmarks
+            .lock()
+            .map(|list| crate::bookmarks::for_doc(&list, &self.path).into_iter().cloned().collect())
+            .unwrap_or_default();
+        *self.bookmark_marks.borrow_mut() = marks;
+        cx.notify();
+    }
+
+    /// The 0-based caret line's text, `lineText` for the bookmark's label
+    /// (search/index.ts). None while the doc is still loading.
+    fn line_text(&self, line: u32) -> Option<String> {
+        let PaneState::Ready { doc, .. } = &self.state else { return None };
+        doc.text.lines().nth(line as usize).map(str::to_owned)
+    }
+
+    /// F3 / navigate.toggleBookmark (search/index.ts:544-565, the caret
+    /// arm): toggle the caret line's bookmark on the shared list. The
+    /// description (a selection) and the gutter-click arm land here too —
+    /// every caller funnels into one toggle.
+    pub fn toggle_bookmark_at_caret(&mut self, cx: &mut Context<Self>) {
+        let line = self.cursor_position(cx).line;
+        let text = self.line_text(line).unwrap_or_default();
+        self.toggle_bookmark_at(line, &text, cx);
+    }
+
+    /// The shared toggle (store.ts toggleBookmark): the pane owns the
+    /// gutter marks, the shell owns the list; the event lets the shell's
+    /// surfaces refresh.
+    pub fn toggle_bookmark_at(&mut self, line: u32, text: &str, cx: &mut Context<Self>) {
+        if let Ok(mut list) = self.bookmarks.lock() {
+            *list = crate::bookmarks::toggle_bookmark(&list, &self.path, line, text);
+        }
+        self.refresh_bookmark_marks(cx);
+        cx.emit(EditorPaneEvent::BookmarksChanged);
+    }
+
+    /// The shared list's snapshot, for the shell's picker / tool window.
+    pub fn bookmarks_snapshot(&self) -> Vec<crate::bookmarks::Bookmark> {
+        self.bookmarks.lock().map(|list| list.clone()).unwrap_or_default()
     }
 
     /// executionMarks.ts `executionMarks`: the console pane binds this
@@ -2299,6 +2380,20 @@ impl EditorPane {
             return;
         }
         let Some(row) = hit.row else { return };
+        // bookmarks/gutter.ts capture-phase mousedown: a plain ⌘-click
+        // (Ctrl-click off macOS) toggles a bookmark and must never reach
+        // the breakpoint handler; shift/alt combinations stay with the
+        // breakpoints.
+        if button == GutterClickButton::Left
+            && event.modifiers.platform
+            && !event.modifiers.shift
+            && !event.modifiers.alt
+        {
+            let line = row as u32;
+            let text = self.line_text(line).unwrap_or_default();
+            self.toggle_bookmark_at(line, &text, cx);
+            return;
+        }
         let path = self.path.clone();
         let line = row as u32;
         let present = self.breakpoints.lock().map(|store| store.breakpoints.has_at(&path, line)).unwrap_or(false);

@@ -1,6 +1,7 @@
 // GPUI shell entry point; implementation starts this round.
 pub mod actions;
 pub mod agents;
+pub mod bookmarks;
 pub mod database;
 pub mod debugger;
 pub mod diff;
@@ -31,6 +32,7 @@ pub mod usages;
 pub mod vcs;
 pub mod welcome;
 pub mod workbench;
+pub mod zoom;
 
 /// The one theme definition, `ide_gpui::platform::theme::Theme`. The old
 /// shell-side `IslandsTheme` name stays as an alias so call sites read the

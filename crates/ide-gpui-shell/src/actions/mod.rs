@@ -214,6 +214,34 @@ pub enum ShellAction {
     /// navigate.callHierarchy (code-insight/index.ts:198, ⌃⌥H
     /// intellij-macos.ts:29): the call hierarchy of the caret method.
     OpenCallHierarchy,
+    /// navigate.toggleBookmark (search/index.ts:544, F3): bookmark the
+    /// caret's line, or remove its bookmark. The gutter's ⌘-click and the
+    /// editor context menu funnel into the same row.
+    ToggleBookmark,
+    /// navigate.showBookmarks (search/index.ts:629, ⌘F3): the bookmarks
+    /// picker over the shell's bookmark list.
+    ShowBookmarks,
+    /// toolwindow.bookmarks (search/index.ts:260's "bookmarks" tool
+    /// window, anchor left-secondary in IDEA; the port shows it in the
+    /// left slot like Structure).
+    ActivateBookmarks,
+    /// editor.pinTab (actions.ts:1869): pin/unpin the active tab; pinned
+    /// tabs sort first and are exempt from close-others/all.
+    PinTab,
+    /// editor.reopenClosedTab (actions.ts:1883): reopen the last closed
+    /// tab off the ring.
+    ReopenClosedTab,
+    /// editor.closeOtherTabs (actions.ts:1824): close every unpinned tab
+    /// except the active one.
+    CloseOtherTabs,
+    /// editor.closeAllTabs (actions.ts:1834): close every unpinned tab.
+    CloseAllTabs,
+    /// view.zoomIn / view.zoomOut / view.resetZoom
+    /// (appearanceRuntime.ts:162-192): step the persisted
+    /// appearance.zoom along ZOOM_STEPS / reset to 100.
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -271,6 +299,7 @@ pub fn install(cx: &mut App) {
     install_debug(cx);
     install_notebook(cx);
     install_agents(cx);
+    install_view(cx);
 }
 
 /// The toolwindow.* family, the settings row and the run config chooser
@@ -302,6 +331,11 @@ fn install_toolwindows(cx: &App) {
     // Usages"); the TS toolwindow.usages row registers from the table
     // (toolwindows/actions.ts:194), no preset binds it.
     register(cx, spec("toolwindow.usages", "Find Usages", None, None, ShellAction::ActivateUsages));
+    // search/index.ts:260-269's "bookmarks" tool window (anchor left,
+    // secondary next to Structure in IDEA; the port's left slot holds it).
+    // The toolwindow.* family registers from the tool-window table in TS
+    // (title "Bookmarks"); no preset binds it.
+    register(cx, spec("toolwindow.bookmarks", "Bookmarks", None, None, ShellAction::ActivateBookmarks));
 }
 
 /// Tab cycling + search-everywhere entry points (diff-plan §1a rows).
@@ -320,6 +354,19 @@ fn install_navigate(cx: &App) {
     );
     register(cx, spec("editor.nextTab", "Select Next Tab", Some(TABS_WHEN), None, ShellAction::NextTab));
     register(cx, spec("editor.prevTab", "Select Previous Tab", Some(TABS_WHEN), None, ShellAction::PrevTab));
+    // The tab-depth rows (actions.ts:1824/:1834/:1869/:1883). closeOther /
+    // closeAll / pin are palette-only in TS (the tab context menu owns
+    // them); presets bind reopenClosedTab on netbeans only (:3051).
+    register(cx, spec("editor.closeOtherTabs", "Close Other Tabs", Some(TABS_WHEN), None, ShellAction::CloseOtherTabs));
+    register(
+        cx,
+        spec("editor.closeAllTabs", "Close All Tabs", Some("editorTabsOpen"), None, ShellAction::CloseAllTabs),
+    );
+    register(
+        cx,
+        spec("editor.pinTab", "Pin / Unpin Tab", Some("editorTabsOpen || toolWindowFocus"), None, ShellAction::PinTab),
+    );
+    register(cx, spec("editor.reopenClosedTab", "Reopen Closed Tab", None, None, ShellAction::ReopenClosedTab));
     // The old arm's search_everywhere.is_none() guard moves into the drain
     // handler (open_search_everywhere keeps its own guard semantics).
     register(
@@ -383,6 +430,17 @@ fn install_navigate(cx: &App) {
     register(
         cx,
         spec("navigate.typeHierarchy", "Type Hierarchy", Some(EDITOR_WHEN), None, ShellAction::OpenTypeHierarchy),
+    );
+    // The bookmark rows (search/index.ts:544/:629). F3 / ⌘F3 ride
+    // presets.json's navigate.toggleBookmark / navigate.showBookmarks
+    // rows on the intellij presets (no binding on the others).
+    register(
+        cx,
+        spec("navigate.toggleBookmark", "Toggle Bookmark", Some("projectOpen"), None, ShellAction::ToggleBookmark),
+    );
+    register(
+        cx,
+        spec("navigate.showBookmarks", "Show Bookmarks", Some("projectOpen"), None, ShellAction::ShowBookmarks),
     );
 }
 
@@ -934,6 +992,15 @@ fn install_agents(cx: &App) {
     // replyActions.ts:75, hidden: the reply target (task + turn) resolves
     // at the drain from the open session's selection.
     register(cx, spec("agents.rollBackToMessage", "Roll Back to Here", None, None, ShellAction::RollBackToMessage));
+}
+
+/// view.* rows (appearanceRuntime.ts zoomActions :162-192): the IDE zoom
+/// family over the persisted `appearance.zoom`. Titles are the TS literals;
+/// the preset bindings already ship (view.zoomIn ⌃⌘= etc. per preset).
+fn install_view(cx: &App) {
+    register(cx, spec("view.zoomIn", "Zoom In IDE", None, None, ShellAction::ZoomIn));
+    register(cx, spec("view.zoomOut", "Zoom Out IDE", None, None, ShellAction::ZoomOut));
+    register(cx, spec("view.resetZoom", "Reset IDE Zoom", None, None, ShellAction::ResetZoom));
 }
 
 #[cfg(test)]

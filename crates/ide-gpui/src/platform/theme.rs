@@ -679,6 +679,38 @@ impl Theme {
         Self { density, ..self.clone() }
     }
 
+    /// The same theme under an IDE zoom percent (appearanceRuntime.ts's
+    /// zoom half): the font sizes scale, lh_code keeps its ratio to
+    /// fs_code. The percent itself is not stored on the theme — callers
+    /// keep the settings value and re-derive.
+    pub fn with_zoom(&self, percent: u32) -> Self {
+        let factor = percent as f32 / 100.0;
+        let mut theme = self.clone();
+        theme.font_size_ui *= factor;
+        theme.font_size_small *= factor;
+        theme.font_size_tiny *= factor;
+        theme.font_size_code *= factor;
+        theme.line_height_code *= factor;
+        theme
+    }
+
+    /// The theme's font metrics as the Typography the render sites use
+    /// (`IslandsTheme::TYPOGRAPHY` is the un-zoomed base; this carries the
+    /// density/zoom the theme instance holds).
+    pub fn typography(&self) -> Typography {
+        Typography {
+            font_ui: self.font_ui,
+            font_mono: self.font_mono,
+            fs_ui: self.font_size_ui,
+            fs_small: self.font_size_small,
+            fs_tiny: self.font_size_tiny,
+            fs_code: self.font_size_code,
+            fs_input_large: Self::TYPOGRAPHY.fs_input_large * (self.font_size_ui / Self::TYPOGRAPHY.fs_ui),
+            lh_code: self.line_height_code,
+            fw_title: Self::TYPOGRAPHY.fw_title,
+        }
+    }
+
     /// The size tokens under the theme's density (tokens.css normal block vs
     /// `:root[data-compact]`).
     pub fn density_tokens(&self) -> DensityTokens {

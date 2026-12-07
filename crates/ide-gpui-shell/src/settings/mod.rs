@@ -40,6 +40,9 @@ pub enum SettingsWindowEvent {
     /// the active text catalog and re-localizes action titles
     /// (`installLocaleSync`, locale.ts). The overlay already shows the value.
     LocaleChanged(String),
+    /// The user committed `appearance.zoom`; the shell re-derives the
+    /// theme's font sizes (appearanceRuntime.ts setZoom).
+    ZoomChanged(u32),
     /// The user asked to close the window (Escape or the close button).
     Closed,
 }
@@ -167,6 +170,7 @@ impl SettingsWindow {
         let scope = row.scope;
         let theme_key = row.key == "appearance.theme";
         let locale_key = row.key == "appearance.locale";
+        let zoom_key = row.key == "appearance.zoom";
         let row_key = row.key;
         let commit_idx = row_idx;
         let result = runtime.spawn_blocking(move || settings_set(&host, WindowRegistry::MAIN, scope, key, raw));
@@ -184,6 +188,9 @@ impl SettingsWindow {
                         }
                         if locale_key {
                             cx.emit(SettingsWindowEvent::LocaleChanged(this.settings.appearance.locale.clone()));
+                        }
+                        if zoom_key {
+                            cx.emit(SettingsWindowEvent::ZoomChanged(this.settings.appearance.zoom));
                         }
                     }
                     Err(message) => this.error = Some((row_key, message)),

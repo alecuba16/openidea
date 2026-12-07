@@ -6596,5 +6596,16 @@
   "Supertypes": "Supertypes",
   "Subtypes": "Subtypes",
   "Find Usages": "Find Usages",
-  "Call Hierarchy": "Call Hierarchy"
+  "Call Hierarchy": "Call Hierarchy",
+  "Toggle Bookmark": "Toggle Bookmark",
+  "Show Bookmarks": "Show Bookmarks",
+  "Bookmarks": "Bookmarks",
+  "No bookmarks": "No bookmarks",
+  "Pin / Unpin Tab": "Pin / Unpin Tab",
+  "Reopen Closed Tab": "Reopen Closed Tab",
+  "Close Other Tabs": "Close Other Tabs",
+  "Close All Tabs": "Close All Tabs",
+  "Zoom In IDE": "Zoom In IDE",
+  "Zoom Out IDE": "Zoom Out IDE",
+  "Reset IDE Zoom": "Reset IDE Zoom"
 }

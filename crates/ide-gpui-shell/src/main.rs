@@ -179,6 +179,20 @@ struct Shell {
     /// The Notifications tool window (right slot, activate.ts:98's
     /// "notifications"); mounted once, shown/hidden by right_window.
     notifications: Option<Entity<NotificationsToolWindow>>,
+    /// The effective IDE zoom percent (`appearance.zoom`, 50-300); 100 is
+    /// identity. Applied on top of the theme (apply_theme), so both the
+    /// boot load and every settings commit re-derive the fonts.
+    zoom: u32,
+    /// The shell's shared bookmark list (bookmarks.rs Bookmark): the editor
+    /// panes toggle on it, the picker and the Bookmarks tool window read
+    /// it. The breakpoints Arc<Mutex> pattern.
+    bookmarks: Arc<Mutex<Vec<ide_gpui_shell::bookmarks::Bookmark>>>,
+    /// The mounted Bookmarks tool window (left slot, search/index.ts:260's
+    /// "bookmarks"), built once in construct_ready.
+    bookmarks_window: Option<Entity<ide_gpui_shell::bookmarks::window::BookmarksToolWindow>>,
+    /// The closed-tabs ring behind editor.reopenClosedTab (tabs.rs
+    /// ClosedTabs, tabs.ts:50 MAX_CLOSED).
+    closed_tabs: ide_gpui_shell::tabs::ClosedTabs,
     _debug_events: Option<ipc::Subscription>,
 }
 
@@ -309,6 +323,7 @@ enum LeftWindow {
     Commit,
     Github,
     Database,
+    Bookmarks,
 }
 
 impl LeftWindow {
@@ -321,6 +336,7 @@ impl LeftWindow {
             Self::Commit => "commit",
             Self::Github => "pullRequests",
             Self::Database => "database",
+            Self::Bookmarks => "bookmarks",
         }
         .to_string()
     }
@@ -542,6 +558,18 @@ impl Shell {
         })
         .detach();
         self.notifications = Some(notifications);
+        // The Bookmarks tool window over the same shared list the panes
+        // toggle (search/index.ts:260's "bookmarks"; a row jumps).
+        let bookmarks_store = self.bookmarks.clone();
+        let bookmarks_window: Entity<ide_gpui_shell::bookmarks::window::BookmarksToolWindow> =
+            cx.new(|cx| ide_gpui_shell::bookmarks::window::BookmarksToolWindow::new(bookmarks_store, window, cx));
+        cx.subscribe_in(&bookmarks_window, window, |shell, _, event, window, cx| match event {
+            ide_gpui_shell::bookmarks::window::BookmarksEvent::OpenBookmark { path, line } => {
+                shell.open_editor_at(path.clone(), *line, 0, window, cx);
+            }
+        })
+        .detach();
+        self.bookmarks_window = Some(bookmarks_window);
         let find: Entity<FindToolWindow> = cx.new(|cx| FindToolWindow::new(window, cx));
         let vcs: Entity<VcsToolWindow> = cx.new(|cx| VcsToolWindow::new(window, cx));
         cx.subscribe_in(&vcs, window, move |shell, vcs, event, window, cx| match event {
@@ -708,17 +736,22 @@ impl Shell {
         let theme_host = ide_gpui::platform::ipc::host(cx);
         cx.spawn(async move |this, cx| {
             let runtime = theme_host.runtime.clone();
-            let mode = runtime
+            let mode_and_zoom = runtime
                 .spawn_blocking(move || {
-                    ide_host::ops::project::settings_get(&theme_host, ide_gpui::platform::window::WindowRegistry::MAIN)
-                        .appearance
-                        .theme
-                        .to_string()
+                    let settings = ide_host::ops::project::settings_get(
+                        &theme_host,
+                        ide_gpui::platform::window::WindowRegistry::MAIN,
+                    );
+                    (settings.appearance.theme.to_string(), settings.appearance.zoom)
                 })
                 .await
-                .unwrap_or_else(|_| "light".to_string());
+                .unwrap_or_else(|_| ("light".to_string(), 100));
             this.update_in(cx, |shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>| {
-                shell.apply_theme(mode, cx);
+                // Zoom rides the same task the theme does (applyZoom's load
+                // half): the percent lands before apply_theme builds the
+                // theme, so the boot theme already carries the zoom.
+                shell.zoom = ide_gpui_shell::zoom::normalize_zoom(mode_and_zoom.1);
+                shell.apply_theme(mode_and_zoom.0, cx);
             })
             .ok();
         })
@@ -1048,6 +1081,10 @@ impl Shell {
             LeftWindow::Commit => vcs.read(cx).is_focused(window, cx),
             LeftWindow::Github => github.read(cx).is_focused(window, cx),
             LeftWindow::Database => database.read(cx).is_focused(window, cx),
+            LeftWindow::Bookmarks => self
+                .bookmarks_window
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).focus_handle().contains_focused(window, cx)),
         }
     }
 
@@ -1059,6 +1096,10 @@ impl Shell {
             LeftWindow::Commit => vcs.read(cx).focus_handle(),
             LeftWindow::Github => github.read(cx).focus_handle(),
             LeftWindow::Database => database.read(cx).focus_handle(),
+            LeftWindow::Bookmarks => match &self.bookmarks_window {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
         };
         window.focus(&focus, cx);
     }
@@ -1076,6 +1117,7 @@ impl Shell {
                 if window_id == LeftWindow::Commit
                     || window_id == LeftWindow::Github
                     || window_id == LeftWindow::Database
+                    || window_id == LeftWindow::Bookmarks
                 {
                     self.left_window = LeftWindow::Project;
                     self.focus_editor_after_dock_hide(window, cx);
@@ -1212,6 +1254,13 @@ impl Shell {
             // pane's current level.
             EditorPaneEvent::HighlightingLevelMenuRequested => {
                 shell.open_highlighting_level_menu(pane, window, cx);
+            }
+            // A pane toggled a bookmark: the Bookmarks tool window re-reads
+            // the shared list on its next render, the notify is the wake.
+            EditorPaneEvent::BookmarksChanged => {
+                if let Some(bookmarks) = &shell.bookmarks_window {
+                    bookmarks.update(cx, |_, cx| cx.notify());
+                }
             }
             // The console toolbar's Explain Plan (console.tsx:509-512 → store.ts
             // :2424 explainConsole): resolve the caret's statement, run it
@@ -1420,9 +1469,36 @@ impl Shell {
     fn apply_theme(&mut self, mode: String, cx: &mut Context<Self>) {
         self.theme_mode = mode.clone();
         let resolved = self.resolve_theme_mode(&mode, cx);
-        let theme = IslandsTheme::new(resolved);
+        let theme = IslandsTheme::new(resolved).with_zoom(self.zoom);
         ide_gpui::platform::theme::switch(cx, theme.clone());
         self.theme = theme;
+        cx.notify();
+    }
+
+    /// view.zoomIn / view.zoomOut / view.resetZoom's shared half
+    /// (appearanceRuntime.ts setZoom): set the percent, persist it through
+    /// `settings_set` and re-derive the theme's fonts. The settings row's
+    /// commit takes the same path through its own event.
+    fn apply_zoom(&mut self, percent: u32, cx: &mut Context<Self>) {
+        let percent = ide_gpui_shell::zoom::normalize_zoom(percent);
+        self.zoom = percent;
+        // with_zoom scales from the zoom-free base, so rebuild the theme
+        // from the mode the same way apply_theme does (never stack zooms).
+        let resolved = self.resolve_theme_mode(&self.theme_mode, cx);
+        let theme = IslandsTheme::new(resolved).with_zoom(percent);
+        ide_gpui::platform::theme::switch(cx, theme.clone());
+        self.theme = theme;
+        let host = ide_gpui::platform::ipc::host(cx).clone();
+        let runtime = host.runtime.clone();
+        runtime.spawn_blocking(move || {
+            let _ = ide_host::ops::project::settings_set(
+                &host,
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                ide_workspace::settings::SettingsScope::Global,
+                "appearance.zoom".to_string(),
+                percent.to_string(),
+            );
+        });
         cx.notify();
     }
 
@@ -1449,6 +1525,7 @@ impl Shell {
         cx.subscribe_in(&settings, window, |shell, _, event: &SettingsWindowEvent, window, cx| match event {
             SettingsWindowEvent::ThemeModeChanged(mode) => shell.apply_theme(mode.clone(), cx),
             SettingsWindowEvent::LocaleChanged(locale) => shell.apply_locale(locale.clone(), cx),
+            SettingsWindowEvent::ZoomChanged(percent) => shell.apply_zoom(*percent, cx),
             SettingsWindowEvent::Closed => {
                 shell.settings_window = None;
                 shell.focus_tree_after_overlay(window, cx);
@@ -2954,7 +3031,7 @@ impl Shell {
             false
         };
         if !reuse {
-            let pane = editor_pane(path, self.debugger.clone(), window, cx);
+            let pane = editor_pane(path, self.debugger.clone(), self.bookmarks.clone(), window, cx);
             self.subscribe_pane(&pane, window, cx);
             if let ShellState::Ready { editor, .. } = &mut self.state {
                 *editor = Some(pane);
@@ -2987,6 +3064,8 @@ impl Shell {
             _ => None,
         };
         let Some(new_active) = outcome else { return };
+        // removeTabs records the closed tab for reopenClosedTab (tabs.ts:279).
+        self.closed_tabs.record([path.clone()]);
         match new_active {
             // list emptied: same path cmd+w takes, pane dropped
             None => {
@@ -3057,6 +3136,15 @@ impl Shell {
         } else {
             None
         };
+        // The closed path feeds the reopen ring (removeTabs records it).
+        let closed_path = if let ShellState::Ready { tabs, .. } = &self.state {
+            tabs.entries().iter().find(|entry| entry.active).map(|entry| entry.path.clone())
+        } else {
+            None
+        };
+        if let Some(path) = closed_path {
+            self.closed_tabs.record([path]);
+        }
         let next = match &mut self.state {
             ShellState::Ready { editor, tabs, .. } => match tabs.close_active() {
                 // last tab closed: drop the pane, the placeholder returns;
@@ -4775,6 +4863,116 @@ impl Shell {
                 })
                 .detach();
             }
+            // navigate.toggleBookmark (F3): the caret arm — the pane owns the
+            // toggle and the gutter marks (search/index.ts:561-565).
+            A::ToggleBookmark => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.toggle_bookmark_at_caret(cx));
+                }
+            }
+            // navigate.showBookmarks (⌘F3): the bookmarks picker over the
+            // shared list (BookmarkPopup.tsx; NavPickerOverlay Rows).
+            A::ShowBookmarks => {
+                let bookmarks = self
+                    .ready_editor()
+                    .map(|pane| pane.read(cx).bookmarks_snapshot())
+                    .or_else(|| self.bookmarks.lock().ok().map(|list| list.clone()))
+                    .unwrap_or_default();
+                let rows = bookmarks
+                    .into_iter()
+                    .map(|b| PickerRow {
+                        name: ide_gpui_shell::bookmarks::bookmark_label(&b).to_owned(),
+                        detail: ide_gpui_shell::bookmarks::window::BookmarksToolWindow::row_detail(&b.path, b.line),
+                        path: b.path,
+                        line: b.line,
+                        col: 0,
+                    })
+                    .collect();
+                self.open_nav_picker("Show Bookmarks", PickerSource::Rows(rows), window, cx);
+            }
+            // toolwindow.bookmarks: the left slot's Bookmarks window.
+            A::ActivateBookmarks => self.activate_left_window(LeftWindow::Bookmarks, window, cx),
+            // editor.pinTab: the active tab's pin flips (togglePin).
+            A::PinTab => {
+                let active = if let ShellState::Ready { tabs, .. } = &self.state {
+                    tabs.entries().iter().find(|e| e.active).map(|e| e.path.clone())
+                } else {
+                    None
+                };
+                let Some(active) = active else { return };
+                if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.toggle_pin(&active);
+                }
+                cx.notify();
+            }
+            // editor.reopenClosedTab: pop the ring, open the tab again
+            // (reopenClosed; openKeys filter drops already-open ones).
+            A::ReopenClosedTab => {
+                let open: Vec<PathBuf> = if let ShellState::Ready { tabs, .. } = &self.state {
+                    tabs.entries().iter().map(|e| e.path.clone()).collect()
+                } else {
+                    Vec::new()
+                };
+                let Some(path) = self.closed_tabs.pop_closed_not_open(&open) else { return };
+                self.open_editor(path, window, cx);
+            }
+            // editor.closeOtherTabs: keep the active tab and the pinned ones
+            // (closeOthers). The pane swaps only when it showed a closed
+            // file; the survivor's activate already moved the marker.
+            A::CloseOtherTabs => {
+                let active = if let ShellState::Ready { tabs, .. } = &self.state {
+                    tabs.entries().iter().find(|e| e.active).map(|e| e.path.clone())
+                } else {
+                    None
+                };
+                let Some(keep) = active else { return };
+                let (closed, active) = if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.close_others(&keep)
+                } else {
+                    return;
+                };
+                self.closed_tabs.record(closed);
+                let visible_changed = if let ShellState::Ready { editor, .. } = &self.state {
+                    editor.as_ref().is_some_and(|p| p.read(cx).path() != keep)
+                } else {
+                    false
+                };
+                if visible_changed {
+                    if let Some(next) = active {
+                        self.open_editor(next, window, cx);
+                    }
+                } else {
+                    cx.notify();
+                }
+            }
+            // editor.closeAllTabs: everything closes, the pane drops
+            // (closeEverything's single-pane arm).
+            A::CloseAllTabs => {
+                let closed = if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.close_all()
+                } else {
+                    return;
+                };
+                self.closed_tabs.record(closed);
+                if let ShellState::Ready { editor, status, structure, .. } = &mut self.state {
+                    *editor = None;
+                    status.caret = None;
+                    structure.update(cx, |structure, cx| structure.set_document(None, None, cx));
+                }
+                self.hovered_tab = None;
+                cx.notify();
+            }
+            // view.zoomIn / view.zoomOut: step along ZOOM_STEPS;
+            // view.resetZoom back to 100 (appearanceRuntime.ts:162-192).
+            A::ZoomIn => {
+                let next = ide_gpui_shell::zoom::next_zoom(self.zoom, 1);
+                self.apply_zoom(next, cx);
+            }
+            A::ZoomOut => {
+                let next = ide_gpui_shell::zoom::next_zoom(self.zoom, -1);
+                self.apply_zoom(next, cx);
+            }
+            A::ResetZoom => self.apply_zoom(100, cx),
         }
     }
 
@@ -4901,6 +5099,13 @@ impl Render for Shell {
                     LeftWindow::Commit => self.island(Some("Commit".into())).child(vcs.clone()),
                     LeftWindow::Github => self.island(Some("Pull Requests".into())).child(github.clone()),
                     LeftWindow::Database => self.island(Some("Database".into())).child(database.clone()),
+                    // The Bookmarks window keeps the reference's title
+                    // (search/index.ts:262's "Bookmarks").
+                    LeftWindow::Bookmarks => self
+                        .bookmarks_window
+                        .as_ref()
+                        .map(|pane| self.island(Some("Bookmarks".into())).child(pane.clone()))
+                        .unwrap_or_else(|| self.island(Some("Bookmarks".into()))),
                 };
                 let structure_island = self
                     .structure_visible
@@ -5764,6 +5969,10 @@ fn main() {
                         nav_history: ide_gpui_shell::navigation::NavHistory::default(),
                         nav_picker: None,
                         notifications: None,
+                        zoom: 100,
+                        bookmarks: Arc::new(Mutex::new(Vec::new())),
+                        bookmarks_window: None,
+                        closed_tabs: ide_gpui_shell::tabs::ClosedTabs::default(),
                         database_results: BTreeMap::new(),
                         // The drain's queue source: dropping this field would
                         // unsubscribe (Subscription's Drop), so the Shell owns
@@ -6421,6 +6630,10 @@ mod tests {
             nav_history: ide_gpui_shell::navigation::NavHistory::default(),
             nav_picker: None,
             notifications: None,
+            zoom: 100,
+            bookmarks: Arc::new(Mutex::new(Vec::new())),
+            bookmarks_window: None,
+            closed_tabs: ide_gpui_shell::tabs::ClosedTabs::default(),
             database_results: BTreeMap::new(),
             // No drain in tests: the field only keeps boot's subscription
             // alive (drop = unsubscribe), and no test emits debug events.

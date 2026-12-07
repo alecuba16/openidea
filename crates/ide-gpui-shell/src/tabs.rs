@@ -300,6 +300,42 @@ impl TabsList {
         self.entries[idx].active = true;
         Some(self.entries[idx].path.clone())
     }
+
+    /// closeOthers (tabs.ts:289-293): every unpinned tab except `keep`
+    /// closes; the survivor activates. Returns the closed paths in strip
+    /// order (the caller records them for reopenClosedTab) and the newly
+    /// active path, or None when the close emptied the list.
+    pub fn close_others(&mut self, keep: &PathBuf) -> (Vec<PathBuf>, Option<PathBuf>) {
+        let targets: Vec<PathBuf> =
+            self.entries.iter().filter(|e| !e.pinned && e.path != *keep).map(|e| e.path.clone()).collect();
+        for path in &targets {
+            self.close_tab(path);
+        }
+        // close_tab moved the selection already (left-then-right rule); if
+        // `keep` itself was never active and no close moved it, activate it
+        // now like closeOthers' activateTab.
+        if !self.entries.iter().any(|e| e.active)
+            && let Some(entry) = self.entries.iter_mut().find(|e| e.path == *keep)
+        {
+            entry.active = true;
+        }
+        let active = self.entries.iter().find(|e| e.active).map(|e| e.path.clone());
+        (targets, active)
+    }
+
+    /// closeAll (tabs.ts:295-298, keepPinned false): every tab closes,
+    /// pinned included — the "but Pinned" variant is TS's separate
+    /// closeAllButPinned row, not this one (tabs.ts:6's survival list names
+    /// Close Others / Left / Right / All but Pinned, not Close All).
+    /// Returns the closed paths in strip order and the (empty) active
+    /// state.
+    pub fn close_all(&mut self) -> Vec<PathBuf> {
+        let targets: Vec<PathBuf> = self.entries.iter().map(|e| e.path.clone()).collect();
+        for path in &targets {
+            self.close_tab(path);
+        }
+        targets
+    }
 }
 
 /// The reference's OpenTabOptions slice the editor strip uses (tabs.ts:160):
@@ -339,6 +375,55 @@ impl OpenOptions {
 /// Plain data, unit-testable.
 pub fn close_x_visible(active: bool, hovered: bool) -> bool {
     active || hovered
+}
+
+/// The closed-tabs ring behind editor.reopenClosedTab (tabs.ts:50 MAX_CLOSED
+/// — the shell keeps the reference's 50; the brief's 10 was the IDEA
+/// default, the TS code says 50 and the port follows the code). Most
+/// recently closed last: `pop` is the reopen order, `removeTabs`'s
+/// `closed.reverse()` push order.
+#[derive(Debug, Default, Clone)]
+pub struct ClosedTabs {
+    entries: Vec<PathBuf>,
+}
+
+impl ClosedTabs {
+    /// MAX_CLOSED (tabs.ts:49).
+    pub const MAX: usize = 50;
+
+    /// Record closed tabs, oldest entry first (removeTabs reverses its
+    /// batch so the last-closed lands last).
+    pub fn record(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        for path in paths {
+            self.entries.retain(|p| *p != path);
+            self.entries.push(path);
+        }
+        let overflow = self.entries.len().saturating_sub(Self::MAX);
+        if overflow > 0 {
+            self.entries.drain(0..overflow);
+        }
+    }
+
+    /// reopenClosed (tabs.ts:350-365): pop the most recent entry that is
+    /// not already open (the open filter is the caller's; here only the
+    /// pop, with already-open entries skipped and dropped like the
+    /// reference's while-loop continue).
+    pub fn pop_closed_not_open(&mut self, open: &[PathBuf]) -> Option<PathBuf> {
+        while let Some(entry) = self.entries.pop() {
+            if !open.contains(&entry) {
+                return Some(entry);
+            }
+        }
+        None
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 /// The per-entry close-X rule the strip asks for: the CSS visibility plus the
@@ -715,6 +800,84 @@ mod tests {
         assert!(tabs.open(key.clone()));
         assert!(!tabs.open(key));
         assert_eq!(tabs.entries().len(), 1);
+    }
+
+    // --- close others / close all / reopen ----------------------------------
+
+    #[test]
+    fn close_others_keeps_the_survivor_and_the_pinned() {
+        // closeOthers (tabs.ts:289-293): everything unpinned except `keep`.
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open(p("b.rs"));
+        tabs.open(p("c.rs"));
+        tabs.toggle_pin(&p("a.rs"));
+        tabs.toggle_pin(&p("c.rs"));
+        tabs.open(p("b.rs"));
+        let (closed, active) = tabs.close_others(&p("b.rs"));
+        assert_eq!(closed, Vec::<PathBuf>::new(), "b is the only unpinned tab");
+        assert_eq!(active, Some(p("b.rs")));
+        // Unpin one so closeOthers has work: a and c pinned, b kept, d goes.
+        tabs.open(p("d.rs"));
+        let (closed, active) = tabs.close_others(&p("b.rs"));
+        assert_eq!(closed, vec![p("d.rs")]);
+        assert_eq!(active, Some(p("b.rs")));
+        let paths: Vec<_> = tabs.entries().iter().map(|e| e.path.clone()).collect();
+        assert!(paths.contains(&p("a.rs")) && paths.contains(&p("c.rs")), "pinned survive");
+    }
+
+    #[test]
+    fn close_others_activates_the_survivor() {
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open(p("b.rs"));
+        tabs.open(p("c.rs"));
+        // c active; close others keeping a (an inactive tab).
+        let (closed, active) = tabs.close_others(&p("a.rs"));
+        assert_eq!(closed, vec![p("b.rs"), p("c.rs")]);
+        assert_eq!(active, Some(p("a.rs")), "the survivor activates");
+        assert!(tabs.entries()[0].active);
+    }
+
+    #[test]
+    fn close_all_empties_the_strip_pinned_included() {
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open(p("b.rs"));
+        tabs.toggle_pin(&p("a.rs"));
+        let closed = tabs.close_all();
+        assert_eq!(closed, vec![p("a.rs"), p("b.rs")], "pinned included");
+        assert!(tabs.is_empty());
+    }
+
+    #[test]
+    fn the_closed_ring_pops_most_recent_first_and_skips_open_ones() {
+        let mut closed = ClosedTabs::default();
+        closed.record([p("a.rs"), p("b.rs"), p("c.rs")]);
+        assert_eq!(closed.pop_closed_not_open(&[]), Some(p("c.rs")));
+        assert_eq!(closed.pop_closed_not_open(&[]), Some(p("b.rs")));
+        assert_eq!(closed.pop_closed_not_open(&[]), Some(p("a.rs")));
+        assert_eq!(closed.pop_closed_not_open(&[]), None);
+        // Already-open entries are skipped (and dropped) like reopenClosed's
+        // while-loop.
+        closed.record([p("a.rs"), p("b.rs")]);
+        assert_eq!(closed.pop_closed_not_open(&[p("b.rs")]), Some(p("a.rs")));
+        assert_eq!(closed.pop_closed_not_open(&[p("b.rs")]), None);
+    }
+
+    #[test]
+    fn the_closed_ring_caps_at_max_and_dedupe_re_closes() {
+        let mut closed = ClosedTabs::default();
+        for i in 0..(ClosedTabs::MAX + 5) {
+            closed.record([p(&format!("f{i}.rs"))]);
+        }
+        assert_eq!(closed.len(), ClosedTabs::MAX);
+        assert_eq!(closed.pop_closed_not_open(&[]), Some(p(&format!("f{}.rs", ClosedTabs::MAX + 4))));
+        // Re-closing a file moves it to the end (no duplicate entry).
+        closed.record([p("f0.rs"), p("f1.rs")]);
+        closed.record([p("f0.rs")]);
+        let top = closed.pop_closed_not_open(&[]).unwrap();
+        assert_eq!(top, p("f0.rs"));
     }
 
     #[test]

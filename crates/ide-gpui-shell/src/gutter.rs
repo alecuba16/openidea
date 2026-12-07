@@ -171,6 +171,42 @@ impl LineDecorationProvider for BreakpointLineDecorations {
     }
 }
 
+/// One bookmark as a kit line decoration (bookmarks/gutter.ts's marker,
+/// non-mnemonic arm): the bookmark glyph in the gutter's icon column, no
+/// row band. The accent token matches the reference's --accent bookmark.
+pub fn bookmark_line_decoration(theme: &IslandsTheme, mark: &crate::bookmarks::Bookmark) -> LineDecoration {
+    LineDecoration::new(mark.line as usize).with_gutter_icon("icons/bookmark.svg", theme.palette.accent)
+}
+
+/// The bookmark provider: same shape as the breakpoint one, over the
+/// shell's bookmark list filtered to the pane's file (the store is global,
+/// the marks are per-file, bookmarks/gutter.ts fileBookmarks).
+pub struct BookmarkLineDecorations {
+    marks: Rc<RefCell<Vec<crate::bookmarks::Bookmark>>>,
+}
+
+impl BookmarkLineDecorations {
+    pub fn new(marks: Rc<RefCell<Vec<crate::bookmarks::Bookmark>>>) -> Self {
+        Self { marks }
+    }
+}
+
+impl LineDecorationProvider for BookmarkLineDecorations {
+    fn line_decorations(&self, rows: Range<usize>, cx: &gpui_kit::App) -> Vec<LineDecoration> {
+        let theme = ide_gpui::platform::theme::theme(cx);
+        let marks = self.marks.borrow();
+        marks
+            .iter()
+            .filter(|mark| rows.contains(&(mark.line as usize)))
+            .map(|mark| bookmark_line_decoration(theme, mark))
+            .collect()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
+    }
+}
+
 /// The pane's gutter provider: the editor asks it every frame for the visible
 /// rows, it answers from the shared marks snapshot. Icon column on: the kit
 /// reserves the column for every row so the gutter keeps its width while
@@ -352,5 +388,16 @@ mod tests {
         let decorations = provider.visible_decorations(0..2, &theme);
         assert_eq!(decorations.len(), 1);
         assert_eq!(decorations[0].row(), 0);
+    }
+
+    #[test]
+    fn bookmark_decorations_paint_the_gutter_icon_on_the_0based_row() {
+        use crate::bookmarks::Bookmark;
+        let theme = IslandsTheme::light();
+        let mark = Bookmark { path: std::path::PathBuf::from("a.rs"), line: 4, text: "let x".into() };
+        let decoration = bookmark_line_decoration(&theme, &mark);
+        assert_eq!(decoration.row(), 4, "IPC 0-based line is the row");
+        assert!(decoration.background().is_none(), "no row band");
+        assert_eq!(decoration.gutter_icon().map(|(icon, _)| icon.to_string()), Some("icons/bookmark.svg".into()));
     }
 }
