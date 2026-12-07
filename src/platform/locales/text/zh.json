@@ -2733,7 +2733,7 @@
   "No merge conflicts": "没有合并冲突",
   "No merge, rebase, cherry-pick or revert in progress": "没有正在进行的合并、变基、拣选或还原",
   "No method declaration on this line": "此行没有方法声明",
-  "No notifications": "没有通知",
+  "No notifications": "无通知",
   "No occurrences found": "未找到匹配项",
   "No patterns": "没有模式",
   "No plugin selected": "未选择插件",
@@ -3209,7 +3209,7 @@
   "Rebuild Project": "重新构建项目",
   "Recent Actions": "最近的操作",
   "Recent Files": "最近的文件",
-  "Recent Locations": "最近的位置",
+  "Recent Locations": "最近位置",
   "Recent Projects": "最近的项目",
   "Recent Projects…": "最近的项目…",
   "Recent commit messages": "最近的提交消息",
@@ -12955,5 +12955,12 @@
   "Version control commands run by the IDE appear here.": "IDE 运行的版本控制命令会显示在这里。",
   "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "较新的格式无法改回，旧版 Subversion 客户端将无法读取该工作副本。",
   "Other files ({count})": "其他文件 ({count})",
-  "OpenIDEA": "OpenIDEA"
+  "OpenIDEA": "OpenIDEA",
+  "Type a name": "输入名称",
+  "Press Enter to delete": "按 Enter 删除",
+  "Delete {name}?": "删除 {name}？",
+  "Mark All Read": "全部标为已读",
+  "Unread: {count}": "未读：{count}",
+  "File operation failed": "文件操作失败",
+  "Cannot read the file for the diff": "无法读取差异文件"
 }

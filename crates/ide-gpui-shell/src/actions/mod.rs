@@ -56,6 +56,7 @@ pub enum ShellAction {
     ActivateCommit,
     ActivateGit,
     ActivateTerminal,
+    ActivateNotifications,
     ChooseRunConfig,
     Rerun,
     CloseTab,
@@ -185,6 +186,20 @@ pub enum ShellAction {
     ReviewPreviousComment,
     ReviewNextComment,
     ShowReviewDiff,
+    /// The navigation suite (search/index.ts:364-437): back/forward over
+    /// the caret-jump ring, goto class/symbol pickers, switcher and
+    /// recent locations, file structure (index.ts:527).
+    NavigateBack,
+    NavigateForward,
+    OpenGotoClass,
+    OpenGotoSymbol,
+    OpenRecentLocations,
+    OpenFileStructure,
+    SwitcherForward,
+    SwitcherBack,
+    /// find.inPath (search/index.ts:459): Find in Files scoped to the
+    /// tree's selection.
+    FindInPath,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -268,6 +283,7 @@ fn install_toolwindows(cx: &App) {
     register(cx, spec("toolwindow.commit", "Commit", None, None, ShellAction::ActivateCommit));
     register(cx, spec("toolwindow.git", "Git", None, None, ShellAction::ActivateGit));
     register(cx, spec("toolwindow.terminal", "Terminal", None, None, ShellAction::ActivateTerminal));
+    register(cx, spec("toolwindow.notifications", "Notifications", None, None, ShellAction::ActivateNotifications));
 }
 
 /// Tab cycling + search-everywhere entry points (diff-plan §1a rows).
@@ -307,6 +323,35 @@ fn install_navigate(cx: &App) {
     // bind Ctrl Ctrl (presets.json runAnything.show rows), which the
     // dispatcher's DoubleModifierRecognizer drives.
     register(cx, spec("runAnything.show", "Run Anything…", Some("projectOpen"), None, ShellAction::OpenRunAnything));
+    // The navigation suite, search/index.ts:364-437 / :527. TS binds all
+    // of these in intellij-macos.ts (navigate.back/forward :20-21,
+    // gotoClass :10, gotoSymbol :12, switcher :16-17, recentLocations :19,
+    // fileStructure :26) and find.inPath :75; the Rust presets.json
+    // already carries the same rows, so the bindings resolve.
+    register(cx, spec("navigate.back", "Back", Some("projectOpen"), None, ShellAction::NavigateBack));
+    register(cx, spec("navigate.forward", "Forward", Some("projectOpen"), None, ShellAction::NavigateForward));
+    register(cx, spec("navigate.gotoClass", "Go to Class…", Some("projectOpen"), None, ShellAction::OpenGotoClass));
+    register(cx, spec("navigate.gotoSymbol", "Go to Symbol…", Some("projectOpen"), None, ShellAction::OpenGotoSymbol));
+    register(
+        cx,
+        spec(
+            "navigate.recentLocations",
+            "Recent Locations",
+            Some("projectOpen"),
+            None,
+            ShellAction::OpenRecentLocations,
+        ),
+    );
+    register(
+        cx,
+        spec("navigate.fileStructure", "File Structure", Some("projectOpen"), None, ShellAction::OpenFileStructure),
+    );
+    register(cx, spec("navigate.switcher", "Switcher", Some("projectOpen"), None, ShellAction::SwitcherForward));
+    register(
+        cx,
+        spec("navigate.switcherBack", "Switcher (Backward)", Some("projectOpen"), None, ShellAction::SwitcherBack),
+    );
+    register(cx, spec("find.inPath", "Find in Files…", Some("projectOpen"), None, ShellAction::FindInPath));
 }
 
 /// The editor-pane keys (diff-plan §1b rows). Every handler is a queue

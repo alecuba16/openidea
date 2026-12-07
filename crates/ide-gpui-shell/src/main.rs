@@ -34,6 +34,8 @@ use ide_gpui_shell::github::list::{GithubPane, GithubPaneEvent, github_pane};
 use ide_gpui_shell::github::review::{ReviewHook, ReviewHookEvent, review_hook};
 use ide_gpui_shell::github::timeline::{TimelineEditor, timeline_editor};
 use ide_gpui_shell::history::{HistoryToolWindow, HistoryToolWindowEvent};
+use ide_gpui_shell::navigation::pickers::{NavPickerOverlay, PickerEvent, PickerRow, PickerSource};
+use ide_gpui_shell::notifications::{NotificationLevel, NotificationsEvent, NotificationsToolWindow};
 use ide_gpui_shell::problems::{ProblemsToolWindow, ProblemsToolWindowEvent};
 use ide_gpui_shell::project_trust::{TrustEvent, TrustOverlay, needs_prompt};
 use ide_gpui_shell::run::{RunPane, default_selection};
@@ -163,6 +165,15 @@ struct Shell {
     /// per-path `results` map): the explain arm folds plans in here
     /// until the results pane (S8) renders them.
     database_results: BTreeMap<PathBuf, ResultsModel>,
+    /// The caret-jump ring behind navigate.back/forward and
+    /// navigate.recentLocations (navigation::NavHistory).
+    nav_history: ide_gpui_shell::navigation::NavHistory,
+    /// The open nav picker (gotoClass/gotoSymbol/recentLocations/
+    /// fileStructure), one at a time like search_everywhere.
+    nav_picker: Option<Entity<NavPickerOverlay>>,
+    /// The Notifications tool window (right slot, activate.ts:98's
+    /// "notifications"); mounted once, shown/hidden by right_window.
+    notifications: Option<Entity<NotificationsToolWindow>>,
     _debug_events: Option<ipc::Subscription>,
 }
 
@@ -263,14 +274,17 @@ enum ShellState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RightWindow {
     Agents,
+    Notifications,
 }
 
 impl RightWindow {
     /// The reference tool-window id, the string setFocusedToolWindow publishes
-    /// as activeToolWindow (store.ts:869): agents/model.ts:10 "agents".
+    /// as activeToolWindow (store.ts:869): agents/model.ts:10 "agents",
+    /// activate.ts:98 "notifications".
     fn context_id(self) -> String {
         match self {
             Self::Agents => "agents",
+            Self::Notifications => "notifications",
         }
         .to_string()
     }
@@ -513,6 +527,14 @@ impl Shell {
         let name = snapshot.name.clone();
         let root = snapshot.root.clone();
         let tree: Entity<ProjectTree> = cx.new(|cx| ProjectTree::new(snapshot, cx));
+        let notifications: Entity<NotificationsToolWindow> = cx.new(|cx| NotificationsToolWindow::new(window, cx));
+        cx.subscribe_in(&notifications, window, |shell, _, event: &NotificationsEvent, _window, _cx| match event {
+            NotificationsEvent::OpenFile(_path, _line, _col) => {
+                let _ = shell;
+            }
+        })
+        .detach();
+        self.notifications = Some(notifications);
         let find: Entity<FindToolWindow> = cx.new(|cx| FindToolWindow::new(window, cx));
         let vcs: Entity<VcsToolWindow> = cx.new(|cx| VcsToolWindow::new(window, cx));
         cx.subscribe_in(&vcs, window, move |shell, vcs, event, window, cx| match event {
@@ -637,9 +659,28 @@ impl Shell {
             }
         })
         .detach();
-        cx.subscribe_in(&tree, window, move |shell, _, event, window, cx| {
-            let ProjectTreeEvent::OpenFile(path) = event;
-            shell.open_editor(path.clone(), window, cx);
+        cx.subscribe_in(&tree, window, move |shell, _, event, window, cx| match event {
+            ProjectTreeEvent::OpenFile(path) => {
+                shell.open_editor(path.clone(), window, cx);
+            }
+            ProjectTreeEvent::FileOpDone { op, path, ok, message } => {
+                if *ok {
+                    // The reference opens a new file in the editor
+                    // (NewPopup's create-then-open).
+                    if matches!(op, ide_gpui_shell::tree::FileOpKind::NewFile) {
+                        shell.open_editor(path.clone(), window, cx);
+                    }
+                } else {
+                    // notifications().notify, notificationStore.ts's error
+                    // balloon: the op's failure surfaces in the center.
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Error,
+                        &i18n::text_catalogs(cx).tx("File operation failed", &[]),
+                        message.clone(),
+                    );
+                    shell.refresh_notifications(cx);
+                }
+            }
         })
         .detach();
         let status_host = ide_gpui::platform::ipc::host(cx);
@@ -1073,28 +1114,44 @@ impl Shell {
         (n > 0).then_some(n)
     }
 
+    /// The Notifications stripe badge: unread notifications, `None` when
+    /// zero like the Agents badge.
+    fn notifications_badge(&self, _cx: &App) -> Option<usize> {
+        let n = ide_gpui_shell::notifications::store_unread_count();
+        (n > 0).then_some(n)
+    }
+
     /// activateToolWindow for the right slot (store.ts:642-647): hidden ->
     /// show+focus, shown but unfocused -> focus, focused -> hide with the
     /// editor refocus. agents.showToolWindow runs this (index.ts:511).
     fn activate_right_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = if let ShellState::Ready { agents, .. } = &self.state {
-            agents.read(cx).focus_handle().contains_focused(window, cx)
-        } else {
-            return;
+        self.activate_right_window_on(RightWindow::Agents, window, cx);
+    }
+
+    /// The same toggle for an explicit right-window target (the Agents
+    /// stripe button passes Agents; the Notifications stripe passes its
+    /// pane).
+    fn activate_right_window_on(&mut self, target: RightWindow, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = match (target, &self.state) {
+            (RightWindow::Agents, ShellState::Ready { agents, .. }) => agents.read(cx).focus_handle(),
+            (RightWindow::Notifications, _) => match self.notifications.as_ref() {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
+            (RightWindow::Agents, _) => return,
         };
+        let focused = focus.contains_focused(window, cx);
         match (self.right_window, focused) {
-            (Some(RightWindow::Agents), true) => {
+            (Some(current), true) if current == target => {
                 self.right_window = None;
                 self.focus_editor_after_dock_hide(window, cx);
             }
-            (Some(RightWindow::Agents), false) => {
-                let ShellState::Ready { agents, .. } = &self.state else { return };
-                window.focus(&agents.read(cx).focus_handle(), cx);
+            (Some(current), false) if current == target => {
+                window.focus(&focus, cx);
             }
-            (None, _) => {
-                self.right_window = Some(RightWindow::Agents);
-                let ShellState::Ready { agents, .. } = &self.state else { return };
-                window.focus(&agents.read(cx).focus_handle(), cx);
+            (None, _) | (_, _) => {
+                self.right_window = Some(target);
+                window.focus(&focus, cx);
             }
         }
         cx.notify();
@@ -1131,6 +1188,11 @@ impl Shell {
             // cmd+b on one definition: same file already moved by the pane,
             // another file goes through the shell's own open path.
             EditorPaneEvent::DefinitionGotoRequested { path, line, col } => {
+                shell.nav_history.record(ide_gpui_shell::navigation::CaretLocation {
+                    path: path.clone(),
+                    line: *line,
+                    col: *col,
+                });
                 shell.open_editor_at(path.clone(), *line, *col, window, cx);
             }
             // Several definitions: the chooser overlay, navigation.ts's popup.
@@ -1262,6 +1324,11 @@ impl Shell {
         let chooser = cx.new(|cx| DefinitionChooser::new(targets, window, cx));
         cx.subscribe_in(&chooser, window, |shell, _, event: &DefinitionChooserEvent, window, cx| match event {
             DefinitionChooserEvent::Chosen { path, line, col } => {
+                shell.nav_history.record(ide_gpui_shell::navigation::CaretLocation {
+                    path: path.clone(),
+                    line: *line,
+                    col: *col,
+                });
                 shell.open_editor_at(path.clone(), *line, *col, window, cx);
                 shell.definition_chooser = None;
                 shell.focus_editor_after_overlay(window, cx);
@@ -1401,6 +1468,11 @@ impl Shell {
                 // Recents feed on opens, tracking.ts activeEditorChanged: mark
                 // at the shell's open point so every SE accept lands in the list.
                 shell.mark_recent(&ide_gpui::platform::ipc::host(cx), path.clone());
+                shell.nav_history.record(ide_gpui_shell::navigation::CaretLocation {
+                    path: path.clone(),
+                    line: *line,
+                    col: *col,
+                });
                 shell.open_editor_at(path.clone(), *line, *col, window, cx);
                 shell.search_everywhere = None;
                 // The reference closes first, then the opened editor owns
@@ -1427,6 +1499,119 @@ impl Shell {
         });
         self.search_everywhere = Some(overlay);
         cx.notify();
+    }
+
+    /// Wakes the Notifications tool window's render after a push into the
+    /// shared store (the zustand subscription's GPUI stand-in).
+    fn refresh_notifications(&mut self, cx: &mut Context<Self>) {
+        if let Some(notifications) = &self.notifications {
+            notifications.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    /// Opens a nav picker overlay (gotoClass / gotoSymbol /
+    /// recentLocations / fileStructure), the search-everywhere popup
+    /// pattern with its own data source.
+    fn open_nav_picker(
+        &mut self,
+        title: &'static str,
+        source: PickerSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.nav_picker = None;
+        let overlay = cx.new(|cx| NavPickerOverlay::new(title, source, window, cx));
+        cx.subscribe_in(&overlay, window, |shell, _, event: &PickerEvent, window, cx| match event {
+            PickerEvent::Accepted { path, line, col } => {
+                shell.nav_history.record(ide_gpui_shell::navigation::CaretLocation {
+                    path: path.clone(),
+                    line: *line,
+                    col: *col,
+                });
+                shell.open_editor_at(path.clone(), *line, *col, window, cx);
+                shell.nav_picker = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            PickerEvent::Closed => {
+                shell.nav_picker = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
+        self.nav_picker = Some(overlay);
+        cx.notify();
+    }
+
+    /// navigate.back: rewind the caret-jump ring and land there.
+    fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(location) = self.nav_history.back() {
+            self.open_editor_at(location.path, location.line, location.col, window, cx);
+        }
+    }
+
+    /// navigate.forward: advance the caret-jump ring.
+    fn navigate_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(location) = self.nav_history.forward() {
+            self.open_editor_at(location.path, location.line, location.col, window, cx);
+        }
+    }
+
+    /// find.inPath: the tree's selection as the Find tool window's scope,
+    /// then the Find tool window opens focused (the Find in Files popup's
+    /// scope field, pre-filled from the selection).
+    fn find_in_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ShellState::Ready { tree, find, .. } = &self.state else { return };
+        let root = tree.read(cx).model_root().to_path_buf();
+        let selected = tree.read(cx).selected().map(Path::to_path_buf);
+        let scope = ide_gpui_shell::find::directory_scope(&root, selected.as_deref());
+        find.update(cx, |find, cx| find.set_scope(scope, cx));
+        self.show_bottom_window(BottomWindow::Find, window, cx);
+    }
+
+    /// The Switcher over recent files (navigate.switcher's cycleSwitcher):
+    /// the SE overlay on Files pre-opened, the reference's popup over the
+    /// same list.
+    fn open_switcher(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search_everywhere_on(SeCategory::Files, _window, cx);
+    }
+
+    /// navigate.fileStructure: the active file's outline in the picker
+    /// (FileStructurePopup.tsx); doc_outline over the shell's doc id when
+    /// the editor is open, path-only otherwise.
+    fn open_file_structure(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let ShellState::Ready { editor, .. } = &self.state else { return };
+        let Some(pane) = editor.clone() else { return };
+        let path = pane.read(cx).path().to_path_buf();
+        let doc = pane.read(cx).doc_id();
+        let host = ide_gpui::platform::ipc::host(cx);
+        let picker_title: &'static str = "File Structure";
+        cx.spawn(async move |this, cx| {
+            let outline = ide_gpui_shell::structure::load_outline(&host, path.clone(), doc).await;
+            let _ = this.update_in(cx, move |shell: &mut Shell, window: &mut Window, cx| {
+                let rows = outline
+                    .map(|items| {
+                        let mut rows = Vec::new();
+                        ide_gpui_shell::structure::flatten_outline(&items, 0, &mut rows);
+                        rows
+                    })
+                    .unwrap_or_default();
+                let rows = rows
+                    .into_iter()
+                    .map(|node| PickerRow {
+                        name: node.name,
+                        detail: String::new(),
+                        path: path.clone(),
+                        line: node.line,
+                        col: node.col,
+                    })
+                    .collect();
+                shell.open_nav_picker(picker_title, PickerSource::Rows(rows), window, cx);
+            });
+        })
+        .detach();
     }
 
     /// Opens the Run Anything popup (RunAnything.tsx), with the shell's
@@ -1758,10 +1943,16 @@ impl Shell {
                                     shell.open_editor(path, window, cx);
                                 }
                             }
-                            // notifications().notify, the shell has no
-                            // toast surface yet; the failure lands in the
-                            // log like other host-op errors.
-                            Err(e) => tracing::warn!("cannot create scratch file: {e}"),
+                            // notifications().notify: the failure surfaces
+                            // in the notification center now.
+                            Err(e) => {
+                                ide_gpui_shell::notifications::notify(
+                                    NotificationLevel::Error,
+                                    &i18n::text_catalogs(cx).tx("Cannot create scratch file", &[]),
+                                    Some(e.to_string()),
+                                );
+                                shell.refresh_notifications(cx);
+                            }
                         }
                     });
                 })
@@ -1784,7 +1975,14 @@ impl Shell {
             let outcome = create_buffer(&host, current).await;
             let _ = this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx| match outcome {
                 Ok(path) => shell.open_editor(path, window, cx),
-                Err(e) => tracing::warn!("cannot create scratch buffer: {e}"),
+                Err(e) => {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Error,
+                        &i18n::text_catalogs(cx).tx("Cannot create scratch buffer", &[]),
+                        Some(e.to_string()),
+                    );
+                    shell.refresh_notifications(cx);
+                }
             });
         })
         .detach();
@@ -2634,10 +2832,16 @@ impl Shell {
                         shell.open_diff_input(DiffInput::compare_texts_titled(before, after, None, title), window, cx);
                     }
                     // Both op paths return Err when the read fails; the
-                    // reference shows the diff window's error state, the
-                    // port has no notification surface yet, so the honest
-                    // no-op keeps the current surface.
-                    None => cx.notify(),
+                    // reference shows the diff window's error state —
+                    // notificationStore's error balloon here.
+                    None => {
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Error,
+                            &i18n::text_catalogs(cx).tx("Cannot read the file for the diff", &[]),
+                            None,
+                        );
+                        shell.refresh_notifications(cx);
+                    }
                 }
             })
             .ok();
@@ -3872,6 +4076,7 @@ impl Shell {
             A::ActivateCommit => self.activate_left_window(LeftWindow::Commit, window, cx),
             A::ActivateGit => self.activate_bottom_window(BottomWindow::Git, window, cx),
             A::ActivateTerminal => self.activate_bottom_window(BottomWindow::Terminal, window, cx),
+            A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),
             A::ChooseRunConfig => {
                 let run = if let ShellState::Ready { run, .. } = &self.state {
                     run.clone()
@@ -4281,6 +4486,42 @@ impl Shell {
             A::OpenScratchChooser => self.open_scratch_chooser(window, cx),
             A::NewScratchBuffer => self.new_scratch_buffer(window, cx),
             A::OpenRecentProjects => self.open_recent_projects(window, cx),
+            // The navigation suite: back/forward walk the caret-jump ring,
+            // the pickers open their overlays, find.inPath scopes Find to
+            // the tree's selection.
+            A::NavigateBack => self.navigate_back(window, cx),
+            A::NavigateForward => self.navigate_forward(window, cx),
+            A::OpenGotoClass => self.open_nav_picker(
+                "Go to Class…",
+                PickerSource::Query { filter: ide_index::SymbolFilter::Types },
+                window,
+                cx,
+            ),
+            A::OpenGotoSymbol => self.open_nav_picker(
+                "Go to Symbol…",
+                PickerSource::Query { filter: ide_index::SymbolFilter::All },
+                window,
+                cx,
+            ),
+            A::OpenRecentLocations => {
+                let rows = self
+                    .nav_history
+                    .recent_locations()
+                    .into_iter()
+                    .map(|location| PickerRow {
+                        name: location.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                        detail: format!("line {}", location.line + 1),
+                        path: location.path,
+                        line: location.line,
+                        col: location.col,
+                    })
+                    .collect();
+                self.open_nav_picker("Recent Locations", PickerSource::Rows(rows), window, cx);
+            }
+            A::OpenFileStructure => self.open_file_structure(window, cx),
+            A::SwitcherForward => self.open_switcher(window, cx),
+            A::SwitcherBack => self.open_switcher(window, cx),
+            A::FindInPath => self.find_in_path(window, cx),
             // The agents S1/S2 rows: every arm reads the Agents pane's
             // selected task (TS's focusedTaskListSelection semantics), the
             // composer arms reach the open session's stream.
@@ -4595,9 +4836,28 @@ impl Render for Shell {
                 let stripe_focus = self.stripe_focus.clone();
                 // The right dock's island, DEFAULT_SIZES.right = 300
                 // (toolwindows/store.ts:33); None while no right window shows.
-                let right_island = self.right_window.map(|_window_id| {
-                    let ShellState::Ready { agents, .. } = &self.state else { unreachable!() };
-                    self.island(Some("Agents".into())).flex_none().w(px(300.0)).child(agents.clone())
+                let right_island = self.right_window.map(|window_id| {
+                    let pane: AnyElement = match window_id {
+                        RightWindow::Agents => {
+                            let ShellState::Ready { agents, .. } = &self.state else { unreachable!() };
+                            agents.clone().into_any_element()
+                        }
+                        RightWindow::Notifications => self
+                            .notifications
+                            .as_ref()
+                            .map(|pane| pane.clone().into_any_element())
+                            .unwrap_or_else(|| div().into_any_element()),
+                    };
+                    self.island(Some(
+                        match window_id {
+                            RightWindow::Agents => "Agents",
+                            RightWindow::Notifications => "Notifications",
+                        }
+                        .into(),
+                    ))
+                    .flex_none()
+                    .w(px(300.0))
+                    .child(pane)
                 });
                 let editor_row = div()
                     .id("editor-row")
@@ -4618,7 +4878,7 @@ impl Render for Shell {
                     }))
                     .child(editor_island)
                     .children(right_island)
-                    .child(stripes::right_stripe(
+                    .child(stripes::right_stripe_with_notifications(
                         theme.clone(),
                         &stripe_focus,
                         self.right_window == Some(RightWindow::Agents),
@@ -4629,6 +4889,16 @@ impl Render for Shell {
                                 // Same toggle rule as the left slot: shown+
                                 // focused hides, otherwise shows and focuses.
                                 shell.update(cx, |shell, cx| shell.activate_right_window(window, cx));
+                            }
+                        },
+                        self.right_window == Some(RightWindow::Notifications),
+                        self.notifications_badge(cx),
+                        {
+                            let shell = cx.entity();
+                            move |window, cx| {
+                                shell.update(cx, |shell, cx| {
+                                    shell.activate_right_window_on(RightWindow::Notifications, window, cx)
+                                });
                             }
                         },
                     ));
@@ -4835,6 +5105,9 @@ impl Render for Shell {
                 self.search_everywhere
                     .clone()
                     .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
+                self.nav_picker.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
                 self.run_anything.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
@@ -5356,6 +5629,9 @@ fn main() {
                         left_window: LeftWindow::Project,
                         structure_visible: false,
                         debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
+                        nav_history: ide_gpui_shell::navigation::NavHistory::default(),
+                        nav_picker: None,
+                        notifications: None,
                         database_results: BTreeMap::new(),
                         // The drain's queue source: dropping this field would
                         // unsubscribe (Subscription's Drop), so the Shell owns
@@ -6008,6 +6284,9 @@ mod tests {
             right_window: None,
             structure_visible: false,
             debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
+            nav_history: ide_gpui_shell::navigation::NavHistory::default(),
+            nav_picker: None,
+            notifications: None,
             database_results: BTreeMap::new(),
             // No drain in tests: the field only keeps boot's subscription
             // alive (drop = unsubscribe), and no test emits debug events.

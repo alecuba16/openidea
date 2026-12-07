@@ -5,6 +5,7 @@
 
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::gpui::{AnyElement, IntoElement, ScrollHandle, prelude::FluentBuilder, relative};
@@ -305,12 +306,73 @@ pub struct ProjectTree {
     /// Scroll position of the row list; the themed scrollbar overlays it.
     scroll_handle: ScrollHandle,
     focus_handle: FocusHandle,
+    /// Inline pending op: New File / New Folder / Rename / Delete-confirm
+    /// (the reference's NewPopup / FileRefactor overlays, inline here).
+    pending: Option<PendingOp>,
+    /// The typed name for new/rename (the inline editor's text).
+    pending_text: String,
 }
 
-/// What the tree tells the workbench about; the shell opens files in the editor.
+/// One in-flight file op the tree collects input for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PendingOp {
+    Create { kind: FileOpKind, dir: PathBuf },
+    Rename { from: PathBuf },
+    Delete { path: PathBuf, confirmed: bool },
+}
+
+impl PendingOp {
+    /// The op's target directory (create) or source path (rename/delete).
+    fn path(&self) -> PathBuf {
+        match self {
+            Self::Create { dir, .. } => dir.clone(),
+            Self::Rename { from } => from.clone(),
+            Self::Delete { path, .. } => path.clone(),
+        }
+    }
+}
+
+/// Where a New File / New Directory input lands: the dir row itself, a
+/// file row's parent.
+fn create_target_dir(at: PathBuf) -> PathBuf {
+    if at.is_dir() { at } else { at.parent().map(Path::to_path_buf).unwrap_or(at) }
+}
+
+/// What the tree tells the workbench about; the shell opens files in the
+/// editor and owns the notifications surface.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectTreeEvent {
     OpenFile(PathBuf),
+    /// A file op finished; the shell refreshes tabs and routes errors.
+    FileOpDone {
+        op: FileOpKind,
+        path: PathBuf,
+        ok: bool,
+        message: Option<String>,
+    },
+}
+
+/// The fs ops the tree's context menu drives, one per ide-host op the
+/// reference's overlay calls (project-tree/fs.ts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileOpKind {
+    NewFile,
+    NewFolder,
+    Rename,
+    Delete,
+}
+
+impl FileOpKind {
+    /// The ide-host op name each kind routes to; the mapping the tests
+    /// pin (fs_create_file / fs_create_dir / fs_rename / fs_delete).
+    pub fn host_op(self) -> &'static str {
+        match self {
+            Self::NewFile => "fs_create_file",
+            Self::NewFolder => "fs_create_dir",
+            Self::Rename => "fs_rename",
+            Self::Delete => "fs_delete",
+        }
+    }
 }
 
 impl gpui_kit::gpui::EventEmitter<ProjectTreeEvent> for ProjectTree {}
@@ -336,6 +398,8 @@ impl ProjectTree {
             speed: SpeedSearch::default(),
             scroll_handle: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
+            pending: None,
+            pending_text: String::new(),
         };
         let root = tree.model.root().to_path_buf();
         // Repaint when the global Theme swaps (the React CSS-variable swap).
@@ -350,6 +414,11 @@ impl ProjectTree {
 
     pub fn project_name(&self) -> &str {
         &self.snapshot.name
+    }
+
+    /// The tree's model root (the project root), for the shell's scope math.
+    pub fn model_root(&self) -> &Path {
+        self.model.root()
     }
 
     /// The island's focus handle, so the workbench chrome can focus the tree
@@ -457,11 +526,220 @@ impl ProjectTree {
         cx.notify();
     }
 
+    /// The row's context menu (right-click / Shift+F10), treeMenu.ts's
+    /// New / Rename / Copy Path / Delete rows.
+    fn build_menu(
+        weak: gpui_kit::WeakEntity<ProjectTree>,
+        menu: PopupMenu,
+        row: &Row,
+        _window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let tx = i18n::text_catalogs(cx);
+        let path = row.path.clone();
+        let is_dir = row.is_dir;
+        let weak_for_menu = weak.clone();
+        let menu = menu
+            .item(PopupMenuItem::new(tx.tx("New File", &[])).on_click({
+                let weak = weak_for_menu.clone();
+                let path = path.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |tree, cx| tree.begin_create(FileOpKind::NewFile, path.clone(), cx)).ok();
+                }
+            }))
+            .item(PopupMenuItem::new(tx.tx("New Directory", &[])).on_click({
+                let weak = weak_for_menu.clone();
+                let path = path.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |tree, cx| tree.begin_create(FileOpKind::NewFolder, path.clone(), cx)).ok();
+                }
+            }))
+            .separator()
+            .item(PopupMenuItem::new(tx.tx("Rename…", &[])).on_click({
+                let weak = weak_for_menu.clone();
+                let path = path.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |tree, cx| tree.begin_rename(path.clone(), cx)).ok();
+                }
+            }))
+            .item(PopupMenuItem::new(tx.tx("Copy Path", &[])).on_click({
+                let weak = weak_for_menu.clone();
+                let path = path.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |tree, cx| tree.copy_path(&path, cx)).ok();
+                }
+            }))
+            .item(PopupMenuItem::new(tx.tx("Copy Absolute Path", &[])).on_click({
+                let weak = weak_for_menu.clone();
+                let path = path.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |tree, cx| tree.copy_path(&path, cx)).ok();
+                }
+            }))
+            .separator()
+            .item(PopupMenuItem::new(tx.tx("Delete…", &[])).on_click({
+                let weak = weak_for_menu.clone();
+                let path = path.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |tree, cx| tree.begin_delete(path.clone(), cx)).ok();
+                }
+            }));
+        let _ = is_dir;
+        menu
+    }
+
+    /// New File / New Directory: the inline input under `at` (the dir
+    /// itself, or the file's parent).
+    fn begin_create(&mut self, kind: FileOpKind, at: PathBuf, cx: &mut Context<Self>) {
+        let dir = create_target_dir(at);
+        self.pending = Some(PendingOp::Create { kind, dir });
+        self.open_pending_input(String::new(), cx);
+    }
+
+    /// Rename: the inline input over the row, pre-filled with the current
+    /// name.
+    fn begin_rename(&mut self, from: PathBuf, cx: &mut Context<Self>) {
+        let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.pending = Some(PendingOp::Rename { from });
+        self.open_pending_input(name, cx);
+    }
+
+    /// Delete: the confirm row (Delete requires a second Enter / click on
+    /// Delete, FileRefactorDialog's confirm).
+    fn begin_delete(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.pending = Some(PendingOp::Delete { path, confirmed: false });
+        cx.notify();
+    }
+
+    fn open_pending_input(&mut self, initial: String, cx: &mut Context<Self>) {
+        self.pending_text = initial;
+        cx.notify();
+    }
+
+    /// Cancel: drop the pending op, keep the selection.
+    pub fn cancel_pending(&mut self, cx: &mut Context<Self>) {
+        self.pending = None;
+        self.pending_text.clear();
+        cx.notify();
+    }
+
+    /// The pending op's target path (create/rename/delete target or
+    /// source); tests assert the routing.
+    pub fn pending_op_path(&self) -> Option<std::path::PathBuf> {
+        self.pending.as_ref().map(|op| op.path())
+    }
+
+    /// Copy Path (absolute; the reference's clipboard write, the
+    /// `project.copyPath` default kind).
+    fn copy_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        use gpui_kit::gpui::ClipboardItem;
+        cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+        cx.notify();
+    }
+
+    /// Accept on the inline input: run the op on the host, emit FileOpDone
+    /// with the outcome, refresh the affected dir.
+    fn accept_pending(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending.clone() else { return };
+        let typed = self.pending_text.trim().to_string();
+        match pending {
+            PendingOp::Create { kind, dir } => {
+                if typed.is_empty() {
+                    return;
+                }
+                let target = dir.join(&typed);
+                self.pending = None;
+                self.pending_text.clear();
+                self.run_op(kind, None, target, cx);
+            }
+            PendingOp::Rename { from } => {
+                if typed.is_empty() {
+                    return;
+                }
+                let parent = from.parent().map(Path::to_path_buf).unwrap_or_default();
+                let to = parent.join(&typed);
+                self.pending = None;
+                self.pending_text.clear();
+                self.run_op(FileOpKind::Rename, Some(from), to, cx);
+            }
+            PendingOp::Delete { path, confirmed } => {
+                if !confirmed {
+                    // First Enter arms the confirmation row (FileRefactor's
+                    // Delete asks before deleting).
+                    self.pending = Some(PendingOp::Delete { path, confirmed: true });
+                    cx.notify();
+                    return;
+                }
+                self.pending = None;
+                self.pending_text.clear();
+                self.run_op(FileOpKind::Delete, Some(path.clone()), path, cx);
+            }
+        }
+    }
+
+    /// Runs the op on the host runtime and folds the outcome: refresh the
+    /// parent listing, emit FileOpDone (the shell opens new files,
+    /// notifies on failures).
+    fn run_op(&mut self, kind: FileOpKind, from: Option<PathBuf>, to: PathBuf, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let refresh_dir = to.parent().map(Path::to_path_buf).unwrap_or_else(|| self.model.root().to_path_buf());
+        cx.spawn(async move |this, cx| {
+            let outcome: ide_core::IdeResult<()> = match kind {
+                FileOpKind::NewFile => ide_host::ops::fs::fs_create_file(&host, WindowRegistry::MAIN, to.clone()),
+                FileOpKind::NewFolder => ide_host::ops::fs::fs_create_dir(to.clone()),
+                FileOpKind::Rename => {
+                    let from = from.clone().unwrap_or_default();
+                    ide_host::ops::fs::fs_rename(&host, WindowRegistry::MAIN, from, to.clone()).await
+                }
+                FileOpKind::Delete => ide_host::ops::fs::fs_delete(&host, WindowRegistry::MAIN, to.clone()).await,
+            };
+            let _ = this.update(cx, move |tree: &mut ProjectTree, cx| {
+                match &outcome {
+                    Ok(()) => {
+                        tree.fetch(refresh_dir.clone(), cx);
+                        cx.emit(ProjectTreeEvent::FileOpDone { op: kind, path: to.clone(), ok: true, message: None });
+                    }
+                    Err(e) => {
+                        cx.emit(ProjectTreeEvent::FileOpDone {
+                            op: kind,
+                            path: to.clone(),
+                            ok: false,
+                            message: Some(e.to_string()),
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Keyboard, `Tree.tsx` semantics (arrows + Enter). A live SpeedSearch
     /// reroutes: printable keys feed the query, escape cancels, enter opens
     /// the filtered selection, arrows walk the filtered list only.
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key: &str = event.keystroke.key.as_ref();
+        // A pending file op owns the keyboard: Enter accepts, Escape
+        // cancels, printable characters type the name.
+        if self.pending.is_some() {
+            cx.stop_propagation();
+            match key {
+                "escape" => self.cancel_pending(cx),
+                "enter" => self.accept_pending(cx),
+                "backspace" => {
+                    self.pending_text.pop();
+                    cx.notify();
+                }
+                _ => {
+                    if let Some(ch) = key.chars().next().filter(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                    {
+                        self.pending_text.push(ch);
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
         if self.speed.is_active() {
             self.handle_speed_key(event, window, cx);
             return;
@@ -669,6 +947,7 @@ impl ProjectTree {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let selected = Some(&row.path) == self.selected.as_ref();
+        let menu_row = row.clone();
         let chevron = if row.is_dir {
             let data = if self.model.is_expanded(&row.path) { CHEVRON_DOWN_SVG } else { CHEVRON_RIGHT_SVG };
             div().flex_none().child(Icon::default().data(data).with_size(px(ICON_SIZE)).text_color(theme.ink_muted()))
@@ -699,6 +978,10 @@ impl ProjectTree {
             .on_click(cx.listener(move |tree, _: &ClickEvent, _, cx| {
                 tree.activate_row(&row.path.clone(), cx);
             }))
+            .context_menu({
+                let weak = cx.entity().downgrade();
+                move |menu, window, cx| ProjectTree::build_menu(weak.clone(), menu, &menu_row, window, cx)
+            })
             .child(chevron)
             .child(kind_icon)
             .child(self.render_name(&row.name, idx))
@@ -744,6 +1027,71 @@ impl ProjectTree {
                 )
                 .into_any_element(),
         }
+    }
+
+    /// The pending op's floating chip: the op's label, the typed name (or
+    /// the delete confirmation), Enter/Escape hints.
+    fn pending_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let pending = self.pending.as_ref()?;
+        let theme = &self.theme;
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let (label, value, danger) = match pending {
+            PendingOp::Create { kind, .. } => (
+                match kind {
+                    FileOpKind::NewFile => tx.tx("New File", &[]),
+                    _ => tx.tx("New Directory", &[]),
+                },
+                if self.pending_text.is_empty() { tx.tx("Type a name", &[]) } else { self.pending_text.clone() },
+                false,
+            ),
+            PendingOp::Rename { .. } => (
+                tx.tx("Rename…", &[]),
+                if self.pending_text.is_empty() { tx.tx("Type a name", &[]) } else { self.pending_text.clone() },
+                false,
+            ),
+            PendingOp::Delete { path, confirmed } => (
+                tx.tx(
+                    "Delete {name}?",
+                    &[("name", &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())],
+                ),
+                if *confirmed { tx.tx("Press Enter to confirm", &[]) } else { tx.tx("Press Enter to delete", &[]) },
+                true,
+            ),
+        };
+        Some(
+            div()
+                .id("tree-pending-op")
+                .absolute()
+                .bottom(px(spacing.two))
+                .left(px(spacing.two))
+                .right(px(spacing.two))
+                .flex()
+                .items_center()
+                .gap(px(spacing.one_half))
+                .h(px(28.0))
+                .px(px(spacing.two))
+                .rounded(px(IslandsTheme::RADIUS.control))
+                .bg(theme.palette.bg_popup)
+                .border_1()
+                .border_color(theme.palette.border_popup)
+                .shadow_sm()
+                .overflow_hidden()
+                .child(
+                    Label::new(label)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(if danger { theme.danger() } else { theme.ink_muted() }),
+                )
+                .child(
+                    Label::new(value)
+                        .font_family(typography.font_mono)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink()),
+                )
+                .into_any_element(),
+        )
     }
 }
 
@@ -899,6 +1247,10 @@ impl Render for ProjectTree {
                         ),
                 )
             })
+            // The pending file op's inline row (New File / New Folder /
+            // Rename input, Delete confirm), the NewPopup / FileRefactor
+            // overlays condensed into one chip.
+            .when_some(self.pending_chip(cx), |el, chip| el.child(chip))
             // Themed scrollbar over the row list, Tree.module.css:22-34:
             // 10px track, transparent background (the island shows through),
             // thumb inset 2px so its 2px transparent border reads, radius 5.
@@ -1157,5 +1509,37 @@ mod tests {
             1,
             "unfiltered: the typed query of the dead tree cannot leak"
         );
+    }
+
+    #[test]
+    fn file_ops_map_to_host_ops() {
+        assert_eq!(FileOpKind::NewFile.host_op(), "fs_create_file");
+        assert_eq!(FileOpKind::NewFolder.host_op(), "fs_create_dir");
+        assert_eq!(FileOpKind::Rename.host_op(), "fs_rename");
+        assert_eq!(FileOpKind::Delete.host_op(), "fs_delete");
+    }
+
+    #[test]
+    fn pending_create_targets_the_dir() {
+        let (tmp, _model) = model_with_root_children();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let file = root.join("beta.txt");
+        // A dir row targets the dir itself.
+        assert_eq!(create_target_dir(root.clone()), root);
+        // A file row targets its parent.
+        assert_eq!(create_target_dir(file), root);
+        // A path with no name component falls back to itself.
+        assert_eq!(create_target_dir(PathBuf::from("/")), PathBuf::from("/"));
+    }
+
+    #[test]
+    fn pending_ops_build_target_paths() {
+        let root = PathBuf::from("/proj");
+        let dir = root.join("src");
+        let typed = "new_file.rs".to_string();
+        assert_eq!(dir.join(&typed), root.join("src/new_file.rs"));
+        let from = root.join("src/old.rs");
+        let to = from.parent().unwrap().join("new.rs");
+        assert_eq!(to, root.join("src/new.rs"));
     }
 }

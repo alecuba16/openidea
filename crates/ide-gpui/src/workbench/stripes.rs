@@ -36,6 +36,12 @@ pub fn agents_slot() -> StripeSlot {
     StripeSlot { id: "agents", label: "Agents" }
 }
 
+/// The right stripe's second real slot: the Notifications tool window
+/// (activate.ts:98 registerToolWindow id "notifications", anchor right).
+pub fn notifications_slot() -> StripeSlot {
+    StripeSlot { id: "notifications", label: "Notifications" }
+}
+
 /// Whether `slot` is the active tool window. The Project island is docked
 /// permanently in the spike, so it is active by construction; the Agents
 /// window reports the shell's right-slot state instead.
@@ -58,6 +64,7 @@ pub fn slot_by_id(id: &str) -> Option<StripeSlot> {
     match id {
         "project" => Some(project_slot()),
         "agents" => Some(agents_slot()),
+        "notifications" => Some(notifications_slot()),
         _ => None,
     }
 }
@@ -125,14 +132,26 @@ pub fn agents_stripe_button(
     badge: Option<usize>,
     on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> Stateful<Div> {
+    stripe_slot_button(agents_slot(), theme, focus, active, badge, on_activate)
+}
+
+/// Any right-stripe slot rendered as a stripe button: Agents and
+/// Notifications share the same states and badge rule.
+fn stripe_slot_button(
+    slot: StripeSlot,
+    theme: Theme,
+    focus: &FocusHandle,
+    active: bool,
+    badge: Option<usize>,
+    on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> Stateful<Div> {
     let on_activate: Activate = Rc::new(on_activate);
     let click_activate = on_activate.clone();
     let key_activate = on_activate.clone();
     let typography = Theme::TYPOGRAPHY;
     let radius = Theme::RADIUS.toolbar_button;
-    let slot = agents_slot();
     let mut button = div()
-        .id("stripe-agents")
+        .id(format!("stripe-{}", slot.id))
         .track_focus(focus)
         .tab_index(0)
         .w(px(STRIPE_WIDTH))
@@ -204,6 +223,23 @@ pub fn right_stripe(
     badge: Option<usize>,
     on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
+    right_stripe_with_notifications(theme, focus, active, badge, on_activate, false, None, |_window, _cx| {})
+}
+
+/// The full right stripe: the Agents button plus, when the Notifications
+/// tool window exists, a Notifications button with its own active state,
+/// unread-count badge and activation handler.
+#[allow(clippy::too_many_arguments)]
+pub fn right_stripe_with_notifications(
+    theme: Theme,
+    focus: &FocusHandle,
+    active: bool,
+    badge: Option<usize>,
+    on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    notifications_active: bool,
+    notifications_badge: Option<usize>,
+    on_notifications_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
     let spacing = Theme::SPACING;
     div()
         .id("right-stripe")
@@ -214,7 +250,15 @@ pub fn right_stripe(
         .items_center()
         .gap(px(spacing.one))
         .pt(px(spacing.half))
-        .child(agents_stripe_button(theme, focus, active, badge, on_activate))
+        .child(agents_stripe_button(theme.clone(), focus, active, badge, on_activate))
+        .child(stripe_slot_button(
+            notifications_slot(),
+            theme,
+            focus,
+            notifications_active,
+            notifications_badge,
+            on_notifications_activate,
+        ))
         .into_any_element()
 }
 

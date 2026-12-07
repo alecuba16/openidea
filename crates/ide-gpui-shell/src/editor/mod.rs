@@ -1349,6 +1349,15 @@ impl EditorPane {
         &self.path
     }
 
+    /// The open buffer's doc id, for host ops that need one
+    /// (fileStructure's doc_outline); None while loading or failed.
+    pub fn doc_id(&self) -> Option<ide_core::DocId> {
+        match &self.state {
+            PaneState::Ready { doc, .. } => Some(doc.id),
+            _ => None,
+        }
+    }
+
     /// Line count for the open buffer, or `None` while it is still loading
     /// (or failed). Cheap: the kit Rope keeps its line index (`lines_len`).
     pub fn total_lines(&self, cx: &App) -> Option<usize> {

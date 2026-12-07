@@ -237,6 +237,18 @@ pub fn spawn_find_symbols(cx: &App, query: String) -> tokio::task::JoinHandle<id
         .spawn(async move { find_symbols(&host, WindowRegistry::MAIN, query, SymbolFilter::All, SYMBOL_LIMIT).await })
 }
 
+/// The nav pickers' variant with the caller's filter (gotoClass passes
+/// SymbolFilter::Types, gotoSymbol All).
+pub fn spawn_find_symbols_filtered(
+    cx: &App,
+    query: String,
+    filter: SymbolFilter,
+) -> tokio::task::JoinHandle<ide_core::IdeResult<Vec<SymbolMatch>>> {
+    let host = ipc::host(cx);
+    let runtime = host.runtime.clone();
+    runtime.spawn(async move { find_symbols(&host, WindowRegistry::MAIN, query, filter, SYMBOL_LIMIT).await })
+}
+
 pub struct SearchEverywhereOverlay {
     theme: IslandsTheme,
     query_input: Entity<InputState>,

@@ -65,9 +65,22 @@ impl SearchToggle {
     }
 }
 
-/// Builds the options into a SearchQuery (project scope). Plain data logic,
-/// unit-testable without a window. Matches FindInFiles.tsx buildQuery.
+/// Builds the options into a SearchQuery. Plain data logic, unit-testable
+/// without a window. Matches FindInFiles.tsx buildQuery; `scope` carries
+/// the caller's selection (Project or a directory via find.inPath).
 pub fn build_query(pattern: &str, case_sensitive: bool, whole_word: bool, is_regex: bool) -> SearchQuery {
+    build_query_scoped(pattern, case_sensitive, whole_word, is_regex, SearchScope::Project)
+}
+
+/// The same builder with an explicit scope (find.inPath passes
+/// SearchScope::Directory over the selected folder).
+pub fn build_query_scoped(
+    pattern: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    is_regex: bool,
+    scope: SearchScope,
+) -> SearchQuery {
     SearchQuery {
         pattern: pattern.to_owned(),
         is_regex,
@@ -75,12 +88,23 @@ pub fn build_query(pattern: &str, case_sensitive: bool, whole_word: bool, is_reg
         whole_word,
         include: Vec::new(),
         exclude: Vec::new(),
-        scope: SearchScope::Project,
+        scope,
         max_matches: 0,
         context: Default::default(),
         include_excluded: false,
         skip_large_files: false,
     }
+}
+
+/// find.inPath's selected-folder scope: a directory row under the tree's
+/// selection, the file's parent for a file row. None outside a project.
+pub fn directory_scope(root: &std::path::Path, selected: Option<&std::path::Path>) -> Option<SearchScope> {
+    let target = selected?;
+    let dir = if target.is_dir() { target.to_path_buf() } else { target.parent()?.to_path_buf() };
+    if !dir.starts_with(root) {
+        return None;
+    }
+    Some(SearchScope::Directory { path: dir.into() })
 }
 
 /// One File event folded into the results, with the row data the UI renders:
@@ -631,6 +655,9 @@ pub struct FindToolWindow {
     /// Scroll position of the results list; the themed scrollbar overlays it
     /// (the tree pattern, tree/mod.rs:887-903).
     scroll_handle: ScrollHandle,
+    /// find.inPath's directory scope (the Find in Files popup's scope
+    /// field, a SearchScope::Directory); None = project-wide.
+    scope: Option<SearchScope>,
 }
 
 impl FindToolWindow {
@@ -708,6 +735,7 @@ impl FindToolWindow {
             confirm_replace_focus_handle: tabbable(cx),
             confirm_cancel_focus_handle: tabbable(cx),
             scroll_handle: ScrollHandle::new(),
+            scope: None,
         };
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|this, cx| {
@@ -716,6 +744,18 @@ impl FindToolWindow {
         })
         .detach();
         this
+    }
+
+    /// find.inPath: set the directory scope the next search runs in
+    /// (None clears it back to the whole project) and open the tool window.
+    pub fn set_scope(&mut self, scope: Option<SearchScope>, cx: &mut Context<Self>) {
+        self.scope = scope;
+        cx.notify();
+    }
+
+    /// The active scope, for the header's scope line.
+    pub fn scope(&self) -> Option<&SearchScope> {
+        self.scope.as_ref()
     }
 
     fn pattern(&self, cx: &Context<Self>) -> String {
@@ -740,7 +780,10 @@ impl FindToolWindow {
         self.running = Some(request);
         cx.notify();
 
-        let query = build_query(&pattern, self.case_sensitive, self.whole_word, self.is_regex);
+        let query = match self.scope.clone() {
+            Some(scope) => build_query_scoped(&pattern, self.case_sensitive, self.whole_word, self.is_regex, scope),
+            None => build_query(&pattern, self.case_sensitive, self.whole_word, self.is_regex),
+        };
         let queue: EventQueue = Arc::default();
         let search = spawn_search(cx, request, query, queue.clone());
         let drain = cx.spawn_in(window, async move |this, cx| {
@@ -1830,8 +1873,9 @@ impl FindToolWindow {
 #[cfg(test)]
 mod tests {
     use super::{
-        FileGroup, MatchRow, SearchOutcome, SearchResults, SearchToggle, Usage, build_query, confirm_parts,
-        count_usages, may_match_line_break, pending_usages, replace_targets, skip_targets, summary_parts,
+        FileGroup, MatchRow, SearchOutcome, SearchResults, SearchToggle, Usage, build_query, build_query_scoped,
+        confirm_parts, count_usages, directory_scope, may_match_line_break, pending_usages, replace_targets,
+        skip_targets, summary_parts,
     };
     use ide_core::RequestId;
     use ide_gpui::platform::i18n;
@@ -1977,6 +2021,29 @@ mod tests {
 
         let plain = build_query("beta", false, false, false);
         assert!(!plain.case_sensitive && !plain.whole_word && !plain.is_regex);
+    }
+
+    #[test]
+    fn scoped_query_carries_the_directory_scope() {
+        let scope = SearchScope::Directory { path: ide_core::IpcPath::from(std::path::PathBuf::from("/proj/src")) };
+        let query = build_query_scoped("alpha", false, false, false, scope);
+        assert!(matches!(query.scope, SearchScope::Directory { .. }));
+        assert_eq!(query.pattern, "alpha");
+        // The plain builder still defaults to project scope.
+        assert!(matches!(build_query("a", false, false, false).scope, SearchScope::Project));
+    }
+
+    #[test]
+    fn directory_scope_resolves_dir_file_and_outside() {
+        let root = std::path::Path::new("/proj");
+        let dir = directory_scope(root, Some(std::path::Path::new("/proj/src/gen")));
+        assert!(matches!(dir, Some(SearchScope::Directory { .. })));
+        let parent = directory_scope(root, Some(std::path::Path::new("/proj/src/main.rs")));
+        assert!(
+            matches!(parent, Some(SearchScope::Directory { ref path }) if path.as_ref() == std::path::Path::new("/proj/src"))
+        );
+        assert!(directory_scope(root, None).is_none());
+        assert!(directory_scope(root, Some(std::path::Path::new("/elsewhere/x"))).is_none(), "outside the project");
     }
 
     #[test]
