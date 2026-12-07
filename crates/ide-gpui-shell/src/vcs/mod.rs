@@ -19,6 +19,7 @@ pub mod shelf;
 pub mod stashes;
 pub mod svn;
 pub mod tags;
+pub mod unavailable;
 pub mod web_links;
 pub mod worktrees;
 
@@ -34,8 +35,8 @@ use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
+    Render, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeEvent, RequestId};
 use ide_gpui::platform::i18n;
@@ -343,6 +344,13 @@ pub enum VcsToolWindowEvent {
         path: PathBuf,
         staged: bool,
     },
+    /// UnavailableReposBanner.tsx's Retry (refreshNow + project.refresh):
+    /// the pane reloads; the shell routes the project side.
+    BannerRetry,
+    /// UnavailableReposBanner.tsx's Directory Mappings… (file.settings,
+    /// "vcs.mappings"): the shell opens Settings on the Version Control
+    /// page.
+    BannerMappings,
 }
 
 impl EventEmitter<VcsToolWindowEvent> for VcsToolWindow {}
@@ -466,6 +474,9 @@ pub struct VcsToolWindow {
     _commit: Option<Task<()>>,
     /// The last commit's note: the file count, or the backend's error text.
     commit_note: Option<String>,
+    /// The mapped repositories that are unreachable (store.ts:376-384):
+    /// the banner's data, refreshed in the same cycle as the status.
+    unavailable_roots: Vec<std::path::PathBuf>,
     /// Whether the note is an error (danger ink) or a success summary.
     commit_failed: bool,
     /// The commit panel's options (CommitOptions.tsx / commitStore.ts:44-47):
@@ -585,6 +596,7 @@ impl VcsToolWindow {
             checks: HashMap::new(),
             _commit: None,
             commit_note: None,
+            unavailable_roots: Vec::new(),
             commit_failed: false,
             settings: CommitSettings::default(),
             draft_message: String::new(),
@@ -656,11 +668,15 @@ impl VcsToolWindow {
 
         let host = ipc::host(cx);
         let load = cx.spawn(async move |this, cx| {
-            let (state, branch) = tokio::join!(load_changes(&host), collect_branch(&host));
+            // The banner's data rides the same refresh cycle
+            // (store.ts:376-384 refresh loop), never a per-frame call.
+            let (state, branch, unavailable) =
+                tokio::join!(load_changes(&host), collect_branch(&host), unavailable::load_unavailable_roots(&host));
             let state = state.unwrap_or_else(|e| VcsState::Failed(e.to_string()));
             let _ = this.update(cx, |vcs: &mut VcsToolWindow, cx| {
                 vcs.state = state;
                 vcs.branch = branch;
+                vcs.unavailable_roots = unavailable;
                 let rows = match &vcs.state {
                     VcsState::Loaded(groups) => groups.total_files(),
                     _ => 0,
@@ -724,9 +740,43 @@ impl VcsToolWindow {
 
     /// Whether the project has a repository: the probe that gates the status
     /// call (load_changes) answered yes. The shell publishes it as the
-    /// vcsAvailable context key (TS's project.isGit, store.ts:724).
+    /// vcsAvailable context key (TS's project.isGit, store.ts:724). All
+    /// mapped repositories unavailable is not "present" (BranchWidget.tsx:196
+    /// all-unavailable case): the banner explains the empty list instead of
+    /// a fake loaded state.
     pub fn repository_present(&self) -> bool {
-        matches!(self.state, VcsState::Loaded(_) | VcsState::Failed(_))
+        matches!(self.state, VcsState::Loaded(_) | VcsState::Failed(_)) && self.unavailable_roots.is_empty()
+    }
+
+    /// The unreachable mapped repositories (the uitest assert's data).
+    pub fn unavailable_roots(&self) -> &[std::path::PathBuf] {
+        &self.unavailable_roots
+    }
+
+    /// The unavailable-repositories banner (UnavailableReposBanner.tsx,
+    /// CommitView.tsx:1184 non-dialog mount): above the rows whenever any
+    /// mapped repository is unreachable. Retry rides refresh_now on the
+    /// pane itself; the event carries the shell's halves (project refresh,
+    /// settings page).
+    fn unavailable_banner(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.unavailable_roots.is_empty() {
+            return div().id("unavailable-repos-banner-absent").into_any_element();
+        }
+        let loading = matches!(self.state, VcsState::Loading);
+        let roots = self.unavailable_roots.clone();
+        unavailable::banner_view(
+            &roots,
+            loading,
+            cx,
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                // refreshNow: the pane's own half of Retry.
+                this.refresh_now(cx);
+                cx.emit(VcsToolWindowEvent::BannerRetry);
+            }),
+            cx.listener(|_, _: &ClickEvent, _, cx| {
+                cx.emit(VcsToolWindowEvent::BannerMappings);
+            }),
+        )
     }
 
     /// Every diffable row in display order, for the shell's diff chain
@@ -2218,6 +2268,7 @@ impl Render for VcsToolWindow {
             .relative()
             .bg(theme.island())
             .child(self.header(cx))
+            .child(self.unavailable_banner(cx))
             .child(self.body(cx))
             .child(self.footer(cx))
     }

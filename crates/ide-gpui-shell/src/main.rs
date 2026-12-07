@@ -739,6 +739,17 @@ impl Shell {
                     view.update(cx, |view, cx| view.set_chain(chain, cx));
                 }
             }
+            VcsToolWindowEvent::BannerRetry => {
+                // The banner's project half (project.refresh): the tree
+                // reloads from disk; the pane already refreshed itself.
+                if let ShellState::Ready { tree, .. } = &shell.state {
+                    let tree = tree.clone();
+                    tree.update(cx, |tree, cx| tree.rescan_root(cx));
+                }
+            }
+            VcsToolWindowEvent::BannerMappings => {
+                shell.open_settings_page(ide_gpui_shell::settings::model::PageId::VersionControl, window, cx);
+            }
         })
         .detach();
         let problems: Entity<ProblemsToolWindow> = cx.new(|cx| ProblemsToolWindow::new(root.clone(), window, cx));
@@ -794,6 +805,18 @@ impl Shell {
                     // openCommitInBrowser (historyActions.tsx:194): the
                     // commit page on the current branch's remote.
                     shell.run_open_commit_in_browser(commit_id.clone(), cx);
+                }
+                HistoryToolWindowEvent::BannerRetry => {
+                    // The banner's project half (project.refresh): the
+                    // tree reloads from disk; the pane already refreshed
+                    // itself.
+                    if let ShellState::Ready { tree, .. } = &shell.state {
+                        let tree = tree.clone();
+                        tree.update(cx, |tree, cx| tree.rescan_root(cx));
+                    }
+                }
+                HistoryToolWindowEvent::BannerMappings => {
+                    shell.open_settings_page(ide_gpui_shell::settings::model::PageId::VersionControl, window, cx);
                 }
             }
         })
@@ -1727,6 +1750,26 @@ impl Shell {
         settings.update(cx, |settings, cx| settings.focus_overlay(window, cx));
         self.settings_window = Some(settings);
         cx.notify();
+    }
+
+    /// `file.settings` with a page target (UnavailableReposBanner.tsx's
+    /// Directory Mappings…, executeAction("file.settings", "vcs.mappings")):
+    /// the existing overlay when open, else a fresh one, then the Version
+    /// Control page selected like the settings_page verb does.
+    fn open_settings_page(
+        &mut self,
+        page: ide_gpui_shell::settings::model::PageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_window.is_none() {
+            self.open_settings(window, cx);
+        }
+        let Some(settings) = self.settings_window.clone() else { return };
+        settings.update(cx, |settings, cx| {
+            settings.select_page(page, window, cx);
+            settings.focus_overlay(window, cx);
+        });
     }
 
     /// Opens the Search Everywhere overlay, SearchEverywhere.tsx's dialog.
@@ -5604,6 +5647,29 @@ impl Shell {
                 } else {
                     Err(format!("expect_branch_rows: expected {want} rows, popup shows {got}"))
                 }
+            }
+            Action::ExpectUnavailableBanner(want) => {
+                let ShellState::Ready { vcs, .. } = &self.state else {
+                    return Err("expect_unavailable_banner: the shell is not ready".into());
+                };
+                let got = vcs.read(cx).unavailable_roots().len();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_unavailable_banner: expected {want} unavailable roots, the pane shows {got}"))
+                }
+            }
+            Action::UnavailableRetry => {
+                let ShellState::Ready { vcs, tree, .. } = &self.state else {
+                    return Err("unavailable_retry: the shell is not ready".into());
+                };
+                let vcs = vcs.clone();
+                let tree = tree.clone();
+                // The button's own halves: the pane refresh, the tree
+                // rescan.
+                vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                tree.update(cx, |tree, cx| tree.rescan_root(cx));
+                Ok(())
             }
             Action::ExpectBranchGuard(want) => {
                 let Some(popup) = self.branch_popup.as_ref() else {
