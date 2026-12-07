@@ -176,13 +176,33 @@ fmt PASS, clippy 0, nextest 1401/1401 (1387 + 14), locale 81 passed +
 known pre-existing. Snake reassigned to the rebase lane
 (vcs-slices/rebase/brief.md, 9 ids, host rebase_editor built but
 unused).
+ROUND-2 LANDED: slice 6 diff navigator + compare dialogs ae9cd5438
+(spider; report at vcs-slices/diff/report.md, source-verified:
+applyLeftSide staged = unstage splice mirror of slice-2, staged-
+right rejected exactly like TS applyIndexChange's canUnstage&&b
+guard (DiffEditor.tsx:861-908), unstaged-right = stage_hunk;
+diffEditorFocus publisher = cached transitions in render, the
+editorTextFocus shape. 22/22 census ids: diff/actions.rs DiffAction
+22 variants, RevisionChooserOverlay over vcs_branches, real file
+pickers via prompt_for_paths, external diff gated on settings.
+Declared gaps w/ honest notices: focusOppositePane (single focus
+root), applyLeftSide-on-unstaged + applyRightSide-on-staged (no
+worktree-write op), compareDirectories (window later round),
+compareWithRevision (no per-file history op), diffWithWorkingTree
+(hidden inert, TS parameterised shape), multi-path compareTool
+flows. en +29 / zh +7. Lane gates: fmt PASS, clippy 0, nextest
+1369/1369, locale known-failure only. Integration: merge from
+bf93c31ca (5 behind), 2 locale JSON conflicts only, union rebuilt
+from clean stages w/ alphabetical insert + dupe asserts (en 7019,
+zh 13077); Rust auto-merged clean, clippy+nextest the seam check.
+Integrated tree: fmt PASS, clippy 0, nextest 1404/1404 (1401 + 3),
+locale 81 passed + known pre-existing. Spider reassigned to local
+history (vcs-slices/lhistory/brief.md, 4 ids, host store verified).
 ROUND-2 BRIEFS READY (spawn as workers free): interactive rebase
 (vcs-slices/rebase/brief.md, 9 ids, host editor fully built), SVN
-(vcs-slices/svn/brief.md, all 18 svn.* ids, USER RULING: in scope),
-local history (vcs-slices/lhistory/brief.md, 4 ids, host store
-verified project.rs:253 + ops/history.rs — quorum B/C wrong). Diff
-dialog family brief NOT yet written (waits for goat's diff/mod.rs
-unstage-hunk to land). Also queued: commit amend-target, branch
+(vcs-slices/svn/brief.md, all 18 svn.* ids, USER RULING: in scope).
+In flight: rebase (snake), SVN (squid), local history (spider).
+Also queued: commit amend-target, branch
 extras (favorites, compare, rebase-onto), copy/open-on-remote
 helpers, unavailable-repos banner. On each report: review at source,
 gate on integrated tree, commit, board, spawn next lane. Iterate
