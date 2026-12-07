@@ -18,6 +18,10 @@ const vars = {
   "eclipse-windows": "eclipseWindows",
   "netbeans-macos": "netbeansMacos",
   "netbeans-windows": "netbeansWindows",
+  "visualstudio-macos": "visualStudioMacos",
+  "visualstudio-windows": "visualStudioWindows",
+  "resharper-macos": "resharperMacos",
+  "resharper-windows": "resharperWindows",
 };
 
 const cache: Record<string, Record<string, string[]>> = {};

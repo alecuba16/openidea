@@ -11,7 +11,7 @@ use crate::platform::keymap::{Binding, parse_binding};
 const PRESETS_JSON: &str = include_str!("keymaps/presets.json");
 
 /// The bundled presets, in the menu order of `PRESET_TITLES` in keymap.ts.
-const PRESET_ORDER: [&str; 8] = [
+const PRESET_ORDER: [&str; 12] = [
     "intellij-macos",
     "intellij-windows",
     "vscode-macos",
@@ -20,6 +20,10 @@ const PRESET_ORDER: [&str; 8] = [
     "eclipse-windows",
     "netbeans-macos",
     "netbeans-windows",
+    "visualstudio-macos",
+    "visualstudio-windows",
+    "resharper-macos",
+    "resharper-windows",
 ];
 
 /// Every bundled preset name.
@@ -94,8 +98,8 @@ mod tests {
     use crate::platform::keymap::{Binding, Key, Modifier, MouseAction, Stroke};
 
     #[test]
-    fn eight_presets() {
-        assert_eq!(preset_names().len(), 8);
+    fn twelve_presets() {
+        assert_eq!(preset_names().len(), 12);
         for name in preset_names() {
             assert!(raw_preset(name).is_some(), "{name} missing from presets.json");
         }

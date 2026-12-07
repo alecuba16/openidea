@@ -8611,6 +8611,5345 @@
    "Ctrl+Shift+F4"
   ]
  },
+ "visualstudio-macos": {
+  "editor.addOrRemoveCaret": [
+   "Alt+Shift+Button1"
+  ],
+  "editor.createRectangularSelectionOnMouseDrag": [
+   "Alt+Button1",
+   "Button2"
+  ],
+  "navigate.searchEverywhere": [
+   "Meta+T"
+  ],
+  "navigate.gotoClass": [],
+  "navigate.gotoFile": [
+   "Shift+Meta+T"
+  ],
+  "navigate.gotoSymbol": [
+   "Alt+Shift+Meta+T"
+  ],
+  "navigate.findAction": [
+   "Meta+Shift+A"
+  ],
+  "navigate.searchText": [
+   "Meta+Alt+Shift+E"
+  ],
+  "navigate.navigationBar": [
+   "Meta+F2"
+  ],
+  "navigate.switcher": [
+   "Ctrl+Tab"
+  ],
+  "navigate.switcherBack": [
+   "Ctrl+Shift+Tab"
+  ],
+  "navigate.recentFiles": [
+   "Ctrl+,"
+  ],
+  "navigate.recentLocations": [],
+  "navigate.back": [
+   "Meta+-",
+   "Meta+NumpadSubtract",
+   "Button4",
+   "SwipeRight"
+  ],
+  "navigate.forward": [
+   "Shift+Meta+-",
+   "Shift+Meta+NumpadSubtract",
+   "Button5",
+   "SwipeLeft"
+  ],
+  "navigate.gotoLine": [
+   "Meta+G"
+  ],
+  "navigate.declaration": [
+   "F12"
+  ],
+  "navigate.implementation": [
+   "Alt+Meta+Button1",
+   "Alt+End"
+  ],
+  "navigate.typeDeclaration": [
+   "Shift+Meta+F11"
+  ],
+  "navigate.fileStructure": [
+   "Alt+\\"
+  ],
+  "navigate.nextError": [
+   "Alt+PageDown"
+  ],
+  "navigate.prevError": [
+   "Alt+PageUp"
+  ],
+  "navigate.callHierarchy": [
+   "Ctrl+Alt+H"
+  ],
+  "navigate.typeHierarchy": [
+   "Meta+E H",
+   "Meta+E Meta+H"
+  ],
+  "navigate.toggleBookmark": [
+   "Meta+F2",
+   "Meta+K K",
+   "Meta+K Meta+K"
+  ],
+  "navigate.showBookmarks": [
+   "Ctrl+`",
+   "Meta+K W",
+   "Meta+K Meta+W"
+  ],
+  "navigate.toggleBookmarkWithMnemonic": [
+   "Alt+F3"
+  ],
+  "navigate.toggleBookmark0": [
+   "Ctrl+Shift+0"
+  ],
+  "navigate.toggleBookmark1": [
+   "Ctrl+Shift+1"
+  ],
+  "navigate.toggleBookmark2": [
+   "Ctrl+Shift+2"
+  ],
+  "navigate.toggleBookmark3": [
+   "Ctrl+Shift+3"
+  ],
+  "navigate.toggleBookmark4": [
+   "Ctrl+Shift+4"
+  ],
+  "navigate.toggleBookmark5": [
+   "Ctrl+Shift+5"
+  ],
+  "navigate.toggleBookmark6": [
+   "Ctrl+Shift+6"
+  ],
+  "navigate.toggleBookmark7": [
+   "Ctrl+Shift+7"
+  ],
+  "navigate.toggleBookmark8": [
+   "Ctrl+Shift+8"
+  ],
+  "navigate.toggleBookmark9": [
+   "Ctrl+Shift+9"
+  ],
+  "navigate.gotoBookmark0": [
+   "Ctrl+0"
+  ],
+  "navigate.gotoBookmark1": [
+   "Ctrl+1"
+  ],
+  "navigate.gotoBookmark2": [
+   "Ctrl+2"
+  ],
+  "navigate.gotoBookmark3": [
+   "Ctrl+3"
+  ],
+  "navigate.gotoBookmark4": [
+   "Ctrl+4"
+  ],
+  "navigate.gotoBookmark5": [
+   "Ctrl+5"
+  ],
+  "navigate.gotoBookmark6": [
+   "Ctrl+6"
+  ],
+  "navigate.gotoBookmark7": [
+   "Ctrl+7"
+  ],
+  "navigate.gotoBookmark8": [
+   "Ctrl+8"
+  ],
+  "navigate.gotoBookmark9": [
+   "Ctrl+9"
+  ],
+  "navigate.selectIn": [
+   "Alt+F1"
+  ],
+  "navigate.showFilePath": [
+   "Meta+Alt+F12"
+  ],
+  "navigate.lastEditLocation": [
+   "Shift+Meta+Backspace"
+  ],
+  "navigate.nextEditLocation": [],
+  "navigate.gotoTest": [],
+  "navigate.superMethod": [
+   "Ctrl+Alt+Left",
+   "Alt+Home"
+  ],
+  "navigate.relatedSymbol": [
+   "Shift+Meta+F7"
+  ],
+  "navigate.headerSource": [
+   "Ctrl+Meta+O",
+   "Meta+K O",
+   "Meta+K Meta+O"
+  ],
+  "navigate.nextMethod": [
+   "Ctrl+Shift+Down"
+  ],
+  "navigate.previousMethod": [
+   "Ctrl+Shift+Up"
+  ],
+  "navigate.nextOccurrence": [
+   "Meta+Alt+Down"
+  ],
+  "navigate.prevOccurrence": [
+   "Meta+Alt+Up"
+  ],
+  "find.inFile": [
+   "Meta+F"
+  ],
+  "agents.findInConversation": [
+   "Meta+F"
+  ],
+  "find.replaceInFile": [
+   "Ctrl+H"
+  ],
+  "find.next": [
+   "F3",
+   "Alt+Meta+PageDown"
+  ],
+  "find.previous": [
+   "Shift+F3",
+   "Alt+Meta+PageUp"
+  ],
+  "find.wordAtCaret": [
+   "Meta+F3"
+  ],
+  "find.previousWordAtCaret": [
+   "Shift+Meta+F3"
+  ],
+  "find.inPath": [
+   "Meta+Shift+F"
+  ],
+  "find.replaceInPath": [
+   "Shift+Meta+H"
+  ],
+  "find.usages": [
+   "Shift+F12"
+  ],
+  "find.showUsages": [
+   "Alt+Shift+F12"
+  ],
+  "find.recentUsages": [],
+  "find.highlightUsages": [
+   "Alt+Shift+F11"
+  ],
+  "code.completion": [
+   "Ctrl+Space",
+   "Ctrl+J"
+  ],
+  "code.smartTypeCompletion": [
+   "Alt+Shift+Space",
+   "Ctrl+Alt+Space"
+  ],
+  "editor.inlineCompletion.trigger": [],
+  "editor.inlineCompletion.accept": [
+   "Tab"
+  ],
+  "editor.inlineCompletion.acceptWord": [
+   "Meta+Right"
+  ],
+  "editor.inlineCompletion.dismiss": [
+   "Escape"
+  ],
+  "editor.inlineCompletion.next": [
+   "Alt+]"
+  ],
+  "editor.inlineCompletion.previous": [
+   "Alt+["
+  ],
+  "code.parameterInfo": [
+   "Meta+P"
+  ],
+  "code.quickDocumentation": [
+   "Meta+K I",
+   "Meta+K Meta+I",
+   "Ctrl+Shift+F1"
+  ],
+  "code.quickDefinition": [
+   "Alt+Space",
+   "Meta+Y"
+  ],
+  "code.showIntentions": [
+   "Alt+Enter"
+  ],
+  "code.applyQuickFix": [],
+  "code.reformat": [
+   "Alt+Meta+Enter",
+   "Meta+K F",
+   "Meta+K Meta+F",
+   "Meta+K D",
+   "Meta+K Meta+D"
+  ],
+  "code.rearrange": [],
+  "code.reformatDialog": [
+   "Meta+Alt+Shift+L"
+  ],
+  "code.optimizeImports": [
+   "Ctrl+Alt+O"
+  ],
+  "code.commentLine": [
+   "Alt+Meta+/",
+   "Alt+Meta+NumpadDivide",
+   "Meta+K C",
+   "Meta+K Meta+C",
+   "Meta+K Meta+/",
+   "Meta+K Meta+U"
+  ],
+  "code.commentBlock": [
+   "Ctrl+Meta+/",
+   "Shift+Meta+NumpadDivide"
+  ],
+  "code.extendSelection": [
+   "Alt+Meta+Right"
+  ],
+  "code.shrinkSelection": [
+   "Alt+Meta+Left"
+  ],
+  "code.duplicateLine": [
+   "Meta+D"
+  ],
+  "code.duplicateEntireLines": [],
+  "code.deleteLine": [
+   "Shift+Meta+L"
+  ],
+  "code.transpose": [],
+  "code.deleteToLineStart": [],
+  "code.deleteToLineEnd": [],
+  "code.cutLineEnd": [
+   "Ctrl+K"
+  ],
+  "code.killToWordStart": [],
+  "code.killToWordEnd": [],
+  "code.hungryBackspace": [],
+  "editor.swapSelectionBoundaries": [],
+  "editor.toggleStickySelection": [],
+  "code.moveLineUp": [],
+  "code.moveLineDown": [],
+  "code.moveStatementUp": [
+   "Ctrl+Alt+Shift+Up"
+  ],
+  "code.moveStatementDown": [
+   "Ctrl+Alt+Shift+Down"
+  ],
+  "code.moveElementLeft": [
+   "Meta+Alt+Shift+Left"
+  ],
+  "code.moveElementRight": [
+   "Meta+Alt+Shift+Right"
+  ],
+  "code.completeStatement": [
+   "Meta+Shift+Enter"
+  ],
+  "code.surroundWith": [],
+  "code.insertLiveTemplate": [
+   "Meta+E L",
+   "Meta+E Meta+L"
+  ],
+  "code.surroundWithLiveTemplate": [
+   "Meta+E U",
+   "Meta+E Meta+U"
+  ],
+  "code.saveAsLiveTemplate": [],
+  "code.fold": [
+   "Ctrl+M S",
+   "Ctrl+M Ctrl+S"
+  ],
+  "code.unfold": [
+   "Ctrl+M E",
+   "Ctrl+M Ctrl+E"
+  ],
+  "code.foldAll": [
+   "Ctrl+M A",
+   "Ctrl+M Ctrl+A"
+  ],
+  "code.unfoldAll": [
+   "Ctrl+M X",
+   "Ctrl+M Ctrl+X"
+  ],
+  "code.collapseRecursively": [
+   "Meta+Alt+-"
+  ],
+  "code.expandRecursively": [
+   "Meta+Alt+="
+  ],
+  "code.expandDocComments": [],
+  "code.collapseDocComments": [],
+  "code.addCaretNextOccurrence": [
+   "Alt+Shift+."
+  ],
+  "code.selectAllOccurrences": [
+   "Alt+Shift+;"
+  ],
+  "code.unselectOccurrence": [
+   "Alt+Shift+,"
+  ],
+  "code.addCaretsToLineEnds": [
+   "Alt+Shift+G"
+  ],
+  "editor.selectLine": [],
+  "code.startNewLine": [
+   "Shift+Enter"
+  ],
+  "code.startNewLineBefore": [
+   "Meta+Enter"
+  ],
+  "code.splitLine": [],
+  "editor.up": [],
+  "editor.down": [],
+  "editor.left": [],
+  "editor.right": [],
+  "editor.lineStart": [],
+  "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
+  "editor.upWithSelection": [],
+  "editor.downWithSelection": [],
+  "editor.leftWithSelection": [
+   "Shift+Left",
+   "Ctrl+Shift+Left"
+  ],
+  "editor.rightWithSelection": [
+   "Shift+Right",
+   "Ctrl+Shift+Right"
+  ],
+  "editor.lineStartWithSelection": [],
+  "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
+  "editor.scrollToCenter": [
+   "Ctrl+L"
+  ],
+  "tree.scrollToCenter": [],
+  "editor.scrollUp": [],
+  "editor.scrollDown": [],
+  "editor.scrollLeft": [],
+  "editor.scrollRight": [],
+  "editor.scrollUpAndMove": [],
+  "editor.scrollDownAndMove": [],
+  "editor.moveUpAndScroll": [],
+  "editor.moveDownAndScroll": [],
+  "editor.moveUpAndScrollWithSelection": [],
+  "editor.moveDownAndScrollWithSelection": [],
+  "editor.scrollToTop": [],
+  "editor.scrollToBottom": [],
+  "editor.moveToPageTop": [
+   "Meta+PageUp"
+  ],
+  "editor.moveToPageBottom": [
+   "Meta+PageDown"
+  ],
+  "editor.moveToPageTopWithSelection": [
+   "Shift+Meta+Up"
+  ],
+  "editor.moveToPageBottomWithSelection": [
+   "Shift+Meta+Down"
+  ],
+  "editor.codeBlockStart": [
+   "Meta+Alt+["
+  ],
+  "editor.codeBlockEnd": [
+   "Meta+Alt+]"
+  ],
+  "editor.codeBlockStartWithSelection": [
+   "Meta+Alt+Shift+["
+  ],
+  "editor.codeBlockEndWithSelection": [
+   "Meta+Alt+Shift+]"
+  ],
+  "editor.paragraphForward": [],
+  "editor.paragraphBackward": [],
+  "editor.paragraphForwardWithSelection": [],
+  "editor.paragraphBackwardWithSelection": [],
+  "editor.nextWordInDifferentHumpsMode": [],
+  "editor.previousWordInDifferentHumpsMode": [],
+  "editor.nextWordInDifferentHumpsModeWithSelection": [],
+  "editor.previousWordInDifferentHumpsModeWithSelection": [],
+  "code.deleteToWordStartInDifferentHumpsMode": [],
+  "code.deleteToWordEndInDifferentHumpsMode": [],
+  "editor.contextInfo": [
+   "Ctrl+Shift+Q"
+  ],
+  "navigate.customRegion": [
+   "Meta+Alt+."
+  ],
+  "code.expandToLevel1": [
+   "Meta+* 1"
+  ],
+  "code.expandToLevel2": [
+   "Meta+* 2"
+  ],
+  "code.expandToLevel3": [
+   "Meta+* 3"
+  ],
+  "code.expandToLevel4": [
+   "Meta+* 4"
+  ],
+  "code.expandToLevel5": [
+   "Meta+* 5"
+  ],
+  "code.expandAllToLevel1": [
+   "Meta+Shift+* 1"
+  ],
+  "code.expandAllToLevel2": [
+   "Meta+Shift+* 2"
+  ],
+  "code.expandAllToLevel3": [
+   "Meta+Shift+* 3"
+  ],
+  "code.expandAllToLevel4": [
+   "Meta+Shift+* 4"
+  ],
+  "code.expandAllToLevel5": [
+   "Meta+Shift+* 5"
+  ],
+  "code.collapseBlock": [
+   "Meta+Shift+."
+  ],
+  "code.autoIndentLines": [
+   "Ctrl+Alt+I"
+  ],
+  "analyze.inspectFile": [
+   "Alt+Shift+I"
+  ],
+  "code.showErrorDescription": [],
+  "navigate.nextHighlightedUsage": [
+   "Ctrl+Alt+Down"
+  ],
+  "navigate.prevHighlightedUsage": [
+   "Ctrl+Alt+Up"
+  ],
+  "editor.cloneCaretAbove": [
+   "Alt Alt+Up"
+  ],
+  "editor.cloneCaretBelow": [
+   "Alt Alt+Down"
+  ],
+  "editor.matchBrace": [
+   "Meta+]"
+  ],
+  "editor.toggleInsertState": [
+   "Insert"
+  ],
+  "code.joinLines": [
+   "Ctrl+Shift+J"
+  ],
+  "code.toggleCase": [
+   "Meta+Shift+U"
+  ],
+  "code.cycleCase": [
+   "Alt+Shift+U"
+  ],
+  "code.pasteFromHistory": [
+   "Meta+Shift+V"
+  ],
+  "code.sortLines": [],
+  "code.reverseLines": [],
+  "code.uniqueLines": [],
+  "code.fillParagraph": [],
+  "code.convertIndentsToSpaces": [],
+  "code.convertIndentsToTabs": [],
+  "code.unwrap": [
+   "Meta+Shift+Delete"
+  ],
+  "code.foldSelection": [
+   "Meta+."
+  ],
+  "editor.toggleColumnSelection": [
+   "Meta+Shift+8"
+  ],
+  "refactor.thisMenu": [
+   "Shift+Meta+R"
+  ],
+  "refactor.rename": [
+   "Meta+R R",
+   "Meta+R Meta+R"
+  ],
+  "refactor.changeSignature": [
+   "Meta+R S",
+   "Meta+R Meta+S"
+  ],
+  "refactor.extractVariable": [
+   "Meta+R V",
+   "Meta+R Meta+V"
+  ],
+  "refactor.extractMethod": [
+   "Meta+R M",
+   "Meta+R Meta+M"
+  ],
+  "refactor.extractConstant": [
+   "Meta+Alt+C"
+  ],
+  "refactor.extractField": [
+   "Meta+R F",
+   "Meta+R Meta+F"
+  ],
+  "refactor.extractParameter": [
+   "Meta+R P",
+   "Meta+R Meta+P"
+  ],
+  "vcs.newBranch": [
+   "Meta+Alt+N"
+  ],
+  "refactor.inline": [
+   "Meta+R I",
+   "Meta+R Meta+I"
+  ],
+  "refactor.move": [
+   "Meta+R O",
+   "Meta+R Meta+O"
+  ],
+  "refactor.safeDelete": [
+   "Meta+R D",
+   "Meta+R Meta+D",
+   "Alt+Delete"
+  ],
+  "refactor.extractInterface": [],
+  "refactor.extractTypeAlias": [],
+  "refactor.pullMembersUp": [],
+  "refactor.pushMembersDown": [],
+  "file.saveAs": [],
+  "file.save": [
+   "Shift+Meta+S"
+  ],
+  "file.settings": [
+   "Meta+,"
+  ],
+  "settings.copyPath": [],
+  "file.projectStructure": [
+   "Meta+;"
+  ],
+  "file.openProject": [
+   "Meta+Shift+Alt+O"
+  ],
+  "file.newScratchFile": [
+   "Meta+Shift+N"
+  ],
+  "file.newScratchBuffer": [],
+  "editor.closeTab": [
+   "Meta+F4"
+  ],
+  "toolwindow.closeContent": [
+   "Meta+W",
+   "Ctrl+Shift+F4"
+  ],
+  "editor.reopenClosedTab": [],
+  "editor.closeUnmodifiedTabs": [],
+  "editor.closeAllButPinned": [],
+  "editor.closeTabsToLeft": [],
+  "editor.closeTabsToRight": [],
+  "editor.closeReadOnlyTabs": [],
+  "file.toggleReadOnly": [],
+  "file.lineSeparators.crLf": [],
+  "file.lineSeparators.lf": [],
+  "file.lineSeparators.cr": [],
+  "editor.nextTab": [
+   "Ctrl+Right",
+   "Meta+Shift+]"
+  ],
+  "editor.prevTab": [
+   "Ctrl+Left",
+   "Meta+Shift+["
+  ],
+  "editor.splitRight": [
+   "Meta+\\"
+  ],
+  "editor.splitAndMoveRight": [],
+  "editor.splitAndMoveDown": [],
+  "editor.maximizeInSplit": [],
+  "editor.nextSplitter": [
+   "Alt+Tab"
+  ],
+  "editor.prevSplitter": [
+   "Alt+Shift+Tab"
+  ],
+  "window.toggleFullScreen": [
+   "Alt+Shift+Enter"
+  ],
+  "window.nextTab": [
+   "Meta+Alt+PageDown"
+  ],
+  "window.previousTab": [
+   "Meta+Alt+PageUp"
+  ],
+  "window.next": [
+   "Meta+Alt+`"
+  ],
+  "window.previous": [
+   "Meta+Alt+Shift+`"
+  ],
+  "file.reloadFromDisk": [
+   "Meta+Alt+Y"
+  ],
+  "editor.copyPath": [],
+  "editor.copyPathReference": [
+   "Meta+Shift+C"
+  ],
+  "project.newFile": [
+   "Meta+N"
+  ],
+  "project.newInThisDirectory": [
+   "Ctrl+Alt+N"
+  ],
+  "project.rename": [
+   "Shift+F6"
+  ],
+  "project.move": [
+   "F6"
+  ],
+  "project.delete": [
+   "Delete",
+   "Backspace",
+   "Meta+Backspace"
+  ],
+  "project.copyElement": [
+   "F5"
+  ],
+  "project.copy": [
+   "Meta+C"
+  ],
+  "project.cut": [
+   "Meta+X"
+  ],
+  "project.paste": [
+   "Meta+V"
+  ],
+  "project.copyAbsolutePath": [
+   "Meta+Shift+C"
+  ],
+  "project.open": [
+   "F4",
+   "Meta+Down"
+  ],
+  "project.quickPreview": [
+   "Space"
+  ],
+  "project.openInRightSplit": [
+   "Shift+Enter"
+  ],
+  "project.findUsages": [
+   "Alt+F7"
+  ],
+  "project.reformatCode": [
+   "Meta+Alt+L"
+  ],
+  "project.optimizeImports": [
+   "Ctrl+Alt+O"
+  ],
+  "project.reloadFromDisk": [
+   "Meta+Alt+Y"
+  ],
+  "project.expandAll": [
+   "Meta+="
+  ],
+  "project.collapseAll": [
+   "Meta+-"
+  ],
+  "run.expandAllTests": [
+   "Meta+="
+  ],
+  "run.collapseAllTests": [
+   "Meta+-"
+  ],
+  "toolwindow.project": [
+   "Alt+Meta+L",
+   "Meta+1"
+  ],
+  "toolwindow.bookmarks": [
+   "Meta+2"
+  ],
+  "toolwindow.find": [
+   "Meta+3",
+   "Alt+Meta+F12"
+  ],
+  "toolwindow.run": [
+   "Meta+4"
+  ],
+  "toolwindow.debug": [
+   "Meta+5"
+  ],
+  "toolwindow.problems": [
+   "Meta+6"
+  ],
+  "toolwindow.structure": [
+   "Alt+Meta+F",
+   "Ctrl+Alt+F"
+  ],
+  "toolwindow.services": [],
+  "toolwindow.git": [
+   "Meta+9"
+  ],
+  "toolwindow.commit": [],
+  "toolwindow.terminal": [
+   "Ctrl+Meta+1"
+  ],
+  "toolwindow.hideAll": [
+   "Meta+Shift+F12"
+  ],
+  "toolwindow.maximize": [
+   "Meta+Shift+'"
+  ],
+  "toolwindow.resizeLeft": [],
+  "toolwindow.resizeRight": [
+   "Ctrl+Alt+Right"
+  ],
+  "toolwindow.resizeUp": [
+   "Ctrl+Alt+Up"
+  ],
+  "toolwindow.resizeDown": [
+   "Ctrl+Alt+Down"
+  ],
+  "layout.restoreCurrent": [],
+  "layout.restoreDefault": [],
+  "toolwindow.jumpToLast": [
+   "Alt+Shift+F6"
+  ],
+  "toolwindow.hideActive": [
+   "Shift+Escape"
+  ],
+  "toolwindow.hideSide": [],
+  "toolwindow.focusEditor": [
+   "Escape"
+  ],
+  "editor.toggleZen": [],
+  "view.toggleZenMode": [],
+  "editor.toggleLineNumbers": [],
+  "editor.toggleRenderedDocsForAll": [],
+  "editor.toggleIndentGuides": [],
+  "editor.toggleStickyLines": [],
+  "editor.toggleWhitespaces": [],
+  "editor.toggleLocalLineNumbers": [],
+  "editor.toggleLocalWhitespaces": [
+   "Meta+R W",
+   "Meta+R Meta+W"
+  ],
+  "editor.toggleLocalGutterIcons": [],
+  "editor.toggleLocalIndentGuides": [],
+  "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": [
+   "Meta+Alt+Shift+H"
+  ],
+  "build.buildProject": [
+   "F7"
+  ],
+  "build.buildModule": [],
+  "build.compileFile": [
+   "Meta+F7"
+  ],
+  "build.rebuildProject": [],
+  "build.buildArtifacts": [],
+  "run.run": [
+   "Ctrl+F5"
+  ],
+  "run.debug": [
+   "Alt+F5"
+  ],
+  "run.runContext": [
+   "Ctrl+Alt+F5"
+  ],
+  "web.openInBrowser": [
+   "Ctrl+Shift+R"
+  ],
+  "run.debugContext": [
+   "Ctrl+Shift+D"
+  ],
+  "run.stop": [
+   "Shift+F5"
+  ],
+  "workbench.stopBackgroundProcesses": [
+   "Meta+Shift+F2"
+  ],
+  "run.updateApplication": [],
+  "run.rerun": [
+   "Alt+Shift+F5"
+  ],
+  "coverage.manageReports": [
+   "Meta+Alt+F6"
+  ],
+  "debug.rerun": [
+   "Meta+R"
+  ],
+  "find.rerun": [
+   "Meta+R"
+  ],
+  "usages.rerun": [
+   "Meta+R"
+  ],
+  "run.chooseConfig": [
+   "Alt+Shift+Meta+R"
+  ],
+  "run.chooseDebugConfig": [
+   "Ctrl+Alt+D"
+  ],
+  "run.editConfigs": [
+   "Ctrl+Alt+Shift+R"
+  ],
+  "debug.toggleBreakpoint": [
+   "F9"
+  ],
+  "debug.toggleBreakpointEnabled": [
+   "Meta+F9"
+  ],
+  "debug.viewBreakpoints": [
+   "Alt+Meta+B"
+  ],
+  "debug.removeAllBreakpoints": [],
+  "debug.removeAllBreakpointsInFile": [],
+  "debug.resume": [
+   "F5"
+  ],
+  "debug.stepOver": [
+   "F10"
+  ],
+  "debug.stepInto": [
+   "Meta+F11",
+   "F11"
+  ],
+  "debug.stepOut": [
+   "Shift+F11"
+  ],
+  "debug.runToCursor": [
+   "Meta+F10"
+  ],
+  "debug.forceRunToCursor": [
+   "Meta+Alt+F9"
+  ],
+  "debug.forceStepOver": [
+   "Alt+Shift+F8"
+  ],
+  "debug.forceStepInto": [
+   "Alt+F11"
+  ],
+  "debug.smartStepInto": [
+   "Shift+F7"
+  ],
+  "debug.showExecutionPoint": [
+   "Alt+NumpadMultiply"
+  ],
+  "debug.toggleTemporaryBreakpoint": [
+   "Meta+Alt+Shift+F8"
+  ],
+  "debug.attachToProcess": [
+   "Alt+Meta+P"
+  ],
+  "debug.setValue": [
+   "F2"
+  ],
+  "debug.jumpToSource": [
+   "F4",
+   "Meta+Down"
+  ],
+  "debug.evaluate": [
+   "Shift+F9"
+  ],
+  "debug.quickEvaluate": [
+   "Meta+Alt+F8",
+   "Alt+Button1"
+  ],
+  "debug.browseConsoleHistory": [
+   "Meta+Alt+E"
+  ],
+  "vcs.operations": [
+   "Ctrl+V"
+  ],
+  "vcs.commit": [
+   "Alt+Shift+Meta+K"
+  ],
+  "vcs.push": [
+   "Meta+Shift+K"
+  ],
+  "vcs.commitAndPush": [
+   "Meta+Alt+K"
+  ],
+  "vcs.toggleAmend": [
+   "Ctrl+Alt+M"
+  ],
+  "vcs.showMessageHistory": [
+   "Ctrl+H"
+  ],
+  "vcs.update": [
+   "Alt+Meta+W"
+  ],
+  "vcs.rollback": [
+   "Meta+Alt+Z"
+  ],
+  "vcs.addToVcs": [
+   "Meta+Alt+A"
+  ],
+  "vcs.showDiff": [
+   "Meta+D"
+  ],
+  "vcs.log.changes.showDiff": [
+   "Meta+D"
+  ],
+  "vcs.log.changes.createPatch": [],
+  "vcs.log.changes.copyPatch": [],
+  "vcs.showDiffInNewWindow": [],
+  "vcs.nextChange": [
+   "Alt+Shift+Meta+N"
+  ],
+  "vcs.prevChange": [
+   "Alt+Shift+Meta+P"
+  ],
+  "vcs.branches": [],
+  "vcs.annotate": [],
+  "vcs.localHistory": [],
+  "localHistory.recentChanges": [],
+  "runAnything.show": [
+   "Ctrl Ctrl"
+  ],
+  "view.quickSwitchScheme": [],
+  "vcs.changelist.move": [
+   "Meta+Shift+M"
+  ],
+  "vcs.shelveSilently": [
+   "Meta+Shift+H"
+  ],
+  "vcs.unshelveSilently": [
+   "Meta+Alt+U"
+  ],
+  "vcs.changelist.edit": [
+   "F2",
+   "Shift+F6"
+  ],
+  "vcs.shelf.rename": [
+   "F2",
+   "Shift+F6"
+  ],
+  "vcs.log.copyRevision": [
+   "Meta+Alt+Shift+C"
+  ],
+  "vcs.log.maximizeCommitMessage": [],
+  "vcs.log.copyCommitSubject": [],
+  "vcs.log.goToRef": [
+   "Meta+F"
+  ],
+  "vcs.log.editMessage": [
+   "F2",
+   "Shift+F6"
+  ],
+  "vcs.log.newBranch": [
+   "Meta+Alt+N"
+  ],
+  "vcs.log.goToChild": [
+   "Left"
+  ],
+  "vcs.log.goToParent": [
+   "Right"
+  ],
+  "vcs.log.toggleBookmark": [
+   "F3"
+  ],
+  "vcs.log.toggleBookmarkWithMnemonic": [
+   "Alt+F3"
+  ],
+  "view.zoomIn": [
+   "Ctrl+Alt+="
+  ],
+  "view.zoomOut": [
+   "Ctrl+Alt+-"
+  ],
+  "view.resetZoom": [
+   "Ctrl+Alt+0"
+  ],
+  "editor.increaseFontSize": [],
+  "editor.decreaseFontSize": [],
+  "editor.increaseFontSizeAll": [
+   "Ctrl+Shift+."
+  ],
+  "editor.decreaseFontSizeAll": [
+   "Ctrl+Shift+,"
+  ],
+  "diff.nextDifference": [
+   "F7"
+  ],
+  "diff.prevDifference": [
+   "Shift+F7"
+  ],
+  "diff.jumpToSource": [
+   "F4",
+   "Meta+Down"
+  ],
+  "diff.applyLeftSide": [
+   "Ctrl+Meta+Right"
+  ],
+  "diff.applyRightSide": [
+   "Ctrl+Meta+Left"
+  ],
+  "diff.nextFile": [
+   "Ctrl+Shift+Right"
+  ],
+  "diff.prevFile": [
+   "Ctrl+Shift+Left"
+  ],
+  "diff.showSettings": [
+   "Meta+Shift+D"
+  ],
+  "diff.focusOppositePane": [
+   "Ctrl+Shift+Tab"
+  ],
+  "project.compareWith": [
+   "Meta+D"
+  ],
+  "diff.compareFileWithEditor": [],
+  "code.cyclicExpandWord": [
+   "Alt+/"
+  ],
+  "code.cyclicExpandWordBackward": [
+   "Alt+Shift+/"
+  ],
+  "editor.copyReference": [
+   "Meta+Alt+Shift+C"
+  ],
+  "code.pasteAsPlainText": [
+   "Meta+Alt+Shift+V"
+  ],
+  "code.copyAsPlainText": [],
+  "code.copyAsRichText": [],
+  "code.expressionTypeInfo": [],
+  "code.implementMethods": [
+   "Ctrl+I"
+  ],
+  "code.overrideMethods": [],
+  "markdown.preview.increaseFontSize": [
+   "Meta+="
+  ],
+  "markdown.preview.decreaseFontSize": [
+   "Meta+-"
+  ],
+  "image.zoomIn": [
+   "Meta+="
+  ],
+  "image.zoomOut": [
+   "Meta+-"
+  ],
+  "image.actualSize": [
+   "Meta+/"
+  ],
+  "image.fitToWindow": [],
+  "image.toggleChessboard": [],
+  "markdown.editorOnly": [],
+  "markdown.editorAndPreview": [],
+  "markdown.previewOnly": [],
+  "http.runRequest": [
+   "Meta+Enter"
+  ],
+  "graphql.runQuery": [
+   "Meta+Enter"
+  ],
+  "http.runAll": [],
+  "db.toggleBooleanCell": [
+   "Space"
+  ],
+  "db.setCellNull": [
+   "Meta+Backspace"
+  ],
+  "db.setCellDefault": [
+   "Meta+Shift+Backspace"
+  ],
+  "db.reformatValue": [
+   "Meta+Alt+L"
+  ],
+  "db.openValueWindow": [],
+  "db.findInValue": [
+   "Meta+F"
+  ],
+  "db.execute": [
+   "Meta+Enter"
+  ],
+  "notebook.runCell": [
+   "Meta+Enter",
+   "Ctrl+Enter"
+  ],
+  "notebook.runCellSelectBelow": [
+   "Shift+Enter"
+  ],
+  "notebook.runCellInsertBelow": [],
+  "python.console.executeSelection": [
+   "Alt+Shift+E"
+  ],
+  "db.nextResultTab": [
+   "Meta+Shift+]",
+   "Ctrl+Right"
+  ],
+  "db.previousResultTab": [
+   "Meta+Shift+[",
+   "Ctrl+Left"
+  ],
+  "db.goToColumn": [
+   "Meta+F12"
+  ],
+  "db.submitChanges": [
+   "Meta+Enter"
+  ],
+  "db.revertChanges": [
+   "Meta+Alt+Z"
+  ],
+  "db.reloadPage": [
+   "Meta+R"
+  ],
+  "db.firstPage": [],
+  "db.previousPage": [
+   "Meta+Alt+Up"
+  ],
+  "db.nextPage": [
+   "Meta+Alt+Down"
+  ],
+  "db.lastPage": [],
+  "db.addRow": [
+   "Meta+N"
+  ],
+  "db.deleteRows": [],
+  "db.restoreRows": [],
+  "db.revertSelected": [
+   "Meta+Alt+Z"
+  ],
+  "db.copyAggregationResult": [
+   "Meta+Shift+C"
+  ],
+  "db.exportData": [],
+  "db.editCell": [],
+  "db.showToolWindow": [],
+  "agents.newTask": [
+   "Meta+Shift+I"
+  ],
+  "vcs.log.focusTextFilter": [
+   "Ctrl+L"
+  ],
+  "agents.focusInput": [
+   "Meta+L"
+  ],
+  "agents.cycleEffort": [
+   "Alt+T"
+  ],
+  "agents.showToolWindow": [],
+  "agents.sendToAgent": [],
+  "agents.archiveTasks": [
+   "Meta+Shift+E"
+  ],
+  "agents.taskSwitcher": [
+   "Alt+Shift+T"
+  ],
+  "agents.deleteTasks": [
+   "Delete",
+   "Meta+Backspace"
+  ],
+  "db.openConsole": [
+   "Meta+Shift+L"
+  ],
+  "db.newDataSource": [],
+  "db.new": [
+   "Meta+N"
+  ],
+  "services.addService": [
+   "Meta+N"
+  ],
+  "github.createPullRequest": [
+   "Meta+N"
+  ],
+  "github.refresh": [
+   "Meta+R"
+  ],
+  "github.issue.refresh": [
+   "Meta+R"
+  ],
+  "github.pullRequest.refresh": [
+   "Meta+R"
+  ],
+  "github.pullRequest.timeline.refresh": [
+   "Meta+R"
+  ],
+  "vcs.log.refresh": [
+   "Meta+R"
+  ],
+  "github.pullRequest.toggleViewed": [
+   "Meta+Shift+S"
+  ],
+  "db.properties": [
+   "Shift+Enter"
+  ],
+  "db.refresh": [
+   "Meta+R"
+  ],
+  "db.disconnect": [
+   "Meta+F2"
+  ],
+  "db.jumpToConsole": [
+   "Meta+Shift+F10"
+  ],
+  "db.editData": [
+   "F4"
+  ],
+  "db.goToDdl": [
+   "Meta+B"
+  ],
+  "db.quickDoc": [
+   "F1"
+  ],
+  "db.rename": [
+   "Shift+F6"
+  ],
+  "db.drop": [
+   "Delete",
+   "Meta+Backspace"
+  ],
+  "db.truncate": [],
+  "db.modifyTable": [
+   "Meta+F6"
+  ],
+  "db.newTable": [],
+  "db.newColumn": [],
+  "db.copyReference": [
+   "Meta+Alt+Shift+C"
+  ],
+  "db.duplicateSource": [
+   "Meta+D"
+  ],
+  "db.ddlToClipboard": [
+   "Meta+Alt+Shift+G"
+  ],
+  "db.ddlToConsole": [
+   "Meta+Alt+Shift+B"
+  ],
+  "db.runSqlScript": [],
+  "db.sqlScript": [],
+  "db.goToReferencedTable": [],
+  "db.showDiagram": [
+   "Meta+Alt+Shift+U"
+  ],
+  "db.showDiagramPopup": [
+   "Meta+Alt+U"
+  ],
+  "db.selectOpened": [],
+  "project.selectOpenedFile": [],
+  "db.expandAll": [],
+  "db.collapseAll": [],
+  "terminal.new": [
+   "Meta+T"
+  ],
+  "terminal.runHighlightedCommand": [
+   "Meta+Enter"
+  ],
+  "code.generate": [
+   "Ctrl+Meta+N"
+  ],
+  "find.popup.nextResult": [
+   "Meta+G"
+  ],
+  "find.popup.previousResult": [
+   "Meta+Shift+G"
+  ],
+  "find.popup.openResult": [
+   "F4",
+   "Meta+Down"
+  ],
+  "find.popup.recentSearches": [
+   "Alt+Down"
+  ],
+  "find.openInWindow": [
+   "Alt+F7"
+  ],
+  "find.field.newLine": [
+   "Meta+Shift+Enter"
+  ],
+  "find.field.recentSearches": [
+   "Alt+Down"
+  ],
+  "editor.pasteHistory.paste": [
+   "Enter"
+  ],
+  "editor.pasteHistory.remove": [
+   "Delete",
+   "Backspace"
+  ],
+  "code.cleanup": [
+   "Meta+E C",
+   "Meta+E Meta+C"
+  ],
+  "debug.pause": [
+   "Shift+Meta+P"
+  ],
+  "file.openFile": [
+   "Meta+O"
+  ],
+  "navigate.nextBookmark": [
+   "Meta+K N",
+   "Meta+K Meta+N"
+  ],
+  "navigate.prevBookmark": [
+   "Meta+K P",
+   "Meta+K Meta+P"
+  ],
+  "toolwindow.build": [
+   "Meta+0"
+  ],
+  "toolwindow.database": [
+   "Ctrl+Meta+3"
+  ]
+ },
+ "visualstudio-windows": {
+  "editor.addOrRemoveCaret": [
+   "Ctrl+Alt+Button1"
+  ],
+  "editor.createRectangularSelectionOnMouseDrag": [
+   "Alt+Button1",
+   "Button2"
+  ],
+  "navigate.searchEverywhere": [
+   "Ctrl+T"
+  ],
+  "navigate.gotoClass": [],
+  "navigate.gotoFile": [
+   "Ctrl+Shift+T"
+  ],
+  "navigate.gotoSymbol": [
+   "Ctrl+Alt+Shift+T"
+  ],
+  "navigate.findAction": [
+   "Ctrl+Shift+A"
+  ],
+  "navigate.searchText": [
+   "Ctrl+Alt+Shift+E"
+  ],
+  "navigate.navigationBar": [
+   "Ctrl+F2"
+  ],
+  "navigate.switcher": [
+   "Ctrl+Tab"
+  ],
+  "navigate.switcherBack": [
+   "Ctrl+Shift+Tab"
+  ],
+  "navigate.recentFiles": [
+   "Ctrl+,"
+  ],
+  "navigate.recentLocations": [
+   "Ctrl+Shift+E"
+  ],
+  "navigate.back": [
+   "Ctrl+-",
+   "Ctrl+NumpadSubtract",
+   "Button4"
+  ],
+  "navigate.forward": [
+   "Ctrl+Shift+-",
+   "Ctrl+Shift+NumpadSubtract",
+   "Button5"
+  ],
+  "navigate.gotoLine": [
+   "Ctrl+G"
+  ],
+  "navigate.declaration": [
+   "F12"
+  ],
+  "navigate.implementation": [
+   "Alt+End"
+  ],
+  "navigate.typeDeclaration": [
+   "Ctrl+Shift+F11"
+  ],
+  "navigate.fileStructure": [
+   "Alt+\\"
+  ],
+  "navigate.nextError": [
+   "Alt+PageDown"
+  ],
+  "navigate.prevError": [
+   "Alt+PageUp"
+  ],
+  "navigate.callHierarchy": [
+   "Ctrl+Alt+H"
+  ],
+  "navigate.typeHierarchy": [
+   "Ctrl+E H",
+   "Ctrl+E Ctrl+H"
+  ],
+  "navigate.toggleBookmark": [
+   "Ctrl+K K",
+   "Ctrl+K Ctrl+K"
+  ],
+  "navigate.showBookmarks": [
+   "Ctrl+`",
+   "Ctrl+K W",
+   "Ctrl+K Ctrl+W"
+  ],
+  "navigate.toggleBookmarkWithMnemonic": [
+   "Ctrl+F11"
+  ],
+  "navigate.toggleBookmark0": [
+   "Ctrl+Shift+0"
+  ],
+  "navigate.toggleBookmark1": [
+   "Ctrl+Shift+1"
+  ],
+  "navigate.toggleBookmark2": [
+   "Ctrl+Shift+2"
+  ],
+  "navigate.toggleBookmark3": [
+   "Ctrl+Shift+3"
+  ],
+  "navigate.toggleBookmark4": [
+   "Ctrl+Shift+4"
+  ],
+  "navigate.toggleBookmark5": [
+   "Ctrl+Shift+5"
+  ],
+  "navigate.toggleBookmark6": [
+   "Ctrl+Shift+6"
+  ],
+  "navigate.toggleBookmark7": [
+   "Ctrl+Shift+7"
+  ],
+  "navigate.toggleBookmark8": [
+   "Ctrl+Shift+8"
+  ],
+  "navigate.toggleBookmark9": [
+   "Ctrl+Shift+9"
+  ],
+  "navigate.gotoBookmark0": [
+   "Ctrl+0"
+  ],
+  "navigate.gotoBookmark1": [
+   "Ctrl+1"
+  ],
+  "navigate.gotoBookmark2": [
+   "Ctrl+2"
+  ],
+  "navigate.gotoBookmark3": [
+   "Ctrl+3"
+  ],
+  "navigate.gotoBookmark4": [
+   "Ctrl+4"
+  ],
+  "navigate.gotoBookmark5": [
+   "Ctrl+5"
+  ],
+  "navigate.gotoBookmark6": [
+   "Ctrl+6"
+  ],
+  "navigate.gotoBookmark7": [
+   "Ctrl+7"
+  ],
+  "navigate.gotoBookmark8": [
+   "Ctrl+8"
+  ],
+  "navigate.gotoBookmark9": [
+   "Ctrl+9"
+  ],
+  "navigate.selectIn": [
+   "Alt+F1"
+  ],
+  "navigate.showFilePath": [],
+  "navigate.lastEditLocation": [
+   "Ctrl+Shift+Backspace"
+  ],
+  "navigate.nextEditLocation": [],
+  "navigate.gotoTest": [],
+  "navigate.superMethod": [
+   "Alt+Home"
+  ],
+  "navigate.relatedSymbol": [
+   "Ctrl+Alt+F7"
+  ],
+  "navigate.headerSource": [
+   "Alt+O",
+   "Ctrl+K O",
+   "Ctrl+K Ctrl+O"
+  ],
+  "navigate.nextMethod": [
+   "Alt+Down"
+  ],
+  "navigate.previousMethod": [
+   "Alt+Up"
+  ],
+  "navigate.nextOccurrence": [
+   "Ctrl+Alt+Down",
+   "F8"
+  ],
+  "navigate.prevOccurrence": [
+   "Ctrl+Alt+Up",
+   "Shift+F8"
+  ],
+  "find.inFile": [
+   "Ctrl+F"
+  ],
+  "agents.findInConversation": [
+   "Ctrl+F"
+  ],
+  "find.replaceInFile": [
+   "Ctrl+H"
+  ],
+  "find.next": [
+   "F3",
+   "Ctrl+Alt+PageDown",
+   "Alt+Shift+/"
+  ],
+  "find.previous": [
+   "Shift+F3",
+   "Ctrl+Alt+PageUp"
+  ],
+  "find.wordAtCaret": [
+   "Ctrl+F3"
+  ],
+  "find.previousWordAtCaret": [
+   "Ctrl+Shift+F3"
+  ],
+  "find.inPath": [
+   "Ctrl+Shift+F"
+  ],
+  "find.replaceInPath": [
+   "Ctrl+Shift+H"
+  ],
+  "find.usages": [
+   "Shift+F12"
+  ],
+  "find.showUsages": [
+   "Alt+Shift+F12"
+  ],
+  "find.recentUsages": [],
+  "find.highlightUsages": [
+   "Alt+Shift+F11"
+  ],
+  "code.completion": [
+   "Ctrl+Space",
+   "Ctrl+J"
+  ],
+  "code.smartTypeCompletion": [
+   "Ctrl+Alt+Space"
+  ],
+  "editor.inlineCompletion.trigger": [],
+  "editor.inlineCompletion.accept": [
+   "Tab"
+  ],
+  "editor.inlineCompletion.acceptWord": [
+   "Ctrl+Right"
+  ],
+  "editor.inlineCompletion.dismiss": [
+   "Escape"
+  ],
+  "editor.inlineCompletion.next": [
+   "Alt+]"
+  ],
+  "editor.inlineCompletion.previous": [
+   "Alt+["
+  ],
+  "code.parameterInfo": [
+   "Ctrl+Shift+Space"
+  ],
+  "code.quickDocumentation": [
+   "Ctrl+K I",
+   "Ctrl+K Ctrl+I",
+   "Ctrl+Shift+F1"
+  ],
+  "code.quickDefinition": [
+   "Alt+F12"
+  ],
+  "code.showIntentions": [
+   "Alt+Enter",
+   "Ctrl+.",
+   "Alt+Shift+F10"
+  ],
+  "code.applyQuickFix": [],
+  "code.reformat": [
+   "Ctrl+Alt+Enter",
+   "Ctrl+K F",
+   "Ctrl+K Ctrl+F",
+   "Ctrl+K D",
+   "Ctrl+K Ctrl+D"
+  ],
+  "code.rearrange": [],
+  "code.reformatDialog": [
+   "Ctrl+Alt+Shift+L"
+  ],
+  "code.optimizeImports": [
+   "Ctrl+R G",
+   "Ctrl+R Ctrl+G",
+   "Ctrl+Alt+O"
+  ],
+  "code.commentLine": [
+   "Ctrl+Alt+/",
+   "Ctrl+Alt+NumpadDivide",
+   "Ctrl+K C",
+   "Ctrl+K Ctrl+C",
+   "Ctrl+K Ctrl+/",
+   "Ctrl+K Ctrl+U"
+  ],
+  "code.commentBlock": [
+   "Ctrl+Shift+/"
+  ],
+  "code.extendSelection": [
+   "Alt+Shift+=",
+   "Ctrl+Alt+Right",
+   "Ctrl+W"
+  ],
+  "code.shrinkSelection": [
+   "Alt+Shift+-",
+   "Ctrl+Alt+Left",
+   "Ctrl+Shift+W"
+  ],
+  "code.duplicateLine": [
+   "Ctrl+D"
+  ],
+  "code.duplicateEntireLines": [],
+  "code.deleteLine": [
+   "Ctrl+L",
+   "Ctrl+Shift+L"
+  ],
+  "code.transpose": [],
+  "code.deleteToLineStart": [],
+  "code.deleteToLineEnd": [],
+  "code.cutLineEnd": [],
+  "code.killToWordStart": [],
+  "code.killToWordEnd": [],
+  "code.hungryBackspace": [],
+  "editor.swapSelectionBoundaries": [],
+  "editor.toggleStickySelection": [],
+  "code.moveLineUp": [],
+  "code.moveLineDown": [],
+  "code.moveStatementUp": [
+   "Ctrl+Alt+Shift+Up"
+  ],
+  "code.moveStatementDown": [
+   "Ctrl+Alt+Shift+Down"
+  ],
+  "code.moveElementLeft": [
+   "Ctrl+Alt+Shift+Left"
+  ],
+  "code.moveElementRight": [
+   "Ctrl+Alt+Shift+Right"
+  ],
+  "code.completeStatement": [
+   "Ctrl+Shift+Enter"
+  ],
+  "code.surroundWith": [],
+  "code.insertLiveTemplate": [
+   "Ctrl+K X",
+   "Ctrl+K Ctrl+X",
+   "Ctrl+E L",
+   "Ctrl+E Ctrl+L"
+  ],
+  "code.surroundWithLiveTemplate": [
+   "Ctrl+E U",
+   "Ctrl+E Ctrl+U",
+   "Ctrl+K S",
+   "Ctrl+K Ctrl+S"
+  ],
+  "code.saveAsLiveTemplate": [],
+  "code.fold": [
+   "Ctrl+M S",
+   "Ctrl+M Ctrl+S"
+  ],
+  "code.unfold": [
+   "Ctrl+M E",
+   "Ctrl+M Ctrl+E"
+  ],
+  "code.foldAll": [
+   "Ctrl+M A",
+   "Ctrl+M Ctrl+A"
+  ],
+  "code.unfoldAll": [
+   "Ctrl+M X",
+   "Ctrl+M Ctrl+X"
+  ],
+  "code.collapseRecursively": [
+   "Ctrl+Alt+-"
+  ],
+  "code.expandRecursively": [
+   "Ctrl+Alt+="
+  ],
+  "code.expandDocComments": [],
+  "code.collapseDocComments": [],
+  "code.addCaretNextOccurrence": [
+   "Alt+Shift+."
+  ],
+  "code.selectAllOccurrences": [
+   "Alt+Shift+;"
+  ],
+  "code.unselectOccurrence": [
+   "Alt+Shift+,"
+  ],
+  "code.addCaretsToLineEnds": [
+   "Alt+Shift+G"
+  ],
+  "editor.selectLine": [],
+  "code.startNewLine": [
+   "Shift+Enter"
+  ],
+  "code.startNewLineBefore": [
+   "Ctrl+Enter"
+  ],
+  "code.splitLine": [],
+  "editor.up": [],
+  "editor.down": [],
+  "editor.left": [],
+  "editor.right": [],
+  "editor.lineStart": [],
+  "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
+  "editor.upWithSelection": [],
+  "editor.downWithSelection": [],
+  "editor.leftWithSelection": [
+   "Shift+Left",
+   "Alt+Shift+Left"
+  ],
+  "editor.rightWithSelection": [
+   "Shift+Right",
+   "Alt+Shift+Right"
+  ],
+  "editor.lineStartWithSelection": [],
+  "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
+  "editor.scrollToCenter": [
+   "Ctrl+M C",
+   "Ctrl+M Ctrl+C"
+  ],
+  "tree.scrollToCenter": [],
+  "editor.scrollUp": [
+   "Ctrl+Up"
+  ],
+  "editor.scrollDown": [
+   "Ctrl+Down"
+  ],
+  "editor.scrollLeft": [],
+  "editor.scrollRight": [],
+  "editor.scrollUpAndMove": [],
+  "editor.scrollDownAndMove": [],
+  "editor.moveUpAndScroll": [],
+  "editor.moveDownAndScroll": [],
+  "editor.moveUpAndScrollWithSelection": [],
+  "editor.moveDownAndScrollWithSelection": [],
+  "editor.scrollToTop": [],
+  "editor.scrollToBottom": [],
+  "editor.moveToPageTop": [
+   "Ctrl+PageUp"
+  ],
+  "editor.moveToPageBottom": [
+   "Ctrl+PageDown"
+  ],
+  "editor.moveToPageTopWithSelection": [
+   "Ctrl+Shift+PageUp"
+  ],
+  "editor.moveToPageBottomWithSelection": [
+   "Ctrl+Shift+PageDown"
+  ],
+  "editor.codeBlockStart": [
+   "Alt+Shift+["
+  ],
+  "editor.codeBlockEnd": [],
+  "editor.codeBlockStartWithSelection": [
+   "Ctrl+Alt+Shift+["
+  ],
+  "editor.codeBlockEndWithSelection": [
+   "Ctrl+Alt+Shift+]"
+  ],
+  "editor.paragraphForward": [],
+  "editor.paragraphBackward": [],
+  "editor.paragraphForwardWithSelection": [],
+  "editor.paragraphBackwardWithSelection": [],
+  "editor.nextWordInDifferentHumpsMode": [],
+  "editor.previousWordInDifferentHumpsMode": [],
+  "editor.nextWordInDifferentHumpsModeWithSelection": [],
+  "editor.previousWordInDifferentHumpsModeWithSelection": [],
+  "code.deleteToWordStartInDifferentHumpsMode": [],
+  "code.deleteToWordEndInDifferentHumpsMode": [],
+  "editor.contextInfo": [
+   "Alt+Q"
+  ],
+  "navigate.customRegion": [
+   "Ctrl+Alt+."
+  ],
+  "code.expandToLevel1": [
+   "Ctrl+* 1"
+  ],
+  "code.expandToLevel2": [
+   "Ctrl+* 2"
+  ],
+  "code.expandToLevel3": [
+   "Ctrl+* 3"
+  ],
+  "code.expandToLevel4": [
+   "Ctrl+* 4"
+  ],
+  "code.expandToLevel5": [
+   "Ctrl+* 5"
+  ],
+  "code.expandAllToLevel1": [
+   "Ctrl+Shift+* 1"
+  ],
+  "code.expandAllToLevel2": [
+   "Ctrl+Shift+* 2"
+  ],
+  "code.expandAllToLevel3": [
+   "Ctrl+Shift+* 3"
+  ],
+  "code.expandAllToLevel4": [
+   "Ctrl+Shift+* 4"
+  ],
+  "code.expandAllToLevel5": [
+   "Ctrl+Shift+* 5"
+  ],
+  "code.collapseBlock": [
+   "Ctrl+Shift+."
+  ],
+  "code.autoIndentLines": [
+   "Ctrl+Alt+I"
+  ],
+  "analyze.inspectFile": [
+   "Alt+Shift+I"
+  ],
+  "code.showErrorDescription": [],
+  "navigate.nextHighlightedUsage": [],
+  "navigate.prevHighlightedUsage": [],
+  "editor.cloneCaretAbove": [
+   "Ctrl Ctrl+Up"
+  ],
+  "editor.cloneCaretBelow": [
+   "Ctrl Ctrl+Down"
+  ],
+  "editor.matchBrace": [
+   "Ctrl+]"
+  ],
+  "editor.toggleInsertState": [
+   "Insert"
+  ],
+  "code.joinLines": [
+   "Ctrl+Shift+J"
+  ],
+  "code.toggleCase": [
+   "Ctrl+Shift+U"
+  ],
+  "code.cycleCase": [
+   "Alt+Shift+U"
+  ],
+  "code.pasteFromHistory": [
+   "Ctrl+Shift+V"
+  ],
+  "code.sortLines": [],
+  "code.reverseLines": [],
+  "code.uniqueLines": [],
+  "code.fillParagraph": [],
+  "code.convertIndentsToSpaces": [],
+  "code.convertIndentsToTabs": [],
+  "code.unwrap": [
+   "Ctrl+Shift+Delete"
+  ],
+  "code.foldSelection": [],
+  "editor.toggleColumnSelection": [
+   "Alt+Shift+Insert"
+  ],
+  "refactor.thisMenu": [
+   "Ctrl+Shift+R"
+  ],
+  "refactor.rename": [
+   "Ctrl+R R",
+   "Ctrl+R Ctrl+R"
+  ],
+  "refactor.changeSignature": [
+   "Ctrl+R S",
+   "Ctrl+R Ctrl+S"
+  ],
+  "refactor.extractVariable": [
+   "Ctrl+R V",
+   "Ctrl+R Ctrl+V"
+  ],
+  "refactor.extractMethod": [
+   "Ctrl+R M",
+   "Ctrl+R Ctrl+M"
+  ],
+  "refactor.extractConstant": [
+   "Ctrl+Alt+C"
+  ],
+  "refactor.extractField": [
+   "Ctrl+R F",
+   "Ctrl+R Ctrl+F"
+  ],
+  "refactor.extractParameter": [
+   "Ctrl+R P",
+   "Ctrl+R Ctrl+P"
+  ],
+  "vcs.newBranch": [
+   "Ctrl+Alt+N"
+  ],
+  "refactor.inline": [
+   "Ctrl+R I",
+   "Ctrl+R Ctrl+I"
+  ],
+  "refactor.move": [
+   "Ctrl+R O",
+   "Ctrl+R Ctrl+O"
+  ],
+  "refactor.safeDelete": [
+   "Ctrl+R D",
+   "Ctrl+R Ctrl+D",
+   "Alt+Delete"
+  ],
+  "refactor.extractInterface": [],
+  "refactor.extractTypeAlias": [],
+  "refactor.pullMembersUp": [],
+  "refactor.pushMembersDown": [],
+  "file.saveAs": [],
+  "file.save": [
+   "Ctrl+Shift+S"
+  ],
+  "file.settings": [
+   "Ctrl+Alt+S"
+  ],
+  "settings.copyPath": [],
+  "file.projectStructure": [
+   "Ctrl+Alt+Shift+S"
+  ],
+  "file.openProject": [],
+  "file.newScratchFile": [
+   "Ctrl+Alt+Shift+Insert"
+  ],
+  "file.newScratchBuffer": [],
+  "editor.closeTab": [
+   "Ctrl+F4"
+  ],
+  "toolwindow.closeContent": [
+   "Ctrl+F4",
+   "Ctrl+Shift+F4"
+  ],
+  "editor.reopenClosedTab": [],
+  "editor.closeUnmodifiedTabs": [],
+  "editor.closeAllButPinned": [],
+  "editor.closeTabsToLeft": [],
+  "editor.closeTabsToRight": [],
+  "editor.closeReadOnlyTabs": [],
+  "file.toggleReadOnly": [],
+  "file.lineSeparators.crLf": [],
+  "file.lineSeparators.lf": [],
+  "file.lineSeparators.cr": [],
+  "editor.nextTab": [
+   "Alt+Right"
+  ],
+  "editor.prevTab": [
+   "Alt+Left"
+  ],
+  "editor.splitRight": [],
+  "editor.splitAndMoveRight": [],
+  "editor.splitAndMoveDown": [],
+  "editor.maximizeInSplit": [],
+  "editor.nextSplitter": [
+   "Alt+Tab"
+  ],
+  "editor.prevSplitter": [
+   "Alt+Shift+Tab"
+  ],
+  "window.toggleFullScreen": [
+   "Alt+Shift+Enter"
+  ],
+  "window.nextTab": [],
+  "window.previousTab": [],
+  "window.next": [
+   "Ctrl+Alt+]"
+  ],
+  "window.previous": [
+   "Ctrl+Alt+["
+  ],
+  "file.reloadFromDisk": [
+   "Ctrl+Alt+Y"
+  ],
+  "editor.copyPath": [],
+  "editor.copyPathReference": [
+   "Ctrl+Shift+C"
+  ],
+  "project.newFile": [
+   "Alt+Insert"
+  ],
+  "project.newInThisDirectory": [
+   "Ctrl+Alt+Insert"
+  ],
+  "project.rename": [
+   "Shift+F6"
+  ],
+  "project.move": [
+   "F6"
+  ],
+  "project.delete": [
+   "Delete"
+  ],
+  "project.copyElement": [
+   "F5"
+  ],
+  "project.copy": [
+   "Ctrl+C",
+   "Ctrl+Insert"
+  ],
+  "project.cut": [
+   "Ctrl+X",
+   "Shift+Delete"
+  ],
+  "project.paste": [
+   "Ctrl+V",
+   "Shift+Insert"
+  ],
+  "project.copyAbsolutePath": [
+   "Ctrl+Shift+C"
+  ],
+  "project.open": [
+   "F4"
+  ],
+  "project.quickPreview": [
+   "Space"
+  ],
+  "project.openInRightSplit": [
+   "Shift+Enter"
+  ],
+  "project.findUsages": [
+   "Alt+F7"
+  ],
+  "project.reformatCode": [
+   "Ctrl+Alt+L"
+  ],
+  "project.optimizeImports": [
+   "Ctrl+Alt+O"
+  ],
+  "project.reloadFromDisk": [
+   "Ctrl+Alt+Y"
+  ],
+  "project.expandAll": [
+   "Ctrl+="
+  ],
+  "project.collapseAll": [
+   "Ctrl+-"
+  ],
+  "run.expandAllTests": [
+   "Ctrl+="
+  ],
+  "run.collapseAllTests": [
+   "Ctrl+-"
+  ],
+  "toolwindow.project": [
+   "Ctrl+Alt+L",
+   "Alt+1"
+  ],
+  "toolwindow.bookmarks": [
+   "Alt+2"
+  ],
+  "toolwindow.find": [
+   "Alt+3",
+   "Ctrl+Alt+F12"
+  ],
+  "toolwindow.run": [
+   "Alt+4"
+  ],
+  "toolwindow.debug": [
+   "Alt+5"
+  ],
+  "toolwindow.problems": [
+   "Alt+6"
+  ],
+  "toolwindow.structure": [
+   "Ctrl+Alt+F"
+  ],
+  "toolwindow.services": [],
+  "toolwindow.git": [
+   "Alt+9"
+  ],
+  "toolwindow.commit": [],
+  "toolwindow.terminal": [
+   "Ctrl+Alt+1"
+  ],
+  "toolwindow.hideAll": [
+   "Ctrl+Shift+F12"
+  ],
+  "toolwindow.maximize": [
+   "Ctrl+Shift+'"
+  ],
+  "layout.restoreCurrent": [],
+  "layout.restoreDefault": [],
+  "toolwindow.jumpToLast": [
+   "Ctrl+Alt+Backspace",
+   "Alt+Shift+F6"
+  ],
+  "toolwindow.hideActive": [
+   "Shift+Escape"
+  ],
+  "toolwindow.hideSide": [],
+  "toolwindow.focusEditor": [
+   "Escape"
+  ],
+  "editor.toggleZen": [],
+  "view.toggleZenMode": [],
+  "editor.toggleLineNumbers": [],
+  "editor.toggleRenderedDocsForAll": [],
+  "editor.toggleIndentGuides": [],
+  "editor.toggleStickyLines": [],
+  "editor.toggleWhitespaces": [],
+  "editor.toggleLocalLineNumbers": [],
+  "editor.toggleLocalWhitespaces": [
+   "Ctrl+R W",
+   "Ctrl+R Ctrl+W"
+  ],
+  "editor.toggleLocalGutterIcons": [],
+  "editor.toggleLocalIndentGuides": [],
+  "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": [
+   "Ctrl+Alt+Shift+H"
+  ],
+  "build.buildProject": [
+   "F7"
+  ],
+  "build.buildModule": [],
+  "build.compileFile": [
+   "Ctrl+F7"
+  ],
+  "build.rebuildProject": [],
+  "build.buildArtifacts": [],
+  "run.run": [
+   "Ctrl+F5"
+  ],
+  "run.debug": [
+   "Alt+F5"
+  ],
+  "run.runContext": [
+   "Ctrl+Alt+F5"
+  ],
+  "web.openInBrowser": [
+   "Ctrl+Shift+F10"
+  ],
+  "run.debugContext": [],
+  "run.stop": [
+   "Shift+F5"
+  ],
+  "workbench.stopBackgroundProcesses": [
+   "Ctrl+Shift+F2"
+  ],
+  "run.updateApplication": [],
+  "run.rerun": [
+   "Ctrl+Shift+F5"
+  ],
+  "coverage.manageReports": [
+   "Ctrl+Alt+F6"
+  ],
+  "debug.rerun": [],
+  "find.rerun": [
+   "Ctrl+F5"
+  ],
+  "usages.rerun": [
+   "Ctrl+F5"
+  ],
+  "run.chooseConfig": [
+   "Ctrl+Alt+Shift+R"
+  ],
+  "run.chooseDebugConfig": [
+   "Alt+Shift+F9"
+  ],
+  "run.editConfigs": [],
+  "debug.toggleBreakpoint": [
+   "F9"
+  ],
+  "debug.toggleBreakpointEnabled": [
+   "Ctrl+F9"
+  ],
+  "debug.viewBreakpoints": [
+   "Ctrl+Alt+B"
+  ],
+  "debug.removeAllBreakpoints": [],
+  "debug.removeAllBreakpointsInFile": [],
+  "debug.resume": [
+   "F5"
+  ],
+  "debug.stepOver": [
+   "F10"
+  ],
+  "debug.stepInto": [
+   "F11"
+  ],
+  "debug.stepOut": [
+   "Shift+F11"
+  ],
+  "debug.runToCursor": [
+   "Ctrl+F10"
+  ],
+  "debug.forceRunToCursor": [
+   "Ctrl+Alt+F9"
+  ],
+  "debug.forceStepOver": [
+   "Alt+Shift+F8"
+  ],
+  "debug.forceStepInto": [
+   "Alt+F11"
+  ],
+  "debug.smartStepInto": [
+   "Shift+F7"
+  ],
+  "debug.showExecutionPoint": [
+   "Alt+NumpadMultiply"
+  ],
+  "debug.toggleTemporaryBreakpoint": [
+   "Ctrl+Alt+Shift+F8"
+  ],
+  "debug.attachToProcess": [
+   "Ctrl+Alt+P"
+  ],
+  "debug.setValue": [
+   "F2"
+  ],
+  "debug.jumpToSource": [
+   "F4"
+  ],
+  "debug.evaluate": [
+   "Shift+F9"
+  ],
+  "debug.quickEvaluate": [
+   "Ctrl+Alt+F8",
+   "Alt+Button1"
+  ],
+  "debug.browseConsoleHistory": [
+   "Ctrl+Alt+E"
+  ],
+  "vcs.operations": [
+   "Ctrl+Alt+Q"
+  ],
+  "vcs.commit": [
+   "Ctrl+Alt+K"
+  ],
+  "vcs.push": [
+   "Ctrl+Shift+K"
+  ],
+  "vcs.commitAndPush": [
+   "Ctrl+Alt+Shift+K"
+  ],
+  "vcs.toggleAmend": [
+   "Alt+M"
+  ],
+  "vcs.showMessageHistory": [
+   "Ctrl+H"
+  ],
+  "vcs.update": [
+   "Ctrl+Alt+W"
+  ],
+  "vcs.rollback": [
+   "Ctrl+Alt+Z"
+  ],
+  "vcs.addToVcs": [
+   "Ctrl+Alt+A"
+  ],
+  "vcs.showDiff": [
+   "Ctrl+D"
+  ],
+  "vcs.log.changes.showDiff": [
+   "Ctrl+D"
+  ],
+  "vcs.log.changes.createPatch": [],
+  "vcs.log.changes.copyPatch": [],
+  "vcs.showDiffInNewWindow": [],
+  "vcs.nextChange": [
+   "Ctrl+Alt+Shift+N"
+  ],
+  "vcs.prevChange": [
+   "Ctrl+Alt+Shift+P"
+  ],
+  "toolwindow.resizeLeft": [
+   "Ctrl+Alt+Shift+Left"
+  ],
+  "toolwindow.resizeRight": [
+   "Ctrl+Alt+Shift+Right"
+  ],
+  "toolwindow.resizeUp": [],
+  "toolwindow.resizeDown": [],
+  "vcs.branches": [
+   "Ctrl+Shift+`"
+  ],
+  "vcs.annotate": [],
+  "vcs.localHistory": [],
+  "localHistory.recentChanges": [],
+  "runAnything.show": [
+   "Ctrl Ctrl"
+  ],
+  "view.quickSwitchScheme": [],
+  "vcs.changelist.move": [
+   "Alt+Shift+M"
+  ],
+  "vcs.shelveSilently": [],
+  "vcs.unshelveSilently": [
+   "Ctrl+Alt+U"
+  ],
+  "vcs.changelist.edit": [
+   "F2",
+   "Shift+F6"
+  ],
+  "vcs.shelf.rename": [
+   "F2",
+   "Shift+F6"
+  ],
+  "vcs.log.copyRevision": [
+   "Ctrl+Alt+Shift+C"
+  ],
+  "vcs.log.maximizeCommitMessage": [],
+  "vcs.log.copyCommitSubject": [],
+  "vcs.log.goToRef": [
+   "Ctrl+F"
+  ],
+  "vcs.log.editMessage": [
+   "F2",
+   "Shift+F6"
+  ],
+  "vcs.log.newBranch": [
+   "Ctrl+Alt+N"
+  ],
+  "vcs.log.goToChild": [
+   "Left"
+  ],
+  "vcs.log.goToParent": [
+   "Right"
+  ],
+  "vcs.log.toggleBookmark": [
+   "F11"
+  ],
+  "vcs.log.toggleBookmarkWithMnemonic": [
+   "Ctrl+F11"
+  ],
+  "view.zoomIn": [],
+  "view.zoomOut": [],
+  "view.resetZoom": [
+   "Alt+Shift+0"
+  ],
+  "editor.increaseFontSize": [],
+  "editor.decreaseFontSize": [],
+  "editor.increaseFontSizeAll": [],
+  "editor.decreaseFontSizeAll": [],
+  "diff.nextDifference": [
+   "F7"
+  ],
+  "diff.prevDifference": [
+   "Shift+F7"
+  ],
+  "diff.jumpToSource": [
+   "F4"
+  ],
+  "diff.applyLeftSide": [
+   "Ctrl+Alt+R"
+  ],
+  "diff.applyRightSide": [
+   "Ctrl+Alt+A"
+  ],
+  "diff.nextFile": [
+   "Alt+Shift+Right"
+  ],
+  "diff.prevFile": [
+   "Alt+Shift+Left"
+  ],
+  "diff.showSettings": [
+   "Ctrl+Shift+D"
+  ],
+  "diff.focusOppositePane": [
+   "Ctrl+Shift+Tab"
+  ],
+  "project.compareWith": [
+   "Ctrl+D"
+  ],
+  "diff.compareFileWithEditor": [],
+  "code.cyclicExpandWord": [
+   "Alt+/"
+  ],
+  "code.cyclicExpandWordBackward": [],
+  "editor.copyReference": [
+   "Ctrl+Alt+Shift+C"
+  ],
+  "code.pasteAsPlainText": [
+   "Ctrl+Alt+Shift+V"
+  ],
+  "code.copyAsPlainText": [],
+  "code.copyAsRichText": [],
+  "code.expressionTypeInfo": [],
+  "code.implementMethods": [
+   "Ctrl+Shift+I"
+  ],
+  "code.overrideMethods": [],
+  "markdown.preview.increaseFontSize": [
+   "Ctrl+="
+  ],
+  "markdown.preview.decreaseFontSize": [
+   "Ctrl+-"
+  ],
+  "image.zoomIn": [
+   "Ctrl+="
+  ],
+  "image.zoomOut": [
+   "Ctrl+-"
+  ],
+  "image.actualSize": [
+   "Ctrl+/"
+  ],
+  "image.fitToWindow": [],
+  "image.toggleChessboard": [],
+  "markdown.editorOnly": [],
+  "markdown.editorAndPreview": [],
+  "markdown.previewOnly": [],
+  "http.runRequest": [
+   "Ctrl+Enter"
+  ],
+  "graphql.runQuery": [
+   "Ctrl+Enter"
+  ],
+  "http.runAll": [],
+  "db.toggleBooleanCell": [
+   "Space"
+  ],
+  "db.setCellNull": [
+   "Ctrl+Backspace"
+  ],
+  "db.setCellDefault": [
+   "Ctrl+Shift+Backspace"
+  ],
+  "db.reformatValue": [
+   "Ctrl+Alt+L"
+  ],
+  "db.openValueWindow": [],
+  "db.findInValue": [
+   "Ctrl+F"
+  ],
+  "db.execute": [
+   "Ctrl+Enter"
+  ],
+  "notebook.runCell": [
+   "Ctrl+Enter"
+  ],
+  "notebook.runCellSelectBelow": [
+   "Shift+Enter"
+  ],
+  "notebook.runCellInsertBelow": [],
+  "python.console.executeSelection": [
+   "Alt+Shift+E"
+  ],
+  "db.nextResultTab": [
+   "Alt+Right"
+  ],
+  "db.previousResultTab": [
+   "Alt+Left"
+  ],
+  "db.goToColumn": [
+   "Ctrl+F12"
+  ],
+  "db.submitChanges": [
+   "Ctrl+Enter"
+  ],
+  "db.revertChanges": [
+   "Ctrl+Alt+Z"
+  ],
+  "db.reloadPage": [
+   "Ctrl+F5"
+  ],
+  "db.firstPage": [],
+  "db.previousPage": [
+   "Ctrl+Alt+Up"
+  ],
+  "db.nextPage": [
+   "Ctrl+Alt+Down"
+  ],
+  "db.lastPage": [],
+  "db.addRow": [
+   "Alt+Insert"
+  ],
+  "db.deleteRows": [
+   "Ctrl+Y",
+   "Alt+Delete"
+  ],
+  "db.restoreRows": [],
+  "db.revertSelected": [
+   "Ctrl+Alt+Z"
+  ],
+  "db.copyAggregationResult": [
+   "Ctrl+Shift+C"
+  ],
+  "db.exportData": [],
+  "db.editCell": [],
+  "db.showToolWindow": [],
+  "agents.newTask": [
+   "Ctrl+Alt+Shift+I"
+  ],
+  "vcs.log.focusTextFilter": [
+   "Ctrl+L"
+  ],
+  "agents.focusInput": [
+   "Ctrl+L"
+  ],
+  "agents.cycleEffort": [
+   "Alt+T"
+  ],
+  "agents.showToolWindow": [],
+  "agents.sendToAgent": [],
+  "agents.archiveTasks": [
+   "Ctrl+Shift+E"
+  ],
+  "agents.taskSwitcher": [
+   "Alt+Shift+T"
+  ],
+  "agents.deleteTasks": [
+   "Delete"
+  ],
+  "db.openConsole": [
+   "Ctrl+Shift+Q"
+  ],
+  "db.newDataSource": [],
+  "db.new": [
+   "Alt+Insert"
+  ],
+  "services.addService": [
+   "Alt+Insert"
+  ],
+  "github.createPullRequest": [
+   "Alt+Insert"
+  ],
+  "github.refresh": [
+   "Ctrl+F5"
+  ],
+  "github.issue.refresh": [
+   "Ctrl+F5"
+  ],
+  "github.pullRequest.refresh": [
+   "Ctrl+F5"
+  ],
+  "github.pullRequest.timeline.refresh": [
+   "Ctrl+F5"
+  ],
+  "vcs.log.refresh": [
+   "Ctrl+F5"
+  ],
+  "github.pullRequest.toggleViewed": [
+   "Ctrl+Shift+S"
+  ],
+  "db.properties": [
+   "Shift+Enter"
+  ],
+  "db.refresh": [
+   "Ctrl+F5"
+  ],
+  "db.disconnect": [
+   "Ctrl+F2"
+  ],
+  "db.jumpToConsole": [
+   "Ctrl+Shift+F10"
+  ],
+  "db.editData": [
+   "F4"
+  ],
+  "db.goToDdl": [
+   "Ctrl+B"
+  ],
+  "db.quickDoc": [
+   "Ctrl+Q"
+  ],
+  "db.rename": [
+   "Shift+F6"
+  ],
+  "db.drop": [
+   "Delete"
+  ],
+  "db.truncate": [],
+  "db.modifyTable": [
+   "Ctrl+F6"
+  ],
+  "db.newTable": [],
+  "db.newColumn": [],
+  "db.copyReference": [
+   "Ctrl+Alt+Shift+C"
+  ],
+  "db.duplicateSource": [
+   "Ctrl+D"
+  ],
+  "db.ddlToClipboard": [
+   "Ctrl+Alt+Shift+G"
+  ],
+  "db.ddlToConsole": [
+   "Ctrl+Alt+Shift+B"
+  ],
+  "db.runSqlScript": [],
+  "db.sqlScript": [],
+  "db.goToReferencedTable": [],
+  "db.showDiagram": [
+   "Ctrl+Alt+Shift+U"
+  ],
+  "db.showDiagramPopup": [
+   "Ctrl+Alt+U"
+  ],
+  "db.selectOpened": [],
+  "project.selectOpenedFile": [],
+  "db.expandAll": [],
+  "db.collapseAll": [],
+  "terminal.new": [
+   "Ctrl+Shift+T"
+  ],
+  "terminal.runHighlightedCommand": [
+   "Ctrl+Enter"
+  ],
+  "code.generate": [
+   "Alt+Insert"
+  ],
+  "find.popup.nextResult": [
+   "F3",
+   "Ctrl+L"
+  ],
+  "find.popup.previousResult": [
+   "Shift+F3",
+   "Ctrl+Shift+L"
+  ],
+  "find.popup.openResult": [
+   "F4"
+  ],
+  "find.popup.recentSearches": [
+   "Alt+Down"
+  ],
+  "find.openInWindow": [
+   "Alt+F7"
+  ],
+  "find.field.newLine": [
+   "Ctrl+Shift+Enter"
+  ],
+  "find.field.recentSearches": [
+   "Alt+Down"
+  ],
+  "editor.pasteHistory.paste": [
+   "Enter"
+  ],
+  "editor.pasteHistory.remove": [
+   "Delete",
+   "Backspace"
+  ],
+  "code.cleanup": [
+   "Ctrl+E C",
+   "Ctrl+E Ctrl+C"
+  ],
+  "debug.pause": [
+   "Ctrl+Shift+P"
+  ],
+  "file.openFile": [
+   "Ctrl+O"
+  ],
+  "navigate.nextBookmark": [
+   "Ctrl+K N",
+   "Ctrl+K Ctrl+N"
+  ],
+  "navigate.prevBookmark": [
+   "Ctrl+K P",
+   "Ctrl+K Ctrl+P"
+  ],
+  "toolwindow.build": [
+   "Alt+0"
+  ],
+  "toolwindow.database": [
+   "Ctrl+Alt+3"
+  ]
+ },
+ "resharper-macos": {
+  "editor.addOrRemoveCaret": [
+   "Alt+Shift+Button1"
+  ],
+  "editor.createRectangularSelectionOnMouseDrag": [
+   "Alt+Button1",
+   "Button2"
+  ],
+  "navigate.searchEverywhere": [
+   "Meta+N"
+  ],
+  "navigate.gotoClass": [],
+  "navigate.gotoFile": [
+   "Shift+Meta+N"
+  ],
+  "navigate.gotoSymbol": [
+   "Alt+Shift+Meta+N"
+  ],
+  "navigate.findAction": [
+   "Meta+Shift+A"
+  ],
+  "navigate.searchText": [
+   "Meta+Alt+Shift+E"
+  ],
+  "navigate.navigationBar": [
+   "Ctrl+Alt+Left",
+   "Alt+Home"
+  ],
+  "navigate.switcher": [
+   "Ctrl+Tab"
+  ],
+  "navigate.switcherBack": [
+   "Ctrl+Shift+Tab"
+  ],
+  "navigate.recentFiles": [
+   "Meta+E"
+  ],
+  "navigate.recentLocations": [],
+  "navigate.back": [
+   "Meta+-",
+   "Meta+NumpadSubtract",
+   "Button4",
+   "SwipeRight"
+  ],
+  "navigate.forward": [
+   "Shift+Meta+-",
+   "Shift+Meta+NumpadSubtract",
+   "Button5",
+   "SwipeLeft"
+  ],
+  "navigate.gotoLine": [
+   "Meta+G"
+  ],
+  "navigate.declaration": [
+   "Meta+B"
+  ],
+  "navigate.implementation": [
+   "Alt+Meta+B",
+   "Alt+Meta+Button1"
+  ],
+  "navigate.typeDeclaration": [
+   "Shift+Meta+T"
+  ],
+  "navigate.fileStructure": [
+   "Meta+F12"
+  ],
+  "navigate.nextError": [
+   "Alt+PageDown"
+  ],
+  "navigate.prevError": [
+   "Shift+F12"
+  ],
+  "navigate.callHierarchy": [],
+  "navigate.typeHierarchy": [
+   "Alt+Meta+H"
+  ],
+  "navigate.toggleBookmark": [],
+  "navigate.showBookmarks": [
+   "Ctrl+`"
+  ],
+  "navigate.toggleBookmarkWithMnemonic": [
+   "Alt+F3"
+  ],
+  "navigate.toggleBookmark0": [
+   "Ctrl+Shift+0"
+  ],
+  "navigate.toggleBookmark1": [
+   "Ctrl+Shift+1"
+  ],
+  "navigate.toggleBookmark2": [
+   "Ctrl+Shift+2"
+  ],
+  "navigate.toggleBookmark3": [
+   "Ctrl+Shift+3"
+  ],
+  "navigate.toggleBookmark4": [
+   "Ctrl+Shift+4"
+  ],
+  "navigate.toggleBookmark5": [
+   "Ctrl+Shift+5"
+  ],
+  "navigate.toggleBookmark6": [
+   "Ctrl+Shift+6"
+  ],
+  "navigate.toggleBookmark7": [
+   "Ctrl+Shift+7"
+  ],
+  "navigate.toggleBookmark8": [
+   "Ctrl+Shift+8"
+  ],
+  "navigate.toggleBookmark9": [
+   "Ctrl+Shift+9"
+  ],
+  "navigate.gotoBookmark0": [
+   "Ctrl+0"
+  ],
+  "navigate.gotoBookmark1": [
+   "Ctrl+1"
+  ],
+  "navigate.gotoBookmark2": [
+   "Ctrl+2"
+  ],
+  "navigate.gotoBookmark3": [
+   "Ctrl+3"
+  ],
+  "navigate.gotoBookmark4": [
+   "Ctrl+4"
+  ],
+  "navigate.gotoBookmark5": [
+   "Ctrl+5"
+  ],
+  "navigate.gotoBookmark6": [
+   "Ctrl+6"
+  ],
+  "navigate.gotoBookmark7": [
+   "Ctrl+7"
+  ],
+  "navigate.gotoBookmark8": [
+   "Ctrl+8"
+  ],
+  "navigate.gotoBookmark9": [
+   "Ctrl+9"
+  ],
+  "navigate.selectIn": [
+   "Alt+F1"
+  ],
+  "navigate.showFilePath": [
+   "Meta+Alt+F12"
+  ],
+  "navigate.lastEditLocation": [
+   "Shift+Meta+Backspace"
+  ],
+  "navigate.nextEditLocation": [],
+  "navigate.gotoTest": [],
+  "navigate.superMethod": [
+   "Meta+U"
+  ],
+  "navigate.relatedSymbol": [
+   "Alt+Shift+Meta+G"
+  ],
+  "navigate.headerSource": [
+   "Ctrl+Meta+O"
+  ],
+  "navigate.nextMethod": [
+   "Ctrl+Shift+Down"
+  ],
+  "navigate.previousMethod": [
+   "Ctrl+Shift+Up"
+  ],
+  "navigate.nextOccurrence": [
+   "Meta+Alt+Down"
+  ],
+  "navigate.prevOccurrence": [
+   "Meta+Alt+Up"
+  ],
+  "find.inFile": [
+   "Meta+F"
+  ],
+  "agents.findInConversation": [
+   "Meta+F"
+  ],
+  "find.replaceInFile": [
+   "Ctrl+H"
+  ],
+  "find.next": [
+   "F3",
+   "Alt+Meta+PageDown"
+  ],
+  "find.previous": [
+   "Shift+F3",
+   "Alt+Meta+PageUp"
+  ],
+  "find.wordAtCaret": [
+   "Meta+F3"
+  ],
+  "find.previousWordAtCaret": [
+   "Shift+Meta+F3"
+  ],
+  "find.inPath": [
+   "Meta+Shift+F"
+  ],
+  "find.replaceInPath": [
+   "Shift+Meta+H"
+  ],
+  "find.usages": [
+   "Alt+F7"
+  ],
+  "find.showUsages": [
+   "Alt+Meta+F7"
+  ],
+  "find.recentUsages": [],
+  "find.highlightUsages": [
+   "Shift+Meta+F7"
+  ],
+  "code.completion": [
+   "Ctrl+Space"
+  ],
+  "code.smartTypeCompletion": [
+   "Ctrl+Shift+Space"
+  ],
+  "editor.inlineCompletion.trigger": [],
+  "editor.inlineCompletion.accept": [
+   "Tab"
+  ],
+  "editor.inlineCompletion.acceptWord": [
+   "Meta+Right"
+  ],
+  "editor.inlineCompletion.dismiss": [
+   "Escape"
+  ],
+  "editor.inlineCompletion.next": [
+   "Alt+]"
+  ],
+  "editor.inlineCompletion.previous": [
+   "Alt+["
+  ],
+  "code.parameterInfo": [
+   "Meta+P"
+  ],
+  "code.quickDocumentation": [
+   "Ctrl+Q"
+  ],
+  "code.quickDefinition": [
+   "Alt+Space",
+   "Meta+Y"
+  ],
+  "code.showIntentions": [
+   "Alt+Enter"
+  ],
+  "code.applyQuickFix": [],
+  "code.reformat": [
+   "Alt+Meta+L"
+  ],
+  "code.rearrange": [],
+  "code.reformatDialog": [
+   "Meta+Alt+Shift+L"
+  ],
+  "code.optimizeImports": [
+   "Ctrl+Alt+O"
+  ],
+  "code.commentLine": [
+   "Meta+/",
+   "Meta+NumpadDivide"
+  ],
+  "code.commentBlock": [
+   "Ctrl+Meta+/",
+   "Shift+Meta+NumpadDivide"
+  ],
+  "code.extendSelection": [
+   "Alt+Up"
+  ],
+  "code.shrinkSelection": [
+   "Alt+Down"
+  ],
+  "code.duplicateLine": [
+   "Meta+D"
+  ],
+  "code.duplicateEntireLines": [],
+  "code.deleteLine": [
+   "Shift+Meta+L"
+  ],
+  "code.transpose": [],
+  "code.deleteToLineStart": [],
+  "code.deleteToLineEnd": [],
+  "code.cutLineEnd": [
+   "Ctrl+K"
+  ],
+  "code.killToWordStart": [],
+  "code.killToWordEnd": [],
+  "code.hungryBackspace": [],
+  "editor.swapSelectionBoundaries": [],
+  "editor.toggleStickySelection": [],
+  "code.moveLineUp": [],
+  "code.moveLineDown": [],
+  "code.moveStatementUp": [
+   "Ctrl+Alt+Shift+Up"
+  ],
+  "code.moveStatementDown": [
+   "Ctrl+Alt+Shift+Down"
+  ],
+  "code.moveElementLeft": [
+   "Meta+Alt+Shift+Left"
+  ],
+  "code.moveElementRight": [
+   "Meta+Alt+Shift+Right"
+  ],
+  "code.completeStatement": [
+   "Meta+Shift+Enter"
+  ],
+  "code.surroundWith": [],
+  "code.insertLiveTemplate": [
+   "Meta+J"
+  ],
+  "code.surroundWithLiveTemplate": [
+   "Alt+Meta+J"
+  ],
+  "code.saveAsLiveTemplate": [],
+  "code.fold": [
+   "Ctrl+M S",
+   "Ctrl+M Ctrl+S"
+  ],
+  "code.unfold": [
+   "Ctrl+M E",
+   "Ctrl+M Ctrl+E"
+  ],
+  "code.foldAll": [
+   "Ctrl+M A",
+   "Ctrl+M Ctrl+A"
+  ],
+  "code.unfoldAll": [
+   "Ctrl+M X",
+   "Ctrl+M Ctrl+X"
+  ],
+  "code.collapseRecursively": [
+   "Meta+Alt+-"
+  ],
+  "code.expandRecursively": [
+   "Meta+Alt+="
+  ],
+  "code.expandDocComments": [],
+  "code.collapseDocComments": [],
+  "code.addCaretNextOccurrence": [
+   "Alt+Shift+."
+  ],
+  "code.selectAllOccurrences": [
+   "Alt+Shift+;"
+  ],
+  "code.unselectOccurrence": [
+   "Alt+Shift+,"
+  ],
+  "code.addCaretsToLineEnds": [
+   "Alt+Shift+G"
+  ],
+  "editor.selectLine": [],
+  "code.startNewLine": [
+   "Shift+Enter"
+  ],
+  "code.startNewLineBefore": [
+   "Meta+Enter"
+  ],
+  "code.splitLine": [],
+  "editor.up": [],
+  "editor.down": [],
+  "editor.left": [],
+  "editor.right": [],
+  "editor.lineStart": [],
+  "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
+  "editor.upWithSelection": [],
+  "editor.downWithSelection": [],
+  "editor.leftWithSelection": [
+   "Shift+Left",
+   "Ctrl+Shift+Left"
+  ],
+  "editor.rightWithSelection": [
+   "Shift+Right",
+   "Ctrl+Shift+Right"
+  ],
+  "editor.lineStartWithSelection": [],
+  "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
+  "editor.scrollToCenter": [
+   "Ctrl+L"
+  ],
+  "tree.scrollToCenter": [],
+  "editor.scrollUp": [],
+  "editor.scrollDown": [],
+  "editor.scrollLeft": [],
+  "editor.scrollRight": [],
+  "editor.scrollUpAndMove": [],
+  "editor.scrollDownAndMove": [],
+  "editor.moveUpAndScroll": [],
+  "editor.moveDownAndScroll": [],
+  "editor.moveUpAndScrollWithSelection": [],
+  "editor.moveDownAndScrollWithSelection": [],
+  "editor.scrollToTop": [],
+  "editor.scrollToBottom": [],
+  "editor.moveToPageTop": [
+   "Meta+PageUp"
+  ],
+  "editor.moveToPageBottom": [
+   "Meta+PageDown"
+  ],
+  "editor.moveToPageTopWithSelection": [
+   "Shift+Meta+Up"
+  ],
+  "editor.moveToPageBottomWithSelection": [
+   "Shift+Meta+Down"
+  ],
+  "editor.codeBlockStart": [
+   "Meta+Alt+["
+  ],
+  "editor.codeBlockEnd": [
+   "Meta+Alt+]"
+  ],
+  "editor.codeBlockStartWithSelection": [
+   "Meta+Alt+Shift+["
+  ],
+  "editor.codeBlockEndWithSelection": [
+   "Meta+Alt+Shift+]"
+  ],
+  "editor.paragraphForward": [],
+  "editor.paragraphBackward": [],
+  "editor.paragraphForwardWithSelection": [],
+  "editor.paragraphBackwardWithSelection": [],
+  "editor.nextWordInDifferentHumpsMode": [],
+  "editor.previousWordInDifferentHumpsMode": [],
+  "editor.nextWordInDifferentHumpsModeWithSelection": [],
+  "editor.previousWordInDifferentHumpsModeWithSelection": [],
+  "code.deleteToWordStartInDifferentHumpsMode": [],
+  "code.deleteToWordEndInDifferentHumpsMode": [],
+  "editor.contextInfo": [
+   "Ctrl+Shift+Q"
+  ],
+  "navigate.customRegion": [
+   "Meta+Alt+."
+  ],
+  "code.expandToLevel1": [
+   "Meta+* 1"
+  ],
+  "code.expandToLevel2": [
+   "Meta+* 2"
+  ],
+  "code.expandToLevel3": [
+   "Meta+* 3"
+  ],
+  "code.expandToLevel4": [
+   "Meta+* 4"
+  ],
+  "code.expandToLevel5": [
+   "Meta+* 5"
+  ],
+  "code.expandAllToLevel1": [
+   "Meta+Shift+* 1"
+  ],
+  "code.expandAllToLevel2": [
+   "Meta+Shift+* 2"
+  ],
+  "code.expandAllToLevel3": [
+   "Meta+Shift+* 3"
+  ],
+  "code.expandAllToLevel4": [
+   "Meta+Shift+* 4"
+  ],
+  "code.expandAllToLevel5": [
+   "Meta+Shift+* 5"
+  ],
+  "code.collapseBlock": [
+   "Meta+Shift+."
+  ],
+  "code.autoIndentLines": [
+   "Ctrl+Alt+I"
+  ],
+  "analyze.inspectFile": [
+   "Alt+Shift+I"
+  ],
+  "code.showErrorDescription": [],
+  "navigate.nextHighlightedUsage": [
+   "Ctrl+Alt+Down"
+  ],
+  "navigate.prevHighlightedUsage": [
+   "Ctrl+Alt+Up"
+  ],
+  "editor.cloneCaretAbove": [
+   "Alt Alt+Up"
+  ],
+  "editor.cloneCaretBelow": [
+   "Alt Alt+Down"
+  ],
+  "editor.matchBrace": [
+   "Meta+]"
+  ],
+  "editor.toggleInsertState": [
+   "Insert"
+  ],
+  "code.joinLines": [
+   "Ctrl+Shift+J"
+  ],
+  "code.toggleCase": [
+   "Meta+Shift+U"
+  ],
+  "code.cycleCase": [
+   "Alt+Shift+U"
+  ],
+  "code.pasteFromHistory": [
+   "Meta+Shift+V"
+  ],
+  "code.sortLines": [],
+  "code.reverseLines": [],
+  "code.uniqueLines": [],
+  "code.fillParagraph": [],
+  "code.convertIndentsToSpaces": [],
+  "code.convertIndentsToTabs": [],
+  "code.unwrap": [
+   "Meta+Shift+Delete"
+  ],
+  "code.foldSelection": [
+   "Meta+."
+  ],
+  "editor.toggleColumnSelection": [
+   "Meta+Shift+8"
+  ],
+  "refactor.thisMenu": [
+   "Shift+Meta+R"
+  ],
+  "refactor.rename": [
+   "F2"
+  ],
+  "refactor.changeSignature": [
+   "Meta+F6"
+  ],
+  "refactor.extractVariable": [
+   "Alt+Meta+V"
+  ],
+  "refactor.extractMethod": [
+   "Alt+Meta+M"
+  ],
+  "refactor.extractConstant": [
+   "Meta+Alt+C"
+  ],
+  "refactor.extractField": [
+   "Alt+Meta+D"
+  ],
+  "refactor.extractParameter": [
+   "Alt+Meta+P"
+  ],
+  "vcs.newBranch": [
+   "Meta+Alt+N"
+  ],
+  "refactor.inline": [
+   "Alt+Meta+N"
+  ],
+  "refactor.move": [
+   "F6"
+  ],
+  "refactor.safeDelete": [
+   "Alt+Delete"
+  ],
+  "refactor.extractInterface": [],
+  "refactor.extractTypeAlias": [],
+  "refactor.pullMembersUp": [],
+  "refactor.pushMembersDown": [],
+  "file.saveAs": [],
+  "file.save": [
+   "Shift+Meta+S"
+  ],
+  "file.settings": [
+   "Meta+,"
+  ],
+  "settings.copyPath": [],
+  "file.projectStructure": [
+   "Meta+;"
+  ],
+  "file.openProject": [
+   "Meta+Shift+Alt+O"
+  ],
+  "file.newScratchFile": [
+   "Meta+Shift+N"
+  ],
+  "file.newScratchBuffer": [],
+  "editor.closeTab": [
+   "Meta+F4"
+  ],
+  "toolwindow.closeContent": [
+   "Meta+W",
+   "Ctrl+Shift+F4"
+  ],
+  "editor.reopenClosedTab": [],
+  "editor.closeUnmodifiedTabs": [],
+  "editor.closeAllButPinned": [],
+  "editor.closeTabsToLeft": [],
+  "editor.closeTabsToRight": [],
+  "editor.closeReadOnlyTabs": [],
+  "file.toggleReadOnly": [],
+  "file.lineSeparators.crLf": [],
+  "file.lineSeparators.lf": [],
+  "file.lineSeparators.cr": [],
+  "editor.nextTab": [
+   "Ctrl+Right",
+   "Meta+Shift+]"
+  ],
+  "editor.prevTab": [
+   "Ctrl+Left",
+   "Meta+Shift+["
+  ],
+  "editor.splitRight": [
+   "Meta+\\"
+  ],
+  "editor.splitAndMoveRight": [],
+  "editor.splitAndMoveDown": [],
+  "editor.maximizeInSplit": [],
+  "editor.nextSplitter": [
+   "Alt+Tab"
+  ],
+  "editor.prevSplitter": [
+   "Alt+Shift+Tab"
+  ],
+  "window.toggleFullScreen": [
+   "Alt+Shift+Enter"
+  ],
+  "window.nextTab": [
+   "Meta+Alt+PageDown"
+  ],
+  "window.previousTab": [
+   "Meta+Alt+PageUp"
+  ],
+  "window.next": [
+   "Meta+Alt+`"
+  ],
+  "window.previous": [
+   "Meta+Alt+Shift+`"
+  ],
+  "file.reloadFromDisk": [
+   "Meta+Alt+Y"
+  ],
+  "editor.copyPath": [],
+  "editor.copyPathReference": [
+   "Meta+Shift+C"
+  ],
+  "project.newFile": [
+   "Meta+N"
+  ],
+  "project.newInThisDirectory": [
+   "Ctrl+Alt+N"
+  ],
+  "project.rename": [
+   "Shift+F6"
+  ],
+  "project.move": [
+   "F6"
+  ],
+  "project.delete": [
+   "Delete",
+   "Backspace",
+   "Meta+Backspace"
+  ],
+  "project.copyElement": [
+   "F5"
+  ],
+  "project.copy": [
+   "Meta+C"
+  ],
+  "project.cut": [
+   "Meta+X"
+  ],
+  "project.paste": [
+   "Meta+V"
+  ],
+  "project.copyAbsolutePath": [
+   "Meta+Shift+C"
+  ],
+  "project.open": [
+   "F4",
+   "Meta+Down"
+  ],
+  "project.quickPreview": [
+   "Space"
+  ],
+  "project.openInRightSplit": [
+   "Shift+Enter"
+  ],
+  "project.findUsages": [
+   "Alt+F7"
+  ],
+  "project.reformatCode": [
+   "Meta+Alt+L"
+  ],
+  "project.optimizeImports": [
+   "Ctrl+Alt+O"
+  ],
+  "project.reloadFromDisk": [
+   "Meta+Alt+Y"
+  ],
+  "project.expandAll": [
+   "Meta+="
+  ],
+  "project.collapseAll": [
+   "Meta+-"
+  ],
+  "run.expandAllTests": [
+   "Meta+="
+  ],
+  "run.collapseAllTests": [
+   "Meta+-"
+  ],
+  "toolwindow.project": [
+   "Meta+1"
+  ],
+  "toolwindow.bookmarks": [
+   "Meta+2"
+  ],
+  "toolwindow.find": [
+   "Meta+3",
+   "Alt+Meta+U"
+  ],
+  "toolwindow.run": [
+   "Meta+4"
+  ],
+  "toolwindow.debug": [
+   "Meta+5"
+  ],
+  "toolwindow.problems": [
+   "Meta+6"
+  ],
+  "toolwindow.structure": [
+   "Ctrl+F11"
+  ],
+  "toolwindow.services": [],
+  "toolwindow.git": [
+   "Meta+9"
+  ],
+  "toolwindow.commit": [],
+  "toolwindow.terminal": [
+   "Ctrl+Meta+1"
+  ],
+  "toolwindow.hideAll": [
+   "Meta+Shift+F12"
+  ],
+  "toolwindow.maximize": [
+   "Meta+Shift+'"
+  ],
+  "toolwindow.resizeLeft": [],
+  "toolwindow.resizeRight": [
+   "Ctrl+Alt+Right"
+  ],
+  "toolwindow.resizeUp": [
+   "Ctrl+Alt+Up"
+  ],
+  "toolwindow.resizeDown": [
+   "Ctrl+Alt+Down"
+  ],
+  "layout.restoreCurrent": [],
+  "layout.restoreDefault": [],
+  "toolwindow.jumpToLast": [
+   "Alt+Shift+F6"
+  ],
+  "toolwindow.hideActive": [
+   "Shift+Escape"
+  ],
+  "toolwindow.hideSide": [],
+  "toolwindow.focusEditor": [
+   "Escape"
+  ],
+  "editor.toggleZen": [],
+  "view.toggleZenMode": [],
+  "editor.toggleLineNumbers": [],
+  "editor.toggleRenderedDocsForAll": [],
+  "editor.toggleIndentGuides": [],
+  "editor.toggleStickyLines": [],
+  "editor.toggleWhitespaces": [],
+  "editor.toggleLocalLineNumbers": [],
+  "editor.toggleLocalWhitespaces": [],
+  "editor.toggleLocalGutterIcons": [],
+  "editor.toggleLocalIndentGuides": [],
+  "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": [
+   "Meta+Alt+Shift+H"
+  ],
+  "build.buildProject": [
+   "F7"
+  ],
+  "build.buildModule": [],
+  "build.compileFile": [
+   "Meta+F7"
+  ],
+  "build.rebuildProject": [],
+  "build.buildArtifacts": [],
+  "run.run": [
+   "Ctrl+F5"
+  ],
+  "run.debug": [
+   "Alt+F5"
+  ],
+  "run.runContext": [
+   "Ctrl+Alt+F5"
+  ],
+  "web.openInBrowser": [
+   "Ctrl+Shift+R"
+  ],
+  "run.debugContext": [
+   "Ctrl+Shift+D"
+  ],
+  "run.stop": [
+   "Shift+F5"
+  ],
+  "workbench.stopBackgroundProcesses": [
+   "Meta+Shift+F2"
+  ],
+  "run.updateApplication": [],
+  "run.rerun": [
+   "Alt+Shift+F5"
+  ],
+  "coverage.manageReports": [
+   "Meta+Alt+F6"
+  ],
+  "debug.rerun": [
+   "Meta+R"
+  ],
+  "find.rerun": [
+   "Meta+R"
+  ],
+  "usages.rerun": [
+   "Meta+R"
+  ],
+  "run.chooseConfig": [
+   "Alt+Shift+Meta+R"
+  ],
+  "run.chooseDebugConfig": [
+   "Ctrl+Alt+D"
+  ],
+  "run.editConfigs": [
+   "Ctrl+Alt+Shift+R"
+  ],
+  "debug.toggleBreakpoint": [
+   "F9"
+  ],
+  "debug.toggleBreakpointEnabled": [
+   "Meta+F9"
+  ],
+  "debug.viewBreakpoints": [
+   "Shift+Meta+F8"
+  ],
+  "debug.removeAllBreakpoints": [],
+  "debug.removeAllBreakpointsInFile": [],
+  "debug.resume": [
+   "F5"
+  ],
+  "debug.stepOver": [
+   "F10"
+  ],
+  "debug.stepInto": [
+   "Meta+F11",
+   "F11"
+  ],
+  "debug.stepOut": [
+   "Shift+F11"
+  ],
+  "debug.runToCursor": [
+   "Meta+F10"
+  ],
+  "debug.forceRunToCursor": [
+   "Meta+Alt+F9"
+  ],
+  "debug.forceStepOver": [
+   "Alt+Shift+F8"
+  ],
+  "debug.forceStepInto": [
+   "Alt+F11"
+  ],
+  "debug.smartStepInto": [
+   "Shift+F7"
+  ],
+  "debug.showExecutionPoint": [
+   "Alt+NumpadMultiply"
+  ],
+  "debug.toggleTemporaryBreakpoint": [
+   "Meta+Alt+Shift+F8"
+  ],
+  "debug.attachToProcess": [
+   "Ctrl+Alt+F5"
+  ],
+  "debug.setValue": [
+   "F2"
+  ],
+  "debug.jumpToSource": [
+   "F4",
+   "Meta+Down"
+  ],
+  "debug.evaluate": [
+   "Shift+F9"
+  ],
+  "debug.quickEvaluate": [
+   "Meta+Alt+F8",
+   "Alt+Button1"
+  ],
+  "debug.browseConsoleHistory": [
+   "Meta+Alt+E"
+  ],
+  "vcs.operations": [
+   "Ctrl+V"
+  ],
+  "vcs.commit": [
+   "Meta+K"
+  ],
+  "vcs.push": [
+   "Meta+Shift+K"
+  ],
+  "vcs.commitAndPush": [
+   "Meta+Alt+K"
+  ],
+  "vcs.toggleAmend": [
+   "Ctrl+Alt+M"
+  ],
+  "vcs.showMessageHistory": [
+   "Ctrl+H"
+  ],
+  "vcs.update": [
+   "Alt+Meta+W"
+  ],
+  "vcs.rollback": [
+   "Meta+Alt+Z"
+  ],
+  "vcs.addToVcs": [
+   "Meta+Alt+A"
+  ],
+  "vcs.showDiff": [
+   "Meta+D"
+  ],
+  "vcs.log.changes.showDiff": [
+   "Meta+D"
+  ],
+  "vcs.log.changes.createPatch": [],
+  "vcs.log.changes.copyPatch": [],
+  "vcs.showDiffInNewWindow": [],
+  "vcs.nextChange": [],
+  "vcs.prevChange": [],
+  "vcs.branches": [],
+  "vcs.annotate": [],
+  "vcs.localHistory": [],
+  "localHistory.recentChanges": [],
+  "runAnything.show": [
+   "Ctrl Ctrl"
+  ],
+  "view.quickSwitchScheme": [],
+  "vcs.changelist.move": [
+   "Meta+Shift+M"
+  ],
+  "vcs.shelveSilently": [
+   "Meta+Shift+H"
+  ],
+  "vcs.unshelveSilently": [
+   "Meta+Alt+U"
+  ],
+  "vcs.changelist.edit": [
+   "F2",
+   "Shift+F6"
+  ],
+  "vcs.shelf.rename": [
+   "F2",
+   "Shift+F6"
+  ],
+  "vcs.log.copyRevision": [
+   "Meta+Alt+Shift+C"
+  ],
+  "vcs.log.maximizeCommitMessage": [],
+  "vcs.log.copyCommitSubject": [],
+  "vcs.log.goToRef": [
+   "Meta+F"
+  ],
+  "vcs.log.editMessage": [
+   "F2",
+   "Shift+F6"
+  ],
+  "vcs.log.newBranch": [
+   "Meta+Alt+N"
+  ],
+  "vcs.log.goToChild": [
+   "Left"
+  ],
+  "vcs.log.goToParent": [
+   "Right"
+  ],
+  "vcs.log.toggleBookmark": [
+   "F3"
+  ],
+  "vcs.log.toggleBookmarkWithMnemonic": [
+   "Alt+F3"
+  ],
+  "view.zoomIn": [
+   "Ctrl+Alt+="
+  ],
+  "view.zoomOut": [
+   "Ctrl+Alt+-"
+  ],
+  "view.resetZoom": [
+   "Ctrl+Alt+0"
+  ],
+  "editor.increaseFontSize": [],
+  "editor.decreaseFontSize": [],
+  "editor.increaseFontSizeAll": [
+   "Ctrl+Shift+."
+  ],
+  "editor.decreaseFontSizeAll": [
+   "Ctrl+Shift+,"
+  ],
+  "diff.nextDifference": [
+   "F7"
+  ],
+  "diff.prevDifference": [
+   "Shift+F7"
+  ],
+  "diff.jumpToSource": [
+   "F4",
+   "Meta+Down"
+  ],
+  "diff.applyLeftSide": [
+   "Ctrl+Meta+Right"
+  ],
+  "diff.applyRightSide": [
+   "Ctrl+Meta+Left"
+  ],
+  "diff.nextFile": [
+   "Ctrl+Shift+Right"
+  ],
+  "diff.prevFile": [
+   "Ctrl+Shift+Left"
+  ],
+  "diff.showSettings": [
+   "Meta+Shift+D"
+  ],
+  "diff.focusOppositePane": [
+   "Ctrl+Shift+Tab"
+  ],
+  "project.compareWith": [
+   "Meta+D"
+  ],
+  "diff.compareFileWithEditor": [],
+  "code.cyclicExpandWord": [
+   "Alt+/"
+  ],
+  "code.cyclicExpandWordBackward": [
+   "Alt+Shift+/"
+  ],
+  "editor.copyReference": [
+   "Meta+Alt+Shift+C"
+  ],
+  "code.pasteAsPlainText": [
+   "Meta+Alt+Shift+V"
+  ],
+  "code.copyAsPlainText": [],
+  "code.copyAsRichText": [],
+  "code.expressionTypeInfo": [],
+  "code.implementMethods": [
+   "Ctrl+I"
+  ],
+  "code.overrideMethods": [],
+  "markdown.preview.increaseFontSize": [
+   "Meta+="
+  ],
+  "markdown.preview.decreaseFontSize": [
+   "Meta+-"
+  ],
+  "image.zoomIn": [
+   "Meta+="
+  ],
+  "image.zoomOut": [
+   "Meta+-"
+  ],
+  "image.actualSize": [
+   "Meta+/"
+  ],
+  "image.fitToWindow": [],
+  "image.toggleChessboard": [],
+  "markdown.editorOnly": [],
+  "markdown.editorAndPreview": [],
+  "markdown.previewOnly": [],
+  "http.runRequest": [
+   "Meta+Enter"
+  ],
+  "graphql.runQuery": [
+   "Meta+Enter"
+  ],
+  "http.runAll": [],
+  "db.toggleBooleanCell": [
+   "Space"
+  ],
+  "db.setCellNull": [
+   "Meta+Backspace"
+  ],
+  "db.setCellDefault": [
+   "Meta+Shift+Backspace"
+  ],
+  "db.reformatValue": [
+   "Meta+Alt+L"
+  ],
+  "db.openValueWindow": [],
+  "db.findInValue": [
+   "Meta+F"
+  ],
+  "db.execute": [
+   "Meta+Enter"
+  ],
+  "notebook.runCell": [
+   "Meta+Enter",
+   "Ctrl+Enter"
+  ],
+  "notebook.runCellSelectBelow": [
+   "Shift+Enter"
+  ],
+  "notebook.runCellInsertBelow": [],
+  "python.console.executeSelection": [
+   "Alt+Shift+E"
+  ],
+  "db.nextResultTab": [
+   "Meta+Shift+]",
+   "Ctrl+Right"
+  ],
+  "db.previousResultTab": [
+   "Meta+Shift+[",
+   "Ctrl+Left"
+  ],
+  "db.goToColumn": [
+   "Meta+F12"
+  ],
+  "db.submitChanges": [
+   "Meta+Enter"
+  ],
+  "db.revertChanges": [
+   "Meta+Alt+Z"
+  ],
+  "db.reloadPage": [
+   "Meta+R"
+  ],
+  "db.firstPage": [],
+  "db.previousPage": [
+   "Meta+Alt+Up"
+  ],
+  "db.nextPage": [
+   "Meta+Alt+Down"
+  ],
+  "db.lastPage": [],
+  "db.addRow": [
+   "Meta+N"
+  ],
+  "db.deleteRows": [],
+  "db.restoreRows": [],
+  "db.revertSelected": [
+   "Meta+Alt+Z"
+  ],
+  "db.copyAggregationResult": [
+   "Meta+Shift+C"
+  ],
+  "db.exportData": [],
+  "db.editCell": [],
+  "db.showToolWindow": [],
+  "agents.newTask": [
+   "Meta+Shift+I"
+  ],
+  "vcs.log.focusTextFilter": [
+   "Ctrl+L"
+  ],
+  "agents.focusInput": [
+   "Meta+L"
+  ],
+  "agents.cycleEffort": [
+   "Alt+T"
+  ],
+  "agents.showToolWindow": [],
+  "agents.sendToAgent": [],
+  "agents.archiveTasks": [
+   "Meta+Shift+E"
+  ],
+  "agents.taskSwitcher": [
+   "Alt+Shift+T"
+  ],
+  "agents.deleteTasks": [
+   "Delete",
+   "Meta+Backspace"
+  ],
+  "db.openConsole": [
+   "Meta+Shift+L"
+  ],
+  "db.newDataSource": [],
+  "db.new": [
+   "Meta+N"
+  ],
+  "services.addService": [],
+  "github.createPullRequest": [
+   "Meta+N"
+  ],
+  "github.refresh": [
+   "Meta+R"
+  ],
+  "github.issue.refresh": [
+   "Meta+R"
+  ],
+  "github.pullRequest.refresh": [
+   "Meta+R"
+  ],
+  "github.pullRequest.timeline.refresh": [
+   "Meta+R"
+  ],
+  "vcs.log.refresh": [
+   "Meta+R"
+  ],
+  "github.pullRequest.toggleViewed": [
+   "Meta+Shift+S"
+  ],
+  "db.properties": [
+   "Shift+Enter"
+  ],
+  "db.refresh": [
+   "Meta+R"
+  ],
+  "db.disconnect": [
+   "Meta+F2"
+  ],
+  "db.jumpToConsole": [
+   "Meta+Shift+F10"
+  ],
+  "db.editData": [
+   "F4"
+  ],
+  "db.goToDdl": [
+   "Meta+B"
+  ],
+  "db.quickDoc": [
+   "F1"
+  ],
+  "db.rename": [
+   "Shift+F6"
+  ],
+  "db.drop": [
+   "Delete",
+   "Meta+Backspace"
+  ],
+  "db.truncate": [],
+  "db.modifyTable": [
+   "Meta+F6"
+  ],
+  "db.newTable": [],
+  "db.newColumn": [],
+  "db.copyReference": [
+   "Meta+Alt+Shift+C"
+  ],
+  "db.duplicateSource": [
+   "Meta+D"
+  ],
+  "db.ddlToClipboard": [
+   "Meta+Alt+Shift+G"
+  ],
+  "db.ddlToConsole": [
+   "Meta+Alt+Shift+B"
+  ],
+  "db.runSqlScript": [],
+  "db.sqlScript": [],
+  "db.goToReferencedTable": [],
+  "db.showDiagram": [
+   "Meta+Alt+Shift+U"
+  ],
+  "db.showDiagramPopup": [
+   "Meta+Alt+U"
+  ],
+  "db.selectOpened": [],
+  "project.selectOpenedFile": [],
+  "db.expandAll": [],
+  "db.collapseAll": [],
+  "terminal.new": [
+   "Meta+T"
+  ],
+  "terminal.runHighlightedCommand": [
+   "Meta+Enter"
+  ],
+  "code.generate": [
+   "Ctrl+Meta+N",
+   "Alt+Insert"
+  ],
+  "find.popup.nextResult": [
+   "Meta+G"
+  ],
+  "find.popup.previousResult": [
+   "Meta+Shift+G"
+  ],
+  "find.popup.openResult": [
+   "F4",
+   "Meta+Down"
+  ],
+  "find.popup.recentSearches": [
+   "Alt+Down"
+  ],
+  "find.openInWindow": [
+   "Alt+F7"
+  ],
+  "find.field.newLine": [
+   "Meta+Shift+Enter"
+  ],
+  "find.field.recentSearches": [
+   "Alt+Down"
+  ],
+  "editor.pasteHistory.paste": [
+   "Enter"
+  ],
+  "editor.pasteHistory.remove": [
+   "Delete",
+   "Backspace"
+  ],
+  "code.cleanup": [
+   "Alt+Meta+F"
+  ],
+  "debug.pause": [
+   "Shift+Meta+P"
+  ],
+  "file.openFile": [
+   "Meta+O"
+  ],
+  "navigate.nextBookmark": [],
+  "navigate.prevBookmark": [],
+  "toolwindow.build": [
+   "Meta+0"
+  ],
+  "toolwindow.database": [
+   "Ctrl+Meta+3"
+  ]
+ },
+ "resharper-windows": {
+  "editor.addOrRemoveCaret": [
+   "Ctrl+Alt+Button1"
+  ],
+  "editor.createRectangularSelectionOnMouseDrag": [
+   "Alt+Button1",
+   "Button2"
+  ],
+  "navigate.searchEverywhere": [
+   "Ctrl+N"
+  ],
+  "navigate.gotoClass": [],
+  "navigate.gotoFile": [
+   "Ctrl+Shift+N"
+  ],
+  "navigate.gotoSymbol": [
+   "Ctrl+Alt+Shift+N"
+  ],
+  "navigate.findAction": [
+   "Ctrl+Shift+A"
+  ],
+  "navigate.searchText": [
+   "Ctrl+Alt+Shift+E"
+  ],
+  "navigate.navigationBar": [
+   "Alt+Home"
+  ],
+  "navigate.switcher": [
+   "Ctrl+Tab"
+  ],
+  "navigate.switcherBack": [
+   "Ctrl+Shift+Tab"
+  ],
+  "navigate.recentFiles": [
+   "Ctrl+E"
+  ],
+  "navigate.recentLocations": [],
+  "navigate.back": [
+   "Ctrl+-",
+   "Ctrl+NumpadSubtract",
+   "Button4"
+  ],
+  "navigate.forward": [
+   "Ctrl+Shift+-",
+   "Ctrl+Shift+NumpadSubtract",
+   "Button5"
+  ],
+  "navigate.gotoLine": [
+   "Ctrl+G"
+  ],
+  "navigate.declaration": [
+   "Ctrl+B"
+  ],
+  "navigate.implementation": [
+   "Ctrl+Alt+B"
+  ],
+  "navigate.typeDeclaration": [
+   "Ctrl+Shift+T"
+  ],
+  "navigate.fileStructure": [
+   "Ctrl+F12"
+  ],
+  "navigate.nextError": [
+   "F12"
+  ],
+  "navigate.prevError": [
+   "Shift+F12"
+  ],
+  "navigate.callHierarchy": [],
+  "navigate.typeHierarchy": [
+   "Ctrl+Alt+H"
+  ],
+  "navigate.toggleBookmark": [],
+  "navigate.showBookmarks": [
+   "Ctrl+`"
+  ],
+  "navigate.toggleBookmarkWithMnemonic": [],
+  "navigate.toggleBookmark0": [
+   "Ctrl+Shift+0"
+  ],
+  "navigate.toggleBookmark1": [
+   "Ctrl+Shift+1"
+  ],
+  "navigate.toggleBookmark2": [
+   "Ctrl+Shift+2"
+  ],
+  "navigate.toggleBookmark3": [
+   "Ctrl+Shift+3"
+  ],
+  "navigate.toggleBookmark4": [
+   "Ctrl+Shift+4"
+  ],
+  "navigate.toggleBookmark5": [
+   "Ctrl+Shift+5"
+  ],
+  "navigate.toggleBookmark6": [
+   "Ctrl+Shift+6"
+  ],
+  "navigate.toggleBookmark7": [
+   "Ctrl+Shift+7"
+  ],
+  "navigate.toggleBookmark8": [
+   "Ctrl+Shift+8"
+  ],
+  "navigate.toggleBookmark9": [
+   "Ctrl+Shift+9"
+  ],
+  "navigate.gotoBookmark0": [
+   "Ctrl+0"
+  ],
+  "navigate.gotoBookmark1": [
+   "Ctrl+1"
+  ],
+  "navigate.gotoBookmark2": [
+   "Ctrl+2"
+  ],
+  "navigate.gotoBookmark3": [
+   "Ctrl+3"
+  ],
+  "navigate.gotoBookmark4": [
+   "Ctrl+4"
+  ],
+  "navigate.gotoBookmark5": [
+   "Ctrl+5"
+  ],
+  "navigate.gotoBookmark6": [
+   "Ctrl+6"
+  ],
+  "navigate.gotoBookmark7": [
+   "Ctrl+7"
+  ],
+  "navigate.gotoBookmark8": [
+   "Ctrl+8"
+  ],
+  "navigate.gotoBookmark9": [
+   "Ctrl+9"
+  ],
+  "navigate.selectIn": [
+   "Alt+F1"
+  ],
+  "navigate.showFilePath": [],
+  "navigate.lastEditLocation": [
+   "Ctrl+Shift+Backspace"
+  ],
+  "navigate.nextEditLocation": [],
+  "navigate.gotoTest": [],
+  "navigate.superMethod": [
+   "Ctrl+U"
+  ],
+  "navigate.relatedSymbol": [
+   "Ctrl+Alt+Shift+G"
+  ],
+  "navigate.headerSource": [
+   "Alt+O"
+  ],
+  "navigate.nextMethod": [
+   "Alt+Down"
+  ],
+  "navigate.previousMethod": [
+   "Alt+Up"
+  ],
+  "navigate.nextOccurrence": [
+   "Ctrl+Alt+Down",
+   "F8"
+  ],
+  "navigate.prevOccurrence": [
+   "Ctrl+Alt+Up",
+   "Shift+F8"
+  ],
+  "find.inFile": [
+   "Ctrl+F"
+  ],
+  "agents.findInConversation": [
+   "Ctrl+F"
+  ],
+  "find.replaceInFile": [
+   "Ctrl+H"
+  ],
+  "find.next": [
+   "F3",
+   "Ctrl+Alt+PageDown",
+   "Alt+Shift+/"
+  ],
+  "find.previous": [
+   "Shift+F3",
+   "Ctrl+Alt+PageUp"
+  ],
+  "find.wordAtCaret": [
+   "Ctrl+F3"
+  ],
+  "find.previousWordAtCaret": [
+   "Ctrl+Shift+F3"
+  ],
+  "find.inPath": [
+   "Ctrl+Shift+F"
+  ],
+  "find.replaceInPath": [
+   "Ctrl+Shift+H"
+  ],
+  "find.usages": [
+   "Alt+F7"
+  ],
+  "find.showUsages": [
+   "Ctrl+Alt+F7"
+  ],
+  "find.recentUsages": [],
+  "find.highlightUsages": [
+   "Ctrl+Shift+F7"
+  ],
+  "code.completion": [
+   "Ctrl+Space"
+  ],
+  "code.smartTypeCompletion": [
+   "Ctrl+Shift+Space"
+  ],
+  "editor.inlineCompletion.trigger": [],
+  "editor.inlineCompletion.accept": [
+   "Tab"
+  ],
+  "editor.inlineCompletion.acceptWord": [
+   "Ctrl+Right"
+  ],
+  "editor.inlineCompletion.dismiss": [
+   "Escape"
+  ],
+  "editor.inlineCompletion.next": [
+   "Alt+]"
+  ],
+  "editor.inlineCompletion.previous": [
+   "Alt+["
+  ],
+  "code.parameterInfo": [
+   "Ctrl+P"
+  ],
+  "code.quickDocumentation": [
+   "Ctrl+Q"
+  ],
+  "code.quickDefinition": [
+   "Ctrl+Shift+I"
+  ],
+  "code.showIntentions": [
+   "Alt+Enter",
+   "Ctrl+.",
+   "Alt+Shift+F10"
+  ],
+  "code.applyQuickFix": [],
+  "code.reformat": [
+   "Ctrl+Alt+L"
+  ],
+  "code.rearrange": [],
+  "code.reformatDialog": [
+   "Ctrl+Alt+Shift+L"
+  ],
+  "code.optimizeImports": [
+   "Ctrl+R G",
+   "Ctrl+R Ctrl+G",
+   "Ctrl+Alt+O"
+  ],
+  "code.commentLine": [
+   "Ctrl+/",
+   "Ctrl+NumpadDivide"
+  ],
+  "code.commentBlock": [
+   "Ctrl+Shift+/",
+   "Ctrl+Shift+NumpadDivide"
+  ],
+  "code.extendSelection": [
+   "Ctrl+W"
+  ],
+  "code.shrinkSelection": [
+   "Ctrl+Shift+W"
+  ],
+  "code.duplicateLine": [
+   "Ctrl+D"
+  ],
+  "code.duplicateEntireLines": [],
+  "code.deleteLine": [
+   "Ctrl+L",
+   "Ctrl+Shift+L"
+  ],
+  "code.transpose": [],
+  "code.deleteToLineStart": [],
+  "code.deleteToLineEnd": [],
+  "code.cutLineEnd": [],
+  "code.killToWordStart": [],
+  "code.killToWordEnd": [],
+  "code.hungryBackspace": [],
+  "editor.swapSelectionBoundaries": [],
+  "editor.toggleStickySelection": [],
+  "code.moveLineUp": [],
+  "code.moveLineDown": [],
+  "code.moveStatementUp": [
+   "Ctrl+Alt+Shift+Up"
+  ],
+  "code.moveStatementDown": [
+   "Ctrl+Alt+Shift+Down"
+  ],
+  "code.moveElementLeft": [
+   "Ctrl+Alt+Shift+Left"
+  ],
+  "code.moveElementRight": [
+   "Ctrl+Alt+Shift+Right"
+  ],
+  "code.completeStatement": [
+   "Ctrl+Shift+Enter"
+  ],
+  "code.surroundWith": [],
+  "code.insertLiveTemplate": [
+   "Ctrl+J"
+  ],
+  "code.surroundWithLiveTemplate": [
+   "Ctrl+Alt+J"
+  ],
+  "code.saveAsLiveTemplate": [],
+  "code.fold": [
+   "Ctrl+M S",
+   "Ctrl+M Ctrl+S"
+  ],
+  "code.unfold": [
+   "Ctrl+M E",
+   "Ctrl+M Ctrl+E"
+  ],
+  "code.foldAll": [
+   "Ctrl+M A",
+   "Ctrl+M Ctrl+A"
+  ],
+  "code.unfoldAll": [
+   "Ctrl+M X",
+   "Ctrl+M Ctrl+X"
+  ],
+  "code.collapseRecursively": [
+   "Ctrl+Alt+-"
+  ],
+  "code.expandRecursively": [
+   "Ctrl+Alt+="
+  ],
+  "code.expandDocComments": [],
+  "code.collapseDocComments": [],
+  "code.addCaretNextOccurrence": [
+   "Alt+Shift+."
+  ],
+  "code.selectAllOccurrences": [
+   "Alt+Shift+;"
+  ],
+  "code.unselectOccurrence": [
+   "Alt+Shift+,"
+  ],
+  "code.addCaretsToLineEnds": [
+   "Alt+Shift+G"
+  ],
+  "editor.selectLine": [],
+  "code.startNewLine": [
+   "Shift+Enter"
+  ],
+  "code.startNewLineBefore": [
+   "Ctrl+Enter"
+  ],
+  "code.splitLine": [],
+  "editor.up": [],
+  "editor.down": [],
+  "editor.left": [],
+  "editor.right": [],
+  "editor.lineStart": [],
+  "editor.lineEnd": [],
+  "editor.textStart": [],
+  "editor.textEnd": [],
+  "editor.upWithSelection": [],
+  "editor.downWithSelection": [],
+  "editor.leftWithSelection": [
+   "Shift+Left",
+   "Alt+Shift+Left"
+  ],
+  "editor.rightWithSelection": [
+   "Shift+Right",
+   "Alt+Shift+Right"
+  ],
+  "editor.lineStartWithSelection": [],
+  "editor.lineEndWithSelection": [],
+  "editor.textStartWithSelection": [],
+  "editor.textEndWithSelection": [],
+  "editor.scrollToCenter": [
+   "Ctrl+M C",
+   "Ctrl+M Ctrl+C"
+  ],
+  "tree.scrollToCenter": [],
+  "editor.scrollUp": [
+   "Ctrl+Up"
+  ],
+  "editor.scrollDown": [
+   "Ctrl+Down"
+  ],
+  "editor.scrollLeft": [],
+  "editor.scrollRight": [],
+  "editor.scrollUpAndMove": [],
+  "editor.scrollDownAndMove": [],
+  "editor.moveUpAndScroll": [],
+  "editor.moveDownAndScroll": [],
+  "editor.moveUpAndScrollWithSelection": [],
+  "editor.moveDownAndScrollWithSelection": [],
+  "editor.scrollToTop": [],
+  "editor.scrollToBottom": [],
+  "editor.moveToPageTop": [
+   "Ctrl+PageUp"
+  ],
+  "editor.moveToPageBottom": [
+   "Ctrl+PageDown"
+  ],
+  "editor.moveToPageTopWithSelection": [
+   "Ctrl+Shift+PageUp"
+  ],
+  "editor.moveToPageBottomWithSelection": [
+   "Ctrl+Shift+PageDown"
+  ],
+  "editor.codeBlockStart": [
+   "Alt+Shift+["
+  ],
+  "editor.codeBlockEnd": [],
+  "editor.codeBlockStartWithSelection": [
+   "Ctrl+Alt+Shift+["
+  ],
+  "editor.codeBlockEndWithSelection": [
+   "Ctrl+Alt+Shift+]"
+  ],
+  "editor.paragraphForward": [],
+  "editor.paragraphBackward": [],
+  "editor.paragraphForwardWithSelection": [],
+  "editor.paragraphBackwardWithSelection": [],
+  "editor.nextWordInDifferentHumpsMode": [],
+  "editor.previousWordInDifferentHumpsMode": [],
+  "editor.nextWordInDifferentHumpsModeWithSelection": [],
+  "editor.previousWordInDifferentHumpsModeWithSelection": [],
+  "code.deleteToWordStartInDifferentHumpsMode": [],
+  "code.deleteToWordEndInDifferentHumpsMode": [],
+  "editor.contextInfo": [
+   "Alt+Q"
+  ],
+  "navigate.customRegion": [
+   "Ctrl+Alt+."
+  ],
+  "code.expandToLevel1": [
+   "Ctrl+* 1"
+  ],
+  "code.expandToLevel2": [
+   "Ctrl+* 2"
+  ],
+  "code.expandToLevel3": [
+   "Ctrl+* 3"
+  ],
+  "code.expandToLevel4": [
+   "Ctrl+* 4"
+  ],
+  "code.expandToLevel5": [
+   "Ctrl+* 5"
+  ],
+  "code.expandAllToLevel1": [
+   "Ctrl+Shift+* 1"
+  ],
+  "code.expandAllToLevel2": [
+   "Ctrl+Shift+* 2"
+  ],
+  "code.expandAllToLevel3": [
+   "Ctrl+Shift+* 3"
+  ],
+  "code.expandAllToLevel4": [
+   "Ctrl+Shift+* 4"
+  ],
+  "code.expandAllToLevel5": [
+   "Ctrl+Shift+* 5"
+  ],
+  "code.collapseBlock": [
+   "Ctrl+Shift+."
+  ],
+  "code.autoIndentLines": [
+   "Ctrl+Alt+I"
+  ],
+  "analyze.inspectFile": [
+   "Alt+Shift+I"
+  ],
+  "code.showErrorDescription": [],
+  "navigate.nextHighlightedUsage": [],
+  "navigate.prevHighlightedUsage": [],
+  "editor.cloneCaretAbove": [
+   "Ctrl Ctrl+Up"
+  ],
+  "editor.cloneCaretBelow": [
+   "Ctrl Ctrl+Down"
+  ],
+  "editor.matchBrace": [
+   "Ctrl+]"
+  ],
+  "editor.toggleInsertState": [
+   "Insert"
+  ],
+  "code.joinLines": [
+   "Ctrl+Shift+J"
+  ],
+  "code.toggleCase": [
+   "Ctrl+Shift+U"
+  ],
+  "code.cycleCase": [
+   "Alt+Shift+U"
+  ],
+  "code.pasteFromHistory": [
+   "Ctrl+Shift+V"
+  ],
+  "code.sortLines": [],
+  "code.reverseLines": [],
+  "code.uniqueLines": [],
+  "code.fillParagraph": [],
+  "code.convertIndentsToSpaces": [],
+  "code.convertIndentsToTabs": [],
+  "code.unwrap": [
+   "Ctrl+Shift+Delete"
+  ],
+  "code.foldSelection": [],
+  "editor.toggleColumnSelection": [
+   "Alt+Shift+Insert"
+  ],
+  "refactor.thisMenu": [
+   "Ctrl+Shift+R"
+  ],
+  "refactor.rename": [
+   "F2"
+  ],
+  "refactor.changeSignature": [
+   "Ctrl+F6"
+  ],
+  "refactor.extractVariable": [
+   "Ctrl+Alt+V"
+  ],
+  "refactor.extractMethod": [
+   "Ctrl+Alt+M"
+  ],
+  "refactor.extractConstant": [
+   "Ctrl+Alt+C"
+  ],
+  "refactor.extractField": [
+   "Ctrl+Alt+D"
+  ],
+  "refactor.extractParameter": [
+   "Ctrl+Alt+P"
+  ],
+  "vcs.newBranch": [],
+  "refactor.inline": [
+   "Ctrl+Alt+N"
+  ],
+  "refactor.move": [
+   "F6"
+  ],
+  "refactor.safeDelete": [
+   "Alt+Delete"
+  ],
+  "refactor.extractInterface": [],
+  "refactor.extractTypeAlias": [],
+  "refactor.pullMembersUp": [],
+  "refactor.pushMembersDown": [],
+  "file.saveAs": [],
+  "file.save": [
+   "Ctrl+Shift+S"
+  ],
+  "file.settings": [
+   "Ctrl+Alt+S"
+  ],
+  "settings.copyPath": [],
+  "file.projectStructure": [
+   "Ctrl+Alt+Shift+S"
+  ],
+  "file.openProject": [],
+  "file.newScratchFile": [
+   "Ctrl+Alt+Shift+Insert"
+  ],
+  "file.newScratchBuffer": [],
+  "editor.closeTab": [
+   "Ctrl+F4"
+  ],
+  "toolwindow.closeContent": [
+   "Ctrl+F4",
+   "Ctrl+Shift+F4"
+  ],
+  "editor.reopenClosedTab": [],
+  "editor.closeUnmodifiedTabs": [],
+  "editor.closeAllButPinned": [],
+  "editor.closeTabsToLeft": [],
+  "editor.closeTabsToRight": [],
+  "editor.closeReadOnlyTabs": [],
+  "file.toggleReadOnly": [],
+  "file.lineSeparators.crLf": [],
+  "file.lineSeparators.lf": [],
+  "file.lineSeparators.cr": [],
+  "editor.nextTab": [
+   "Alt+Right"
+  ],
+  "editor.prevTab": [
+   "Alt+Left"
+  ],
+  "editor.splitRight": [],
+  "editor.splitAndMoveRight": [],
+  "editor.splitAndMoveDown": [],
+  "editor.maximizeInSplit": [],
+  "editor.nextSplitter": [
+   "Alt+Tab"
+  ],
+  "editor.prevSplitter": [
+   "Alt+Shift+Tab"
+  ],
+  "window.toggleFullScreen": [
+   "Alt+Shift+Enter"
+  ],
+  "window.nextTab": [],
+  "window.previousTab": [],
+  "window.next": [
+   "Ctrl+Alt+]"
+  ],
+  "window.previous": [
+   "Ctrl+Alt+["
+  ],
+  "file.reloadFromDisk": [
+   "Ctrl+Alt+Y"
+  ],
+  "editor.copyPath": [],
+  "editor.copyPathReference": [
+   "Ctrl+Shift+C"
+  ],
+  "project.newFile": [
+   "Alt+Insert"
+  ],
+  "project.newInThisDirectory": [
+   "Ctrl+Alt+Insert"
+  ],
+  "project.rename": [
+   "Shift+F6"
+  ],
+  "project.move": [
+   "F6"
+  ],
+  "project.delete": [
+   "Delete"
+  ],
+  "project.copyElement": [
+   "F5"
+  ],
+  "project.copy": [
+   "Ctrl+C",
+   "Ctrl+Insert"
+  ],
+  "project.cut": [
+   "Ctrl+X",
+   "Shift+Delete"
+  ],
+  "project.paste": [
+   "Ctrl+V",
+   "Shift+Insert"
+  ],
+  "project.copyAbsolutePath": [
+   "Ctrl+Shift+C"
+  ],
+  "project.open": [
+   "F4"
+  ],
+  "project.quickPreview": [
+   "Space"
+  ],
+  "project.openInRightSplit": [
+   "Shift+Enter"
+  ],
+  "project.findUsages": [
+   "Alt+F7"
+  ],
+  "project.reformatCode": [
+   "Ctrl+Alt+L"
+  ],
+  "project.optimizeImports": [
+   "Ctrl+Alt+O"
+  ],
+  "project.reloadFromDisk": [
+   "Ctrl+Alt+Y"
+  ],
+  "project.expandAll": [
+   "Ctrl+="
+  ],
+  "project.collapseAll": [
+   "Ctrl+-"
+  ],
+  "run.expandAllTests": [
+   "Ctrl+="
+  ],
+  "run.collapseAllTests": [
+   "Ctrl+-"
+  ],
+  "toolwindow.project": [
+   "Alt+1"
+  ],
+  "toolwindow.bookmarks": [
+   "Alt+2"
+  ],
+  "toolwindow.find": [
+   "Alt+3",
+   "Ctrl+Alt+U"
+  ],
+  "toolwindow.run": [
+   "Alt+4"
+  ],
+  "toolwindow.debug": [
+   "Alt+5"
+  ],
+  "toolwindow.problems": [
+   "Alt+6"
+  ],
+  "toolwindow.structure": [
+   "Ctrl+F11"
+  ],
+  "toolwindow.services": [],
+  "toolwindow.git": [
+   "Alt+9"
+  ],
+  "toolwindow.commit": [],
+  "toolwindow.terminal": [
+   "Ctrl+Alt+1"
+  ],
+  "toolwindow.hideAll": [
+   "Ctrl+Shift+F12"
+  ],
+  "toolwindow.maximize": [
+   "Ctrl+Shift+'"
+  ],
+  "layout.restoreCurrent": [],
+  "layout.restoreDefault": [],
+  "toolwindow.jumpToLast": [
+   "Ctrl+Alt+Backspace",
+   "Alt+Shift+F6"
+  ],
+  "toolwindow.hideActive": [
+   "Shift+Escape"
+  ],
+  "toolwindow.hideSide": [],
+  "toolwindow.focusEditor": [
+   "Escape"
+  ],
+  "editor.toggleZen": [],
+  "view.toggleZenMode": [],
+  "editor.toggleLineNumbers": [],
+  "editor.toggleRenderedDocsForAll": [],
+  "editor.toggleIndentGuides": [],
+  "editor.toggleStickyLines": [],
+  "editor.toggleWhitespaces": [],
+  "editor.toggleLocalLineNumbers": [],
+  "editor.toggleLocalWhitespaces": [],
+  "editor.toggleLocalGutterIcons": [],
+  "editor.toggleLocalIndentGuides": [],
+  "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": [
+   "Ctrl+Alt+Shift+H"
+  ],
+  "build.buildProject": [
+   "F7"
+  ],
+  "build.buildModule": [],
+  "build.compileFile": [
+   "Ctrl+F7"
+  ],
+  "build.rebuildProject": [],
+  "build.buildArtifacts": [],
+  "run.run": [
+   "Ctrl+F5"
+  ],
+  "run.debug": [
+   "Alt+F5"
+  ],
+  "run.runContext": [
+   "Ctrl+Alt+F5"
+  ],
+  "web.openInBrowser": [
+   "Ctrl+Shift+F10"
+  ],
+  "run.debugContext": [],
+  "run.stop": [
+   "Shift+F5"
+  ],
+  "workbench.stopBackgroundProcesses": [
+   "Ctrl+Shift+F2"
+  ],
+  "run.updateApplication": [],
+  "run.rerun": [
+   "Ctrl+Shift+F5"
+  ],
+  "coverage.manageReports": [
+   "Ctrl+Alt+F6"
+  ],
+  "debug.rerun": [],
+  "find.rerun": [
+   "Ctrl+F5"
+  ],
+  "usages.rerun": [
+   "Ctrl+F5"
+  ],
+  "run.chooseConfig": [
+   "Ctrl+Alt+Shift+R"
+  ],
+  "run.chooseDebugConfig": [
+   "Alt+Shift+F9"
+  ],
+  "run.editConfigs": [],
+  "debug.toggleBreakpoint": [
+   "F9"
+  ],
+  "debug.toggleBreakpointEnabled": [
+   "Ctrl+F9"
+  ],
+  "debug.viewBreakpoints": [
+   "Ctrl+Shift+F8"
+  ],
+  "debug.removeAllBreakpoints": [],
+  "debug.removeAllBreakpointsInFile": [],
+  "debug.resume": [
+   "F5"
+  ],
+  "debug.stepOver": [
+   "F10"
+  ],
+  "debug.stepInto": [
+   "F11"
+  ],
+  "debug.stepOut": [
+   "Shift+F11"
+  ],
+  "debug.runToCursor": [
+   "Ctrl+F10"
+  ],
+  "debug.forceRunToCursor": [
+   "Ctrl+Alt+F9"
+  ],
+  "debug.forceStepOver": [
+   "Alt+Shift+F8"
+  ],
+  "debug.forceStepInto": [
+   "Alt+F11"
+  ],
+  "debug.smartStepInto": [
+   "Shift+F7"
+  ],
+  "debug.showExecutionPoint": [
+   "Alt+NumpadMultiply"
+  ],
+  "debug.toggleTemporaryBreakpoint": [
+   "Ctrl+Alt+Shift+F8"
+  ],
+  "debug.attachToProcess": [
+   "Ctrl+Alt+F5"
+  ],
+  "debug.setValue": [
+   "F2"
+  ],
+  "debug.jumpToSource": [
+   "F4"
+  ],
+  "debug.evaluate": [
+   "Shift+F9"
+  ],
+  "debug.quickEvaluate": [
+   "Ctrl+Alt+F8",
+   "Alt+Button1"
+  ],
+  "debug.browseConsoleHistory": [
+   "Ctrl+Alt+E"
+  ],
+  "vcs.operations": [
+   "Alt+`"
+  ],
+  "vcs.commit": [
+   "Ctrl+K"
+  ],
+  "vcs.push": [
+   "Ctrl+Shift+K"
+  ],
+  "vcs.commitAndPush": [
+   "Ctrl+Alt+Shift+K"
+  ],
+  "vcs.toggleAmend": [
+   "Alt+M"
+  ],
+  "vcs.showMessageHistory": [
+   "Ctrl+H"
+  ],
+  "vcs.update": [
+   "Ctrl+Alt+W"
+  ],
+  "vcs.rollback": [
+   "Ctrl+Alt+Z"
+  ],
+  "vcs.addToVcs": [
+   "Ctrl+Alt+A"
+  ],
+  "vcs.showDiff": [
+   "Ctrl+D"
+  ],
+  "vcs.log.changes.showDiff": [
+   "Ctrl+D"
+  ],
+  "vcs.log.changes.createPatch": [],
+  "vcs.log.changes.copyPatch": [],
+  "vcs.showDiffInNewWindow": [],
+  "vcs.nextChange": [],
+  "vcs.prevChange": [],
+  "toolwindow.resizeLeft": [
+   "Ctrl+Alt+Shift+Left"
+  ],
+  "toolwindow.resizeRight": [
+   "Ctrl+Alt+Shift+Right"
+  ],
+  "toolwindow.resizeUp": [],
+  "toolwindow.resizeDown": [],
+  "vcs.branches": [
+   "Ctrl+Shift+`"
+  ],
+  "vcs.annotate": [],
+  "vcs.localHistory": [],
+  "localHistory.recentChanges": [],
+  "runAnything.show": [
+   "Ctrl Ctrl"
+  ],
+  "view.quickSwitchScheme": [],
+  "vcs.changelist.move": [
+   "Alt+Shift+M"
+  ],
+  "vcs.shelveSilently": [],
+  "vcs.unshelveSilently": [],
+  "vcs.changelist.edit": [
+   "F2",
+   "Shift+F6"
+  ],
+  "vcs.shelf.rename": [
+   "F2",
+   "Shift+F6"
+  ],
+  "vcs.log.copyRevision": [
+   "Ctrl+Alt+Shift+C"
+  ],
+  "vcs.log.maximizeCommitMessage": [],
+  "vcs.log.copyCommitSubject": [],
+  "vcs.log.goToRef": [
+   "Ctrl+F"
+  ],
+  "vcs.log.editMessage": [
+   "F2",
+   "Shift+F6"
+  ],
+  "vcs.log.newBranch": [
+   "Ctrl+Alt+N"
+  ],
+  "vcs.log.goToChild": [
+   "Left"
+  ],
+  "vcs.log.goToParent": [
+   "Right"
+  ],
+  "vcs.log.toggleBookmark": [
+   "F11"
+  ],
+  "vcs.log.toggleBookmarkWithMnemonic": [
+   "Ctrl+F11"
+  ],
+  "view.zoomIn": [],
+  "view.zoomOut": [],
+  "view.resetZoom": [
+   "Alt+Shift+0"
+  ],
+  "editor.increaseFontSize": [],
+  "editor.decreaseFontSize": [],
+  "editor.increaseFontSizeAll": [],
+  "editor.decreaseFontSizeAll": [],
+  "diff.nextDifference": [
+   "F7"
+  ],
+  "diff.prevDifference": [
+   "Shift+F7"
+  ],
+  "diff.jumpToSource": [
+   "F4"
+  ],
+  "diff.applyLeftSide": [
+   "Ctrl+Alt+R"
+  ],
+  "diff.applyRightSide": [
+   "Ctrl+Alt+A"
+  ],
+  "diff.nextFile": [
+   "Alt+Shift+Right"
+  ],
+  "diff.prevFile": [
+   "Alt+Shift+Left"
+  ],
+  "diff.showSettings": [
+   "Ctrl+Shift+D"
+  ],
+  "diff.focusOppositePane": [
+   "Ctrl+Shift+Tab"
+  ],
+  "project.compareWith": [
+   "Ctrl+D"
+  ],
+  "diff.compareFileWithEditor": [],
+  "code.cyclicExpandWord": [
+   "Alt+/"
+  ],
+  "code.cyclicExpandWordBackward": [],
+  "editor.copyReference": [
+   "Ctrl+Alt+Shift+C"
+  ],
+  "code.pasteAsPlainText": [
+   "Ctrl+Alt+Shift+V"
+  ],
+  "code.copyAsPlainText": [],
+  "code.copyAsRichText": [],
+  "code.expressionTypeInfo": [],
+  "code.implementMethods": [
+   "Ctrl+I"
+  ],
+  "code.overrideMethods": [],
+  "markdown.preview.increaseFontSize": [
+   "Ctrl+="
+  ],
+  "markdown.preview.decreaseFontSize": [
+   "Ctrl+-"
+  ],
+  "image.zoomIn": [
+   "Ctrl+="
+  ],
+  "image.zoomOut": [
+   "Ctrl+-"
+  ],
+  "image.actualSize": [
+   "Ctrl+/"
+  ],
+  "image.fitToWindow": [],
+  "image.toggleChessboard": [],
+  "markdown.editorOnly": [],
+  "markdown.editorAndPreview": [],
+  "markdown.previewOnly": [],
+  "http.runRequest": [
+   "Ctrl+Enter"
+  ],
+  "graphql.runQuery": [
+   "Ctrl+Enter"
+  ],
+  "http.runAll": [],
+  "db.toggleBooleanCell": [
+   "Space"
+  ],
+  "db.setCellNull": [
+   "Ctrl+Backspace"
+  ],
+  "db.setCellDefault": [
+   "Ctrl+Shift+Backspace"
+  ],
+  "db.reformatValue": [
+   "Ctrl+Alt+L"
+  ],
+  "db.openValueWindow": [],
+  "db.findInValue": [
+   "Ctrl+F"
+  ],
+  "db.execute": [
+   "Ctrl+Enter"
+  ],
+  "notebook.runCell": [
+   "Ctrl+Enter"
+  ],
+  "notebook.runCellSelectBelow": [
+   "Shift+Enter"
+  ],
+  "notebook.runCellInsertBelow": [],
+  "python.console.executeSelection": [
+   "Alt+Shift+E"
+  ],
+  "db.nextResultTab": [
+   "Alt+Right"
+  ],
+  "db.previousResultTab": [
+   "Alt+Left"
+  ],
+  "db.goToColumn": [
+   "Ctrl+F12"
+  ],
+  "db.submitChanges": [
+   "Ctrl+Enter"
+  ],
+  "db.revertChanges": [
+   "Ctrl+Alt+Z"
+  ],
+  "db.reloadPage": [
+   "Ctrl+F5"
+  ],
+  "db.firstPage": [],
+  "db.previousPage": [
+   "Ctrl+Alt+Up"
+  ],
+  "db.nextPage": [
+   "Ctrl+Alt+Down"
+  ],
+  "db.lastPage": [],
+  "db.addRow": [
+   "Alt+Insert"
+  ],
+  "db.deleteRows": [
+   "Ctrl+Y",
+   "Alt+Delete"
+  ],
+  "db.restoreRows": [],
+  "db.revertSelected": [
+   "Ctrl+Alt+Z"
+  ],
+  "db.copyAggregationResult": [
+   "Ctrl+Shift+C"
+  ],
+  "db.exportData": [],
+  "db.editCell": [],
+  "db.showToolWindow": [],
+  "agents.newTask": [
+   "Ctrl+Alt+Shift+I"
+  ],
+  "vcs.log.focusTextFilter": [
+   "Ctrl+L"
+  ],
+  "agents.focusInput": [
+   "Ctrl+L"
+  ],
+  "agents.cycleEffort": [
+   "Alt+T"
+  ],
+  "agents.showToolWindow": [],
+  "agents.sendToAgent": [],
+  "agents.archiveTasks": [
+   "Ctrl+Shift+E"
+  ],
+  "agents.taskSwitcher": [
+   "Alt+Shift+T"
+  ],
+  "agents.deleteTasks": [
+   "Delete"
+  ],
+  "db.openConsole": [
+   "Ctrl+Shift+Q"
+  ],
+  "db.newDataSource": [],
+  "db.new": [
+   "Alt+Insert"
+  ],
+  "services.addService": [
+   "Alt+Insert"
+  ],
+  "github.createPullRequest": [
+   "Alt+Insert"
+  ],
+  "github.refresh": [
+   "Ctrl+F5"
+  ],
+  "github.issue.refresh": [
+   "Ctrl+F5"
+  ],
+  "github.pullRequest.refresh": [
+   "Ctrl+F5"
+  ],
+  "github.pullRequest.timeline.refresh": [
+   "Ctrl+F5"
+  ],
+  "vcs.log.refresh": [
+   "Ctrl+F5"
+  ],
+  "github.pullRequest.toggleViewed": [
+   "Ctrl+Shift+S"
+  ],
+  "db.properties": [
+   "Shift+Enter"
+  ],
+  "db.refresh": [
+   "Ctrl+F5"
+  ],
+  "db.disconnect": [
+   "Ctrl+F2"
+  ],
+  "db.jumpToConsole": [
+   "Ctrl+Shift+F10"
+  ],
+  "db.editData": [
+   "F4"
+  ],
+  "db.goToDdl": [
+   "Ctrl+B"
+  ],
+  "db.quickDoc": [
+   "Ctrl+Q"
+  ],
+  "db.rename": [
+   "Shift+F6"
+  ],
+  "db.drop": [
+   "Delete"
+  ],
+  "db.truncate": [],
+  "db.modifyTable": [
+   "Ctrl+F6"
+  ],
+  "db.newTable": [],
+  "db.newColumn": [],
+  "db.copyReference": [
+   "Ctrl+Alt+Shift+C"
+  ],
+  "db.duplicateSource": [
+   "Ctrl+D"
+  ],
+  "db.ddlToClipboard": [
+   "Ctrl+Alt+Shift+G"
+  ],
+  "db.ddlToConsole": [
+   "Ctrl+Alt+Shift+B"
+  ],
+  "db.runSqlScript": [],
+  "db.sqlScript": [],
+  "db.goToReferencedTable": [],
+  "db.showDiagram": [
+   "Ctrl+Alt+Shift+U"
+  ],
+  "db.showDiagramPopup": [
+   "Ctrl+Alt+U"
+  ],
+  "db.selectOpened": [],
+  "project.selectOpenedFile": [],
+  "db.expandAll": [],
+  "db.collapseAll": [],
+  "terminal.new": [
+   "Ctrl+Shift+T"
+  ],
+  "terminal.runHighlightedCommand": [
+   "Ctrl+Enter"
+  ],
+  "code.generate": [
+   "Alt+Insert"
+  ],
+  "find.popup.nextResult": [
+   "F3",
+   "Ctrl+L"
+  ],
+  "find.popup.previousResult": [
+   "Shift+F3",
+   "Ctrl+Shift+L"
+  ],
+  "find.popup.openResult": [
+   "F4"
+  ],
+  "find.popup.recentSearches": [
+   "Alt+Down"
+  ],
+  "find.openInWindow": [
+   "Alt+F7"
+  ],
+  "find.field.newLine": [
+   "Ctrl+Shift+Enter"
+  ],
+  "find.field.recentSearches": [
+   "Alt+Down"
+  ],
+  "editor.pasteHistory.paste": [
+   "Enter"
+  ],
+  "editor.pasteHistory.remove": [
+   "Delete",
+   "Backspace"
+  ],
+  "code.cleanup": [
+   "Ctrl+Alt+F"
+  ],
+  "debug.pause": [
+   "Ctrl+Shift+P"
+  ],
+  "file.openFile": [
+   "Ctrl+O"
+  ],
+  "navigate.nextBookmark": [],
+  "navigate.prevBookmark": [],
+  "toolwindow.build": [
+   "Alt+0"
+  ],
+  "toolwindow.database": [
+   "Ctrl+Alt+3"
+  ]
+ },
  "vscode-windows": {
   "editor.addOrRemoveCaret": [
    "Alt+Shift+Button1"

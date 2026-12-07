@@ -373,6 +373,10 @@ fn preset_titles() -> Vec<String> {
         "Eclipse".to_string(),
         "NetBeans (macOS)".to_string(),
         "NetBeans".to_string(),
+        "Visual Studio (macOS)".to_string(),
+        "Visual Studio".to_string(),
+        "ReSharper (macOS)".to_string(),
+        "ReSharper".to_string(),
     ]
 }
 
@@ -2042,10 +2046,10 @@ mod tests {
     fn keymap_options_list_presets_custom_and_the_current_value() {
         let mut settings = Settings::default();
         let options = keymap_options(&settings);
-        // The eight preset titles plus the current value: the default keymap
+        // The twelve preset titles plus the current value: the default keymap
         // id (intellij-macos) is not a preset title, so it rides along
         // verbatim, like any unknown selection.
-        assert_eq!(options.len(), 9);
+        assert_eq!(options.len(), 13);
         assert_eq!(options[0], "macOS");
         assert!(options.contains(&default_keymap().to_string()));
         // A named custom keymap joins the list; an unnamed one uses its id.

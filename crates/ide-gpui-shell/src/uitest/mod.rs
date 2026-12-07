@@ -59,7 +59,7 @@
 //!                             end is a failure
 //! release_modifier <name>     release a held modifier (same pairing rule)
 //! preset_switch <name>        swap the live keymap preset in place
-//!                             (intellij-macos, vscode-windows, …, the eight
+//!                             (intellij-macos, vscode-windows, …, the twelve
 //!                             bundled presets); COMMIT-B arm: inert until the
 //!                             dispatcher wiring lands, the verb parses now
 //! dispatch_suspend             +1 the dispatch suspension count; keys pass
