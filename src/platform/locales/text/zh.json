@@ -13055,5 +13055,13 @@
   "{name} (shelved)": "{name}（已搁置）",
   "{n} of 1 file will be shelved and reverted in the working tree.": "1 个文件中的 {n} 个将被搁置并在工作树中还原。",
   "Unshelved: 1 file with conflicts": "已取消搁置：1 个文件存在冲突",
-  "Unshelved: {n} files with conflicts": "已取消搁置：{n} 个文件存在冲突"
+  "Unshelved: {n} files with conflicts": "已取消搁置：{n} 个文件存在冲突",
+  "Added to svn:ignore": "已添加到 svn:ignore",
+  "Compare with Branch": "与分支比较…",
+  "Configure Subversion Branches": "配置 Subversion 分支…",
+  "Enter HEAD, a numeric revision, or {YYYY-MM-DD}": "输入 HEAD、数字版本号或 {YYYY-MM-DD}",
+  "Select a revision in the file history first": "请先在文件历史中选择一个版本",
+  "Subversion Properties": "Subversion 属性",
+  "Switch Working Copy URL": "切换工作副本 URL",
+  "Updated files": "已更新文件"
 }

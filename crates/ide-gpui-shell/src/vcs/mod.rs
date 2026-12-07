@@ -14,6 +14,7 @@ pub mod patch;
 pub mod remote;
 pub mod shelf;
 pub mod stashes;
+pub mod svn;
 
 use crate::actions;
 use crate::diff::DiffSource;

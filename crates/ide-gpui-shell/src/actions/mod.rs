@@ -143,6 +143,60 @@ pub enum ShellAction {
     /// vcs.rebase (Rebase…, actions.tsx:628, A5-6): open the merge
     /// overlay on the Rebase dialog.
     OpenRebase,
+    /// svn.updateFiles (Update Files, actions.tsx:1367): `svn update` on
+    /// the focused paths, no dialog.
+    SvnUpdateFiles,
+    /// svn.updateOptions (Update Directory…, actions.tsx:1493): open the
+    /// svn overlay on the Update Options form.
+    OpenSvnUpdateOptions,
+    /// svn.cleanup (Cleanup, actions.tsx:1445): `svn cleanup` with the
+    /// working-copy options, no dialog.
+    SvnCleanup,
+    /// svn.lock (Lock…, actions.tsx:1454): open the svn overlay's Lock
+    /// form on the focused paths.
+    OpenSvnLock,
+    /// svn.unlock (Unlock, actions.tsx:1463): `svn unlock` on the focused
+    /// paths.
+    SvnUnlock,
+    /// svn.properties (Properties…, actions.tsx:1481): open the svn
+    /// overlay's Properties form on the focused path.
+    OpenSvnProperties,
+    /// svn.relocate (Relocate…, actions.tsx:1472): open the svn overlay's
+    /// Relocate form.
+    OpenSvnRelocate,
+    /// svn.merge (Merge From…, actions.tsx:1340): open the svn overlay's
+    /// Merge form.
+    OpenSvnMerge,
+    /// svn.revertRevision (Reverse Merge Revision, actions.tsx:1349):
+    /// reverse-merge the history selection's revision.
+    SvnRevertRevision,
+    /// svn.browseRepository (Browse Subversion Repository…,
+    /// actions.tsx:1376): open the svn overlay's repository browser.
+    OpenSvnBrowser,
+    /// svn.showWorkingCopies (Show Working Copies, actions.tsx:1433):
+    /// activate the Working Copies pane.
+    ActivateSvnWorkingCopies,
+    /// svn.export (Export from Subversion…, actions.tsx:1392): open the
+    /// svn overlay's Export form.
+    OpenSvnExport,
+    /// svn.copyUrl (Copy URL, actions.tsx:1505): the focused path's
+    /// repository URL to the clipboard.
+    SvnCopyUrl,
+    /// svn.ignoreName (Ignore in svn:ignore, actions.tsx:1517): add the
+    /// focused names to the parent's svn:ignore.
+    SvnIgnoreName,
+    /// svn.ignoreExtension (Ignore Extension in svn:ignore,
+    /// actions.tsx:1528): add the shared extension to svn:ignore.
+    SvnIgnoreExtension,
+    /// svn.configureBranches (Configure Branches…, actions.tsx:1423): open
+    /// the svn overlay's Configure Branches form.
+    OpenSvnConfigureBranches,
+    /// svn.compareWithBranch (Compare with Branch…, actions.tsx:1411):
+    /// open the svn overlay's Compare form.
+    OpenSvnCompare,
+    /// svn.switchUrl (Switch to URL…, actions.tsx:1402): open the svn
+    /// overlay's Switch form.
+    OpenSvnSwitch,
     /// vcs.stageGutterChange (Stage Change, actions.tsx:1060): stage the
     /// caret's gutter hunks (gutter.ts updateStagedLines).
     StageGutterChange,
@@ -862,6 +916,83 @@ fn install_vcs(cx: &App) {
     // bindings for the two.
     register(cx, spec("vcs.merge", "Merge…", Some("vcsAvailable"), None, ShellAction::OpenMerge));
     register(cx, spec("vcs.rebase", "Rebase…", Some("vcsAvailable"), None, ShellAction::OpenRebase));
+    // The svn.* set (actions.tsx:1340-1540, Subversion category): all
+    // palette actions in the reference, so all 18 register. Path-scoped
+    // ones (update/lock/unlock/properties/copyUrl/ignore) take the
+    // commit panel's focused rows the same way their TS counterparts
+    // take focusedPaths.
+    register(cx, spec("svn.updateFiles", "Update Files", Some("vcsAvailable"), None, ShellAction::SvnUpdateFiles));
+    register(
+        cx,
+        spec("svn.updateOptions", "Update Directory…", Some("vcsAvailable"), None, ShellAction::OpenSvnUpdateOptions),
+    );
+    register(cx, spec("svn.cleanup", "Cleanup", Some("vcsAvailable"), None, ShellAction::SvnCleanup));
+    register(cx, spec("svn.lock", "Lock…", Some("vcsAvailable"), None, ShellAction::OpenSvnLock));
+    register(cx, spec("svn.unlock", "Unlock", Some("vcsAvailable"), None, ShellAction::SvnUnlock));
+    register(cx, spec("svn.properties", "Properties…", Some("vcsAvailable"), None, ShellAction::OpenSvnProperties));
+    register(cx, spec("svn.relocate", "Relocate…", Some("vcsAvailable"), None, ShellAction::OpenSvnRelocate));
+    register(cx, spec("svn.merge", "Merge From…", Some("vcsAvailable"), None, ShellAction::OpenSvnMerge));
+    register(
+        cx,
+        spec(
+            "svn.revertRevision",
+            "Reverse Merge Revision",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::SvnRevertRevision,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "svn.browseRepository",
+            "Browse Subversion Repository…",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::OpenSvnBrowser,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "svn.showWorkingCopies",
+            "Show Working Copies",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::ActivateSvnWorkingCopies,
+        ),
+    );
+    register(cx, spec("svn.export", "Export from Subversion…", Some("vcsAvailable"), None, ShellAction::OpenSvnExport));
+    register(cx, spec("svn.copyUrl", "Copy URL", Some("vcsAvailable"), None, ShellAction::SvnCopyUrl));
+    register(
+        cx,
+        spec("svn.ignoreName", "Ignore in svn:ignore", Some("vcsAvailable"), None, ShellAction::SvnIgnoreName),
+    );
+    register(
+        cx,
+        spec(
+            "svn.ignoreExtension",
+            "Ignore Extension in svn:ignore",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::SvnIgnoreExtension,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "svn.configureBranches",
+            "Configure Branches…",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::OpenSvnConfigureBranches,
+        ),
+    );
+    register(
+        cx,
+        spec("svn.compareWithBranch", "Compare with Branch…", Some("vcsAvailable"), None, ShellAction::OpenSvnCompare),
+    );
+    register(cx, spec("svn.switchUrl", "Switch to URL…", Some("vcsAvailable"), None, ShellAction::OpenSvnSwitch));
     // vcs.stageGutterChange / vcs.unstageGutterChange / vcs.showDiffForLines
     // (actions.tsx:1060/1069/1078, when VCS + an editor): the gutter
     // change actions on the caret's hunks (VCS slice 1). No preset

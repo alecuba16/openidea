@@ -6946,5 +6946,20 @@
   "Unshelved: {n} files with conflicts": "Unshelved: {n} files with conflicts",
   "Apply Patch from Clipboard…": "Apply Patch from Clipboard…",
   "Commit Changelist…": "Commit Changelist…",
-  "No changes to shelve": "No changes to shelve"
+  "No changes to shelve": "No changes to shelve",
+  "Added to svn:ignore": "Added to svn:ignore",
+  "Cleanup": "Cleanup",
+  "Compare with Branch": "Compare with Branch",
+  "Configure Subversion Branches": "Configure Subversion Branches",
+  "Enter a branch name, or tags/<name> for a tag": "Enter a branch name, or tags/<name> for a tag",
+  "Enter a repository URL": "Enter a repository URL",
+  "Enter HEAD, a numeric revision, or {YYYY-MM-DD}": "Enter HEAD, a numeric revision, or {YYYY-MM-DD}",
+  "Lock Files": "Lock Files",
+  "Properties saved": "Properties saved",
+  "Relocate Working Copy": "Relocate Working Copy",
+  "Select a revision in the file history first": "Select a revision in the file history first",
+  "Subversion Properties": "Subversion Properties",
+  "Switch Working Copy URL": "Switch Working Copy URL",
+  "Unlock": "Unlock",
+  "Updated files": "Updated files"
 }
