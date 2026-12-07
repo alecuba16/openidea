@@ -108,9 +108,13 @@ shelf/changelists/patch, tags/worktrees/clone/remotes-edit,
 interactive rebase (host rebase_editor.rs fully built, unused), diff
 dialog family, commit amend-target, branch extras (favorites,
 compare, rebase-onto), copy/open-on-remote helpers, unavailable-repos
-banner; SVN needs a scope ruling first (github-S7 pattern); local
-history needs a host store. Iterate until quorum-recheck = 100%, then
-next area (editor 262 ids, run 188, database 73, debugger 69).
+banner; SVN IN SCOPE (user ruling 2026-12-07: all 18 svn.* ids are a round-N
+lane, ~L, host ops complete — svn.rs 36 pub fns, domain macro :1324);
+local history SCHEDULABLE (penguin brief verified right: LocalHistory
+store exists in ide_workspace, opened project.rs:253, ops in
+ops/history.rs; quorum B/C "no host store" claim wrong). Iterate
+until quorum-recheck = 100%, then next area (editor 262 ids, run
+188, database 73, debugger 69).
 Inline-completion lane landed as c51bebb0f (ghost text via
 lsp_inline_completion, six editor.inlineCompletion.* actions, kit
 vendor wrappers pub(crate) workaround, en +6; zh restyle by the worker
