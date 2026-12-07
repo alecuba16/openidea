@@ -140,9 +140,12 @@ pub enum ShelfEvent {
     /// Show a shelved diff in the diff view: every pair of the shelf, in
     /// shelf-file order (TS chains the whole shelf, shelf.tsx:659; the
     /// shell's diff view opens the first pair — declared deviation).
+    /// `new_tab` (vcs.shelf.showDiffNewTab, historyActions.tsx:829) mounts
+    /// a fresh diff view instead of loading into the live one.
     ShowDiff {
         title: String,
         pairs: Vec<(String, String, String)>,
+        new_tab: bool,
     },
     /// Create Patch from Shelved Changes: the shell's patch surface owns
     /// the dialog, the patch text arrives from the host here.
@@ -595,8 +598,10 @@ impl ShelfOverlay {
     /// Show Shelved Diff / Compare with Local (showShelfDiff,
     /// shelf.tsx:686): the entry's diffable files, the pair texts from
     /// `vcs_shelf_diff`. Compare with local swaps the pair so the shelved
-    /// side is the left text (shelfDiffs' local mapping).
-    pub fn show_diff(&mut self, local: bool, cx: &mut Context<Self>) {
+    /// side is the left text (shelfDiffs' local mapping). `new_tab` is the
+    /// vcs.shelf.showDiffNewTab variant (newTab: openDiff preview false,
+    /// historyActions.tsx:829).
+    pub fn show_diff(&mut self, local: bool, new_tab: bool, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(self.selected) else { return };
         let host = self.host.clone();
         let id = row.entry.id.clone();
@@ -612,7 +617,7 @@ impl ShelfOverlay {
                         } else {
                             i18n::text_catalogs(cx).tx("{name} (shelved)", &[("name", name.as_str())])
                         };
-                        cx.emit(ShelfEvent::ShowDiff { title, pairs });
+                        cx.emit(ShelfEvent::ShowDiff { title, pairs, new_tab });
                     }
                 }
                 Err(e) => cx.emit(ShelfEvent::Failed { message: e.message }),
@@ -825,7 +830,14 @@ impl ShelfOverlay {
     }
 
     pub fn uitest_show_diff(&mut self, local: bool, cx: &mut Context<Self>) {
-        self.show_diff(local, cx);
+        self.show_diff(local, false, cx);
+    }
+
+    /// vcs.shelf.showDiffNewTab (historyActions.tsx:829, residue tail):
+    /// the palette arm — the selected shelf row's shelved diff in a fresh
+    /// diff view.
+    pub fn show_diff_new_tab(&mut self, cx: &mut Context<Self>) {
+        self.show_diff(false, true, cx);
     }
 
     fn row(&self, index: usize, cx: &Context<Self>) -> gpui_kit::gpui::AnyElement {
@@ -1366,11 +1378,11 @@ impl ShelfOverlay {
                     ))
                     .child(
                         toolbar_button("shelf-toolbar-diff", tx.tx("Show Diff", &[]), !has_rows)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_diff(false, cx))),
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_diff(false, false, cx))),
                     )
                     .child(
                         toolbar_button("shelf-toolbar-compare", tx.tx("Compare with Local", &[]), !has_rows)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_diff(true, cx))),
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_diff(true, false, cx))),
                     )
                     .child(
                         toolbar_button("shelf-toolbar-patch", tx.tx("Create Patch…", &[]), !has_rows)

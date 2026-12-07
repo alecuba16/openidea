@@ -1962,7 +1962,7 @@ impl Shell {
                     shell.refresh_notifications(cx);
                     cx.notify();
                 }
-                ShelfEvent::ShowDiff { title, pairs } => {
+                ShelfEvent::ShowDiff { title, pairs, new_tab } => {
                     shell.shelf_overlay = None;
                     // TS chains every file of the shelf (shelf.tsx:659); the
                     // shell's diff view opens one pair, so the first file in
@@ -1970,6 +1970,9 @@ impl Shell {
                     if let Some((_path, before, after)) = pairs.first() {
                         let (before, after) = (before.clone(), after.clone());
                         let input = DiffInput::compare_texts_titled(before, after, None, title.clone());
+                        if *new_tab {
+                            shell.diff_view = None;
+                        }
                         shell.open_diff_input(input, window, cx);
                     }
                 }
@@ -8110,8 +8113,168 @@ impl Shell {
             }
             A::OpenNewBranchForm => self.open_new_branch_form(window, cx),
             A::OpenStashCreate => self.open_stashes(true, window, cx),
-            A::OpenStashList => self.open_stashes(false, window, cx),
+            A::OpenStashList | A::ShowStashes => self.open_stashes(false, window, cx),
+            // vcs.rollback (actions.tsx:852, residue tail): the commit
+            // panel's Rollback… on the checked rows — TS acts on the
+            // arbitrary selection, the row-scope ruling falls back to the
+            // panel's checked paths (the palette's selection source).
+            A::OpenRollback => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    vcs.update(cx, |vcs, cx| vcs.open_rollback_checked(cx));
+                }
+            }
+            // vcs.revertResolved (conflictsUi.tsx:140, residue tail):
+            // revert the fully-resolved conflict files of the stopped
+            // merge/rebase/cherry-pick/revert (canRevertResolved: every
+            // conflicted path already resolved). No stopped op with
+            // resolved files: the honest no-op notice.
+            A::RevertResolved => {
+                let host = ide_gpui::platform::ipc::host(cx);
+                let notify_level_ok = ide_gpui_shell::notifications::NotificationLevel::Info;
+                let notify_level_err = ide_gpui_shell::notifications::NotificationLevel::Error;
+                cx.spawn_in(window, async move |this, cx| {
+                    let roots = ide_host::ops::vcs::vcs_roots(&host, WindowRegistry::MAIN).await;
+                    let paths: Vec<std::path::PathBuf> = match roots {
+                        Ok(roots) => roots
+                            .into_iter()
+                            .flat_map(|root| root.resolved_conflicts.into_iter().map(|p| p.into_path_buf()))
+                            .collect(),
+                        Err(_) => Vec::new(),
+                    };
+                    if paths.is_empty() {
+                        tracing::trace!("vcs.revertResolved: no resolved conflicts to revert");
+                        return;
+                    }
+                    let result = ide_host::ops::vcs::vcs_revert_resolved(&host, WindowRegistry::MAIN, paths).await;
+                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                        match result {
+                            Ok(()) => {
+                                ide_gpui_shell::notifications::notify(
+                                    notify_level_ok,
+                                    "Resolved conflicts reverted",
+                                    None,
+                                );
+                                if let ShellState::Ready { vcs, .. } = &shell.state {
+                                    vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                                }
+                            }
+                            Err(e) => {
+                                ide_gpui_shell::notifications::notify(notify_level_err, &e.message, None);
+                            }
+                        }
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            // vcs.mergeRebase (MergeRebaseWidget.tsx, residue tail): the
+            // title bar's Resolve/Continue/Abort widget — the port's
+            // stopped-operation banner. Opens the merge overlay on the
+            // banner view when an op is stopped, else the honest no-op.
+            A::OpenMergeRebase => {
+                self.open_merge(ide_gpui_shell::vcs::merge::MergeAction::OpenMerge, window, cx);
+                if let Some(overlay) = self.merge_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.uitest_show_banner(cx));
+                }
+            }
+            // vcs.branch (BranchWidget.tsx:203, residue tail): the title
+            // widget's quick-actions popup — the Branches popup carries
+            // the quick actions (update/commit/push/sync/new worktree/new
+            // branch), so the id opens it.
+            A::OpenBranchQuickActions => self.open_branches_popup(window, cx),
+            // vcs.showLocalVersion (StagedEditor.tsx:293, staged
+            // sibling): open the staged row's working file in the editor —
+            // the selected row when it has a staged side, else the first
+            // checked row (row-scope ruling). The TS staged-editor kind
+            // itself is parrot's showStagedVersion lane.
+            A::ShowLocalVersion => {
+                let path = if let ShellState::Ready { vcs, .. } = &self.state {
+                    vcs.read(cx)
+                        .selected_row()
+                        .filter(|row| row.staged.is_some())
+                        .map(|row| row.path.clone())
+                        .or_else(|| vcs.read(cx).checked_paths().into_iter().next())
+                } else {
+                    None
+                };
+                if let Some(path) = path {
+                    self.open_editor(path, window, cx);
+                } else {
+                    tracing::trace!("vcs.showLocalVersion: no staged row selected or checked");
+                }
+            }
+            // vcs.compareWithStagedVersion (StagedEditor.tsx:304, staged
+            // sibling): the row's staged index text vs the working text
+            // (stagingVersions' "local" mapping: staged left, worktree
+            // right). Missing either side: the honest no-op.
+            A::CompareWithStagedVersion => {
+                let path = if let ShellState::Ready { vcs, .. } = &self.state {
+                    vcs.read(cx)
+                        .selected_row()
+                        .filter(|row| row.staged.is_some() && row.unstaged.is_some())
+                        .map(|row| row.path.clone())
+                        .or_else(|| vcs.read(cx).checked_paths().into_iter().find(|_| true))
+                } else {
+                    None
+                };
+                let Some(path) = path else {
+                    tracing::trace!("vcs.compareWithStagedVersion: no staged row selected or checked");
+                    return;
+                };
+                let host = ide_gpui::platform::ipc::host(cx);
+                cx.spawn_in(window, async move |this, cx| {
+                    let staged = ide_host::ops::vcs::vcs_staged_text(&host, WindowRegistry::MAIN, path.clone()).await;
+                    let working = ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, path.clone()).await;
+                    let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match (staged, working) {
+                        (Ok(Some(staged)), Ok(working)) => {
+                            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                            let title = ide_gpui::platform::i18n::text_catalogs(cx)
+                                .tx("{name} (staged vs local)", &[("name", name.as_str())])
+                                .clone();
+                            let input = DiffInput::compare_texts_titled(staged.text, working, None, title);
+                            shell.open_diff_input(input, window, cx);
+                        }
+                        _ => {
+                            tracing::trace!("vcs.compareWithStagedVersion: no staged side or working text for the row");
+                        }
+                    });
+                })
+                .detach();
+            }
+            // vcs.refresh (actions.tsx:746, residue tail): the panel
+            // header's refreshNow as a palette id — the Changes window's
+            // refresh plus the stopped-op banner reload, the panel's own
+            // global-refresh shape.
+            A::RefreshVcsStatus => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                }
+            }
+            // vcs.worktree.openReview (worktreeReviews.ts:5, residue
+            // tail): the current worktree's PR review — the timeline of
+            // the PR the review hook tracks (the checkout/branch PR).
+            A::OpenWorktreeReview => {
+                let number = self.review_hook.as_ref().and_then(|hook| hook.read(cx).state.number);
+                if let Some(number) = number {
+                    self.open_kind_tab(TabKind::PrTimeline { number }, window, cx);
+                } else {
+                    tracing::trace!("vcs.worktree.openReview: no PR tracked for this worktree");
+                }
+            }
             A::OpenShelve => self.open_shelf(true, window, cx),
+            // vcs.shelf.showDiffNewTab (historyActions.tsx:829, residue
+            // tail): the Shelf overlay's selected row diff in a fresh
+            // diff view — the overlay opens when it is not up yet (the
+            // stash-row precedent: the palette arm lands on the list and
+            // the row action carries the argument).
+            A::ShelfShowDiffNewTab => {
+                if let Some(overlay) = self.shelf_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.show_diff_new_tab(cx));
+                } else {
+                    self.open_shelf(false, window, cx);
+                }
+            }
             A::OpenShelf => self.open_shelf(false, window, cx),
             A::OpenCreatePatch => self.open_patch_on_create(window, cx),
             A::OpenApplyPatch => {
