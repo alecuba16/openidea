@@ -276,26 +276,47 @@ _browser slots), dialogs_render, panels (working copies format check
   test at clean base reproduced 3 errors. Fixed by slice 10.
   RULE: never pipe a gate through tail into && — grep ^error
   explicitly and let the pipeline fail; tail only for nextest.
-  ROUND-3 IN FLIGHT: commit amend-target (spider,
-  ../gpui-vcs-commitamend), branch extras (squid,
-  ../gpui-vcs-branchextras), unavailable-repos banner (snake,
-  ../gpui-vcs-banner, 0 ids, vcs_roots unavailable flag, real end-
-  to-end fabrication per brief). On each report: review at source,
-  gate on integrated tree (exit-code-safe clippy), commit, board,
-  reassign. Iterate until quorum-recheck = 100%, then next area
-  (editor 262 ids, run 188, database 73, debugger 69).
-  KNOWN CATALOG DEBT (pre-existing at HEAD, verified by receiver sweep
-  2026-12-07): 66 en / 5 zh tx-receivers missing catalog keys
-  (stash/breakpoints/agents lanes — e.g. 'Pop Stash', 'View
-  Breakpoints', 'WIP', 'Press Enter to confirm', zh 'Name
-  <mail@example.com>'). NOT any single lane's defect; fold into a
-  small cleanup lane or per-lane going forward.
-  Inline-completion lane landed as c51bebb0f (ghost text via
-  lsp_inline_completion, six editor.inlineCompletion.* actions, kit
-  vendor wrappers pub(crate) workaround, en +6; zh restyle by the worker
-  reverted by the coordinator — keys already existed with different
-  wording). Gate at commit: fmt PASS, clippy 0, nextest 1342/1342,
-  locale 81 passed + known pre-existing zh script failure only.
+  ROUND-3 LANDED: slice 11 commit amend-target afdd3ca2a (spider;
+  3 census ids: toggleAmend registered (was an unregistered
+  checkbox), selectAmendTarget + keepAmendCommit hidden specs.
+  amend_target.rs new (~10 tests: cutoff at merge/published
+  ancestor, latest-must-be-HEAD, glob * and ? incl / matching the
+  TS regex branches.ts:24-31, guard root/head). Picker overlay w/
+  query + Amend Last Commit row + status/empty states; chevron by
+  the Amend checkbox; earlier target seeds the message box;
+  keepAmendCommit renders as a commit-footer strip row "Create
+  Amend Commit Anyway" (notifications have no buttons — declared
+  deviation); AmendConflict → CommitResult::AmendConflict →
+  recovery; commit-time guard w/ both catalog notices. 2 host e2e:
+  plain amend + earlier-commit amend through the target replay,
+  AmendConflict accepted. Locale: 0 added (all 13 keys pre-existed
+  both sides, verified). Lane gates: fmt, clippy 0, nextest
+  1440/1440. Integration: clean auto-merge, Integrated: nextest
+  1449/1449 (1439 + 10), locale known-failure only.
+  ROUND-3 IN FLIGHT: branch extras (squid, ../gpui-vcs-branchextras
+  — favorites store pair + update + rebaseOnto + compare editor tab
+  - checkoutAndRebase), unavailable-repos banner (snake,
+    ../gpui-vcs-banner, 0 ids, vcs_roots unavailable flag, real end-
+    to-end fabrication per brief), parity coverage sweep (spider,
+    quorum-recheck basis: census-vs-registered table, deviations
+    inventory, open follow-ups showMessageHistory/copyPatch wiring,
+    VCS-owned catalog debt → vcs-parity-quorum/recheck-basis.md).
+    On each report: review at source, gate on integrated tree
+    (exit-code-safe clippy), commit, board, reassign. Iterate until
+    quorum-recheck = 100%, then next area (editor 262 ids, run 188,
+    database 73, debugger 69).
+    KNOWN CATALOG DEBT (pre-existing at HEAD, verified by receiver sweep
+    2026-12-07): 66 en / 5 zh tx-receivers missing catalog keys
+    (stash/breakpoints/agents lanes — e.g. 'Pop Stash', 'View
+    Breakpoints', 'WIP', 'Press Enter to confirm', zh 'Name
+    <mail@example.com>'). NOT any single lane's defect; fold into a
+    small cleanup lane or per-lane going forward.
+    Inline-completion lane landed as c51bebb0f (ghost text via
+    lsp_inline_completion, six editor.inlineCompletion.* actions, kit
+    vendor wrappers pub(crate) workaround, en +6; zh restyle by the worker
+    reverted by the coordinator — keys already existed with different
+    wording). Gate at commit: fmt PASS, clippy 0, nextest 1342/1342,
+    locale 81 passed + known pre-existing zh script failure only.
 
 Deferred keymap items on record:
 mouse shortcuts, IntelliJ XML import, JSON export, settings search
