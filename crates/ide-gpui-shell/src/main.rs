@@ -188,6 +188,15 @@ struct Shell {
     /// The open Stashes overlay (vcs.stash / vcs.unstash, A6-1): the stash
     /// list, Stash Changes dialog, Unstash dialog and the typed confirms.
     stashes_overlay: Option<Entity<ide_gpui_shell::vcs::stashes::StashesOverlay>>,
+    /// The open Shelf overlay (b.md #28, vcs.shelve / vcs.showShelf): the
+    /// shelf list, Shelve/Unshelve dialogs, rename and the delete confirm.
+    shelf_overlay: Option<Entity<ide_gpui_shell::vcs::shelf::ShelfOverlay>>,
+    /// The open Changelists overlay (b.md #29): the lists, New/Edit/Move
+    /// forms and the delete confirm.
+    changelists_overlay: Option<Entity<ide_gpui_shell::vcs::changelists::ChangelistOverlay>>,
+    /// The open Patch overlay (b.md #30, vcs.createPatch / vcs.applyPatch):
+    /// the Create Patch form and the Apply preview.
+    patch_overlay: Option<Entity<ide_gpui_shell::vcs::patch::PatchOverlay>>,
     /// The Fetch/Pull/Push overlay (A5-5): `vcs.fetch` opens it on a
     /// fetch, `vcs.push` / `vcs.pull` on their dialogs.
     remote_overlay: Option<Entity<ide_gpui_shell::vcs::remote::RemoteOverlay>>,
@@ -1762,6 +1771,300 @@ impl Shell {
             }
         });
         self.stashes_overlay = Some(overlay);
+        cx.notify();
+    }
+
+    /// vcs.shelve / vcs.showShelf (b.md #28): mount the Shelf overlay —
+    /// `on_create` loads the current changes and lands on the Shelve
+    /// Changes dialog (shelfName's default), the plain open on the list.
+    /// The Shelve dialog's file list rides `vcs_status` (the ChangeChecklist
+    /// over the active changelist's changes, honest minimum: all changes).
+    fn open_shelf(&mut self, on_create: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        if let Some(overlay) = self.shelf_overlay.clone() {
+            // Already up: reuse it; the create open needs the fresh change
+            // list, so it goes through the same load path below.
+            if !on_create {
+                overlay.update(cx, |overlay, cx| overlay.refresh(cx));
+                return;
+            }
+        }
+        let overlay = cx.new(|cx| ide_gpui_shell::vcs::shelf::ShelfOverlay::new(host.clone(), window, cx));
+        cx.subscribe_in(&overlay, window, |shell, _, event: &ide_gpui_shell::vcs::shelf::ShelfEvent, window, cx| {
+            use ide_gpui_shell::vcs::shelf::ShelfEvent;
+            match event {
+                ShelfEvent::Changed => {
+                    if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                        vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                    }
+                    cx.notify();
+                }
+                ShelfEvent::Note { title } => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Info, title, None);
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                ShelfEvent::Failed { message } => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                ShelfEvent::ShowDiff { title, pairs } => {
+                    shell.shelf_overlay = None;
+                    // TS chains every file of the shelf (shelf.tsx:659); the
+                    // shell's diff view opens one pair, so the first file in
+                    // shelf order is shown — declared deviation in the report.
+                    if let Some((_path, before, after)) = pairs.first() {
+                        let (before, after) = (before.clone(), after.clone());
+                        let input = DiffInput::compare_texts_titled(before, after, None, title.clone());
+                        shell.open_diff_input(input, window, cx);
+                    }
+                }
+                ShelfEvent::CreatePatch { name, patch } => {
+                    shell.shelf_overlay = None;
+                    shell.open_patch_on_apply_text(name.clone(), patch.clone(), window, cx);
+                }
+                ShelfEvent::Closed => {
+                    shell.shelf_overlay = None;
+                    shell.focus_editor_after_overlay(window, cx);
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        if on_create {
+            // The Shelve dialog's files + default name: vcs_status for the
+            // changes, vcs_changelists_load for the active list's name.
+            let spawn = cx.spawn_in(window, async move |shell, cx| {
+                let statuses = ide_host::ops::vcs::vcs_status(&host, WindowRegistry::MAIN).await;
+                let lists = ide_host::ops::vcs::vcs_changelists_load(&host, WindowRegistry::MAIN).await;
+                let _ = shell.update_in(cx, |shell: &mut Self, window, cx| {
+                    let Some(overlay) = shell.shelf_overlay.clone() else { return };
+                    let files = statuses.unwrap_or_default();
+                    let name = match &lists {
+                        Ok(lists) if lists.lists.len() > 1 => ide_gpui_shell::vcs::shelf::default_shelf_name(
+                            lists.lists.iter().find(|l| l.id == lists.active).map(|l| l.name.as_str()).unwrap_or(""),
+                            lists.lists.len(),
+                        ),
+                        _ => "Uncommitted changes".to_string(),
+                    };
+                    overlay.update(cx, |overlay, cx| {
+                        overlay.uitest_open_create(files, name, window, cx);
+                    });
+                });
+            });
+            drop(spawn);
+        } else {
+            overlay.update(cx, |overlay, cx| overlay.refresh(cx));
+        }
+        self.shelf_overlay = Some(overlay);
+        cx.notify();
+    }
+
+    /// b.md #29: mount the Changelists overlay.
+    fn open_changelists(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        if let Some(overlay) = self.changelists_overlay.clone() {
+            overlay.update(cx, |overlay, cx| overlay.refresh(cx));
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let overlay = cx.new(|cx| ide_gpui_shell::vcs::changelists::ChangelistOverlay::new(host, window, cx));
+        cx.subscribe_in(
+            &overlay,
+            window,
+            |shell, _, event: &ide_gpui_shell::vcs::changelists::ChangelistEvent, window, cx| {
+                use ide_gpui_shell::vcs::changelists::ChangelistEvent;
+                match event {
+                    ChangelistEvent::Changed => {
+                        if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                            vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                        }
+                        cx.notify();
+                    }
+                    ChangelistEvent::Note { title, body } => {
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Warning, title, body.clone());
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                    }
+                    ChangelistEvent::Failed { message } => {
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                    }
+                    ChangelistEvent::RequestCommit { list_id } => {
+                        // Commit Changelist (commitChangelist): the list's
+                        // changed paths become the commit panel's checks,
+                        // then the commit window opens (ActivateCommit).
+                        let list_id = list_id.clone();
+                        let host = ide_gpui::platform::ipc::host(cx).clone();
+                        let spawn = cx.spawn_in(window, async move |shell, cx| {
+                            let lists = ide_host::ops::vcs::vcs_changelists_load(&host, WindowRegistry::MAIN).await;
+                            let _ = shell.update_in(cx, |shell: &mut Shell, window, cx| {
+                                if let (ShellState::Ready { vcs, .. }, Ok(state)) = (&mut shell.state, lists) {
+                                    vcs.update(cx, |vcs, cx| vcs.commit_changelist(&list_id, &state, cx));
+                                }
+                                shell.changelists_overlay = None;
+                                shell.activate_left_window(LeftWindow::Commit, window, cx);
+                            });
+                        });
+                        drop(spawn);
+                    }
+                    ChangelistEvent::Closed => {
+                        shell.changelists_overlay = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+        self.changelists_overlay = Some(overlay);
+        cx.notify();
+    }
+
+    /// b.md #30: mount the Patch overlay on the Create form with the
+    /// current changes (`vcs.createPatch`).
+    fn open_patch_on_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        if self.patch_overlay.is_none() {
+            let overlay = cx.new(|cx| ide_gpui_shell::vcs::patch::PatchOverlay::new(host.clone(), window, cx));
+            cx.subscribe_in(
+                &overlay,
+                window,
+                |shell, _, event: &ide_gpui_shell::vcs::patch::PatchEvent, window, cx| {
+                    shell.handle_patch_event(event, window, cx);
+                },
+            )
+            .detach();
+            self.patch_overlay = Some(overlay);
+        }
+        let overlay = self.patch_overlay.clone().unwrap();
+        let spawn = cx.spawn_in(window, async move |shell, cx| {
+            let statuses = ide_host::ops::vcs::vcs_status(&host, WindowRegistry::MAIN).await;
+            let _ = shell.update_in(cx, |shell: &mut Self, window, cx| {
+                let Some(overlay) = shell.patch_overlay.clone() else { return };
+                overlay.update(cx, |overlay, cx| {
+                    overlay.open_create(statuses.unwrap_or_default(), window, cx);
+                });
+            });
+        });
+        drop(spawn);
+        drop(overlay);
+        cx.notify();
+    }
+
+    /// vcs.copyPatch (copyChangesAsPatch, historyActions.tsx:877): the
+    /// patch of the commit panel's checked changes into the clipboard;
+    /// nothing checked gives the info note.
+    fn copy_changes_as_patch(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let paths =
+            if let ShellState::Ready { vcs, .. } = &self.state { vcs.read(cx).checked_paths() } else { Vec::new() };
+        if paths.is_empty() {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Warning,
+                &i18n::text_catalogs(cx).tx("No changes to create a patch from", &[]),
+                None,
+            );
+            self.refresh_notifications(cx);
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx).clone();
+        cx.spawn(async move |shell, cx| {
+            let source = ide_host::ops::vcs::PatchSource::Changes {
+                paths: paths.into_iter().map(ide_core::IpcPath::from).collect(),
+                reverse: false,
+            };
+            let patch = ide_host::ops::vcs::vcs_create_patch(&host, WindowRegistry::MAIN, None, source, None).await;
+            let _ = shell.update(cx, |shell: &mut Shell, cx| match patch {
+                Ok(patch) => {
+                    cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(patch));
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Info,
+                        &i18n::text_catalogs(cx).tx("Patch copied to the clipboard", &[]),
+                        None,
+                    );
+                    shell.refresh_notifications(cx);
+                }
+                Err(e) => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.message, None);
+                    shell.refresh_notifications(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// b.md #30: mount the Patch overlay on the Apply form from the
+    /// clipboard (`vcs.applyPatch`), or on patch text the Shelf handed
+    /// over (Create Patch from Shelved Changes).
+    fn open_patch_on_apply_text(&mut self, name: String, patch: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let _ = name;
+        if self.patch_overlay.is_none() {
+            let overlay = cx.new(|cx| ide_gpui_shell::vcs::patch::PatchOverlay::new(host.clone(), window, cx));
+            cx.subscribe_in(
+                &overlay,
+                window,
+                |shell, _, event: &ide_gpui_shell::vcs::patch::PatchEvent, window, cx| {
+                    shell.handle_patch_event(event, window, cx);
+                },
+            )
+            .detach();
+            self.patch_overlay = Some(overlay);
+        }
+        let overlay = self.patch_overlay.clone().unwrap();
+        overlay.update(cx, |overlay, cx| {
+            overlay.uitest_open_apply_text(patch, window, cx);
+        });
+        cx.notify();
+    }
+
+    /// The Patch overlay's events: notes, failures, conflicts and close.
+    fn handle_patch_event(
+        &mut self,
+        event: &ide_gpui_shell::vcs::patch::PatchEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::vcs::patch::PatchEvent;
+        match event {
+            PatchEvent::Note { title, body } => {
+                ide_gpui_shell::notifications::notify(NotificationLevel::Info, title, body.clone());
+                self.refresh_notifications(cx);
+            }
+            PatchEvent::Failed { message } => {
+                ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                self.refresh_notifications(cx);
+            }
+            PatchEvent::Conflicts { files } => {
+                ide_gpui_shell::notifications::notify(
+                    NotificationLevel::Warning,
+                    &i18n::text_catalogs(cx).tx("Patch partially applied", &[]),
+                    Some(i18n::text_catalogs(cx).tx(
+                        "The patch could not be applied cleanly. Resolve the conflicts, then re-apply or discard it.",
+                        &[],
+                    )),
+                );
+                let _ = files;
+                self.refresh_notifications(cx);
+            }
+            PatchEvent::Closed => {
+                self.patch_overlay = None;
+                self.focus_editor_after_overlay(window, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -4311,6 +4614,320 @@ impl Shell {
                     Err(format!("expect_stash_question: expected {want}, question is {got}"))
                 }
             }
+            Action::ShelfOpen(create) => {
+                self.open_shelf(*create, window, cx);
+                Ok(())
+            }
+            Action::ShelfSetName(value) => {
+                let Some(overlay) = self.shelf_overlay.clone() else {
+                    return Err("shelf_set_name: the Shelf overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_name(value, window, cx));
+                Ok(())
+            }
+            Action::ShelfToggleCreateFile(path) => {
+                let Some(overlay) = self.shelf_overlay.clone() else {
+                    return Err("shelf_toggle_create_file: the Shelf overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_toggle_create_file(path, cx));
+                Ok(())
+            }
+            Action::ShelfSubmitCreate => {
+                let Some(overlay) = self.shelf_overlay.clone() else {
+                    return Err("shelf_submit_create: the Shelf overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_submit_create(window, cx));
+                Ok(())
+            }
+            Action::ShelfOpenUnshelve => {
+                let Some(overlay) = self.shelf_overlay.clone() else {
+                    return Err("shelf_open_unshelve: the Shelf overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_open_unshelve(0, window, cx));
+                Ok(())
+            }
+            Action::ShelfToggleUnshelveFile(path) => {
+                let Some(overlay) = self.shelf_overlay.clone() else {
+                    return Err("shelf_toggle_unshelve_file: the Shelf overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_toggle_unshelve_file(path, cx));
+                Ok(())
+            }
+            Action::ShelfToggleRemove => {
+                let Some(overlay) = self.shelf_overlay.clone() else {
+                    return Err("shelf_toggle_remove: the Shelf overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_toggle_remove(cx));
+                Ok(())
+            }
+            Action::ShelfSubmitUnshelve => {
+                let Some(overlay) = self.shelf_overlay.clone() else {
+                    return Err("shelf_submit_unshelve: the Shelf overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_submit_unshelve(cx));
+                Ok(())
+            }
+            Action::ShelfUnshelveSilently(remove) => {
+                let Some(overlay) = self.shelf_overlay.clone() else {
+                    return Err("shelf_unshelve_silently: the Shelf overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_unshelve_silently(0, *remove, cx));
+                Ok(())
+            }
+            Action::ShelfSelectRow(index) => {
+                let Some(overlay) = self.shelf_overlay.clone() else {
+                    return Err("shelf_select_row: the Shelf overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_select(*index, cx));
+                Ok(())
+            }
+            Action::ShelfSelectConfirm(which) => {
+                let Some(overlay) = self.shelf_overlay.clone() else {
+                    return Err("shelf_select_confirm: the Shelf overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_select(*which as usize, cx));
+                Ok(())
+            }
+            Action::ShelfOpenRename => {
+                let Some(overlay) = self.shelf_overlay.clone() else {
+                    return Err("shelf_open_rename: the Shelf overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_open_rename(window, cx));
+                Ok(())
+            }
+            Action::ShelfSubmitRename => {
+                let Some(overlay) = self.shelf_overlay.clone() else {
+                    return Err("shelf_submit_rename: the Shelf overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_submit_rename(cx));
+                Ok(())
+            }
+            Action::ShelfShowDiff(local) => {
+                let Some(overlay) = self.shelf_overlay.clone() else {
+                    return Err("shelf_show_diff: the Shelf overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_show_diff(*local, cx));
+                Ok(())
+            }
+            Action::ExpectShelfRows(want) => {
+                let Some(overlay) = self.shelf_overlay.as_ref() else {
+                    return Err("expect_shelf_rows: the Shelf overlay is not open".into());
+                };
+                let got = overlay.read(cx).visible_rows().len();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_shelf_rows: expected {want} rows, overlay shows {got}"))
+                }
+            }
+            Action::ExpectShelfView(want) => {
+                let Some(overlay) = self.shelf_overlay.as_ref() else {
+                    return Err("expect_shelf_view: the Shelf overlay is not open".into());
+                };
+                let got = overlay.read(cx).view_kind();
+                if got == *want { Ok(()) } else { Err(format!("expect_shelf_view: expected {want}, view is {got}")) }
+            }
+            Action::ExpectShelfQuestion(want) => {
+                let Some(overlay) = self.shelf_overlay.as_ref() else {
+                    return Err("expect_shelf_question: the Shelf overlay is not open".into());
+                };
+                let got = overlay.read(cx).question_pending();
+                let got = if got { 1 } else { 0 };
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_shelf_question: expected {want}, question is {got}"))
+                }
+            }
+            Action::ChangelistOpen => {
+                self.open_changelists(window, cx);
+                Ok(())
+            }
+            Action::ChangelistSelectRow(index) => {
+                let Some(overlay) = self.changelists_overlay.clone() else {
+                    return Err("changelist_select_row: the Changelists overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_select(*index, cx));
+                Ok(())
+            }
+            Action::ChangelistOpenForm(which) => {
+                let Some(overlay) = self.changelists_overlay.clone() else {
+                    return Err("changelist_open_form: the Changelists overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| match which {
+                    1 => overlay.uitest_open_new(window, cx),
+                    2 => overlay.uitest_open_edit(window, cx),
+                    3 => overlay.uitest_open_move(vec!["a.rs".to_string()], window, cx),
+                    _ => unreachable!(),
+                });
+                Ok(())
+            }
+            Action::ChangelistSetName(value) => {
+                let Some(overlay) = self.changelists_overlay.clone() else {
+                    return Err("changelist_set_name: the Changelists overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_name(value, window, cx));
+                Ok(())
+            }
+            Action::ChangelistToggleActive => {
+                let Some(overlay) = self.changelists_overlay.clone() else {
+                    return Err("changelist_toggle_active: the Changelists overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_active_flag(true, cx));
+                Ok(())
+            }
+            Action::ChangelistSubmit => {
+                let Some(overlay) = self.changelists_overlay.clone() else {
+                    return Err("changelist_submit: the Changelists overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_submit(cx));
+                Ok(())
+            }
+            Action::ChangelistSetActive => {
+                let Some(overlay) = self.changelists_overlay.clone() else {
+                    return Err("changelist_set_active: the Changelists overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_active(0, cx));
+                Ok(())
+            }
+            Action::ChangelistAskDelete => {
+                let Some(overlay) = self.changelists_overlay.clone() else {
+                    return Err("changelist_ask_delete: the Changelists overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_ask_delete(cx));
+                Ok(())
+            }
+            Action::ChangelistCommit => {
+                let Some(overlay) = self.changelists_overlay.clone() else {
+                    return Err("changelist_commit: the Changelists overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.request_commit(cx));
+                Ok(())
+            }
+            Action::ChangelistSelectConfirm(which) => {
+                let Some(overlay) = self.changelists_overlay.clone() else {
+                    return Err("changelist_select_confirm: the Changelists overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_select(*which as usize, cx));
+                Ok(())
+            }
+            Action::ExpectChangelistCount(want) => {
+                let Some(overlay) = self.changelists_overlay.as_ref() else {
+                    return Err("expect_changelist_count: the Changelists overlay is not open".into());
+                };
+                let got = overlay.read(cx).list_count();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_changelist_count: expected {want} lists, overlay shows {got}"))
+                }
+            }
+            Action::ExpectChangelistView(want) => {
+                let Some(overlay) = self.changelists_overlay.as_ref() else {
+                    return Err("expect_changelist_view: the Changelists overlay is not open".into());
+                };
+                let got = overlay.read(cx).view_kind();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_changelist_view: expected {want}, view is {got}"))
+                }
+            }
+            Action::ExpectCommitChecked(want) => {
+                let ShellState::Ready { vcs, .. } = &self.state else {
+                    return Err("expect_commit_checked: the shell is not ready".into());
+                };
+                let got = vcs.read(cx).checked_paths().len();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_commit_checked: expected {want} checked paths, commit panel shows {got}"))
+                }
+            }
+            Action::PatchOpen(which) => {
+                match which {
+                    1 => self.open_patch_on_create(window, cx),
+                    2 => {
+                        let patch_text =
+                            cx.read_from_clipboard().and_then(|item| item.text().map(|text| text.to_string()));
+                        match patch_text {
+                            Some(patch) => self.open_patch_on_apply_text(String::new(), patch, window, cx),
+                            None => return Err("patch_open apply: no patch text in the clipboard".into()),
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                Ok(())
+            }
+            Action::PatchToggleCreateFile(path) => {
+                let Some(overlay) = self.patch_overlay.clone() else {
+                    return Err("patch_toggle_create_file: the Patch overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_toggle_create_file(path, cx));
+                Ok(())
+            }
+            Action::PatchToggleReverse => {
+                let Some(overlay) = self.patch_overlay.clone() else {
+                    return Err("patch_toggle_reverse: the Patch overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_toggle_create_reverse(cx));
+                Ok(())
+            }
+            Action::PatchSetDestination(which) => {
+                let Some(overlay) = self.patch_overlay.clone() else {
+                    return Err("patch_set_destination: the Patch overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| {
+                    overlay.uitest_set_destination(
+                        if *which == 0 {
+                            ide_gpui_shell::vcs::patch::PatchDestination::Clipboard
+                        } else {
+                            ide_gpui_shell::vcs::patch::PatchDestination::File
+                        },
+                        cx,
+                    );
+                });
+                Ok(())
+            }
+            Action::PatchSetFilePath(value) => {
+                let Some(overlay) = self.patch_overlay.clone() else {
+                    return Err("patch_set_file_path: the Patch overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_file_path(value, window, cx));
+                Ok(())
+            }
+            Action::PatchSubmitCreate => {
+                let Some(overlay) = self.patch_overlay.clone() else {
+                    return Err("patch_submit_create: the Patch overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_submit_create(window, cx));
+                Ok(())
+            }
+            Action::PatchTogglePreviewFile(path) => {
+                let Some(overlay) = self.patch_overlay.clone() else {
+                    return Err("patch_toggle_preview_file: the Patch overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_toggle_preview_file(path, cx));
+                Ok(())
+            }
+            Action::PatchSubmitApply => {
+                let Some(overlay) = self.patch_overlay.clone() else {
+                    return Err("patch_submit_apply: the Patch overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_submit_apply(cx));
+                Ok(())
+            }
+            Action::ExpectPatchPreview(want) => {
+                let Some(overlay) = self.patch_overlay.as_ref() else {
+                    return Err("expect_patch_preview: the Patch overlay is not open".into());
+                };
+                let got = overlay.read(cx).preview_count();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_patch_preview: expected {want} rows, preview shows {got}"))
+                }
+            }
             Action::ExpandTree(name) => {
                 let row = self
                     .uitest_find_row(name, cx)
@@ -5127,6 +5744,9 @@ impl Shell {
             "scratchChooser" => self.scratch_chooser.is_some(),
             "branchesPopup" => self.branch_popup.is_some(),
             "stashesOverlay" => self.stashes_overlay.is_some(),
+            "shelfOverlay" => self.shelf_overlay.is_some(),
+            "changelistsOverlay" => self.changelists_overlay.is_some(),
+            "patchOverlay" => self.patch_overlay.is_some(),
             "remoteOverlay" => self.remote_overlay.is_some(),
             "mergeOverlay" => self.merge_overlay.is_some(),
             "diff" => self.diff_view.is_some(),
@@ -5596,6 +6216,115 @@ impl Shell {
             A::OpenNewBranchForm => self.open_new_branch_form(window, cx),
             A::OpenStashCreate => self.open_stashes(true, window, cx),
             A::OpenStashList => self.open_stashes(false, window, cx),
+            A::OpenShelve => self.open_shelf(true, window, cx),
+            A::OpenShelf => self.open_shelf(false, window, cx),
+            A::OpenCreatePatch => self.open_patch_on_create(window, cx),
+            A::OpenApplyPatch => {
+                let patch_text = cx.read_from_clipboard().and_then(|item| item.text().map(|text| text.to_string()));
+                match patch_text {
+                    Some(patch) => self.open_patch_on_apply_text(String::new(), patch, window, cx),
+                    None => {
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Error,
+                            &i18n::text_catalogs(cx).tx("No patch in the clipboard", &[]),
+                            None,
+                        );
+                        self.refresh_notifications(cx);
+                    }
+                }
+            }
+            A::OpenApplyPatchFromClipboard => {
+                let patch_text = cx.read_from_clipboard().and_then(|item| item.text().map(|text| text.to_string()));
+                match patch_text {
+                    Some(patch) => self.open_patch_on_apply_text(String::new(), patch, window, cx),
+                    None => {
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Error,
+                            &i18n::text_catalogs(cx).tx("No patch in the clipboard", &[]),
+                            None,
+                        );
+                        self.refresh_notifications(cx);
+                    }
+                }
+            }
+            A::ShelveSilently => {
+                // The commit panel's checked changes, empty = the active
+                // list's changes (changePaths + defaultChangeFiles).
+                let paths = if let ShellState::Ready { vcs, .. } = &self.state {
+                    vcs.read(cx).checked_paths()
+                } else {
+                    Vec::new()
+                };
+                self.open_shelf(false, window, cx);
+                if let Some(overlay) = self.shelf_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.shelve_silently(paths, cx));
+                }
+            }
+            A::OpenUnshelve => {
+                self.open_shelf(false, window, cx);
+                if let Some(overlay) = self.shelf_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| {
+                        if let Some(entry) = overlay.selected_entry() {
+                            overlay.open_unshelve(entry, window, cx);
+                        }
+                    });
+                }
+            }
+            A::UnshelveSilently => {
+                self.open_shelf(false, window, cx);
+                if let Some(overlay) = self.shelf_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| {
+                        if let Some(entry) = overlay.selected_entry() {
+                            overlay.unshelve_silently(entry, None, false, cx);
+                        }
+                    });
+                }
+            }
+            A::OpenChangelistNew => {
+                self.open_changelists(window, cx);
+                if let Some(overlay) = self.changelists_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.open_new(Vec::new(), window, cx));
+                }
+            }
+            A::OpenChangelistEdit => {
+                self.open_changelists(window, cx);
+                if let Some(overlay) = self.changelists_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.open_edit(window, cx));
+                }
+            }
+            A::OpenChangelistDelete => {
+                self.open_changelists(window, cx);
+                if let Some(overlay) = self.changelists_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.ask_delete(cx));
+                }
+            }
+            A::SetActiveChangelist => {
+                self.open_changelists(window, cx);
+                if let Some(overlay) = self.changelists_overlay.clone() {
+                    let id = overlay.read(cx).selected_id().to_string();
+                    overlay.update(cx, |overlay, cx| overlay.set_active(&id, cx));
+                }
+            }
+            A::OpenChangelistMove => {
+                // The commit panel's checked changes are the move source
+                // (historyActions.tsx:719's changePaths(arg)).
+                let rels = if let ShellState::Ready { vcs, .. } = &self.state {
+                    vcs.read(cx).checked_rels()
+                } else {
+                    Vec::new()
+                };
+                self.open_changelists(window, cx);
+                if let Some(overlay) = self.changelists_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.open_move(rels, window, cx));
+                }
+            }
+            A::CommitChangelist => {
+                self.open_changelists(window, cx);
+                if let Some(overlay) = self.changelists_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.request_commit(cx));
+                }
+            }
+            A::CopyChangesAsPatch => self.copy_changes_as_patch(window, cx),
             A::OpenRemoteFetch => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::Fetch, window, cx),
             A::OpenRemotePush => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::OpenPush, window, cx),
             A::OpenRemotePull => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::OpenPull, window, cx),
@@ -6926,6 +7655,17 @@ impl Render for Shell {
                     .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.shelf_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
+                self.changelists_overlay
+                    .clone()
+                    .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
+                self.patch_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.remote_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
@@ -7478,6 +8218,9 @@ fn main() {
                         branch_popup: None,
                         _branch_load: None,
                         stashes_overlay: None,
+                        shelf_overlay: None,
+                        changelists_overlay: None,
+                        patch_overlay: None,
                         remote_overlay: None,
                         merge_overlay: None,
                         notifications: None,
@@ -8260,6 +9003,9 @@ mod tests {
             branch_popup: None,
             _branch_load: None,
             stashes_overlay: None,
+            shelf_overlay: None,
+            changelists_overlay: None,
+            patch_overlay: None,
             remote_overlay: None,
             merge_overlay: None,
             notifications: None,

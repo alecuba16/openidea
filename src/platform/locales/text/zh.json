@@ -13041,5 +13041,19 @@
   "The initial commit cannot be undone on a detached HEAD": "在分离 HEAD 状态下无法撤销初始提交",
   "The commit is already pushed to {upstream}. {what} rewrites published history; pushing afterwards needs a force push.": "该提交已推送到 {upstream}。{what}会改写已发布的历史记录；之后推送需要强制推送。",
   "Dropped commit {id}": "已丢弃提交 {id}",
-  "Undo commit {id}": "撤销提交 {id}"
+  "Undo commit {id}": "撤销提交 {id}",
+  "A changelist named '{name}' already exists": "名为“{name}”的更改列表已存在",
+  "Choose a destination file": "请选择目标文件",
+  "Move Changes to Another Changelist…": "将更改移动到其他更改列表…",
+  "Name must not be empty": "名称不能为空",
+  "No patch in the clipboard": "剪贴板中没有补丁",
+  "Patch saved to {name}": "补丁已保存到 {name}",
+  "The patch could not be applied cleanly. Resolve the conflicts, then re-apply or discard it.": "无法干净地应用补丁。请解决冲突，然后重新应用或放弃它。",
+  "Applied: 1 file changed": "已应用：1 个文件已更改",
+  "Applied: {n} files changed": "已应用：{n} 个文件已更改",
+  "{name} (shelved vs local)": "{name}（已搁置与本地比较）",
+  "{name} (shelved)": "{name}（已搁置）",
+  "{n} of 1 file will be shelved and reverted in the working tree.": "1 个文件中的 {n} 个将被搁置并在工作树中还原。",
+  "Unshelved: 1 file with conflicts": "已取消搁置：1 个文件存在冲突",
+  "Unshelved: {n} files with conflicts": "已取消搁置：{n} 个文件存在冲突"
 }

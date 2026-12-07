@@ -7,9 +7,12 @@
 
 pub mod blame;
 pub mod branches;
+pub mod changelists;
 pub mod commit;
 pub mod merge;
+pub mod patch;
 pub mod remote;
+pub mod shelf;
 pub mod stashes;
 
 use crate::actions;
@@ -748,6 +751,34 @@ impl VcsToolWindow {
     /// The plan the Commit button would run right now (planCommit, changes.ts).
     pub fn commit_plan(&self) -> CommitPlan {
         commit::plan_commit(&self.rows(), &self.checks)
+    }
+
+    /// The commit panel's checked change paths (changePaths, the palette
+    /// ids' selection source): rows whose effective check is on.
+    pub fn checked_paths(&self) -> Vec<PathBuf> {
+        self.rows().into_iter().filter(|row| self.check_of(row).is_on()).map(|row| row.path).collect()
+    }
+
+    /// The commit panel's checked change paths' repo-relative forms
+    /// (vcs.changelist.move's source set).
+    pub fn checked_rels(&self) -> Vec<String> {
+        self.rows().into_iter().filter(|row| self.check_of(row).is_on()).map(|row| row.rel_path).collect()
+    }
+
+    /// Commit Changelist (commitFiles, changelistsUi.tsx:294-301): set the
+    /// checks so exactly the list's changed paths are included — every
+    /// changes-group row gets an explicit check, all-on for the list's
+    /// files, none for the rest. The changelist state arrives from the
+    /// host (the panel does not own it).
+    pub fn commit_changelist(&mut self, list_id: &str, state: &ide_vcs::ChangelistState, cx: &mut Context<Self>) {
+        let rows = self.rows();
+        for row in &rows {
+            if row.group() == Some(Group::Changes) {
+                let own = changelists::list_of(state, &row.rel_path) == list_id;
+                self.checks.insert(row.path.clone(), if own { Check::All } else { Check::None });
+            }
+        }
+        cx.notify();
     }
 
     /// The check a row shows: its override or the group default (checkOf).

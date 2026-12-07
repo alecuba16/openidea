@@ -279,6 +279,85 @@ pub enum Action {
     /// The Stashes overlay confirm assert: 0 none, 1 drop, 2 clear,
     /// 3 the conflicted disclosure.
     ExpectStashQuestion(u8),
+    /// The Shelf overlay open (b.md #28): on the Shelve dialog (vcs.shelve)
+    /// or the list (vcs.showShelf).
+    ShelfOpen(bool),
+    /// The Shelve dialog's name field set (b.md #28).
+    ShelfSetName(String),
+    /// The Shelve dialog's file toggle (b.md #28).
+    ShelfToggleCreateFile(String),
+    /// The Shelve dialog's submit (Shelve Changes).
+    ShelfSubmitCreate,
+    /// The Unshelve dialog open on the selected row (b.md #28).
+    ShelfOpenUnshelve,
+    /// The Unshelve dialog's file toggle (b.md #28).
+    ShelfToggleUnshelveFile(String),
+    /// The Unshelve dialog's remove-applied toggle (b.md #28).
+    ShelfToggleRemove,
+    /// The Unshelve dialog's submit (Unshelve).
+    ShelfSubmitUnshelve,
+    /// Unshelve Silently on the selected row (b.md #28).
+    ShelfUnshelveSilently(bool),
+    /// The list's selected row change (b.md #28).
+    ShelfSelectRow(usize),
+    /// The list's pending confirm select: 0 ok, 1 cancel (b.md #28).
+    ShelfSelectConfirm(u8),
+    /// The list's rename open/submit (b.md #28).
+    ShelfOpenRename,
+    ShelfSubmitRename,
+    /// The list's Show Diff / Compare with Local (b.md #28).
+    ShelfShowDiff(bool),
+    /// The Changelists overlay open (b.md #29).
+    ChangelistOpen,
+    /// The changelist list's selected row change (b.md #29).
+    ChangelistSelectRow(usize),
+    /// The New / Edit / Move form open (b.md #29).
+    ChangelistOpenForm(u8),
+    /// The form's name field set (b.md #29).
+    ChangelistSetName(String),
+    /// The form's Set active toggle (b.md #29).
+    ChangelistToggleActive,
+    /// The form's submit (b.md #29).
+    ChangelistSubmit,
+    /// Set Active / Delete on the selected list (b.md #29).
+    ChangelistSetActive,
+    ChangelistAskDelete,
+    /// Commit Changelist on the selected list (fix-brief D3): the list's
+    /// paths become the commit panel's checks and the Commit window opens.
+    ChangelistCommit,
+    /// The list's pending confirm select: 0 ok, 1 cancel (b.md #29).
+    ChangelistSelectConfirm(u8),
+    /// The Patch overlay open (b.md #30): 1 Create, 2 Apply.
+    PatchOpen(u8),
+    /// The Create form's file toggle (b.md #30).
+    PatchToggleCreateFile(String),
+    /// The Create form's reverse toggle (b.md #30).
+    PatchToggleReverse,
+    /// The Create form's destination (b.md #30): 0 clipboard, 1 file.
+    PatchSetDestination(u8),
+    /// The Create form's file path set (b.md #30).
+    PatchSetFilePath(String),
+    /// The Create form's submit (b.md #30).
+    PatchSubmitCreate,
+    /// The Apply preview's file toggle (b.md #30).
+    PatchTogglePreviewFile(String),
+    /// The Apply form's submit (b.md #30).
+    PatchSubmitApply,
+    /// The Shelf overlay rows assert (b.md #28).
+    ExpectShelfRows(usize),
+    /// The Shelf overlay view assert: 1 list, 2 create, 3 unshelve, 4 rename.
+    ExpectShelfView(u8),
+    /// The Shelf overlay confirm assert: 0 none, 1 delete pending.
+    ExpectShelfQuestion(u8),
+    /// The changelists list count assert (b.md #29).
+    ExpectChangelistCount(usize),
+    /// The Changelists overlay view assert: 1 list, 2 new, 3 edit, 4 move.
+    ExpectChangelistView(u8),
+    /// The commit panel's staged set count assert (fix-brief D3): how many
+    /// change paths are checked after changelist_commit.
+    ExpectCommitChecked(usize),
+    /// The Patch overlay preview rows assert (b.md #30).
+    ExpectPatchPreview(usize),
     /// The gutter-marks count assert: how many diagnostic marks the pane
     /// paints right now (S4's highlighting-level gate surface).
     ExpectGutterMarks(usize),
@@ -499,6 +578,45 @@ impl Action {
             Action::ExpectBranchUndo(_) => "expect_branch_undo",
             Action::ExpectBranchForm(_) => "expect_branch_form",
             Action::StashOpen(_) => "stash_open",
+            Action::ShelfOpen(_) => "shelf_open",
+            Action::ShelfSetName(_) => "shelf_set_name",
+            Action::ShelfToggleCreateFile(_) => "shelf_toggle_create_file",
+            Action::ShelfSubmitCreate => "shelf_submit_create",
+            Action::ShelfOpenUnshelve => "shelf_open_unshelve",
+            Action::ShelfToggleUnshelveFile(_) => "shelf_toggle_unshelve_file",
+            Action::ShelfToggleRemove => "shelf_toggle_remove",
+            Action::ShelfSubmitUnshelve => "shelf_submit_unshelve",
+            Action::ShelfUnshelveSilently(_) => "shelf_unshelve_silently",
+            Action::ShelfSelectRow(_) => "shelf_select_row",
+            Action::ShelfSelectConfirm(_) => "shelf_select_confirm",
+            Action::ShelfOpenRename => "shelf_open_rename",
+            Action::ShelfSubmitRename => "shelf_submit_rename",
+            Action::ShelfShowDiff(_) => "shelf_show_diff",
+            Action::ChangelistOpen => "changelist_open",
+            Action::ChangelistSelectRow(_) => "changelist_select_row",
+            Action::ChangelistOpenForm(_) => "changelist_open_form",
+            Action::ChangelistSetName(_) => "changelist_set_name",
+            Action::ChangelistToggleActive => "changelist_toggle_active",
+            Action::ChangelistSubmit => "changelist_submit",
+            Action::ChangelistSetActive => "changelist_set_active",
+            Action::ChangelistAskDelete => "changelist_ask_delete",
+            Action::ChangelistCommit => "changelist_commit",
+            Action::ChangelistSelectConfirm(_) => "changelist_select_confirm",
+            Action::PatchOpen(_) => "patch_open",
+            Action::PatchToggleCreateFile(_) => "patch_toggle_create_file",
+            Action::PatchToggleReverse => "patch_toggle_reverse",
+            Action::PatchSetDestination(_) => "patch_set_destination",
+            Action::PatchSetFilePath(_) => "patch_set_file_path",
+            Action::PatchSubmitCreate => "patch_submit_create",
+            Action::PatchTogglePreviewFile(_) => "patch_toggle_preview_file",
+            Action::PatchSubmitApply => "patch_submit_apply",
+            Action::ExpectShelfRows(_) => "expect_shelf_rows",
+            Action::ExpectShelfView(_) => "expect_shelf_view",
+            Action::ExpectShelfQuestion(_) => "expect_shelf_question",
+            Action::ExpectChangelistCount(_) => "expect_changelist_count",
+            Action::ExpectChangelistView(_) => "expect_changelist_view",
+            Action::ExpectCommitChecked(_) => "expect_commit_checked",
+            Action::ExpectPatchPreview(_) => "expect_patch_preview",
             Action::RemoteOpen(_) => "remote_open",
             Action::RemoteSetRemote(_) => "remote_set_remote",
             Action::RemoteSetTarget(_) => "remote_set_target",
@@ -1006,6 +1124,164 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 match n.parse::<u8>() {
                     Ok(n) if n <= 3 => Action::ExpectStashQuestion(n),
                     _ => return Err(format!("line {}: expect_stash_question needs 0|1|2|3, got '{}'", idx + 1, n)),
+                }
+            }
+            "shelf_open" => {
+                let which = arg(verb, rest, idx)?;
+                match which.as_str() {
+                    "create" => Action::ShelfOpen(true),
+                    "list" => Action::ShelfOpen(false),
+                    _ => return Err(format!("line {}: shelf_open needs create|list, got '{}'", idx + 1, which)),
+                }
+            }
+            "shelf_set_name" => Action::ShelfSetName(arg(verb, rest, idx)?.to_string()),
+            "shelf_toggle_create_file" => Action::ShelfToggleCreateFile(arg(verb, rest, idx)?.to_string()),
+            "shelf_submit_create" => Action::ShelfSubmitCreate,
+            "shelf_open_unshelve" => Action::ShelfOpenUnshelve,
+            "shelf_toggle_unshelve_file" => Action::ShelfToggleUnshelveFile(arg(verb, rest, idx)?.to_string()),
+            "shelf_toggle_remove" => Action::ShelfToggleRemove,
+            "shelf_submit_unshelve" => Action::ShelfSubmitUnshelve,
+            "shelf_unshelve_silently" => {
+                let flag = arg(verb, rest, idx)?;
+                match flag.parse::<bool>() {
+                    Ok(flag) => Action::ShelfUnshelveSilently(flag),
+                    _ => {
+                        return Err(format!(
+                            "line {}: shelf_unshelve_silently needs true|false, got '{}'",
+                            idx + 1,
+                            flag
+                        ));
+                    }
+                }
+            }
+            "shelf_select_row" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ShelfSelectRow(n),
+                    _ => return Err(format!("line {}: shelf_select_row needs a row index, got '{}'", idx + 1, n)),
+                }
+            }
+            "shelf_select_confirm" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 1 => Action::ShelfSelectConfirm(n),
+                    _ => return Err(format!("line {}: shelf_select_confirm needs 0|1, got '{}'", idx + 1, n)),
+                }
+            }
+            "shelf_open_rename" => Action::ShelfOpenRename,
+            "shelf_submit_rename" => Action::ShelfSubmitRename,
+            "shelf_show_diff" => {
+                let which = arg(verb, rest, idx)?;
+                match which.as_str() {
+                    "shelved" => Action::ShelfShowDiff(false),
+                    "local" => Action::ShelfShowDiff(true),
+                    _ => return Err(format!("line {}: shelf_show_diff needs shelved|local, got '{}'", idx + 1, which)),
+                }
+            }
+            "expect_shelf_rows" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectShelfRows(n),
+                    _ => return Err(format!("line {}: expect_shelf_rows needs a count, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_shelf_view" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if (1..=4).contains(&n) => Action::ExpectShelfView(n),
+                    _ => return Err(format!("line {}: expect_shelf_view needs 1|2|3|4, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_shelf_question" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 1 => Action::ExpectShelfQuestion(n),
+                    _ => return Err(format!("line {}: expect_shelf_question needs 0|1, got '{}'", idx + 1, n)),
+                }
+            }
+            "changelist_open" => Action::ChangelistOpen,
+            "changelist_select_row" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ChangelistSelectRow(n),
+                    _ => return Err(format!("line {}: changelist_select_row needs a row index, got '{}'", idx + 1, n)),
+                }
+            }
+            "changelist_open_form" => {
+                let which = arg(verb, rest, idx)?;
+                match which.as_str() {
+                    "new" => Action::ChangelistOpenForm(1),
+                    "edit" => Action::ChangelistOpenForm(2),
+                    "move" => Action::ChangelistOpenForm(3),
+                    _ => {
+                        return Err(format!(
+                            "line {}: changelist_open_form needs new|edit|move, got '{}'",
+                            idx + 1,
+                            which
+                        ));
+                    }
+                }
+            }
+            "changelist_set_name" => Action::ChangelistSetName(arg(verb, rest, idx)?.to_string()),
+            "changelist_toggle_active" => Action::ChangelistToggleActive,
+            "changelist_submit" => Action::ChangelistSubmit,
+            "changelist_set_active" => Action::ChangelistSetActive,
+            "changelist_ask_delete" => Action::ChangelistAskDelete,
+            "changelist_commit" => Action::ChangelistCommit,
+            "changelist_select_confirm" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 1 => Action::ChangelistSelectConfirm(n),
+                    _ => return Err(format!("line {}: changelist_select_confirm needs 0|1, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_changelist_count" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectChangelistCount(n),
+                    _ => return Err(format!("line {}: expect_changelist_count needs a count, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_changelist_view" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if (1..=4).contains(&n) => Action::ExpectChangelistView(n),
+                    _ => return Err(format!("line {}: expect_changelist_view needs 1|2|3|4, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_commit_checked" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectCommitChecked(n),
+                    _ => return Err(format!("line {}: expect_commit_checked needs a count, got '{}'", idx + 1, n)),
+                }
+            }
+            "patch_open" => {
+                let which = arg(verb, rest, idx)?;
+                match which.as_str() {
+                    "create" => Action::PatchOpen(1),
+                    "apply" => Action::PatchOpen(2),
+                    _ => return Err(format!("line {}: patch_open needs create|apply, got '{}'", idx + 1, which)),
+                }
+            }
+            "patch_toggle_create_file" => Action::PatchToggleCreateFile(arg(verb, rest, idx)?.to_string()),
+            "patch_toggle_reverse" => Action::PatchToggleReverse,
+            "patch_set_destination" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 1 => Action::PatchSetDestination(n),
+                    _ => return Err(format!("line {}: patch_set_destination needs 0|1, got '{}'", idx + 1, n)),
+                }
+            }
+            "patch_set_file_path" => Action::PatchSetFilePath(arg(verb, rest, idx)?.to_string()),
+            "patch_submit_create" => Action::PatchSubmitCreate,
+            "patch_toggle_preview_file" => Action::PatchTogglePreviewFile(arg(verb, rest, idx)?.to_string()),
+            "patch_submit_apply" => Action::PatchSubmitApply,
+            "expect_patch_preview" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectPatchPreview(n),
+                    _ => return Err(format!("line {}: expect_patch_preview needs a count, got '{}'", idx + 1, n)),
                 }
             }
             "release_modifier" => {

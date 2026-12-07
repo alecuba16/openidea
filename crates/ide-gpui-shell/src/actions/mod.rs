@@ -82,6 +82,52 @@ pub enum ShellAction {
     /// vcs.unstash (Unstash Changes…, actions.tsx:1652, A6-1): open the
     /// Stashes overlay on the list (the Unstash dialog's entry point).
     OpenStashList,
+    /// vcs.shelve (Shelve Changes…, actions.tsx:1548's shelf twin, b.md
+    /// #28): open the Shelf overlay on the Shelve Changes dialog.
+    OpenShelve,
+    /// vcs.showShelf (Shelf, b.md #28): open the Shelf overlay on the
+    /// list (Unshelve's entry point).
+    OpenShelf,
+    /// vcs.createPatch (Create Patch…, patches.tsx, b.md #30): open the
+    /// Patch overlay on the Create form with the current changes.
+    OpenCreatePatch,
+    /// vcs.applyPatch (Apply Patch…, patches.tsx, b.md #30): open the
+    /// Patch overlay on the Apply form from the clipboard.
+    OpenApplyPatch,
+    /// vcs.applyPatchFromClipboard (historyActions.tsx:892): the Apply
+    /// form seeded from the clipboard patch.
+    OpenApplyPatchFromClipboard,
+    /// vcs.shelveSilently (historyActions.tsx:748): one shelf per
+    /// changelist of the commit panel's checked changes, no dialog.
+    ShelveSilently,
+    /// vcs.unshelve (historyActions.tsx:763): open the Shelf overlay on
+    /// the selected row's Unshelve dialog (the list when nothing is
+    /// selected).
+    OpenUnshelve,
+    /// vcs.unshelveSilently (historyActions.tsx:775): silent unshelve of
+    /// the shelf's selection, keep the shelf.
+    UnshelveSilently,
+    /// vcs.changelist.new (historyActions.tsx:680): open the Changelists
+    /// overlay on the New form.
+    OpenChangelistNew,
+    /// vcs.changelist.edit (historyActions.tsx:689): open the
+    /// Changelists overlay on the selected list's Edit form.
+    OpenChangelistEdit,
+    /// vcs.changelist.delete (historyActions.tsx:698): open the
+    /// Changelists overlay and ask delete on the selected list.
+    OpenChangelistDelete,
+    /// vcs.changelist.setActive (historyActions.tsx:706): set the
+    /// overlay's selected list active.
+    SetActiveChangelist,
+    /// vcs.changelist.move (historyActions.tsx:715): open the overlay's
+    /// Move form on the commit panel's checked changes.
+    OpenChangelistMove,
+    /// vcs.changelist.commit (historyActions.tsx:727): the commit
+    /// panel's checks become the selected list's files, commit opens.
+    CommitChangelist,
+    /// vcs.copyPatch (historyActions.tsx:877): the patch of the commit
+    /// panel's checked changes to the clipboard.
+    CopyChangesAsPatch,
     /// vcs.fetch (Fetch, actions.tsx:685, A5-5): open the remote overlay
     /// and start the fetch op at once (FetchButton's fetch).
     OpenRemoteFetch,
@@ -719,6 +765,91 @@ fn install_vcs(cx: &App) {
     // Unstash Changes on the list.
     register(cx, spec("vcs.stash", "Stash Changes…", Some("vcsAvailable"), None, ShellAction::OpenStashCreate));
     register(cx, spec("vcs.unstash", "Unstash Changes…", Some("vcsAvailable"), None, ShellAction::OpenStashList));
+    // vcs.shelve / vcs.showShelf (b.md #28, the shelf actions): the Shelf
+    // overlay — Shelve Changes opens on the Shelve dialog, Shelf on the
+    // list.
+    register(cx, spec("vcs.shelve", "Shelve Changes…", Some("vcsAvailable"), None, ShellAction::OpenShelve));
+    register(cx, spec("vcs.showShelf", "Shelf", Some("vcsAvailable"), None, ShellAction::OpenShelf));
+    // vcs.createPatch / vcs.applyPatch (patches.tsx): the Patch overlay —
+    // Create Patch on the Create form, Apply Patch on the clipboard's
+    // patch text.
+    register(cx, spec("vcs.createPatch", "Create Patch…", Some("vcsAvailable"), None, ShellAction::OpenCreatePatch));
+    register(cx, spec("vcs.applyPatch", "Apply Patch…", Some("vcsAvailable"), None, ShellAction::OpenApplyPatch));
+    // The palette-class ids historyActions.tsx carries (when: VCS): the
+    // changelist set, the silent shelf pair, unshelve, the clipboard
+    // patch pair. Row-only ids (vcs.shelf.*, vcs.patch.*) stay
+    // unregistered — the stash rows set that precedent.
+    register(
+        cx,
+        spec(
+            "vcs.applyPatchFromClipboard",
+            "Apply Patch from Clipboard…",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::OpenApplyPatchFromClipboard,
+        ),
+    );
+    register(
+        cx,
+        spec("vcs.shelveSilently", "Shelve Silently", Some("vcsAvailable"), None, ShellAction::ShelveSilently),
+    );
+    register(cx, spec("vcs.unshelve", "Unshelve…", Some("vcsAvailable"), None, ShellAction::OpenUnshelve));
+    register(
+        cx,
+        spec("vcs.unshelveSilently", "Unshelve Silently", Some("vcsAvailable"), None, ShellAction::UnshelveSilently),
+    );
+    register(
+        cx,
+        spec("vcs.changelist.new", "New Changelist…", Some("vcsAvailable"), None, ShellAction::OpenChangelistNew),
+    );
+    register(
+        cx,
+        spec("vcs.changelist.edit", "Edit Changelist…", Some("vcsAvailable"), None, ShellAction::OpenChangelistEdit),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.changelist.delete",
+            "Delete Changelist",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::OpenChangelistDelete,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.changelist.setActive",
+            "Set Active Changelist",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::SetActiveChangelist,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.changelist.move",
+            "Move to Another Changelist…",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::OpenChangelistMove,
+        ),
+    );
+    register(
+        cx,
+        spec("vcs.changelist.commit", "Commit Changelist…", Some("vcsAvailable"), None, ShellAction::CommitChangelist),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.copyPatch",
+            "Copy as Patch to Clipboard",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::CopyChangesAsPatch,
+        ),
+    );
     // vcs.fetch / vcs.push / vcs.pull (actions.tsx:685/574/599, when VCS):
     // the remote overlay — Fetch runs at once, Push… / Pull… open their
     // dialogs. The TS ships no preset bindings for the three.
