@@ -118,13 +118,34 @@ history picker w/ session list, stash show-changes stretch view. en
 +12 / zh +1 (all 12 resolve 1/1 both catalogs, 11 pre-existed zh).
 Gate on integrated tree: fmt PASS, clippy 0, nextest 1361/1361,
 locale 81+known pre-existing. Goat/snake idle.
-ROUND-1 RUNNING: hare = log depth + vcs.log.* family (../gpui-vcs-log),
-fix lane with spider after coordinator review found 5 defects (dead
-let _task spawns, run_rewrite reads taken dialog, invented Squash
-flow host-rejected, undo guards half-ported, reset title hardcoded
-HEAD); fix brief vcs-slices/log/fix-brief.md.
-ROUND-2 SPAWNED: squid on shelf/changelists/patches
-(../gpui-vcs-shelf, brief vcs-slices/shelf/brief.md, 33 ids).
+ROUND-1 LANDED: slice 3 log depth + vcs.log.* row family bf93c31ca
+(spider; coordinator review found 5 defects in the first pass — dead
+let _task spawns, run_rewrite reading the taken dialog, invented
+single-commit Squash the host always rejects (removed, rebase.tsx:519
+no-op parity), undo guards half-ported (now full 4-guard rebasePlan.ts
+order + warnings-join confirm + PrepareCommitMessage on success), reset
+title hardcoded HEAD (now Reset {head} to {rev} ({mode}) w/ Detached
+HEAD fallback) — all fixes verified at source. 15 palette specs via one
+ShellAction::HistoryRowAction arm, history/actions.rs + ops.rs new,
+uitest verbs + state keys. en +40 / zh +19 keys (5 undo keys en+zh new,
+"Undo commit {id}" zh restored, rebase.tsx:124 receiver; dead squash
+keys dropped both sides). Integration: 3-way patch applied w/ 4
+conflicts union-resolved (slice-1/slice-2 additive blocks + locale
+append seams; 1 seam-brace defect caught by the fmt gate and fixed).
+Integrated tree: fmt PASS, clippy 0, nextest 1366/1366, locale 81
+passed + known pre-existing zh #{n}: {name} failure only. Spider
+reassigned to the diff lane (vcs-slices/diff/brief.md, 22 ids,
+../gpui-vcs-diff).
+ROUND-2 RUNNING: squid on shelf/changelists/patches fix round
+(../gpui-vcs-shelf) after coordinator review found 5 defects in the
+first pass: show_diff drops all but the first file pair (TS chains the
+shelf, shelf.tsx:659-685), vcs.shelveSilently missing (per-changelist
+shelves, shelf.tsx:160-178), vcs.changelist.commit missing
+(commitFiles semantics), the 9 vcs.patch.* directory-mapping ids have
+zero surface, only 4 of 33 census ids registered. Fix brief
+vcs-slices/shelf/fix-brief.md. First pass: shelf.rs 1662 + changelists.
+rs 1186 + patch.rs 1015 lines new, en +58 / zh +14, nextest 1363/1363
+lane tree.
 ROUND-2 BRIEFS READY (spawn as workers free): tags/worktrees/clone/
 remotes (vcs-slices/tags/brief.md, 14 ids), interactive rebase
 (vcs-slices/rebase/brief.md, 9 ids, host editor fully built), SVN
