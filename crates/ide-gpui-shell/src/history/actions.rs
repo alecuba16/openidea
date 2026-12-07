@@ -470,7 +470,7 @@ impl HistoryToolWindow {
         }));
     }
 
-    fn note_failure(&mut self, message: &str, cx: &mut gpui_kit::Context<Self>) {
+    pub(in crate::history) fn note_failure(&mut self, message: &str, cx: &mut gpui_kit::Context<Self>) {
         crate::notifications::notify(crate::notifications::NotificationLevel::Error, message, None);
         cx.notify();
     }
@@ -531,6 +531,42 @@ pub enum HistoryDialog {
     PushUpTo {
         commit: String,
         short: String,
+    },
+    /// vcs.log.checkoutRevision's confirm (checkoutDetached's dialog,
+    /// branchOps.ts:301).
+    CheckoutRevision {
+        revision: String,
+        short: String,
+    },
+    /// vcs.log.branches.delete's confirm (deleteBranches' dialog,
+    /// logPaneActions.ts:207).
+    DeleteBranchConfirm {
+        branch: String,
+        remote: bool,
+    },
+    /// vcs.log.changes.getFromRevision's confirm (getFilesFromRevision,
+    /// logChanges.ts:402).
+    GetFromRevisionConfirm {
+        commit_id: String,
+        path: String,
+        /// The change deleted the file: the working file is removed.
+        deleted: bool,
+    },
+    /// vcs.log.changes.extract's confirm (extractSelectedChanges,
+    /// rebase.tsx:378).
+    ExtractChangesConfirm {
+        commit_id: String,
+        path: String,
+        old_path: Option<String>,
+        parent: Option<String>,
+    },
+    /// vcs.log.changes.drop's confirm (dropSelectedChanges,
+    /// rebase.tsx:415).
+    DropChangesConfirm {
+        commit_id: String,
+        path: String,
+        old_path: Option<String>,
+        parent: Option<String>,
     },
 }
 

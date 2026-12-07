@@ -147,3 +147,186 @@ pub async fn log_range(host: &Arc<ide_host::Host>, range: String) -> ide_core::I
     let query = LogQuery { range: Some(range), skip: 0, limit: 0, ..Default::default() };
     on_host(host, move |h| async move { vcs::vcs_log(&h, WindowRegistry::MAIN, None, query).await }).await
 }
+
+// ---------------------------------------------------------------------------
+// Log-depth slice (slice 12, logdepth_actions.rs): the ops the pane's
+// depth flows call. Same on_host pattern, single-root `None` repo.
+// ---------------------------------------------------------------------------
+
+/// `vcs_branches` (commands.rs:1308): the Branches pane's rows.
+pub async fn branches(host: &Arc<ide_host::Host>) -> ide_core::IdeResult<Vec<ide_vcs::Branch>> {
+    on_host(host, move |h| async move { vcs::vcs_branches(&h, WindowRegistry::MAIN, None).await }).await
+}
+
+/// `vcs_delete_branch` (commands.rs:1714): deleteBranches' local arm.
+pub async fn delete_branch(host: &Arc<ide_host::Host>, branch: String) -> ide_core::IdeResult<ide_vcs::DeletedBranch> {
+    on_host(host, move |h| async move { vcs::vcs_delete_branch(&h, WindowRegistry::MAIN, None, branch).await }).await
+}
+
+/// `vcs_checkout` (commands.rs:1516) as checkoutDetached (branchOps.ts:301):
+/// the revision with no create, no options, no shelf.
+pub async fn checkout_revision(
+    host: &Arc<ide_host::Host>,
+    revision: String,
+) -> ide_core::IdeResult<ide_vcs::CheckoutOutcome> {
+    on_host(host, move |h| async move {
+        vcs::vcs_checkout(&h, WindowRegistry::MAIN, None, revision, false, None, None).await
+    })
+    .await
+}
+
+/// `vcs_create_patch` (commands.rs:3087) Commits source: one commit's patch
+/// (showCreatePatchForCommits over a single row).
+pub async fn commit_patch(host: &Arc<ide_host::Host>, commits: Vec<String>) -> ide_core::IdeResult<String> {
+    on_host(host, move |h| async move {
+        vcs::vcs_create_patch(
+            &h,
+            WindowRegistry::MAIN,
+            None,
+            ide_host::ops::vcs::PatchSource::Commits { commits, reverse: false },
+            None,
+        )
+        .await
+    })
+    .await
+}
+
+/// `vcs_create_patch` (commands.rs:3087) Revisions source: one file's change
+/// between two revisions (logPatchRanges' single range).
+pub async fn revision_patch(
+    host: &Arc<ide_host::Host>,
+    before: String,
+    after: String,
+    path: String,
+) -> ide_core::IdeResult<String> {
+    on_host(host, move |h| async move {
+        vcs::vcs_create_patch(
+            &h,
+            WindowRegistry::MAIN,
+            None,
+            ide_host::ops::vcs::PatchSource::Revisions { before, after, paths: vec![path.into()] },
+            None,
+        )
+        .await
+    })
+    .await
+}
+
+/// `vcs_create_patch` Revisions + `vcs_apply_patch` (commands.rs:3299):
+/// applySelectedChanges — the patch of the file's change applied to the
+/// working tree; false when the patch is empty (runOp's "Nothing to apply").
+pub async fn apply_revision_patch(
+    host: &Arc<ide_host::Host>,
+    before: String,
+    after: String,
+    path: String,
+) -> ide_core::IdeResult<bool> {
+    let patch = revision_patch(host, before, after, path).await?;
+    if patch.trim().is_empty() {
+        return Ok(false);
+    }
+    on_host(host, move |h| async move { vcs::vcs_apply_patch(&h, WindowRegistry::MAIN, None, patch, None).await })
+        .await
+        .map(|_| true)
+}
+
+/// `vcs_create_patch` Commits reversed + filterPatch + `vcs_apply_patch`:
+/// revertSelectedChanges (logChanges.ts:434) — the reverse of the commit's
+/// change filtered to the file's paths, applied to the working tree.
+pub async fn revert_file_change(
+    host: &Arc<ide_host::Host>,
+    commit: String,
+    paths: Vec<std::path::PathBuf>,
+) -> ide_core::IdeResult<()> {
+    let patch = on_host(host, {
+        let commit = commit.clone();
+        move |h| async move {
+            vcs::vcs_create_patch(
+                &h,
+                WindowRegistry::MAIN,
+                None,
+                ide_host::ops::vcs::PatchSource::Commits { commits: vec![commit], reverse: true },
+                None,
+            )
+            .await
+        }
+    })
+    .await?;
+    if patch.trim().is_empty() {
+        return Err(ide_core::error::IdeError::internal("Nothing to revert"));
+    }
+    // filterPatch: keep the hunks whose paths are the file's pair. The
+    // host applies with a paths filter (vcs_apply_patch's `paths`).
+    let filters: Vec<String> = paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    on_host(
+        host,
+        move |h| async move { vcs::vcs_apply_patch(&h, WindowRegistry::MAIN, None, patch, Some(filters)).await },
+    )
+    .await
+    .map(|_| ())
+}
+
+/// getFilesFromRevision (logChanges.ts:396) single file: the working file
+/// takes the revision content — read `vcs_file_at`, write
+/// `fs_create_file_bytes`; a file the change deleted is removed with
+/// `fs_delete` when it exists. Paths are joined to the project root by the
+/// caller (this op takes absolute paths).
+pub async fn get_file_from_revision(
+    host: &Arc<ide_host::Host>,
+    commit_id: String,
+    path: std::path::PathBuf,
+    deleted: bool,
+) -> ide_core::IdeResult<()> {
+    use ide_host::ops::fs;
+    if deleted {
+        // fs_delete fails on a missing file; kind first, like TS's
+        // readWorkingText guard.
+        let exists =
+            fs::fs_entry_kind(host, path.clone()).await.map(|k| matches!(k, ide_vfs::EntryKind::File)).unwrap_or(false);
+        if exists {
+            fs::fs_delete(host, WindowRegistry::MAIN, path).await?;
+        }
+        return Ok(());
+    }
+    let text = vcs::vcs_file_at(host, WindowRegistry::MAIN, path.clone(), Some(commit_id)).await?.unwrap_or_default();
+    let exists =
+        fs::fs_entry_kind(host, path.clone()).await.map(|k| matches!(k, ide_vfs::EntryKind::File)).unwrap_or(false);
+    if !exists {
+        fs::fs_create_file_bytes(
+            host,
+            WindowRegistry::MAIN,
+            path.clone(),
+            ide_core::IpcBytes(text.clone().into_bytes()),
+        )
+        .await?;
+    }
+    fs::fs_create_file_bytes(host, WindowRegistry::MAIN, path, ide_core::IpcBytes(text.into_bytes())).await
+}
+
+/// The extract/drop rewrite over one file's changes
+/// (extractSelectedChanges / dropSelectedChanges, rebase.tsx:378/415):
+/// extract takes the dedicated `vcs_extract_commit_changes` op, drop the
+/// `vcs_operation` DropCommitChanges arm (its only entry point); both with
+/// the tip guard built from `vcs_branch_info` (`_parent` is kept for the
+/// dialog's range display only).
+pub async fn rewrite_file_changes(
+    host: &Arc<ide_host::Host>,
+    commit: String,
+    _parent: Option<String>,
+    paths: Vec<std::path::PathBuf>,
+    message: String,
+    extract: bool,
+) -> ide_core::IdeResult<()> {
+    let info = branch_info(host).await?;
+    let expected_head = ide_vcs::HistoryTip { branch: info.head, commit: info.head_commit.clone().unwrap_or_default() };
+    if extract {
+        on_host(host, move |h| async move {
+            vcs::vcs_extract_commit_changes(&h, WindowRegistry::MAIN, None, commit, expected_head, paths, message).await
+        })
+        .await
+        .map(|_| ())
+    } else {
+        let op = ide_host::ops::vcs::GitOperation::DropCommitChanges { commit, expected_head, paths };
+        operation(host, op).await.map(|_| ())
+    }
+}

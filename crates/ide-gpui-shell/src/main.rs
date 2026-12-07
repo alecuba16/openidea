@@ -58,6 +58,12 @@ use ide_gpui_shell::workbench::statusbar::{self, StatusData};
 use ide_gpui_shell::workbench::{stripes, titlebar};
 use ide_host::Host;
 use ide_host::ops::project::settings_get_global;
+
+/// The shell side of slice 12 (log-depth): the HistoryToolWindowEvent
+/// depth arms' handlers, a module of the binary next to its other Shell
+/// impls.
+#[path = "history/logdepth_shell.rs"]
+mod logdepth_shell;
 use ide_host::plugins::{FileSecretStore, HostWorkspace, OFFICIAL_MARKET_INDEX, PluginEvent, PluginHostConfig};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -185,6 +191,9 @@ struct Shell {
     /// The open revision chooser (vcs.compareWithBranch's pick surface,
     /// RevisionChooser.tsx): one at a time like the nav picker.
     revision_chooser: Option<Entity<ide_gpui_shell::diff::dialogs::RevisionChooserOverlay>>,
+    /// vcs.log.goToRef's revision chooser (slice 12): the same overlay
+    /// kind, its accept seeks the history pane instead of a file diff.
+    go_to_ref_overlay: Option<Entity<ide_gpui_shell::diff::dialogs::RevisionChooserOverlay>>,
     /// The file the pending revision choice compares (the chooser's
     /// pick loads its rev-vs-worktree diff).
     revision_chooser_path: Option<std::path::PathBuf>,
@@ -295,7 +304,7 @@ impl Render for TabDragGhost {
 // would touch the render hot path for zero benefit (the enum is short-lived
 // and clones are rare), so the size spread is accepted.
 #[allow(clippy::large_enum_variant)]
-enum ShellState {
+pub(crate) enum ShellState {
     Opening,
     /// The no-project welcome screen (workbench/Welcome.tsx), `--welcome`.
     Welcome(Entity<ide_gpui_shell::welcome::WelcomePane>),
@@ -401,7 +410,7 @@ impl LeftWindow {
 /// (DEFAULT_VISIBLE, store.ts:41-49); showing a window sets it,
 /// showing another replaces it (`visible[slot] = id`, store.ts:573-598).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum BottomWindow {
+pub(crate) enum BottomWindow {
     Find,
     Run,
     Terminal,
@@ -794,6 +803,32 @@ impl Shell {
                     // openCommitInBrowser (historyActions.tsx:194): the
                     // commit page on the current branch's remote.
                     shell.run_open_commit_in_browser(commit_id.clone(), cx);
+                }
+                // The log-depth arms (slice 12): one-line dispatch to
+                // history/logdepth_shell.rs's handlers.
+                HistoryToolWindowEvent::OpenGoToRef => shell.run_log_go_to_ref(window, cx),
+                HistoryToolWindowEvent::OpenExternalLog => shell.run_log_open_external(window, cx),
+                HistoryToolWindowEvent::ShowGitToolWindow => shell.run_show_git_tool_window(window, cx),
+                HistoryToolWindowEvent::MaximizeCommitMessage { message, summary } => {
+                    shell.run_maximize_commit_message(message.clone(), summary.clone(), window, cx)
+                }
+                HistoryToolWindowEvent::CheckoutBranch { branch } => {
+                    shell.run_log_checkout_branch(branch.clone(), window, cx)
+                }
+                HistoryToolWindowEvent::CompareWithLocal { commit_id, short_id } => {
+                    shell.run_compare_with_local(commit_id.clone(), short_id.clone(), window, cx)
+                }
+                HistoryToolWindowEvent::CompareVersions { older, newer, short } => {
+                    shell.run_compare_versions(older.clone(), newer.clone(), short.clone(), window, cx)
+                }
+                HistoryToolWindowEvent::NewBranchFrom { start } => shell.run_new_branch_from(start.clone(), window, cx),
+                HistoryToolWindowEvent::NewTagOn { commit } => shell.run_new_tag_on(commit.clone(), window, cx),
+                HistoryToolWindowEvent::CompareFileWithLocal { rev, path } => {
+                    shell.run_compare_file_with_local(rev.clone(), path.clone(), window, cx)
+                }
+                HistoryToolWindowEvent::JumpToSource { path } => shell.run_jump_to_source(path.clone(), window, cx),
+                HistoryToolWindowEvent::OpenRepositoryVersion { commit_id, path } => {
+                    shell.run_open_repository_version(commit_id.clone(), path.clone(), window, cx)
                 }
             }
         })
@@ -8438,6 +8473,12 @@ impl Shell {
                     history.update(cx, |history, cx| history.run_row_action(action, window, cx));
                 }
             }
+            A::HistoryLogDepthAction(action) => {
+                if let ShellState::Ready { history, .. } = &self.state {
+                    let history = history.clone();
+                    history.update(cx, |history, cx| history.run_log_depth_action(action, window, cx));
+                }
+            }
             A::DiffAction(action) => self.run_diff_action(action, window, cx),
             A::LocalHistoryAction(action) => self.run_local_history_action(action, window, cx),
             A::ActivateGit => self.activate_bottom_window(BottomWindow::Git, window, cx),
@@ -9713,6 +9754,11 @@ impl Render for Shell {
                     .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.go_to_ref_overlay
+                    .clone()
+                    .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.branch_popup.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
@@ -10389,6 +10435,7 @@ fn main() {
                         nav_picker: None,
                         put_label_dialog: None,
                         revision_chooser: None,
+                        go_to_ref_overlay: None,
                         revision_chooser_path: None,
                         _revision_chooser_load: None,
                         branch_popup: None,
@@ -11184,6 +11231,7 @@ mod tests {
             nav_picker: None,
             put_label_dialog: None,
             revision_chooser: None,
+            go_to_ref_overlay: None,
             revision_chooser_path: None,
             _revision_chooser_load: None,
             branch_popup: None,
