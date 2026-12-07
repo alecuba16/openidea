@@ -6742,5 +6742,18 @@
   "Checked out {name}": "Checked out {name}",
   "Smart Checkout": "Smart Checkout",
   "Don't Checkout": "Don't Checkout",
-  "The checkout would remove the untracked files:": "The checkout would remove the untracked files:"
+  "The checkout would remove the untracked files:": "The checkout would remove the untracked files:",
+  "New Branch…": "New Branch…",
+  "New Branch from '{name}'…": "New Branch from '{name}'…",
+  "Rename Branch {name}": "Rename Branch {name}",
+  "Renamed branch {name} to {to}": "Renamed branch {name} to {to}",
+  "New branch name:": "New branch name:",
+  "Enter a new name": "Enter a new name",
+  "Checkout branch": "Checkout branch",
+  "Copy Branch Name": "Copy Branch Name",
+  "Branch name must not be empty": "Branch name must not be empty",
+  "Invalid branch name": "Invalid branch name",
+  "Branch name contains invalid characters": "Branch name contains invalid characters",
+  "Rebase onto Remote": "Rebase onto Remote",
+  "Local branch '{local}' has commits that do not exist in '{remote}'. Rebase '{local}' onto '{remote}', or drop local commits?": "Local branch '{local}' has commits that do not exist in '{remote}'. Rebase '{local}' onto '{remote}', or drop local commits?"
 }

@@ -1,16 +1,18 @@
-//! Git Branches popup (A5-1): the branch list, its filter and sort, and the
-//! checkout guard plan — the pure core of BranchWidget.tsx's popup over
-//! `vcs_branches`, plus the overlay entity the shell anchors above the work
-//! (BranchesPopupHost). The rows are pluggable: a row resolves to a branch
-//! name and an action callback so A5-2/3 (create/rename, delete+undo) can
-//! add their own rows to the same popup instead of a new widget family.
+//! Git Branches popup (A5-1/A5-2): the branch list, its filter and sort,
+//! the checkout review loop, and the Create/Rename forms — the pure core
+//! of BranchWidget.tsx's popup over `vcs_branches`, plus the overlay entity
+//! the shell anchors above the work (BranchesPopupHost). The rows are
+//! pluggable: a row resolves to an action (checkout, new-branch-from,
+//! rename, copy-name) so A5-3 (delete+undo) can add rows to the same popup
+//! instead of a new widget family.
 
 use super::ROW_HEIGHT;
 use crate::theme::IslandsTheme;
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::gpui::accesskit::Role;
-use gpui_kit::gpui::{App, SharedString};
+use gpui_kit::gpui::{App, ClipboardItem, SharedString};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
@@ -29,41 +31,179 @@ pub const PANEL_MAX_HEIGHT: f32 = 440.0;
 /// The popup's minimum visible height with data: one row plus padding.
 const PANEL_MIN_ROWS: f32 = 8.0;
 
-/// One pluggable popup row: a branch name plus what selecting it does.
-/// The checkout popup fills `name` from `vcs_branches`; A5-2/3 rows
-/// (New Branch, delete rows) carry their own kinds through `action`.
+/// One pluggable popup row: a branch name plus what selecting it does
+/// (branches.ts BranchRow's action rows over branch rows).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowAction {
+    /// Check this branch out (vcs_checkout through the review loop).
+    Checkout,
+    /// Open the Create form from HEAD, no source row (the popup's New
+    /// Branch… action row, BranchWidget.tsx:209).
+    NewBranch,
+    /// Open the Create form with this row as the source (vcs.newBranch's
+    /// `{ from }` arg, branchOps.ts newBranch).
+    NewFrom,
+    /// Open the Rename form for this branch (branchMenu.ts:231 Rename…).
+    Rename,
+    /// Copy the branch name to the clipboard (copyBranchName.ts).
+    CopyName,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchPopupRow {
     pub name: String,
-    /// Secondary text right of the name: the upstream or "current" marker.
+    /// Secondary text right of the name: the upstream ref, else empty —
+    /// no invented data.
     pub detail: String,
+    /// The branch tip commit, for the overwrite guard's merge-base
+    /// check (BranchPopup keeps no other tip source).
+    pub tip: Option<String>,
     pub remote: bool,
     pub current: bool,
+    pub action: RowAction,
 }
 
-/// The popup's row list for a branch set: current first, then by name
-/// (branches.ts byRank without favorites — the shell has no favorites
-/// store yet), locals before remotes (sortLocal + sortRemote stacked).
+/// The popup's row list for a branch set: the New Branch… action row
+/// first (POPUP_ACTIONS, BranchWidget.tsx:203-211), then the branches —
+/// current first, then by name (branches.ts byRank without favorites —
+/// the shell has no favorites store yet), locals before remotes
+/// (sortLocal + sortRemote stacked).
 pub fn popup_rows(branches: &[ide_vcs::Branch]) -> Vec<BranchPopupRow> {
     let mut local: Vec<&ide_vcs::Branch> = branches.iter().filter(|b| !b.remote).collect();
     let mut remote: Vec<&ide_vcs::Branch> =
         branches.iter().filter(|b| b.remote && !b.name.ends_with("/HEAD")).collect();
     local.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name)));
     remote.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name)));
-    local
-        .into_iter()
-        .chain(remote)
-        .map(|b| BranchPopupRow {
-            name: b.name.clone(),
-            detail: upstream_detail(b),
-            remote: b.remote,
-            current: b.current,
-        })
-        .collect()
+    let mut rows: Vec<BranchPopupRow> = std::iter::once(BranchPopupRow {
+        name: "New Branch…".to_string(),
+        detail: String::new(),
+        tip: None,
+        remote: false,
+        current: false,
+        action: RowAction::NewBranch,
+    })
+    .collect();
+    rows.extend(local.into_iter().chain(remote).map(|b| BranchPopupRow {
+        name: b.name.clone(),
+        detail: upstream_detail(b),
+        tip: (!b.commit.is_empty()).then(|| b.commit.clone()),
+        remote: b.remote,
+        current: b.current,
+        action: RowAction::Checkout,
+    }));
+    rows
+}
+
+/// The Create form's initial state for a chosen source row: the name
+/// suggestion (branchOps.ts:397-406 `${source}-copy` from the selected
+/// branch, else the current branch). The checkout flag defaults on
+/// (create flow's checkbox, branchOps.ts:409).
+pub fn create_form(source: Option<&BranchPopupRow>, current: Option<&BranchPopupRow>) -> (String, bool) {
+    let current_name = current.map(|r| r.name.clone()).unwrap_or_default();
+    let name = match source {
+        Some(row) => format!("{}-copy", row.name),
+        None => current_name.clone(),
+    };
+    (name, true)
+}
+
+/// The Rename form's initial state for a branch row: the old name
+/// pre-filled (promptBranchRename, branchOps.ts:822 initial = old name).
+pub fn rename_form(row: &BranchPopupRow) -> String {
+    row.name.clone()
 }
 
 fn rank(b: &ide_vcs::Branch) -> u8 {
     if b.current { 0 } else { 2 }
+}
+
+/// A name validation error: the catalog key plus the params its text
+/// needs (the TS builds these strings inline; the port keeps key+params
+/// so the catalog owns the wording).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameError {
+    pub key: &'static str,
+    pub name: String,
+    /// The colliding branch for the conflicts-with error, else empty.
+    pub collision: String,
+}
+
+impl NameError {
+    fn simple(key: &'static str, name: &str) -> Self {
+        Self { key, name: name.to_string(), collision: String::new() }
+    }
+
+    /// The params the catalog text takes (the {n}/{collision} shapes).
+    pub fn params(&self) -> Vec<(&'static str, String)> {
+        let mut params = vec![("n", self.name.clone())];
+        if !self.collision.is_empty() {
+            params.push(("collision", self.collision.clone()));
+        }
+        params
+    }
+}
+
+/// Valid-enough git ref name check, the port of validateBranchName
+/// (branchOps.ts:97-116, `git check-ref-format` basics). Returns the
+/// error, or None when the name is valid. `overwrite` relaxes the
+/// local-conflict rule (promptText's overwriteBranch path).
+pub fn validate_branch_name(name: &str, overwrite: bool, branches: &[ide_vcs::Branch]) -> Option<NameError> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Some(NameError::simple("Branch name must not be empty", n));
+    }
+    if n.eq_ignore_ascii_case("head") {
+        return Some(NameError::simple("HEAD is a reserved keyword", n));
+    }
+    if n.chars()
+        .any(|c| c.is_whitespace() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\') || (c as u32) < 0x20)
+    {
+        return Some(NameError::simple("Branch name contains invalid characters", n));
+    }
+    if n.starts_with('-')
+        || n.starts_with('/')
+        || n.ends_with('/')
+        || n.ends_with('.')
+        || n.ends_with(".lock")
+        || n.contains("..")
+        || n.contains("//")
+        || n.contains("@{")
+        || n == "@"
+        || n.split('/').any(|part| part.starts_with('.') || part.ends_with(".lock"))
+    {
+        return Some(NameError::simple("Invalid branch name", n));
+    }
+    let n_owned = n.to_string();
+    let existing = |remote: bool| branches.iter().any(|b| b.remote == remote && b.name == n_owned);
+    if existing(true) {
+        return Some(NameError::simple("Branch name '{n}' conflicts with a remote branch", n));
+    }
+    if !overwrite && existing(false) {
+        return Some(NameError::simple("Branch '{n}' already exists", n));
+    }
+    let colliding = branches.iter().find(|b| {
+        !b.remote && (b.name.starts_with(&format!("{n_owned}/")) || n_owned.starts_with(&format!("{}/", b.name)))
+    });
+    if let Some(collision) = colliding {
+        return Some(NameError {
+            key: "Branch name '{n}' conflicts with '{collision}'",
+            name: n_owned,
+            collision: collision.name.clone(),
+        });
+    }
+    None
+}
+
+/// The Rename form's validation (promptBranchRename, branchOps.ts:815-846):
+/// an unchanged name is not a rename, then the same ref rules and a conflict
+/// check against every other branch (remote or local, the renamed one
+/// excluded).
+pub fn validate_rename(from: &str, to: &str, branches: &[ide_vcs::Branch]) -> Option<NameError> {
+    if to.trim() == from {
+        return Some(NameError::simple("Enter a new name", to.trim()));
+    }
+    let others: Vec<ide_vcs::Branch> = branches.iter().filter(|b| b.remote || b.name != from).cloned().collect();
+    validate_branch_name(to, false, &others)
 }
 
 /// The row's right-hand detail: the upstream ref when one is configured
@@ -97,23 +237,49 @@ pub enum CheckoutAttempt {
     Cancelled,
 }
 
-/// The guard question for a blocked first attempt: which files are in the
-/// way (vcs_checkout_affected_files or the outcome's own list — same
-/// shape, repository-relative paths) and what the retry should do.
+/// The guard question for a blocked first attempt. Either dirty files are
+/// in the way (`vcs_checkout_affected_files` or the outcome's own list —
+/// same shape, repository-relative paths, `removed` for the untracked
+/// wording), or the local branch is ahead of its remote and the retry
+/// needs the diverged choice (the LocalBranchAhead dialog, branchOps.ts:259).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GuardQuestion {
-    pub files: Vec<String>,
-    /// `true` when the blocking files would be removed by the checkout
-    /// (CheckoutOutcome::UntrackedFiles with removed), the dialog's
-    /// wording difference.
-    pub removed: bool,
+pub enum GuardQuestion {
+    /// Local changes or untracked files block the switch; Smart stashes
+    /// and retries, Don't Checkout cancels.
+    DirtyFiles {
+        files: Vec<String>,
+        /// `true` when the blocking files would be removed by the checkout
+        /// (CheckoutOutcome::UntrackedFiles with removed), the dialog's
+        /// wording difference.
+        removed: bool,
+    },
+    /// The local branch is ahead of its remote (CheckoutOutcome::
+    /// LocalBranchAhead): Rebase onto Remote or Drop Local Commits
+    /// (DivergedLocal::Rebase / ::Reset on the retry).
+    LocalBranchAhead { local: String, remote: String },
+    /// Creating over an existing local branch whose commits would be
+    /// dropped (branchOps.ts:466-494: merge-base of the existing tip and
+    /// the start point differs from the tip): Drop Local Commits or
+    /// back to the form. The merge-base-untouched case skips this
+    /// question and overwrites directly.
+    OverwriteBranch { name: String },
+}
+
+/// The overwrite plan's decision from the merge-base answer
+/// (branchOps.ts:476-494): the existing tip is the merge-base of itself
+/// and the start point when nothing drops — create with overwrite
+/// directly; anything else (or no merge-base at all) drops local commits
+/// and needs the danger confirm.
+pub fn overwrite_needs_confirm(base: Option<&str>, tip: &str) -> bool {
+    !matches!(base, Some(b) if b == tip)
 }
 
 /// Maps a checkout outcome to the next step of the review loop
 /// (branchOps.ts reviewCheckout's switch): Done/Conflicts/RestoreFailed
 /// end it (Conflicts with a warning note), the blockers re-ask as the
 /// guard question, CheckedOutInWorktree ends with the worktree note,
-/// LocalBranchAhead is A5-later (checkout-and-rebase), cancelled here.
+/// LocalBranchAhead asks the diverged question (the A5-2 fold chick
+/// approved).
 pub fn next_step(outcome: &ide_vcs::CheckoutOutcome) -> NextStep {
     use ide_vcs::CheckoutOutcome;
     match outcome {
@@ -121,13 +287,13 @@ pub fn next_step(outcome: &ide_vcs::CheckoutOutcome) -> NextStep {
         CheckoutOutcome::Conflicts { files } => NextStep::DoneWithWarning { files: files.clone() },
         CheckoutOutcome::RestoreFailed { message } => NextStep::DoneWithWarning { files: vec![message.clone()] },
         CheckoutOutcome::LocalChanges { files } => {
-            NextStep::Ask(GuardQuestion { files: files.clone(), removed: false })
+            NextStep::Ask(GuardQuestion::DirtyFiles { files: files.clone(), removed: false })
         }
         CheckoutOutcome::UntrackedFiles { files, removed } => {
-            NextStep::Ask(GuardQuestion { files: files.clone(), removed: *removed })
+            NextStep::Ask(GuardQuestion::DirtyFiles { files: files.clone(), removed: *removed })
         }
         CheckoutOutcome::LocalBranchAhead { local, remote } => {
-            NextStep::Ask(GuardQuestion { files: vec![format!("{local} vs {remote}")], removed: false })
+            NextStep::Ask(GuardQuestion::LocalBranchAhead { local: local.clone(), remote: remote.clone() })
         }
         CheckoutOutcome::CheckedOutInWorktree { branch, path } => {
             NextStep::DoneWithWarning { files: vec![format!("{branch}: {}", path.display())] }
@@ -149,7 +315,8 @@ pub enum NextStep {
 }
 
 /// What the popup tells the shell: a checkout happened (refresh the
-/// Changes window and the branch label), or the close.
+/// Changes window and the branch label), a branch was created or renamed
+/// (refresh; the message tells the status bar what happened), or the close.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BranchPopupEvent {
     /// A checkout completed (Done or DoneWithWarning); `warning` carries
@@ -157,6 +324,19 @@ pub enum BranchPopupEvent {
     CheckedOut {
         branch: String,
         warning: Option<Vec<String>>,
+    },
+    /// `vcs_create_branch` finished; `checked_out` when the form's
+    /// checkbox ran the checkout too (Created and checked out / Created
+    /// branch, branchOps.ts:518-524).
+    Created {
+        branch: String,
+        checked_out: bool,
+        warning: Option<Vec<String>>,
+    },
+    /// `vcs_rename_branch` finished (Renamed branch, branchOps.ts:836).
+    Renamed {
+        from: String,
+        to: String,
     },
     Closed,
 }
@@ -178,12 +358,50 @@ pub struct BranchPopupOverlay {
     /// The checkout task while `vcs_checkout` runs, so it is not dropped.
     _checkout: Option<gpui_kit::Task<()>>,
     /// The guard question while the retry decision is pending; the rows
-    /// list is replaced by the question + Smart/Cancel rows.
+    /// list is replaced by the question + choice rows.
     guard: Option<GuardQuestion>,
     /// The branch the guard question is about.
     guard_branch: String,
+    /// The Create or Rename form while one is open (branchOps.ts's
+    /// promptBranchName / promptBranchRename dialogs); the name input is
+    /// the form's field.
+    form: Option<BranchForm>,
+    /// A failed create/rename's host message, shown inline in the form
+    /// (the dialog's error line) until the next edit or submit.
+    form_error_message: Option<String>,
     focus_handle: FocusHandle,
     list_scroll: ScrollHandle,
+}
+
+/// The Create or Rename form state (the two prompt dialogs' shared shape:
+/// one name field plus the mode's extras).
+struct BranchForm {
+    mode: FormMode,
+    /// The branch being renamed (Rename only; Create carries its source
+    /// in `source` instead).
+    from: String,
+    /// The Create form's source start point (None = HEAD), plus the
+    /// checkout checkbox (default on, branchOps.ts:409).
+    source: Option<String>,
+    checkout: bool,
+    name_input: gpui_kit::gpui::Entity<InputState>,
+    /// The Rename form's unset-upstream checkbox, shown only when the
+    /// branch has an upstream (promptBranchRename, branchOps.ts:828).
+    unset_upstream: bool,
+    has_upstream: bool,
+    /// The existing local branch's tip when the form would create over
+    /// it — the merge-base input and the overwrite retry's expected tip
+    /// (branchOps.ts:476-481).
+    overwriting: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormMode {
+    /// The New Branch dialog (branchMenu.ts:231 New Branch… / the row's
+    /// New Branch from '{name}'…).
+    Create,
+    /// The Rename dialog (branchMenu.ts Rename…).
+    Rename,
 }
 
 impl BranchPopupOverlay {
@@ -212,6 +430,8 @@ impl BranchPopupOverlay {
             _checkout: None,
             guard: None,
             guard_branch: String::new(),
+            form: None,
+            form_error_message: None,
             focus_handle: cx.focus_handle(),
             list_scroll: ScrollHandle::new(),
         };
@@ -238,32 +458,352 @@ impl BranchPopupOverlay {
         self.guard.as_ref()
     }
 
+    /// The open form's mode, if any (the uitest form asserts): 1 = Create,
+    /// 2 = Rename.
+    pub fn form_mode(&self) -> Option<u8> {
+        self.form.as_ref().map(|f| match f.mode {
+            FormMode::Create => 1,
+            FormMode::Rename => 2,
+        })
+    }
+
+    /// The Create form (branchMenu.ts:231 New Branch…, or the row's New
+    /// Branch from '{name}'… with `source` set): name suggestion seeded
+    /// from the source row (create_form), checkout default on.
+    pub fn open_create_form(&mut self, source: Option<&BranchPopupRow>, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.branches.iter().find(|r| r.current && !r.remote);
+        let (name, checkout) = create_form(source, current);
+        let source = source.map(|r| r.name.clone());
+        let name_input = cx.new(|cx| {
+            let mut state =
+                InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("New branch name:", &[]));
+            state.set_value(name, window, cx);
+            state
+        });
+        self.form = Some(BranchForm {
+            mode: FormMode::Create,
+            from: String::new(),
+            source,
+            checkout,
+            name_input,
+            unset_upstream: false,
+            has_upstream: false,
+            overwriting: None,
+        });
+        self.focus_form(window, cx);
+        cx.notify();
+    }
+
+    /// The Rename form for a branch row (branchMenu.ts Rename…): the old
+    /// name pre-filled, the unset-upstream checkbox when an upstream
+    /// exists.
+    pub fn open_rename_form(&mut self, row: &BranchPopupRow, window: &mut Window, cx: &mut Context<Self>) {
+        let name = rename_form(row);
+        let has_upstream = !row.detail.is_empty();
+        let name_input = cx.new(|cx| {
+            let mut state =
+                InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("New branch name:", &[]));
+            state.set_value(name, window, cx);
+            state
+        });
+        self.form = Some(BranchForm {
+            mode: FormMode::Rename,
+            from: row.name.clone(),
+            source: None,
+            checkout: false,
+            name_input,
+            unset_upstream: false,
+            has_upstream,
+            overwriting: None,
+        });
+        self.focus_form(window, cx);
+        cx.notify();
+    }
+
+    fn focus_form(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(form) = &self.form {
+            form.name_input.update(cx, |state, cx| state.focus(window, cx));
+        }
+    }
+
+    /// Copy Branch Name (copyBranchName.ts) — no host round-trip, the
+    /// name is already in the row.
+    pub fn copy_name(&self, row: &BranchPopupRow, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(row.name.clone()));
+        cx.emit(BranchPopupEvent::Closed);
+    }
+
+    /// The form's validation error for the current name, if any.
+    pub fn form_error(&self, cx: &App) -> Option<NameError> {
+        let form = self.form.as_ref()?;
+        let name = form.name_input.read(cx).value().to_string();
+        let branches = self
+            .branches
+            .iter()
+            .filter(|r| !r.remote)
+            .map(|r| ide_vcs::Branch {
+                name: r.name.clone(),
+                remote: false,
+                current: r.current,
+                upstream: (!r.detail.is_empty()).then(|| r.detail.clone()),
+                tracked_tip: None,
+                ahead: 0,
+                behind: 0,
+                outgoing: None,
+                last_commit_ms: 0.0,
+                commit: r.tip.clone().unwrap_or_default(),
+            })
+            .collect::<Vec<_>>();
+        match form.mode {
+            FormMode::Create => validate_branch_name(&name, false, &branches),
+            FormMode::Rename => validate_rename(&form.from, &name, &branches),
+        }
+    }
+
+    /// The form's submit (Create/Rename button, Enter in the field).
+    /// Creating over an existing local branch goes through the overwrite
+    /// plan (branchOps.ts:466-494): merge-base of the existing tip and
+    /// the start point decides — equal to the tip means the tip is
+    /// untouched, the create proceeds with overwrite directly; a
+    /// different merge-base means local commits drop and the danger
+    /// question asks first.
+    fn submit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.form.as_ref() else { return };
+        if form.mode == FormMode::Create && self.form_error(cx).is_some_and(|e| e.key == "Branch '{n}' already exists")
+        {
+            self.plan_overwrite(window, cx);
+            return;
+        }
+        if self.form_error(cx).is_some() {
+            cx.notify();
+            return;
+        }
+        let name = form.name_input.read(cx).value().trim().to_string();
+        match form.mode {
+            FormMode::Create => {
+                let overwrite = form.overwriting.is_some();
+                self.start_create(name, form.source.clone(), form.checkout, overwrite, window, cx)
+            }
+            FormMode::Rename => {
+                let from = form.from.clone();
+                let unset = form.unset_upstream;
+                self.start_rename(from, name, unset, window, cx);
+            }
+        }
+    }
+
+    /// The overwrite plan for creating over an existing local branch
+    /// (branchOps.ts:466-494, single repo): `vcs_merge_base(existing tip,
+    /// start || HEAD)` — equal to the tip overwrites directly (nothing
+    /// drops), anything else asks the danger question first.
+    fn plan_overwrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.form.as_ref() else { return };
+        let name = form.name_input.read(cx).value().trim().to_string();
+        let start = form.source.clone().unwrap_or_else(|| "HEAD".to_string());
+        let Some(tip) = self.branches.iter().find(|r| !r.remote && r.name == name).and_then(|r| r.tip.clone()) else {
+            return;
+        };
+        if let Some(form) = self.form.as_mut() {
+            form.overwriting = Some(tip.clone());
+        }
+        let host = self.host.clone();
+        self._checkout = Some(cx.spawn_in(window, async move |this, cx| {
+            let base = ide_host::ops::vcs::vcs_merge_base(&host, WindowRegistry::MAIN, None, tip.clone(), start)
+                .await
+                .ok()
+                .flatten();
+            let _ = this.update_in(cx, |this: &mut Self, window, cx| {
+                if overwrite_needs_confirm(base.as_deref(), &tip) {
+                    // Local commits would drop — the danger question.
+                    this.guard = Some(GuardQuestion::OverwriteBranch { name: name.clone() });
+                    cx.notify();
+                } else {
+                    // The existing tip is the start point's ancestor,
+                    // creating over it drops nothing — create with
+                    // overwrite directly.
+                    this.start_overwrite_create(window, cx);
+                }
+            });
+        }));
+    }
+
+    /// The OverwriteBranch question's Drop Local Commits answer: re-submit
+    /// the pending create with overwrite on.
+    fn start_overwrite_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.guard = None;
+        let Some(form) = self.form.as_ref() else { return };
+        let name = form.name_input.read(cx).value().trim().to_string();
+        self.start_create(name, form.source.clone(), form.checkout, true, window, cx);
+    }
+
+    /// Runs `vcs_create_branch` on the host runtime, then folds the
+    /// checkout part of `BranchCreationOutcome` through the same review
+    /// loop as a plain checkout (branchOps.ts:483-494 create →
+    /// reviewCheckout).
+    fn start_create(
+        &mut self,
+        name: String,
+        start: Option<String>,
+        checkout: bool,
+        overwrite: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let expected_tip = self.form.as_ref().and_then(|f| f.overwriting.clone());
+        self.form = None;
+        let host = self.host.clone();
+        self._checkout = Some(cx.spawn_in(window, async move |this, cx| {
+            let outcome = ide_host::ops::vcs::vcs_create_branch(
+                &host,
+                WindowRegistry::MAIN,
+                None,
+                name.clone(),
+                start,
+                checkout,
+                Some(overwrite),
+                expected_tip,
+                None,
+                None,
+            )
+            .await;
+            let _ = this.update_in(cx, |this: &mut Self, _window, cx| match outcome {
+                Ok(outcome) => {
+                    this.form = None;
+                    if !checkout {
+                        cx.emit(BranchPopupEvent::Created { branch: name, checked_out: false, warning: None });
+                        return;
+                    }
+                    match next_step(&outcome.checkout) {
+                        NextStep::Done => {
+                            cx.emit(BranchPopupEvent::Created { branch: name, checked_out: true, warning: None });
+                        }
+                        NextStep::DoneWithWarning { files } => {
+                            cx.emit(BranchPopupEvent::Created {
+                                branch: name,
+                                checked_out: true,
+                                warning: Some(files),
+                            });
+                        }
+                        NextStep::Ask(question) => {
+                            // A blocked create-and-checkout re-asks like a
+                            // checkout; the branch itself already exists.
+                            this.guard = Some(question);
+                            this.guard_branch = name;
+                            cx.notify();
+                        }
+                    }
+                }
+                Err(e) => {
+                    // Keep the form open with the message (the dialog's
+                    // inline error), so a retry can fix the name.
+                    this.form_error_message = Some(e.message);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Runs `vcs_rename_branch` on the host runtime (branchOps.ts:786).
+    fn start_rename(
+        &mut self,
+        from: String,
+        to: String,
+        unset_upstream: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form = None;
+        let host = self.host.clone();
+        self._checkout = Some(cx.spawn_in(window, async move |this, cx| {
+            let outcome = ide_host::ops::vcs::vcs_rename_branch(
+                &host,
+                WindowRegistry::MAIN,
+                None,
+                from.clone(),
+                to.clone(),
+                unset_upstream,
+            )
+            .await;
+            let _ = this.update_in(cx, |this: &mut Self, _window, cx| match outcome {
+                Ok(()) => {
+                    this.form = None;
+                    cx.emit(BranchPopupEvent::Renamed { from, to });
+                }
+                Err(e) => {
+                    this.form_error_message = Some(e.message);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// The uitest form seam: set the open form's name field
+    /// (`branch_form_set`).
+    pub fn uitest_set_form_name(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = &self.form {
+            let input = form.name_input.clone();
+            input.update(cx, |state, cx| state.set_value(value.to_owned(), window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The uitest form seam: the Create form's checkout checkbox
+    /// (`branch_form_checkout`).
+    pub fn uitest_toggle_form_checkout(&mut self, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.form {
+            form.checkout = !form.checkout;
+        }
+        cx.notify();
+    }
+
+    /// The uitest form seam: submit (`branch_form_submit`).
+    pub fn uitest_submit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_form(window, cx);
+    }
+
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.is_some() {
+            // Enter in the form submits it (the dialog's primary button).
+            self.submit_form(window, cx);
+            return;
+        }
         if self.guard.is_some() {
-            // Enter on the guard question = Smart Checkout (the dialog's
-            // primary button); Escape cancels.
-            self.retry_guarded(ide_vcs::CheckoutMode::Smart, window, cx);
+            // Enter on the guard question = the primary choice (Smart
+            // Checkout / Rebase onto Remote); Escape cancels.
+            self.accept_guard_primary(window, cx);
             return;
         }
         let Some(row) = self.rows.get(self.selected).cloned() else {
             return;
         };
-        if row.current {
-            // Checking out the branch that is already checked out is a
-            // no-op the reference skips (checkoutBranch's current guard).
-            cx.emit(BranchPopupEvent::Closed);
-            return;
+        match row.action {
+            RowAction::Checkout => {
+                if row.current {
+                    // Checking out the branch that is already checked out
+                    // is a no-op the reference skips (checkoutBranch's
+                    // current guard).
+                    cx.emit(BranchPopupEvent::Closed);
+                    return;
+                }
+                self.start_checkout(row.name.clone(), ide_vcs::CheckoutMode::Normal, None, window, cx);
+            }
+            RowAction::NewBranch => self.open_create_form(None, window, cx),
+            RowAction::NewFrom => self.open_create_form(Some(&row), window, cx),
+            RowAction::Rename => self.open_rename_form(&row, window, cx),
+            RowAction::CopyName => self.copy_name(&row, cx),
         }
-        self.start_checkout(row.name.clone(), ide_vcs::CheckoutMode::Normal, window, cx);
     }
 
     /// Runs `vcs_checkout` on the host runtime and folds the outcome
     /// through the review loop: blockers become the guard question,
-    /// switched outcomes emit CheckedOut and close.
+    /// switched outcomes emit CheckedOut and close. `diverged` carries
+    /// the LocalBranchAhead answer (Rebase onto Remote / Drop Local
+    /// Commits, CheckoutOptions.diverged).
     fn start_checkout(
         &mut self,
         branch: String,
         mode: ide_vcs::CheckoutMode,
+        diverged: Option<ide_vcs::DivergedLocal>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -277,7 +817,7 @@ impl BranchPopupOverlay {
                 None,
                 name.clone(),
                 false,
-                Some(ide_vcs::CheckoutOptions { mode, ..Default::default() }),
+                Some(ide_vcs::CheckoutOptions { mode, diverged, ..Default::default() }),
                 None,
             )
             .await;
@@ -304,10 +844,32 @@ impl BranchPopupOverlay {
         }));
     }
 
-    /// The guard question's decision: Smart retries the checkout with
-    /// stashing (vcs_checkout mode smart), Cancelled closes the question
-    /// back to the row list.
-    fn retry_guarded(&mut self, mode: ide_vcs::CheckoutMode, window: &mut Window, cx: &mut Context<Self>) {
+    /// The guard question's primary choice: Smart for dirty files
+    /// (vcs_checkout mode smart), Rebase for the diverged question
+    /// (the dialog's Rebase onto Remote), Drop Local Commits for the
+    /// overwrite question.
+    fn accept_guard_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.guard.clone() {
+            Some(GuardQuestion::DirtyFiles { .. }) => {
+                self.retry_guarded(ide_vcs::CheckoutMode::Smart, None, window, cx)
+            }
+            Some(GuardQuestion::LocalBranchAhead { .. }) => {
+                self.retry_guarded(ide_vcs::CheckoutMode::Smart, Some(ide_vcs::DivergedLocal::Rebase), window, cx)
+            }
+            Some(GuardQuestion::OverwriteBranch { .. }) => self.start_overwrite_create(window, cx),
+            None => {}
+        }
+    }
+
+    /// The guard question's decision: the retry options for the pending
+    /// question, Cancelled closes the question back to the row list.
+    fn retry_guarded(
+        &mut self,
+        mode: ide_vcs::CheckoutMode,
+        diverged: Option<ide_vcs::DivergedLocal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let branch = self.guard_branch.clone();
         self.guard = None;
         if mode == ide_vcs::CheckoutMode::Normal {
@@ -315,7 +877,7 @@ impl BranchPopupOverlay {
             cx.notify();
             return;
         }
-        self.start_checkout(branch, mode, window, cx);
+        self.start_checkout(branch, mode, diverged, window, cx);
     }
 
     fn cancel_guard(&mut self, cx: &mut Context<Self>) {
@@ -326,9 +888,9 @@ impl BranchPopupOverlay {
     /// The uitest row selection: index into the visible rows.
     pub fn uitest_select(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.guard.is_some() {
-            // 0 = Smart, 1 = Cancel on the question.
+            // 0 = the primary choice, 1 = Cancel on the question.
             if idx == 0 {
-                self.retry_guarded(ide_vcs::CheckoutMode::Smart, window, cx);
+                self.accept_guard_primary(window, cx);
             } else {
                 self.cancel_guard(cx);
             }
@@ -340,20 +902,44 @@ impl BranchPopupOverlay {
         }
     }
 
+    /// The uitest row action: run a row's context-menu action without
+    /// changing the selection (`branch_row_action row action`), the
+    /// branchMenu.ts entries (rename / newFrom / copy).
+    pub fn uitest_row_action(&mut self, idx: usize, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(idx).cloned() else { return };
+        match action {
+            "new" => self.open_create_form(None, window, cx),
+            "rename" => self.open_rename_form(&row, window, cx),
+            "newFrom" => self.open_create_form(Some(&row), window, cx),
+            "copy" => self.copy_name(&row, cx),
+            _ => {}
+        }
+    }
+
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" {
+            cx.stop_propagation();
+            if self.guard.is_some() {
+                // Escape on a guard question cancels it (back to the form
+                // when one is open, else the rows).
+                self.cancel_guard(cx);
+            } else if self.form.is_some() {
+                // Escape in the form cancels it back to the rows.
+                self.form = None;
+                self.form_error_message = None;
+                cx.notify();
+            } else {
+                cx.emit(BranchPopupEvent::Closed);
+            }
+            return;
+        }
         let len = if self.guard.is_some() { 2 } else { self.rows.len() };
         match event.keystroke.key.as_ref() {
-            "escape" => {
-                cx.stop_propagation();
-                if self.guard.is_some() {
-                    self.cancel_guard(cx);
-                } else {
-                    cx.emit(BranchPopupEvent::Closed);
-                }
-            }
             "enter" => {
                 cx.stop_propagation();
-                self.accept(window, cx);
+                if self.form.is_none() {
+                    self.accept(window, cx);
+                }
             }
             "up" => {
                 cx.stop_propagation();
@@ -371,6 +957,40 @@ impl BranchPopupOverlay {
             }
             _ => {}
         }
+    }
+
+    /// The row's context menu (branchMenu.ts): New Branch from '{name}'…,
+    /// Rename…, Copy Branch Name. Delete lands with A5-3.
+    fn build_row_menu(
+        weak: gpui_kit::WeakEntity<Self>,
+        menu: PopupMenu,
+        row: &BranchPopupRow,
+        _window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let tx = i18n::text_catalogs(cx);
+        let from_label = tx.tx("New Branch from '{name}'…", &[("name", row.name.as_str())]);
+        menu.item(PopupMenuItem::new(from_label).on_click({
+            let weak = weak.clone();
+            let row = row.clone();
+            move |_, window, cx| {
+                weak.update(cx, |popup, cx| popup.open_create_form(Some(&row), window, cx)).ok();
+            }
+        }))
+        .item(PopupMenuItem::new(tx.tx("Rename…", &[])).on_click({
+            let weak = weak.clone();
+            let row = row.clone();
+            move |_, window, cx| {
+                weak.update(cx, |popup, cx| popup.open_rename_form(&row, window, cx)).ok();
+            }
+        }))
+        .item(PopupMenuItem::new(tx.tx("Copy Branch Name", &[])).on_click({
+            let weak = weak.clone();
+            let row = row.clone();
+            move |_, _, cx| {
+                weak.update(cx, |popup, cx| popup.copy_name(&row, cx)).ok();
+            }
+        }))
     }
 
     fn branch_row(&self, idx: usize, cx: &Context<Self>) -> gpui_kit::gpui::AnyElement {
@@ -395,6 +1015,11 @@ impl BranchPopupOverlay {
                 this.selected = idx;
                 this.accept(window, cx);
             }))
+            .context_menu({
+                let weak = cx.entity().downgrade();
+                let menu_row = row.clone();
+                move |menu, window, cx| BranchPopupOverlay::build_row_menu(weak.clone(), menu, &menu_row, window, cx)
+            })
             .child(
                 Label::new(row.name.clone())
                     .font_family(typography.font_ui)
@@ -412,21 +1037,54 @@ impl BranchPopupOverlay {
             .into_any_element()
     }
 
-    /// The guard question's body: the LocalChangesReviewDialog's honest
-    /// minimum, the listed files plus the Smart/Cancel rows.
+    /// The guard question's body: the LocalChangesReviewDialog for dirty
+    /// files, the LocalBranchAhead dialog for a diverged checkout
+    /// (branchOps.ts:259-271), each with its two choice rows.
     fn guard_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
         let tx = i18n::text_catalogs(cx);
-        let question = self.guard.clone().unwrap_or(GuardQuestion { files: Vec::new(), removed: false });
-        let title = if question.removed {
-            tx.tx("The checkout would remove the untracked files:", &[])
-        } else {
-            tx.tx("Checkout would overwrite the local changes in these files:", &[])
+        let question = self.guard.clone();
+        let (title, body, choices): (String, Vec<String>, Vec<(&'static str, &'static str)>) = match question {
+            Some(GuardQuestion::DirtyFiles { files, removed }) => (
+                if removed {
+                    tx.tx("The checkout would remove the untracked files:", &[])
+                } else {
+                    tx.tx("Checkout would overwrite the local changes in these files.", &[])
+                },
+                files,
+                [("Smart Checkout", "Smart Checkout"), ("Don't Checkout", "Don't Checkout")].into_iter().collect(),
+            ),
+            Some(GuardQuestion::LocalBranchAhead { local, remote }) => {
+                let title = tx.tx("Checkout {name}", &[("name", remote.as_str())]);
+                let line = tx.tx(
+                    "Local branch '{local}' has commits that do not exist in '{remote}'. Rebase '{local}' onto '{remote}', or drop local commits?",
+                    &[("local", local.as_str()), ("remote", remote.as_str())],
+                );
+                (
+                    title,
+                    vec![line],
+                    [("Rebase onto Remote", "Rebase onto Remote"), ("Don't Checkout", "Don't Checkout")]
+                        .into_iter()
+                        .collect(),
+                )
+            }
+            Some(GuardQuestion::OverwriteBranch { name }) => {
+                let title = tx.tx("Overwrite Branch {name}", &[("name", name.as_str())]);
+                let line = tx.tx("Overwriting '{name}' will drop local commits.", &[("name", name.as_str())]);
+                (
+                    title,
+                    vec![line],
+                    // The TS danger confirm's okLabel plus the dialog's
+                    // default cancel button.
+                    [("Drop Local Commits", "Drop Local Commits"), ("Cancel", "Cancel")].into_iter().collect(),
+                )
+            }
+            None => (String::new(), Vec::new(), Vec::new()),
         };
         let mut files = div().id("branch-popup-guard-files").flex().flex_col().gap(px(spacing.half));
-        for file in &question.files {
+        for file in &body {
             files = files.child(
                 Label::new(file.clone())
                     .font_family(typography.font_ui)
@@ -435,9 +1093,7 @@ impl BranchPopupOverlay {
             );
         }
         let mut rows = div().id("branch-popup-guard-rows").flex().flex_col().gap(px(spacing.half)).pt(px(spacing.one));
-        for (idx, (label, key)) in
-            [("Smart Checkout", "Smart Checkout"), ("Don't Checkout", "Don't Checkout")].into_iter().enumerate()
-        {
+        for (idx, (label, key)) in choices.into_iter().enumerate() {
             let theme_row = theme.clone();
             let active = idx == self.selected;
             rows = rows.child(
@@ -478,6 +1134,175 @@ impl BranchPopupOverlay {
             .child(files)
             .child(rows)
     }
+
+    /// The Create/Rename form body (promptBranchName/promptBranchRename's
+    /// dialog): the name input, its inline validation error or the host
+    /// error, the mode's checkbox, and the Cancel/Create (or Rename)
+    /// buttons.
+    fn form_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let tx = i18n::text_catalogs(cx);
+        let Some(form) = self.form.as_ref() else {
+            return div().id("branch-popup-form-empty").into_any_element();
+        };
+        let title = match form.mode {
+            FormMode::Create => match &form.source {
+                Some(source) => tx.tx("New Branch from '{name}'…", &[("name", source.as_str())]),
+                None => tx.tx("New Branch…", &[]),
+            },
+            FormMode::Rename => tx.tx("Rename Branch {name}", &[("name", form.from.as_str())]),
+        };
+        let error = self
+            .form_error(cx)
+            .map(|e| tx.tx(e.key, &e.params().iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>()))
+            .or_else(|| self.form_error_message.clone());
+        let input = form.name_input.clone();
+        let checkout = form.checkout;
+        let unset_upstream = form.unset_upstream;
+        let has_upstream = form.has_upstream;
+        let mode = form.mode;
+        let mut col = div()
+            .id("branch-popup-form")
+            .flex()
+            .flex_col()
+            .p(px(spacing.one_half))
+            .gap(px(spacing.one))
+            .child(
+                Label::new(title)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .font_weight(gpui_kit::gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.ink()),
+            )
+            .child(Input::new(&input).h(px(28.)).w_full().aria_label("New branch name:"))
+            .children(error.map(|e| {
+                Label::new(e)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.palette.danger)
+            }));
+        if mode == FormMode::Create {
+            col = col.child(
+                div()
+                    .id("branch-popup-form-checkout")
+                    .role(Role::CheckBox)
+                    .tab_index(0)
+                    .aria_label(tx.tx("Checkout branch", &[]))
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.half))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        this.uitest_toggle_form_checkout(cx);
+                    }))
+                    .child(
+                        Label::new(tx.tx("Checkout branch", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink_secondary()),
+                    )
+                    .when(checkout, |s| {
+                        s.child(
+                            Label::new("✓")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_ui))
+                                .text_color(theme.accent()),
+                        )
+                    }),
+            );
+        } else if has_upstream {
+            col = col.child(
+                div()
+                    .id("branch-popup-form-unset-upstream")
+                    .role(Role::CheckBox)
+                    .tab_index(0)
+                    .aria_label(tx.tx("Unset upstream branch", &[]))
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.half))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        if let Some(form) = this.form.as_mut() {
+                            form.unset_upstream = !form.unset_upstream;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        Label::new(tx.tx("Unset upstream branch", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink_secondary()),
+                    )
+                    .when(unset_upstream, |s| {
+                        s.child(
+                            Label::new("✓")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_ui))
+                                .text_color(theme.accent()),
+                        )
+                    }),
+            );
+        }
+        let primary_label = match mode {
+            FormMode::Create => tx.tx("Create", &[]),
+            FormMode::Rename => tx.tx("Rename", &[]),
+        };
+        col.child(
+            div()
+                .id("branch-popup-form-actions")
+                .flex()
+                .justify_end()
+                .gap(px(spacing.one))
+                .child(
+                    div()
+                        .id("branch-popup-form-cancel")
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .aria_label(tx.tx("Cancel", &[]))
+                        .px(px(spacing.one_half))
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(IslandsTheme::RADIUS.small))
+                        .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            this.form = None;
+                            this.form_error_message = None;
+                            cx.notify();
+                        }))
+                        .child(
+                            Label::new(tx.tx("Cancel", &[]))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_ui))
+                                .text_color(theme.ink_secondary()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("branch-popup-form-primary")
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .aria_label(primary_label.clone())
+                        .px(px(spacing.one_half))
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(IslandsTheme::RADIUS.small))
+                        .bg(theme.accent())
+                        .hover(|s| s.opacity(0.9))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.submit_form(window, cx);
+                        }))
+                        .child(
+                            Label::new(primary_label)
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_ui))
+                                .text_color(theme.palette.bg_popup),
+                        ),
+                ),
+        )
+        .into_any_element()
+    }
 }
 
 impl Render for BranchPopupOverlay {
@@ -493,6 +1318,7 @@ impl Render for BranchPopupOverlay {
         let left = ((vw - PANEL_WIDTH) / 2.0).max(0.0);
         let input = self.query_input.clone();
         let guard = self.guard.is_some();
+        let form = self.form.is_some();
         div()
             .id("branch-popup-overlay")
             .aria_label(tx.tx("Branches…", &[]))
@@ -550,6 +1376,8 @@ impl Render for BranchPopupOverlay {
                         )
                         .child(if guard {
                             self.guard_view(cx).into_any_element()
+                        } else if form {
+                            self.form_view(cx).into_any_element()
                         } else {
                             div()
                                 .id("branch-popup-list")
@@ -611,10 +1439,11 @@ mod tests {
             branch("alpha", false, false, None),
         ]);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["main", "alpha", "zeta", "beta"]);
-        assert!(rows[0].current);
-        assert_eq!(rows[0].detail, "origin/main");
-        assert_eq!(rows[1].detail, "", "no upstream renders no detail, not invented data");
+        assert_eq!(names, ["New Branch…", "main", "alpha", "zeta", "beta"]);
+        assert_eq!(rows[0].action, RowAction::NewBranch, "the New Branch… action row leads (BranchWidget.tsx:209)");
+        assert!(rows[1].current);
+        assert_eq!(rows[1].detail, "origin/main");
+        assert_eq!(rows[2].detail, "", "no upstream renders no detail, not invented data");
     }
 
     #[test]
@@ -622,14 +1451,28 @@ mod tests {
         // sortRemote filters `*/HEAD` (branches.ts:207).
         let rows = popup_rows(&[branch("origin/HEAD", true, false, None), branch("origin/dev", true, false, None)]);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["origin/dev"]);
+        assert_eq!(names, ["New Branch…", "origin/dev"]);
     }
 
     #[test]
     fn filter_rows_case_insensitive_substring_and_empty_passes_all() {
         let rows = vec![
-            BranchPopupRow { name: "feature/One".into(), detail: String::new(), remote: false, current: false },
-            BranchPopupRow { name: "main".into(), detail: String::new(), remote: false, current: true },
+            BranchPopupRow {
+                name: "feature/One".into(),
+                detail: String::new(),
+                tip: None,
+                remote: false,
+                current: false,
+                action: RowAction::Checkout,
+            },
+            BranchPopupRow {
+                name: "main".into(),
+                detail: String::new(),
+                tip: None,
+                remote: false,
+                current: true,
+                action: RowAction::Checkout,
+            },
         ];
         assert_eq!(filter_rows(&rows, "").len(), 2);
         assert_eq!(filter_rows(&rows, "   ").len(), 2);
@@ -648,11 +1491,15 @@ mod tests {
         );
         assert_eq!(
             next_step(&CheckoutOutcome::LocalChanges { files: vec!["a.rs".into()] }),
-            NextStep::Ask(GuardQuestion { files: vec!["a.rs".into()], removed: false })
+            NextStep::Ask(GuardQuestion::DirtyFiles { files: vec!["a.rs".into()], removed: false })
         );
         assert_eq!(
             next_step(&CheckoutOutcome::UntrackedFiles { files: vec!["new.txt".into()], removed: true }),
-            NextStep::Ask(GuardQuestion { files: vec!["new.txt".into()], removed: true })
+            NextStep::Ask(GuardQuestion::DirtyFiles { files: vec!["new.txt".into()], removed: true })
+        );
+        assert_eq!(
+            next_step(&CheckoutOutcome::LocalBranchAhead { local: "dev".into(), remote: "origin/dev".into() }),
+            NextStep::Ask(GuardQuestion::LocalBranchAhead { local: "dev".into(), remote: "origin/dev".into() })
         );
         assert_eq!(
             next_step(&CheckoutOutcome::CheckedOutInWorktree { branch: "dev".into(), path: "/wt".into() }),
@@ -708,7 +1555,7 @@ mod tests {
             ))
             .unwrap();
         match next_step(&outcome) {
-            NextStep::Ask(question) => assert_eq!(question.files, ["committed.txt"]),
+            NextStep::Ask(GuardQuestion::DirtyFiles { files, .. }) => assert_eq!(files, ["committed.txt"]),
             other => panic!("expected the guard question, got {other:?}"),
         }
 
@@ -726,6 +1573,232 @@ mod tests {
             ))
             .unwrap();
         assert!(matches!(next_step(&outcome), NextStep::Done | NextStep::DoneWithWarning { .. }));
+        drop(base);
+    }
+
+    #[test]
+    fn validate_branch_name_ports_the_ref_rules() {
+        // branchOps.ts:97-116: the empty/HEAD/character/range rules, then
+        // the local and remote conflict checks.
+        let branches = vec![branch("main", false, true, Some("origin/main")), branch("origin/dev", true, false, None)];
+        assert_eq!(validate_branch_name("", false, &branches).map(|e| e.key), Some("Branch name must not be empty"));
+        assert_eq!(validate_branch_name("  ", false, &branches).map(|e| e.key), Some("Branch name must not be empty"));
+        assert_eq!(validate_branch_name("HEAD", false, &branches).map(|e| e.key), Some("HEAD is a reserved keyword"));
+        assert_eq!(
+            validate_branch_name("bad name", false, &branches).map(|e| e.key),
+            Some("Branch name contains invalid characters")
+        );
+        assert_eq!(
+            validate_branch_name("a~b", false, &branches).map(|e| e.key),
+            Some("Branch name contains invalid characters")
+        );
+        for bad in ["-start", "end/", "a..b", "a//b", "@", "a@{b", ".hidden", "x.lock"] {
+            assert_eq!(
+                validate_branch_name(bad, false, &branches).map(|e| e.key),
+                Some("Invalid branch name"),
+                "{bad}"
+            );
+        }
+        assert_eq!(validate_branch_name("main", false, &branches).map(|e| e.key), Some("Branch '{n}' already exists"));
+        // Overwrite relaxes the local conflict (the create flow's
+        // overwrite guard sets it before the retry).
+        assert_eq!(validate_branch_name("main", true, &branches), None);
+        assert_eq!(
+            validate_branch_name("origin/dev", false, &branches).map(|e| e.key),
+            Some("Branch name '{n}' conflicts with a remote branch")
+        );
+        // A name that would collide as a prefix/suffix path of an existing
+        // local branch (main vs main/x).
+        let with_nested = vec![branch("main", false, true, None), branch("main/x", false, false, None)];
+        let error = validate_branch_name("main/y", false, &with_nested).unwrap();
+        assert_eq!(error.key, "Branch name '{n}' conflicts with '{collision}'");
+        assert_eq!(error.params(), [("n", "main/y".to_string()), ("collision", "main".to_string())]);
+        assert_eq!(validate_branch_name("fresh", false, &branches), None);
+    }
+
+    #[test]
+    fn validate_rename_rejects_the_same_name_and_conflicts() {
+        // promptBranchRename (branchOps.ts:815-846): unchanged name asks
+        // for a new one, a free name passes, an occupied one collides.
+        let branches = vec![branch("main", false, true, None), branch("dev", false, false, None)];
+        assert_eq!(validate_rename("main", "main", &branches).map(|e| e.key), Some("Enter a new name"));
+        assert_eq!(validate_rename("main", "dev", &branches).map(|e| e.key), Some("Branch '{n}' already exists"));
+        assert_eq!(validate_rename("main", "renamed", &branches), None);
+    }
+
+    #[test]
+    fn create_form_seeds_the_suggestion_and_checkout_default() {
+        // branchOps.ts:397-406/409: `${source}-copy` from the selected row,
+        // the current branch without one, checkout default on.
+        let current = BranchPopupRow {
+            name: "main".into(),
+            detail: String::new(),
+            tip: None,
+            remote: false,
+            current: true,
+            action: RowAction::Checkout,
+        };
+        let source = BranchPopupRow {
+            name: "dev".into(),
+            detail: String::new(),
+            tip: None,
+            remote: false,
+            current: false,
+            action: RowAction::Checkout,
+        };
+        assert_eq!(create_form(Some(&source), Some(&current)), ("dev-copy".into(), true));
+        assert_eq!(create_form(None, Some(&current)), ("main".into(), true));
+        assert_eq!(create_form(None, None), (String::new(), true));
+    }
+
+    /// The real-host create/rename flow: `vcs_create_branch` then
+    /// `vcs_rename_branch` on a scratch repo, the popup's host seam.
+    #[test]
+    fn create_then_rename_branch_through_the_host() {
+        let (base, root) = super::super::tests::temp_repo();
+        let host = super::super::tests::open_host(&root);
+        // Create from HEAD without checkout.
+        let outcome = host
+            .runtime()
+            .block_on(ide_host::ops::vcs::vcs_create_branch(
+                host.host(),
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                None,
+                "topic".into(),
+                None,
+                false,
+                None,
+                None,
+                None,
+                None,
+            ))
+            .unwrap();
+        assert!(outcome.created.is_some(), "the branch was created");
+        let branches = host
+            .runtime()
+            .block_on(ide_host::ops::vcs::vcs_branches(
+                host.host(),
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                None,
+            ))
+            .unwrap();
+        let rows = popup_rows(&branches);
+        assert!(rows.iter().any(|r| r.name == "topic" && !r.current), "topic listed, not current");
+
+        // Rename it.
+        host.runtime()
+            .block_on(ide_host::ops::vcs::vcs_rename_branch(
+                host.host(),
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                None,
+                "topic".into(),
+                "renamed-topic".into(),
+                false,
+            ))
+            .unwrap();
+        let branches = host
+            .runtime()
+            .block_on(ide_host::ops::vcs::vcs_branches(
+                host.host(),
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                None,
+            ))
+            .unwrap();
+        let rows = popup_rows(&branches);
+        assert!(rows.iter().any(|r| r.name == "renamed-topic"), "the renamed branch is listed");
+        assert!(rows.iter().all(|r| r.name != "topic"), "the old name is gone");
+        drop(base);
+    }
+
+    #[test]
+    fn overwrite_plan_confirms_only_when_commits_would_drop() {
+        // branchOps.ts:476-494: merge-base == existing tip means the
+        // branch is behind the start point, overwriting drops nothing;
+        // any other merge-base (or none) drops local commits and asks.
+        assert!(!overwrite_needs_confirm(Some("abc"), "abc"));
+        assert!(overwrite_needs_confirm(Some("def"), "abc"));
+        assert!(overwrite_needs_confirm(None, "abc"));
+    }
+
+    /// The overwrite path through the real host: creating over an
+    /// existing branch whose merge-base with HEAD differs from its tip
+    /// is the confirm case (the guard question), and the merge-base ==
+    /// tip case overwrites directly without a confirm.
+    #[test]
+    fn overwrite_plan_through_the_host() {
+        let (base, root) = super::super::tests::temp_repo();
+        let host = super::super::tests::open_host(&root);
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(&root).output().unwrap();
+            if !out.status.success() {
+                panic!("git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+            }
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        // A branch with its own commit (its tip is NOT the merge-base
+        // with HEAD — dropping it would lose that commit).
+        git(&["checkout", "-q", "-b", "side"]);
+        std::fs::write(root.join("committed.txt"), "side\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "side"]);
+        let side_tip = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "-"]);
+
+        let branches = host
+            .runtime()
+            .block_on(ide_host::ops::vcs::vcs_branches(
+                host.host(),
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                None,
+            ))
+            .unwrap();
+        let rows = popup_rows(&branches);
+        let tip = rows
+            .iter()
+            .find(|r| r.name == "side" && !r.remote)
+            .and_then(|r| r.tip.clone())
+            .expect("side's tip came back from vcs_branches");
+        assert_eq!(tip, side_tip);
+
+        // Confirm case: merge-base(side tip, HEAD) != side tip.
+        let base_commit = host
+            .runtime()
+            .block_on(ide_host::ops::vcs::vcs_merge_base(
+                host.host(),
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                None,
+                tip.clone(),
+                "HEAD".into(),
+            ))
+            .unwrap()
+            .expect("the branches share history");
+        assert!(overwrite_needs_confirm(Some(&base_commit), &tip), "the side commit would drop");
+
+        // No-confirm case: a branch at HEAD's ancestor — merge-base == tip.
+        let head = git(&["rev-parse", "HEAD"]);
+        assert!(!overwrite_needs_confirm(Some(&head), &head));
+
+        // The confirm's Drop Local Commits answer: create with overwrite
+        // moves the branch tip (branchOps.ts:491-494 → vcs_create_branch
+        // overwrite).
+        let outcome = host
+            .runtime()
+            .block_on(ide_host::ops::vcs::vcs_create_branch(
+                host.host(),
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                None,
+                "side".into(),
+                None,
+                false,
+                Some(true),
+                Some(side_tip.clone()),
+                None,
+                None,
+            ))
+            .unwrap();
+        assert!(outcome.created.is_some(), "overwrite created over the existing branch");
+        git(&["checkout", "-q", "side"]);
+        assert_eq!(git(&["rev-parse", "HEAD"]), head, "the branch tip moved to the start point");
         drop(base);
     }
 }
@@ -811,11 +1884,12 @@ mod window_tests {
             .unwrap();
         cx.run_until_parked();
         cx.update_window(_window, |_, window, cx| {
-            // Sorted: current first, then the feature branch.
+            // Sorted: the New Branch… action row, then current first,
+            // then the feature branch.
             let names: Vec<&str> = popup.read(cx).visible_rows().iter().map(|r| r.name.as_str()).collect();
-            assert_eq!(names, ["main", "feature/one"]);
+            assert_eq!(names, ["New Branch…", "main", "feature/one"]);
             // Selecting the current branch: closed, no checkout event.
-            popup.update(cx, |popup, cx| popup.uitest_select(0, window, cx));
+            popup.update(cx, |popup, cx| popup.uitest_select(1, window, cx));
         })
         .unwrap();
         cx.run_until_parked();

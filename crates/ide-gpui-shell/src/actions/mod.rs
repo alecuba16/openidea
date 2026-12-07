@@ -71,6 +71,11 @@ pub enum ShellAction {
     /// vcs.branches (Branches…, actions.tsx:1151): open the Git
     /// Branches popup over `vcs_branches`.
     OpenBranchesPopup,
+    /// vcs.newBranch (New Branch…, BranchWidget.tsx:209): open the Create
+    /// form of the branches popup (source = HEAD). Runs the popup's own
+    /// open when the popup is up; from elsewhere it opens the popup on
+    /// the form.
+    OpenNewBranchForm,
     RepeatDocSearch(bool),
     OpenDocSearch(bool),
     ShowHoverAtCaret,
@@ -590,6 +595,11 @@ fn install_vcs(cx: &App) {
     // vcs.branches (actions.tsx:1151, title "Branches…", when VCS): opens
     // the Git Branches popup (A5-1); the TS ships no preset binding.
     register(cx, spec("vcs.branches", "Branches…", Some("vcsAvailable"), None, ShellAction::OpenBranchesPopup));
+    // vcs.newBranch (New Branch…, BranchWidget.tsx:209): the Create form
+    // with no source row. The preset JSONs already carry the TS binding
+    // parity (intellij ⌥⌘N, BranchWidget.tsx:333 shares it with Inline);
+    // the spec wires the id so the keymap's binding fires.
+    register(cx, spec("vcs.newBranch", "New Branch…", Some("vcsAvailable"), None, ShellAction::OpenNewBranchForm));
     // run.rerun's old run.is_focused gate is replaced by when; the Meta+R
     // collision with find.replaceInFile resolves by these clauses.
     register(

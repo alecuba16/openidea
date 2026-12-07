@@ -1651,6 +1651,21 @@ impl Shell {
     /// refreshes the status bar's branch label (collect_branch); the
     /// backend's VcsChanged emission stays the fallback refresh path.
     fn open_branches_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_branches_popup_inner(false, window, cx);
+    }
+
+    /// vcs.newBranch (New Branch…, BranchWidget.tsx:209): the popup's
+    /// Create form with no source row — straight to the form when the
+    /// popup is up, else the popup opens on it.
+    fn open_new_branch_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(popup) = self.branch_popup.clone() {
+            popup.update(cx, |popup, cx| popup.open_create_form(None, window, cx));
+            return;
+        }
+        self.open_branches_popup_inner(true, window, cx);
+    }
+
+    fn open_branches_popup_inner(&mut self, on_form: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.state, ShellState::Ready { .. }) {
             return;
         }
@@ -1701,6 +1716,48 @@ impl Shell {
                                 shell.focus_editor_after_overlay(window, cx);
                                 cx.notify();
                             }
+                            ide_gpui_shell::vcs::branches::BranchPopupEvent::Created {
+                                branch,
+                                checked_out,
+                                warning,
+                            } => {
+                                shell.branch_popup = None;
+                                if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                                    vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                                }
+                                let tx = i18n::text_catalogs(cx);
+                                let key = if *checked_out {
+                                    "Created and checked out {value}"
+                                } else {
+                                    "Created branch {value}"
+                                };
+                                ide_gpui_shell::notifications::notify(
+                                    NotificationLevel::Info,
+                                    &tx.tx(key, &[("value", branch.as_str())]),
+                                    warning.clone().map(|f| f.join("\n")),
+                                );
+                                if warning.is_some() {
+                                    shell.refresh_notifications(cx);
+                                }
+                                shell.focus_editor_after_overlay(window, cx);
+                                cx.notify();
+                            }
+                            ide_gpui_shell::vcs::branches::BranchPopupEvent::Renamed { from, to } => {
+                                shell.branch_popup = None;
+                                if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                                    vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                                }
+                                ide_gpui_shell::notifications::notify(
+                                    NotificationLevel::Info,
+                                    &i18n::text_catalogs(cx).tx(
+                                        "Renamed branch {name} to {to}",
+                                        &[("name", from.as_str()), ("to", to.as_str())],
+                                    ),
+                                    None,
+                                );
+                                shell.focus_editor_after_overlay(window, cx);
+                                cx.notify();
+                            }
                             ide_gpui_shell::vcs::branches::BranchPopupEvent::Closed => {
                                 shell.branch_popup = None;
                                 shell.focus_editor_after_overlay(window, cx);
@@ -1710,7 +1767,13 @@ impl Shell {
                     },
                 )
                 .detach();
-                overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
+                overlay.update(cx, |overlay, cx| {
+                    if on_form {
+                        overlay.open_create_form(None, window, cx);
+                    } else {
+                        overlay.focus_input(window, cx);
+                    }
+                });
                 shell.branch_popup = Some(overlay);
                 cx.notify();
             });
@@ -3637,6 +3700,41 @@ impl Shell {
                     Err(format!("expect_branch_guard: expected {}, guard is {}", want, u8::from(open)))
                 }
             }
+            Action::BranchRowAction(idx, action) => {
+                let Some(popup) = self.branch_popup.clone() else {
+                    return Err("branch_row_action: the branches popup is not open".into());
+                };
+                popup.update(cx, |popup, cx| popup.uitest_row_action(*idx, action, window, cx));
+                Ok(())
+            }
+            Action::BranchFormSet(value) => {
+                let Some(popup) = self.branch_popup.clone() else {
+                    return Err("branch_form_set: the branches popup is not open".into());
+                };
+                popup.update(cx, |popup, cx| popup.uitest_set_form_name(value, window, cx));
+                Ok(())
+            }
+            Action::BranchFormCheckout => {
+                let Some(popup) = self.branch_popup.clone() else {
+                    return Err("branch_form_checkout: the branches popup is not open".into());
+                };
+                popup.update(cx, |popup, cx| popup.uitest_toggle_form_checkout(cx));
+                Ok(())
+            }
+            Action::BranchFormSubmit => {
+                let Some(popup) = self.branch_popup.clone() else {
+                    return Err("branch_form_submit: the branches popup is not open".into());
+                };
+                popup.update(cx, |popup, cx| popup.uitest_submit_form(window, cx));
+                Ok(())
+            }
+            Action::ExpectBranchForm(want) => {
+                let Some(popup) = self.branch_popup.as_ref() else {
+                    return Err("expect_branch_form: the branches popup is not open".into());
+                };
+                let got = popup.read(cx).form_mode().unwrap_or(0);
+                if got == *want { Ok(()) } else { Err(format!("expect_branch_form: expected {want}, form is {got}")) }
+            }
             Action::ExpandTree(name) => {
                 let row = self
                     .uitest_find_row(name, cx)
@@ -4901,6 +4999,7 @@ impl Shell {
             A::ActivateStructure => self.activate_structure(window, cx),
             A::ActivateCommit => self.activate_left_window(LeftWindow::Commit, window, cx),
             A::OpenBranchesPopup => self.open_branches_popup(window, cx),
+            A::OpenNewBranchForm => self.open_new_branch_form(window, cx),
             A::ActivateGit => self.activate_bottom_window(BottomWindow::Git, window, cx),
             A::ActivateTerminal => self.activate_bottom_window(BottomWindow::Terminal, window, cx),
             A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),

@@ -130,6 +130,18 @@ pub enum Action {
     /// The branches-popup guard assert (A5-1): 1 = the dirty-tree guard
     /// question is up, 0 = it is not.
     ExpectBranchGuard(u8),
+    /// The branches-popup row context action (A5-2): the branchMenu.ts
+    /// entry for a row (rename / newFrom / copy).
+    BranchRowAction(usize, String),
+    /// The branches-popup form name field set (A5-2).
+    BranchFormSet(String),
+    /// The branches-popup Create form checkout checkbox toggle (A5-2).
+    BranchFormCheckout,
+    /// The branches-popup form submit (A5-2).
+    BranchFormSubmit,
+    /// The branches-popup form assert (A5-2): 1 = the Create form, 2 =
+    /// the Rename form, 0 = no form.
+    ExpectBranchForm(u8),
     /// The gutter-marks count assert: how many diagnostic marks the pane
     /// paints right now (S4's highlighting-level gate surface).
     ExpectGutterMarks(usize),
@@ -329,6 +341,11 @@ impl Action {
             Action::ExpectBranchRows(_) => "expect_branch_rows",
             Action::ClickBranchRow(_) => "click_branch_row",
             Action::ExpectBranchGuard(_) => "expect_branch_guard",
+            Action::BranchRowAction(_, _) => "branch_row_action",
+            Action::BranchFormSet(_) => "branch_form_set",
+            Action::BranchFormCheckout => "branch_form_checkout",
+            Action::BranchFormSubmit => "branch_form_submit",
+            Action::ExpectBranchForm(_) => "expect_branch_form",
             Action::ExpectGutterMarks(_) => "expect_gutter_marks",
             Action::ExpectBreakpointMarks(_) => "expect_breakpoint_marks",
             Action::ExpectSemanticTokens(_) => "expect_semantic_tokens",
@@ -600,6 +617,37 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 match n.parse::<u8>() {
                     Ok(n) if n <= 1 => Action::ExpectBranchGuard(n),
                     _ => return Err(format!("line {}: expect_branch_guard needs 0|1, got '{}'", idx + 1, n)),
+                }
+            }
+            "branch_row_action" => {
+                let rest = rest.trim();
+                let mut parts = rest.splitn(2, char::is_whitespace);
+                let n = parts.next().unwrap_or("");
+                let action = parts.next().unwrap_or("").trim().to_string();
+                match n.parse::<usize>() {
+                    Ok(n) if ["rename", "newFrom", "copy", "new"].contains(&action.as_str()) => {
+                        Action::BranchRowAction(n, action)
+                    }
+                    _ => {
+                        return Err(format!(
+                            "line {}: branch_row_action needs a row index and new|rename|newFrom|copy, got '{}'",
+                            idx + 1,
+                            rest
+                        ));
+                    }
+                }
+            }
+            "branch_form_set" => {
+                let value = arg(verb, rest, idx)?;
+                Action::BranchFormSet(value.to_string())
+            }
+            "branch_form_checkout" => Action::BranchFormCheckout,
+            "branch_form_submit" => Action::BranchFormSubmit,
+            "expect_branch_form" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 2 => Action::ExpectBranchForm(n),
+                    _ => return Err(format!("line {}: expect_branch_form needs 0|1|2, got '{}'", idx + 1, n)),
                 }
             }
             "press_modifier" => {
