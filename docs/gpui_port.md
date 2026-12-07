@@ -95,26 +95,37 @@ PARITY CAMPAIGN (user hard directive: one area to quorum-verified
 100% at a time, quorum of reviewers establishes parity, swarm
 implements, parity comparison iterates). Area: VCS. Round-1 quorum
 DONE (3 independent maps at gpui-evidence/vcs-parity-quorum/{a,b,c}.md):
-sheep ~29% (12/42 PORTED), sloth ~27% (12/45), snail ~26% (10/38) —
 consensus ~27% parity; host backend nearly complete (~150 ops, ~33
-used by shell), gaps are almost all shell UI. Quorum members stopped
-after delivery; round-1 swarm spawned on disjoint files: frog =
-gutter change markers + blame (worktree ../gpui-vcs-blame), goat =
-panel row ops + commit completion (../gpui-vcs-panel), hare = log
-depth + vcs.log.* family (../gpui-vcs-log); briefs at
-gpui-evidence/vcs-slices/{blame,panel,log}/brief.md. Each lane: review
-at source, gate on integrated tree, commit, board. Round-2 queued:
-shelf/changelists/patch, tags/worktrees/clone/remotes-edit,
-interactive rebase (host rebase_editor.rs fully built, unused), diff
-dialog family, commit amend-target, branch extras (favorites,
-compare, rebase-onto), copy/open-on-remote helpers, unavailable-repos
-banner; SVN IN SCOPE (user ruling 2026-12-07: all 18 svn.* ids are a round-N
-lane, ~L, host ops complete — svn.rs 36 pub fns, domain macro :1324);
-local history SCHEDULABLE (penguin brief verified right: LocalHistory
-store exists in ide_workspace, opened project.rs:253, ops in
-ops/history.rs; quorum B/C "no host store" claim wrong). Iterate
+used by shell), gaps are almost all shell UI.
+ROUND-1 LANDED: slice 1 blame/markers 48a7f9323 (frog; coordinator
+review caught 1 defect: hardcoded English blame-age unit words vs TS
+Intl.RelativeTimeFormat — fixed blame_age(count,unit)+catalog keys,
+en +5 ago family / zh +5; frog session stopped, worktree kept for
+review trail).
+ROUND-1 RUNNING: goat = panel row ops + commit completion
+(../gpui-vcs-panel), hare = log depth + vcs.log.* family
+(../gpui-vcs-log); briefs at gpui-evidence/vcs-slices/{panel,log}/brief.md.
+ROUND-2 SPAWNED: squid on shelf/changelists/patches
+(../gpui-vcs-shelf, brief vcs-slices/shelf/brief.md, 33 ids).
+ROUND-2 BRIEFS READY (spawn as workers free): tags/worktrees/clone/
+remotes (vcs-slices/tags/brief.md, 14 ids), interactive rebase
+(vcs-slices/rebase/brief.md, 9 ids, host editor fully built), SVN
+(vcs-slices/svn/brief.md, all 18 svn.* ids, USER RULING: in scope),
+local history (vcs-slices/lhistory/brief.md, 4 ids, host store
+verified project.rs:253 + ops/history.rs — quorum B/C wrong). Diff
+dialog family brief NOT yet written (waits for goat's diff/mod.rs
+unstage-hunk to land). Also queued: commit amend-target, branch
+extras (favorites, compare, rebase-onto), copy/open-on-remote
+helpers, unavailable-repos banner. On each report: review at source,
+gate on integrated tree, commit, board, spawn next lane. Iterate
 until quorum-recheck = 100%, then next area (editor 262 ids, run
 188, database 73, debugger 69).
+KNOWN CATALOG DEBT (pre-existing at HEAD, verified by receiver sweep
+2026-12-07): 66 en / 5 zh tx-receivers missing catalog keys
+(stash/breakpoints/agents lanes — e.g. 'Pop Stash', 'View
+Breakpoints', 'WIP', 'Press Enter to confirm', zh 'Name
+<mail@example.com>'). NOT any single lane's defect; fold into a
+small cleanup lane or per-lane going forward.
 Inline-completion lane landed as c51bebb0f (ghost text via
 lsp_inline_completion, six editor.inlineCompletion.* actions, kit
 vendor wrappers pub(crate) workaround, en +6; zh restyle by the worker
