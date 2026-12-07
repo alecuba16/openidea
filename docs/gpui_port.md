@@ -305,18 +305,32 @@ _browser slots), dialogs_render, panels (working copies format check
   (monkey, ../gpui-vcs-logdepth), core-tail 20 ids (lizard,
   ../gpui-vcs-coretail: git extras 6, show/view 9, core palette 5);
   disputed/displaced blocks (commit-checks pipeline, abort-continue,
-  stash/panel family, patch.*, surface-without-id remainder) on hold
+  stash/panel family, patch._, surface-without-id remainder) on hold
   for the A verdict + fold. Sweep follow-ups: 2 unregistered ids
   fixed inline (2b65ea10f); 33 VCS catalog keys → spider lane
-  (../gpui-vcs-catalog).
+  (../gpui-vcs-catalog), landed c100b084f. Banner delivered (snake,
+  integration pending coordinator gates).
+  ROUND-3 FOLD (spider, vcs-parity-quorum/fold.md, every id
+  re-verified at tip c100b084f): denominator 237 (B's); 103
+  REGISTERED + 39 SURFACE-WITHOUT-ID (row-op ruling) = 142 covered
+  (60%), 82 IN-FLIGHT, 13 MISSING. RULING (chick): the 7
+  commit-check pipeline ids (analysis/tests/todo/commitChecks/
+  commitTests + dynamic postCommit_) are INTERNAL-REGISTRY, not
+  user-invocable palette actions (postCommitChecks.tsx:120,199) —
+  excluded, denominator 230. Projection: 224/230 (97.4%) once the
+  4 building lanes land; residue tail → snake closes to 230/230
+  by fold policy. Round-4 fresh 3-reviewer quorum after all lanes
+  land certifies before any next-area ruling (editor 262, run 188,
+  database 73, debugger 69).
   ROUND-3 IN FLIGHT: branch extras (squid, ../gpui-vcs-branchextras
   — favorites store pair + update + rebaseOnto + compare editor tab
-  - checkoutAndRebase), unavailable-repos banner (snake,
-    ../gpui-vcs-banner, 0 ids, vcs_roots unavailable flag, real end-
-    to-end fabrication per brief), VCS catalog debt 33 keys (spider,
-    ../gpui-vcs-catalog), log-depth 39 ids (monkey,
-    ../gpui-vcs-logdepth), core-tail 20 ids (lizard,
-    ../gpui-vcs-coretail), reviewer A verdict (parrot).
+  - checkoutAndRebase, owns vcs.log.branches.update), log-depth 38
+    ids (monkey, ../gpui-vcs-logdepth; branches.update skipped →
+    branch-extras), core-tail 20 ids (lizard, ../gpui-vcs-coretail),
+    stashw 18 ids (parrot, ../gpui-vcs-stashw), residue tail 10 ids
+    (snake, ../gpui-vcs-residue: revertResolved, mergeRebase, branch,
+    marks, shelf.showDiffNewTab, worktree.openReview + palette twins
+    rollback/showStashes/refresh + gutter group id).
     On each report: review at source, gate on integrated tree
     (exit-code-safe clippy), commit, board, reassign. Iterate until
     quorum-recheck = 100%, then next area (editor 262 ids, run 188,
