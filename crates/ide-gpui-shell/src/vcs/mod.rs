@@ -855,7 +855,7 @@ impl VcsToolWindow {
 
     /// Commit and Push (CommitView.tsx:1593-1600 `runner.run(true)`): the
     /// same pipeline, the push follows a successful commit.
-    fn commit_and_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn commit_and_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_with(true, window, cx);
     }
 
@@ -1367,7 +1367,7 @@ impl VcsToolWindow {
     /// (commitStore.ts:662-679 fires the watch and lets the channel
     /// callback deliver — awaiting the op would block, it loops until
     /// cancelled); closing cancels the request (`cancelRequest`).
-    fn toggle_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.history_open {
             self.close_history(cx);
             self._history_load = None;

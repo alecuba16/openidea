@@ -8081,6 +8081,21 @@ impl Shell {
                     });
                 }
             }
+            // vcs.commitAndPush / vcs.showMessageHistory (actions.tsx:496/
+            // 539): act on the Commit tool window's panel; outside Ready
+            // there is no panel to act on.
+            A::CommitAndPush => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    let vcs = vcs.clone();
+                    vcs.update(cx, |vcs, cx| vcs.commit_and_push(window, cx));
+                }
+            }
+            A::ShowMessageHistory => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    let vcs = vcs.clone();
+                    vcs.update(cx, |vcs, cx| vcs.toggle_history(window, cx));
+                }
+            }
             A::SelectAmendTarget => {
                 if let ShellState::Ready { vcs, .. } = &self.state {
                     let vcs = vcs.clone();

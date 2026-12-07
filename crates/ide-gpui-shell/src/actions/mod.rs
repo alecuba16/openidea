@@ -74,6 +74,12 @@ pub enum ShellAction {
     /// vcs.toggleAmend (actions.tsx:510): flips the commit panel's Amend
     /// checkbox; toggled state lives in the panel.
     ToggleAmend,
+    /// vcs.commitAndPush (actions.tsx:496): the Commit panel's commit
+    /// flow with the push step armed.
+    CommitAndPush,
+    /// vcs.showMessageHistory (actions.tsx:539): opens the commit
+    /// panel's message-history picker.
+    ShowMessageHistory,
     /// vcs.selectAmendTarget (amendTargets.ts:5, hidden): opens the commit
     /// panel's amend-target picker.
     SelectAmendTarget,
@@ -884,6 +890,21 @@ fn install_vcs(cx: &App) {
     // vcs.toggleAmend (actions.tsx:510, when VCS): flips the commit panel's
     // Amend checkbox; no preset binding in TS.
     register(cx, spec("vcs.toggleAmend", "Amend", Some("vcsAvailable"), None, ShellAction::ToggleAmend));
+    // vcs.commitAndPush (actions.tsx:496, when VCS): the Commit panel's
+    // commit flow with push armed; no preset binding in TS.
+    register(cx, spec("vcs.commitAndPush", "Commit and Push…", Some("vcsAvailable"), None, ShellAction::CommitAndPush));
+    // vcs.showMessageHistory (actions.tsx:539, when VCS): the Commit
+    // panel's message-history picker; no preset binding in TS.
+    register(
+        cx,
+        spec(
+            "vcs.showMessageHistory",
+            "Show Commit Message History",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::ShowMessageHistory,
+        ),
+    );
     // vcs.selectAmendTarget (amendTargets.ts:5, hidden like actions.tsx:524):
     // the picker's programmatic entry.
     register(
