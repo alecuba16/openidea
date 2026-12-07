@@ -73,7 +73,7 @@ as slices are defined, never delete history — supersede instead.
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
 | run              | config editor (EditConfigsDialog/ConfigForm/ConfigChooser), runList/applySettings/attach/test reports, producers, services pane rows, Tomcat/JVM panels, test tree, console links/filters, remote run | Not started |
 | vcs              | branch ops (create/checkout/rebase/stash/shelf/push/pull), log+graph, blame, shelf/patches, SVN browser, BranchWidget, commit amend/recent messages/author override, DiffEditor depth                 | Not started |
-| settings         | keymap editor page, appearance/theme pages, per-language pages, fileTypes, list row kind (risk 13)                                                                                                    | Not started |
+| settings         | keymap editor page, appearance/theme pages, per-language pages, fileTypes, list row kind (risk 13)                                                                                                    | In progress |
 | terminal         | link detection (OSC 8 + URL click), font zoom, find-in-terminal, scrollback setting, splits verify, shell-integration marks                                                                           | Not started |
 | problems/history | not surveyed (small surfaces)                                                                                                                                                                         | Unverified  |
 
@@ -82,11 +82,18 @@ as slices are defined, never delete history — supersede instead.
 Last session ended clean: tree clean at `c263bd8b4` (A3 keymap page
 landed: 08b40d0a1 12-preset parity + c263bd8b4 the page itself; A2 complete
 before it; perf+UI audit fix lanes before that), swarm empty. A3 next
-slices: appearance/theme pages, per-language pages, fileTypes (briefs not
-written yet; keymap survey brief consumed). Deferred keymap items on record:
+slices: File Types page + Local History rows + Java/Node/Go/Python
+row-pages in flight (frog lane, brief at
+`gpui-evidence/a3-settings-remainder/brief.md`). Deferred keymap items on record:
 mouse shortcuts, IntelliJ XML import, JSON export, settings search
 dynamicLabels. Deferred UI findings live in perf/ui-foundations.md (spacing
-sweep, div-button migration to a shared primitive, vcs palette). The session
+sweep, div-button migration to a shared primitive, vcs palette). Deferred
+settings-page items on record (survey
+`gpui-evidence/a3-settings-survey/brief.md`, cut for honesty: no consumer
+or no shell surface yet): appearance depth rows (showMainToolbar, showStatusBar,
+navigationBar, compact mode, main menu style), presentation assistant page,
+notifications rows + groups map, dateFormats rows; plus node.runTarget (A6),
+interpreter-list UIs, jsonSchemas page. The session
 branch is fast-forwarded into `gpui` (same tip); `gpui` is the porting line —
 session branches check out on top of it and ff back into it (see the
 openidea_builder skill). `origin/gpui` is 74 commits behind local: push only
@@ -124,13 +131,14 @@ menu_model ruling, keymap list row kind (risk 13).
 
 ## Todo (next actions)
 
-1. **Settings keymap page** — from parity checklists. TS `settingsPages.ts` +
-   pages/keymap. Files: `settings/model.rs` (page registry), new
-   `settings/keymap_page.rs`. Blocks the debugger config picker breadth too.
-   Survey brief done: `~/.jcode/scratch/gpui-evidence/keymap-survey/brief.md`
-   (TS KeymapPage.tsx 577 LOC; Rust keymap parser/store already exists at
-   `ide-gpui/src/platform/keymap.rs` + presets — no blocker; open decision:
-   ship 8 Rust presets vs TS 12 before the page lane).
+1. **Settings File Types + language pages** — A3 remainder in flight (frog
+   lane, brief at
+   `~/.jcode/scratch/gpui-evidence/a3-settings-remainder/brief.md`): File
+   Types page (custom body, Recognized/Ignored tabs), Local History rows,
+   Java/Node/Go/Python row-pages. Keymap page landed (08b40d0a1 +
+   c263bd8b4); appearance depth, presentation assistant, notifications,
+   dateFormats cut for honesty (no consumer or shell surface), on record in
+   the resume state.
 2. **VCS branch ops** — BranchWidget + branch create/checkout/stash/push/pull
    via `vcs/` ops. TS branchOps.ts 1941 LOC as reference. Survey brief done:
    `~/.jcode/scratch/gpui-evidence/vcs-branch-survey/brief.md`
