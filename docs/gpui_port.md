@@ -293,14 +293,30 @@ _browser slots), dialogs_render, panels (working copies format check
   both sides, verified). Lane gates: fmt, clippy 0, nextest
   1440/1440. Integration: clean auto-merge, Integrated: nextest
   1449/1449 (1439 + 10), locale known-failure only.
+  ROUND-3 QUORUM RECHECK (2026-12-07): 3 fresh-context reviewers
+  against tip. B (lizard, recheck-b.md): ~59% (140/237), 90 missing,
+  5/5 spot-checks real; read one commit stale (2b1e18fa6) — its
+  commitAndPush/showMessageHistory flags already fixed by micro-fix
+  2b65ea10f. C (monkey, recheck-c.md): 64% (149/236), 76 missing,
+  5/5 spot-checks real. A (parrot) still running. Methodology delta:
+  B counts surface-without-id as missing, C counts it covered under
+  the standing row-op ruling — fold reconciles. Cross-validated
+  missing blocks turned into lanes immediately: log-depth 39 ids
+  (monkey, ../gpui-vcs-logdepth), core-tail 20 ids (lizard,
+  ../gpui-vcs-coretail: git extras 6, show/view 9, core palette 5);
+  disputed/displaced blocks (commit-checks pipeline, abort-continue,
+  stash/panel family, patch.*, surface-without-id remainder) on hold
+  for the A verdict + fold. Sweep follow-ups: 2 unregistered ids
+  fixed inline (2b65ea10f); 33 VCS catalog keys → spider lane
+  (../gpui-vcs-catalog).
   ROUND-3 IN FLIGHT: branch extras (squid, ../gpui-vcs-branchextras
   — favorites store pair + update + rebaseOnto + compare editor tab
   - checkoutAndRebase), unavailable-repos banner (snake,
     ../gpui-vcs-banner, 0 ids, vcs_roots unavailable flag, real end-
-    to-end fabrication per brief), parity coverage sweep (spider,
-    quorum-recheck basis: census-vs-registered table, deviations
-    inventory, open follow-ups showMessageHistory/copyPatch wiring,
-    VCS-owned catalog debt → vcs-parity-quorum/recheck-basis.md).
+    to-end fabrication per brief), VCS catalog debt 33 keys (spider,
+    ../gpui-vcs-catalog), log-depth 39 ids (monkey,
+    ../gpui-vcs-logdepth), core-tail 20 ids (lizard,
+    ../gpui-vcs-coretail), reviewer A verdict (parrot).
     On each report: review at source, gate on integrated tree
     (exit-code-safe clippy), commit, board, reassign. Iterate until
     quorum-recheck = 100%, then next area (editor 262 ids, run 188,
