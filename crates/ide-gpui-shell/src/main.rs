@@ -3355,6 +3355,95 @@ impl Shell {
                 });
                 Ok(())
             }
+            Action::KeymapSearch(text) => {
+                let Some(settings) = self.settings_window.clone() else {
+                    return Err("keymap_search: settings overlay not open".into());
+                };
+                let text = text.clone();
+                settings.update(cx, |settings, cx| {
+                    let Some(page) = settings.keymap_page() else {
+                        return Err("keymap_search: settings not on the Keymap page".to_string());
+                    };
+                    page.update(cx, |page, cx| page.set_query(&text, window, cx));
+                    Ok(())
+                })
+            }
+            Action::KeymapSelectAction(id) => {
+                let Some(settings) = self.settings_window.clone() else {
+                    return Err("keymap_select_action: settings overlay not open".into());
+                };
+                let id = id.clone();
+                settings.update(cx, |settings, cx| {
+                    let Some(page) = settings.keymap_page() else {
+                        return Err("keymap_select_action: settings not on the Keymap page".to_string());
+                    };
+                    page.update(cx, |page, cx| page.select_action(&id, cx));
+                    Ok(())
+                })
+            }
+            Action::KeymapAddBinding(id, binding) => {
+                let Some(settings) = self.settings_window.clone() else {
+                    return Err("keymap_add_binding: settings overlay not open".into());
+                };
+                let (id, binding) = (id.clone(), binding.clone());
+                settings.update(cx, |settings, cx| {
+                    let Some(page) = settings.keymap_page() else {
+                        return Err("keymap_add_binding: settings not on the Keymap page".to_string());
+                    };
+                    page.update(cx, |page, cx| page.add_binding(&id, &binding, cx));
+                    Ok(())
+                })
+            }
+            Action::KeymapRemoveBinding(id, binding) => {
+                let Some(settings) = self.settings_window.clone() else {
+                    return Err("keymap_remove_binding: settings overlay not open".into());
+                };
+                let (id, binding) = (id.clone(), binding.clone());
+                settings.update(cx, |settings, cx| {
+                    let Some(page) = settings.keymap_page() else {
+                        return Err("keymap_remove_binding: settings not on the Keymap page".to_string());
+                    };
+                    page.update(cx, |page, cx| page.remove_binding(&id, &binding, cx));
+                    Ok(())
+                })
+            }
+            Action::KeymapResetAction(id) => {
+                let Some(settings) = self.settings_window.clone() else {
+                    return Err("keymap_reset_action: settings overlay not open".into());
+                };
+                let id = id.clone();
+                settings.update(cx, |settings, cx| {
+                    let Some(page) = settings.keymap_page() else {
+                        return Err("keymap_reset_action: settings not on the Keymap page".to_string());
+                    };
+                    page.update(cx, |page, cx| page.reset_action(&id, cx));
+                    Ok(())
+                })
+            }
+            Action::KeymapRestoreDefaults => {
+                let Some(settings) = self.settings_window.clone() else {
+                    return Err("keymap_restore_defaults: settings overlay not open".into());
+                };
+                settings.update(cx, |settings, cx| {
+                    let Some(page) = settings.keymap_page() else {
+                        return Err("keymap_restore_defaults: settings not on the Keymap page".to_string());
+                    };
+                    page.update(cx, |page, cx| page.restore_defaults(cx));
+                    Ok(())
+                })
+            }
+            Action::KeymapDuplicate => {
+                let Some(settings) = self.settings_window.clone() else {
+                    return Err("keymap_duplicate: settings overlay not open".into());
+                };
+                settings.update(cx, |settings, cx| {
+                    let Some(page) = settings.keymap_page() else {
+                        return Err("keymap_duplicate: settings not on the Keymap page".to_string());
+                    };
+                    page.update(cx, |page, cx| page.duplicate(cx));
+                    Ok(())
+                })
+            }
             Action::ExpectStatusBar(substr) => {
                 let text = self.uitest_status_text(cx);
                 if text.contains(substr.as_str()) {

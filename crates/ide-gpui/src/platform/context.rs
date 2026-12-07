@@ -80,6 +80,30 @@ pub enum WhenExpr {
     },
 }
 
+impl fmt::Display for WhenExpr {
+    /// Renders the clause back to source form (the keymap editor's conflict
+    /// check re-parses rendered clauses, so this must round-trip through
+    /// `parse_when`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WhenExpr::Always => write!(f, ""),
+            WhenExpr::Or(a, b) => write!(f, "({a}) || ({b})"),
+            WhenExpr::And(a, b) => write!(f, "({a}) && ({b})"),
+            WhenExpr::Not(a) => write!(f, "!({a})"),
+            WhenExpr::Key(k) => write!(f, "{k}"),
+            WhenExpr::Cmp { key, negate, lit } => {
+                let op = if *negate { "!=" } else { "==" };
+                match lit {
+                    ContextValue::Str(s) => write!(f, "{key} {op} '{s}'"),
+                    ContextValue::Num(n) => write!(f, "{key} {op} {n}"),
+                    ContextValue::Bool(b) => write!(f, "{key} {op} {b}"),
+                    ContextValue::Null => write!(f, "{key} {op} null"),
+                }
+            }
+        }
+    }
+}
+
 /// A parse failure. Parse errors are developer errors: a bad clause fails at
 /// registration, never at evaluation time.
 #[derive(Clone, Debug, PartialEq, Eq)]

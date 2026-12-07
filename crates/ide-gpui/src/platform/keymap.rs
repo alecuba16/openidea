@@ -27,6 +27,16 @@ pub enum Modifier {
 const MOD_ORDER: [Modifier; 4] = [Modifier::Ctrl, Modifier::Alt, Modifier::Shift, Modifier::Meta];
 
 impl Modifier {
+    /// The canonical word (`normalizeBinding`'s MOD_ORDER spelling).
+    pub fn name(self) -> &'static str {
+        match self {
+            Modifier::Ctrl => "Ctrl",
+            Modifier::Alt => "Alt",
+            Modifier::Shift => "Shift",
+            Modifier::Meta => "Meta",
+        }
+    }
+
     fn from_token(token: &str) -> Option<Modifier> {
         match token.to_ascii_lowercase().as_str() {
             "ctrl" => Some(Modifier::Ctrl),
@@ -299,6 +309,214 @@ pub fn bindings_match(a: &Binding, b: &Binding) -> bool {
     a == b
 }
 
+/// Renders a parsed binding back in the canonical `normalizeBinding` string
+/// form (keymap.ts:106-124): `Ctrl Alt Shift Meta` order, single-character
+/// keys uppercase, double-modifier gestures `Mod Mod`/`Mod Mod+Key`, chords
+/// space-separated. `parse_binding` normalizes, so this is the inverse.
+pub fn binding_string(binding: &Binding) -> String {
+    fn stroke_string<S: AsRef<str>>(mods: &[Modifier], key: S) -> String {
+        let mut out = String::new();
+        for m in mods {
+            out.push_str(m.name());
+            out.push('+');
+        }
+        out.push_str(key.as_ref());
+        out
+    }
+    match binding {
+        Binding::Sequence(strokes) => strokes
+            .iter()
+            .map(|s| match s {
+                Stroke::Key { mods, key } => stroke_string(
+                    mods,
+                    match key {
+                        Key::Char(c) => c.to_string(),
+                        Key::Name(n) => n.clone(),
+                    },
+                ),
+                Stroke::Mouse { mods, action } => stroke_string(
+                    mods,
+                    match action {
+                        MouseAction::Button(n) => format!("Button{n}"),
+                        MouseAction::WheelUp => "WheelUp".into(),
+                        MouseAction::WheelDown => "WheelDown".into(),
+                    },
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        Binding::DoubleModifier { modifier, key: None } => {
+            format!("{} {}", modifier.name(), modifier.name())
+        }
+        Binding::DoubleModifier { modifier, key: Some(key) } => match key {
+            Key::Char(c) => format!("{} {}+{c}", modifier.name(), modifier.name()),
+            Key::Name(n) => format!("{} {}+{n}", modifier.name(), modifier.name()),
+        },
+        Binding::Swipe(SwipeDirection::Left) => "swipeleft".into(),
+        Binding::Swipe(SwipeDirection::Right) => "swiperight".into(),
+    }
+}
+
+/// `formatBinding`'s SYMBOLS table (keymap.ts:474-493): macOS menu glyphs and
+/// arrow names, shared by the keyboard and mouse display paths.
+fn symbol(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Meta" => "⌘",
+        "Ctrl" => "⌃",
+        "Alt" => "⌥",
+        "Shift" => "⇧",
+        "Enter" => "↵",
+        "Escape" => "⎋",
+        "Tab" => "⇥",
+        "Backspace" => "⌫",
+        "Delete" => "⌦",
+        "Up" => "↑",
+        "Down" => "↓",
+        "Left" => "←",
+        "Right" => "→",
+        "Space" => "Space",
+        "PageUp" => "⇞",
+        "PageDown" => "⇟",
+        _ => return None,
+    })
+}
+
+/// `KEY_LABELS` (keymap.ts:495-500): numpad keys keep their wordy names.
+fn key_label(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "NumpadAdd" => "NumPad +",
+        "NumpadSubtract" => "NumPad -",
+        "NumpadMultiply" => "NumPad *",
+        "NumpadDivide" => "NumPad /",
+        _ => return None,
+    })
+}
+
+/// One stroke as `formatBinding` prints it (keymap.ts:498-525): the key's
+/// text (glyph / label / verbatim) after the modifiers, joined `+` on
+/// Windows/Linux and glued on macOS.
+fn format_stroke(mods: &[Modifier], key_text: &str, mac: bool, out: &mut String) {
+    if mac {
+        for m in mods {
+            out.push_str(modifier_name(m).and_then(symbol).unwrap_or_else(|| modifier_name(m).unwrap()));
+        }
+        out.push_str(key_text);
+    } else {
+        for m in mods {
+            out.push_str(modifier_name(m).unwrap());
+            out.push('+');
+        }
+        out.push_str(key_text);
+    }
+}
+
+fn modifier_name(m: &Modifier) -> Option<&'static str> {
+    Some(match m {
+        Modifier::Ctrl => "Ctrl",
+        Modifier::Alt => "Alt",
+        Modifier::Shift => "Shift",
+        Modifier::Meta => "Meta",
+    })
+}
+
+fn key_text(key: &Key, mac: bool) -> String {
+    match key {
+        Key::Char(c) => c.to_string(),
+        // keymap.ts:512/523: symbols are the mac table, `KEY_LABELS ?? key`
+        // is the non-mac spelling (Escape stays "Escape", not "⎋"); the
+        // arrows keep their glyphs on both platforms.
+        Key::Name(name) => {
+            let resolved = if mac {
+                symbol(name).or_else(|| key_label(name))
+            } else {
+                key_label(name).or_else(|| arrow_symbol(name))
+            };
+            resolved.unwrap_or(name.as_str()).to_string()
+        }
+    }
+}
+
+/// The arrow glyphs, kept on the non-mac spelling too.
+fn arrow_symbol(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Up" => "↑",
+        "Down" => "↓",
+        "Left" => "←",
+        "Right" => "→",
+        _ => return None,
+    })
+}
+
+fn mouse_text(action: &MouseAction) -> String {
+    match action {
+        // `formatBinding`'s hardcoded first three (keymap.ts:505-509); the
+        // rest read "<key> Click".
+        MouseAction::Button(1) => "Left Click".to_string(),
+        MouseAction::Button(2) => "Middle Click".to_string(),
+        MouseAction::WheelUp => "Wheel Up".to_string(),
+        MouseAction::WheelDown => "Wheel Down".to_string(),
+        MouseAction::Button(n) => format!("Button{n} Click"),
+    }
+}
+
+/// `formatBinding` (keymap.ts:498): human display of a parsed binding.
+/// macOS: `Meta+Shift+O` → `⇧⌘O`, `Shift Shift` → `⇧⇧`, chords stay
+/// space-separated. Windows/Linux: `Ctrl+Shift+N`, chords as
+/// `Ctrl+K, Ctrl+I`. Mouse shortcuts render `Left Click` / `Wheel Up` /
+/// `Button4 Click` with modifiers per platform. Caller-localizable strings
+/// ("Wheel Up", "Middle Click") come back English here; the shell runs the
+/// whole result through `tx_template`, whose exact lookup misses a mixed
+/// glyph string and returns it as written, matching the TS passing `tx()`'s
+/// already-translated part into a template.
+pub fn format_binding(binding: &Binding, mac: bool) -> String {
+    match binding {
+        Binding::Swipe(dir) => match dir {
+            SwipeDirection::Left => "SwipeLeft".to_string(),
+            SwipeDirection::Right => "SwipeRight".to_string(),
+        },
+        Binding::DoubleModifier { modifier, key } => {
+            if !mac {
+                // The TS re-normalizes through the string form; the parsed
+                // shape already is normalized, so print it directly.
+                let mut out = String::new();
+                out.push_str(modifier_name(modifier).unwrap());
+                out.push_str(", ");
+                out.push_str(modifier_name(modifier).unwrap());
+                if let Some(key) = key {
+                    out.push('+');
+                    out.push_str(&key_text(key, mac));
+                }
+                out
+            } else {
+                let mut out = String::new();
+                let glyph = symbol(modifier_name(modifier).unwrap()).unwrap();
+                out.push_str(glyph);
+                out.push_str(glyph);
+                if let Some(key) = key {
+                    out.push_str(&key_text(key, true));
+                }
+                out
+            }
+        }
+        Binding::Sequence(strokes) => {
+            let mut parts = Vec::with_capacity(strokes.len());
+            for stroke in strokes {
+                let mut part = String::new();
+                match stroke {
+                    Stroke::Key { mods, key } => {
+                        format_stroke(mods, &key_text(key, mac), mac, &mut part);
+                    }
+                    Stroke::Mouse { mods, action } => {
+                        format_stroke(mods, &mouse_text(action), mac, &mut part);
+                    }
+                }
+                parts.push(part);
+            }
+            parts.join(if mac { " " } else { ", " })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,5 +676,40 @@ mod tests {
     fn error_display_is_lowercase_english() {
         assert_eq!(parse_binding("Foo+O").unwrap_err().to_string(), "unknown modifier 'Foo'");
         assert_eq!(parse_binding("").unwrap_err().to_string(), "empty binding");
+    }
+
+    #[test]
+    fn format_binding_mac_glyphs() {
+        // keymap.ts:498's doc line: `Meta+Shift+O` → `⇧⌘O`, `Shift Shift` →
+        // `⇧⇧`, `Alt Alt+Up` → `⌥⌥↑`, chords stay space-separated.
+        assert_eq!(format_binding(&parse_binding("Meta+Shift+O").unwrap(), true), "⇧⌘O");
+        assert_eq!(format_binding(&parse_binding("Shift Shift").unwrap(), true), "⇧⇧");
+        assert_eq!(format_binding(&parse_binding("Alt Alt+Up").unwrap(), true), "⌥⌥↑");
+        assert_eq!(format_binding(&parse_binding("Ctrl+K Ctrl+I").unwrap(), true), "⌃K ⌃I");
+        assert_eq!(format_binding(&parse_binding("F8").unwrap(), true), "F8");
+        assert_eq!(format_binding(&parse_binding("Ctrl+F12").unwrap(), true), "⌃F12");
+    }
+
+    #[test]
+    fn format_binding_windows_spelling() {
+        // `Ctrl+Shift+N`, chords `Ctrl+K, Ctrl+I`, double modifiers `Shift, Shift`.
+        assert_eq!(format_binding(&parse_binding("Ctrl+Shift+N").unwrap(), false), "Ctrl+Shift+N");
+        assert_eq!(format_binding(&parse_binding("Ctrl+K Ctrl+I").unwrap(), false), "Ctrl+K, Ctrl+I");
+        assert_eq!(format_binding(&parse_binding("Shift Shift").unwrap(), false), "Shift, Shift");
+        assert_eq!(format_binding(&parse_binding("Ctrl Ctrl+Up").unwrap(), false), "Ctrl, Ctrl+↑");
+        assert_eq!(format_binding(&parse_binding("Escape").unwrap(), false), "Escape");
+    }
+
+    #[test]
+    fn format_binding_named_keys_and_mouse() {
+        assert_eq!(format_binding(&parse_binding("Meta+Enter").unwrap(), true), "⌘↵");
+        assert_eq!(format_binding(&parse_binding("Alt+Escape").unwrap(), true), "⌥⎋");
+        assert_eq!(format_binding(&parse_binding("NumpadAdd").unwrap(), true), "NumPad +");
+        // keymap.ts:504-509: Button1/2 and wheels get their words, other
+        // buttons read "<key> Click"; modifiers glue on mac, `+` elsewhere.
+        assert_eq!(format_binding(&parse_binding("Alt+Shift+Button1").unwrap(), true), "⌥⇧Left Click");
+        assert_eq!(format_binding(&parse_binding("Button2").unwrap(), false), "Middle Click");
+        assert_eq!(format_binding(&parse_binding("Ctrl+WheelUp").unwrap(), false), "Ctrl+Wheel Up");
+        assert_eq!(format_binding(&parse_binding("Button4").unwrap(), true), "Button4 Click");
     }
 }

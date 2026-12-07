@@ -10,6 +10,7 @@
 //! shell (main.rs) swaps the whole-app theme on it. The overlay itself keeps
 //! showing the committed value, which is its own honest preview.
 
+pub mod keymap_page;
 pub mod model;
 
 use crate::tabbable;
@@ -26,9 +27,13 @@ use gpui_kit::{
 };
 use ide_core::settings::Settings;
 use ide_gpui::platform::i18n;
+use ide_gpui::platform::key_adapter;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::project::{settings_get, settings_set};
 use model::{PageId, active_page_rows, encode_value, page_list, theme_mode_of};
+
+use crate::welcome::set_global_setting;
+use gpui_kit::App;
 
 /// What the settings window tells the shell about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +69,9 @@ pub struct SettingsWindow {
     rows: Vec<RowInput>,
     /// The key whose last commit failed, with the backend's message.
     error: Option<(&'static str, String)>,
+    /// The Keymap page entity, mounted while that page is selected (the
+    /// other pages are row-driven; this one owns its editing state).
+    keymap_page: Option<gpui_kit::Entity<keymap_page::KeymapPage>>,
     focus_handle: FocusHandle,
     close_focus_handle: FocusHandle,
     /// Tracks the settings page list scroll for its themed scrollbar.
@@ -90,6 +98,7 @@ impl SettingsWindow {
             settings,
             rows: Vec::new(),
             error: None,
+            keymap_page: None,
             focus_handle: cx.focus_handle(),
             // The close button is a DOM control, a tab stop in the reference
             // (DialogButtons' Cancel, SettingsDialog.tsx:440); the page list
@@ -112,6 +121,18 @@ impl SettingsWindow {
 
     /// Text input state per row, prefilled with the effective value.
     fn build_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The Keymap page swaps its entity in and out like the row pages
+        // swap their inputs; it owns its state, so nothing else rebuilds.
+        self.keymap_page = if self.page == PageId::Keymap {
+            let page = cx.new(|cx| keymap_page::KeymapPage::new(&self.settings, window, cx));
+            cx.subscribe(&page, |this, _, _: &keymap_page::KeymapPageEvent, cx| {
+                this.commit_keymap(cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
         self.rows = active_page_rows(self.page)
             .iter()
             .map(|row| {
@@ -127,11 +148,58 @@ impl SettingsWindow {
             .collect();
     }
 
+    /// Persists the Keymap page's edits (KeymapChanged): `keymap`,
+    /// `keymapOverrides` and `customKeymaps`, Global scope, then rebuilds the
+    /// live dispatcher table from the returned effective settings (the
+    /// `preset_switch` route). KeymapPage.tsx commits through
+    /// setGlobalSetting the same way the row pages commit one key.
+    fn commit_keymap(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &self.keymap_page else { return };
+        let (keymap, overrides, customs) = page.read(cx).commit_values();
+        let raw_overrides = serde_json::to_string(&overrides).unwrap_or_else(|_| "{}".into());
+        let raw_customs = serde_json::to_string(&serde_json::to_value(&customs).unwrap_or(serde_json::json!({})))
+            .unwrap_or_else(|_| "{}".into());
+        for (key, raw) in [
+            ("keymap", serde_json::Value::from(keymap).to_string()),
+            ("keymapOverrides", raw_overrides),
+            ("customKeymaps", raw_customs),
+        ] {
+            let weak = cx.weak_entity();
+            set_global_setting(
+                move |cx: &mut App, settings: Settings| {
+                    weak.update(cx, |this, cx| {
+                        this.settings = settings;
+                        this.apply_live_keymap(cx);
+                    })
+                    .ok();
+                },
+                key,
+                raw,
+                cx,
+            );
+        }
+    }
+
+    /// Rebuilds the live dispatcher table from the effective settings
+    /// (keymap.ts:258-296 cachedBindings: preset + overrides; a custom
+    /// keymap contributes its own overrides, keymap.ts:210-224).
+    fn apply_live_keymap(&mut self, cx: &mut App) {
+        let draft = keymap_page::draft_from_settings(&self.settings);
+        let table = keymap_page::binding_table(&draft);
+        let _ = key_adapter::with_dispatcher(cx, |d| d.set_table(table));
+    }
+
     /// Switches the page: rebuilds the rows from the current settings.
     /// `pub` for the uitest runner's `settings_page` verb, which drives this
     /// exactly as a page-list click does (the item's on_click handler);
     /// keyboard traversal cannot reach the list (the kit input binds
     /// tab/shift-tab in its own context, kit issue #4069).
+    /// The mounted Keymap page entity, when the Keymap page is selected
+    /// (the uitest runner's keymap verbs reach through this).
+    pub fn keymap_page(&self) -> Option<gpui_kit::Entity<keymap_page::KeymapPage>> {
+        self.keymap_page.clone()
+    }
+
     pub fn select_page(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != page {
             self.page = page;
@@ -510,7 +578,14 @@ impl Render for SettingsWindow {
                                             .text_size(px(typography.fs_ui))
                                             .text_color(theme.ink()),
                                     )
-                                    .children((0..self.rows.len()).map(|idx| self.row(idx, cx))),
+                                    .children(if self.page == PageId::Keymap {
+                                        // The Keymap page renders its own island;
+                                        // the row list is empty for it.
+                                        Vec::new()
+                                    } else {
+                                        (0..self.rows.len()).map(|idx| self.row(idx, cx)).collect()
+                                    })
+                                    .children(self.keymap_page.iter().cloned()),
                             )
                             // Themed scrollbar over the content page, same
                             // global metrics (styles/global.css:280-299).

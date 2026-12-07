@@ -15,6 +15,7 @@ use ide_workspace::settings::SettingsScope;
 pub enum PageId {
     Appearance,
     Behavior,
+    Keymap,
     Editor,
     VersionControl,
     Terminal,
@@ -27,6 +28,7 @@ impl PageId {
         match self {
             Self::Appearance => "Appearance",
             Self::Behavior => "Behavior",
+            Self::Keymap => "Keymap",
             Self::Editor => "Editor",
             Self::VersionControl => "Version Control",
             Self::Terminal => "Terminal",
@@ -36,11 +38,13 @@ impl PageId {
     }
 }
 
-/// The page list the left pane shows: (id, title), in order.
+/// The page list the left pane shows: (id, title), in order. Keymap sits
+/// after Behavior, the early position of builtins.tsx:150's `order: 10`.
 pub fn page_list() -> Vec<(PageId, &'static str)> {
     vec![
         (PageId::Appearance, "Appearance"),
         (PageId::Behavior, "Behavior"),
+        (PageId::Keymap, "Keymap"),
         (PageId::Editor, "Editor"),
         (PageId::VersionControl, "Version Control"),
         (PageId::Terminal, "Terminal"),
@@ -434,11 +438,15 @@ pub fn editor_rows() -> Vec<SettingsRow> {
     ]
 }
 
-/// The rows the active page shows.
+/// The rows the active page shows. The Keymap page is not row-shaped (no
+/// single settings value per row; its tree edits `keymap`, `keymapOverrides`
+/// and `customKeymaps` together), so it owns no rows — settings/mod.rs
+/// renders its custom body instead.
 pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
     match page {
         PageId::Appearance => appearance_rows(),
         PageId::Behavior => behavior_rows(),
+        PageId::Keymap => vec![],
         PageId::Editor => editor_rows(),
         PageId::VersionControl => version_control_rows(),
         PageId::Terminal => terminal_rows(),
@@ -783,14 +791,19 @@ mod tests {
     #[test]
     fn page_list_builds_every_page_in_order_and_search_filters_by_title() {
         let all = page_list();
-        assert_eq!(all.len(), 7, "Appearance, Behavior, Editor, Version Control, Terminal, Database, MCP Server");
+        assert_eq!(
+            all.len(),
+            8,
+            "Appearance, Behavior, Keymap, Editor, Version Control, Terminal, Database, MCP Server"
+        );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::Behavior, "Behavior"));
-        assert_eq!(all[2], (PageId::Editor, "Editor"));
-        assert_eq!(all[3], (PageId::VersionControl, "Version Control"));
-        assert_eq!(all[4], (PageId::Terminal, "Terminal"));
-        assert_eq!(all[5], (PageId::Database, "Database"));
-        assert_eq!(all[6], (PageId::McpServer, "MCP Server"));
+        assert_eq!(all[2], (PageId::Keymap, "Keymap"));
+        assert_eq!(all[3], (PageId::Editor, "Editor"));
+        assert_eq!(all[4], (PageId::VersionControl, "Version Control"));
+        assert_eq!(all[5], (PageId::Terminal, "Terminal"));
+        assert_eq!(all[6], (PageId::Database, "Database"));
+        assert_eq!(all[7], (PageId::McpServer, "MCP Server"));
 
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
@@ -813,6 +826,11 @@ mod tests {
         assert!(terminal_rows().iter().all(|row| row.scope == SettingsScope::Project));
         assert!(database_rows().iter().all(|row| row.scope == SettingsScope::Global));
         for page in page_list().into_iter().map(|(id, _)| id) {
+            // The Keymap page owns a custom body, not rows.
+            if page == PageId::Keymap {
+                assert!(active_page_rows(page).is_empty(), "Keymap has no settings rows");
+                continue;
+            }
             assert!(!active_page_rows(page).is_empty(), "{} has rows", page.title());
             assert!(active_page_rows(page).iter().all(|row| !row.key.is_empty()), "every row names a settings key");
         }

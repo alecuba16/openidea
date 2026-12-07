@@ -163,6 +163,19 @@ pub enum Action {
     /// traversal from a focused row input is impossible and the runner
     /// has no mouse verb. Same honesty class as RunAction.
     SettingsPage(String),
+    /// The Keymap page's search field: drive the live page's `set_query`, the
+    /// exact state a typed query lands in (the InputState is the same
+    /// entity the field renders). Same honesty class as RunAction.
+    KeymapSearch(String),
+    /// The Keymap page's row actions, the exact entity methods the row
+    /// menus call: add/remove/reset a binding, restore the keymap's
+    /// defaults, or duplicate the keymap under a copy name.
+    KeymapSelectAction(String),
+    KeymapAddBinding(String, String),
+    KeymapRemoveBinding(String, String),
+    KeymapResetAction(String),
+    KeymapRestoreDefaults,
+    KeymapDuplicate,
     /// The settings page scroll: drive the live overlay's `page_scroll`
     /// through the kit's public `scroll_to_top_of_item`, the same
     /// mechanism the app's own scroll-into-view uses. A wheel event needs
@@ -266,6 +279,13 @@ impl Action {
             Action::ExpectKeyUnhandled(_) => "expect_key_unhandled",
             Action::RunAction(_) => "action",
             Action::SettingsPage(_) => "settings_page",
+            Action::KeymapSearch(_) => "keymap_search",
+            Action::KeymapSelectAction(_) => "keymap_select_action",
+            Action::KeymapAddBinding(_, _) => "keymap_add_binding",
+            Action::KeymapRemoveBinding(_, _) => "keymap_remove_binding",
+            Action::KeymapResetAction(_) => "keymap_reset_action",
+            Action::KeymapRestoreDefaults => "keymap_restore_defaults",
+            Action::KeymapDuplicate => "keymap_duplicate",
             Action::Scroll(_) => "scroll",
             Action::DebugStart => "debug_start",
             Action::DebugStop => "debug_stop",
@@ -335,6 +355,43 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                     ));
                 }
                 Action::SettingsPage(title)
+            }
+            "keymap_search" => {
+                let text = arg(verb, rest, idx)?;
+                Action::KeymapSearch(text)
+            }
+            "keymap_select_action" => {
+                let id = arg(verb, rest, idx)?;
+                Action::KeymapSelectAction(id)
+            }
+            "keymap_add_binding" => {
+                // `<id> <binding>`: one-word id, the binding is the rest
+                // (bindings contain no spaces unless a chord, which scripts
+                // write with the `+`-free comma form or one chord stroke).
+                let rest = arg(verb, rest, idx)?;
+                match rest.split_once(' ') {
+                    Some((id, binding)) => Action::KeymapAddBinding(id.to_string(), binding.to_string()),
+                    None => return Err(format!("line {}: keymap_add_binding needs <id> <binding>", idx + 1)),
+                }
+            }
+            "keymap_remove_binding" => {
+                let rest = arg(verb, rest, idx)?;
+                match rest.split_once(' ') {
+                    Some((id, binding)) => Action::KeymapRemoveBinding(id.to_string(), binding.to_string()),
+                    None => return Err(format!("line {}: keymap_remove_binding needs <id> <binding>", idx + 1)),
+                }
+            }
+            "keymap_reset_action" => {
+                let id = arg(verb, rest, idx)?;
+                Action::KeymapResetAction(id)
+            }
+            "keymap_restore_defaults" => {
+                no_arg(verb, rest, idx)?;
+                Action::KeymapRestoreDefaults
+            }
+            "keymap_duplicate" => {
+                no_arg(verb, rest, idx)?;
+                Action::KeymapDuplicate
             }
             "scroll" => {
                 let row = arg(verb, rest, idx)?;
@@ -1358,8 +1415,31 @@ mod tests {
     fn settings_page_rejects_unknown_title() {
         assert_eq!(
             parse("settings_page Plugins\n").unwrap_err(),
-            "line 1: settings_page needs a page title (Appearance|Behavior|Editor|Version Control|Terminal|Database|MCP Server), got 'Plugins'"
+            "line 1: settings_page needs a page title (Appearance|Behavior|Keymap|Editor|Version Control|Terminal|Database|MCP Server), got 'Plugins'"
         );
+    }
+
+    #[test]
+    fn keymap_verbs_parse() {
+        assert_eq!(parse("keymap_search copy\n").unwrap(), vec![Action::KeymapSearch("copy".into())]);
+        assert_eq!(
+            parse("keymap_select_action file.save\n").unwrap(),
+            vec![Action::KeymapSelectAction("file.save".into())]
+        );
+        assert_eq!(
+            parse("keymap_add_binding file.save Ctrl+S\n").unwrap(),
+            vec![Action::KeymapAddBinding("file.save".into(), "Ctrl+S".into())]
+        );
+        assert_eq!(
+            parse("keymap_remove_binding file.save Meta+S\n").unwrap(),
+            vec![Action::KeymapRemoveBinding("file.save".into(), "Meta+S".into())]
+        );
+        assert_eq!(
+            parse("keymap_reset_action file.save\n").unwrap(),
+            vec![Action::KeymapResetAction("file.save".into())]
+        );
+        assert_eq!(parse("keymap_restore_defaults\n").unwrap(), vec![Action::KeymapRestoreDefaults]);
+        assert_eq!(parse("keymap_duplicate\n").unwrap(), vec![Action::KeymapDuplicate]);
     }
 
     #[test]
