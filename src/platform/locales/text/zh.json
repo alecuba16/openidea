@@ -13015,5 +13015,8 @@
   "Git Remote Operations": "Git 远程操作",
   "Incoming commits: {count}": "传入提交：{count}",
   "Outgoing commits: {count}": "传出提交：{count}",
-  "{count} dropped": "已丢弃 {count} 行"
+  "{count} dropped": "已丢弃 {count} 行",
+  "1 conflict": "1 个冲突",
+  "Another operation is in progress": "另一个操作正在进行",
+  "Cherry-pick": "优选"
 }

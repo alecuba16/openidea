@@ -7,6 +7,7 @@
 
 pub mod branches;
 pub mod commit;
+pub mod merge;
 pub mod remote;
 pub mod stashes;
 

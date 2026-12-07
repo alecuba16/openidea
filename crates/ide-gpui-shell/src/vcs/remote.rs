@@ -1023,11 +1023,11 @@ impl RemoteOverlay {
     }
 }
 
-fn i18n_catalog(cx: &App, key: &str) -> String {
+pub(super) fn i18n_catalog(cx: &App, key: &str) -> String {
     i18n::text_catalogs(cx).tx(key, &[])
 }
 
-fn dialog_heading(theme: &IslandsTheme, title: String) -> Label {
+pub(super) fn dialog_heading(theme: &IslandsTheme, title: String) -> Label {
     Label::new(title)
         .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
         .text_size(px(IslandsTheme::TYPOGRAPHY.fs_ui))
@@ -1035,7 +1035,7 @@ fn dialog_heading(theme: &IslandsTheme, title: String) -> Label {
         .text_color(theme.ink())
 }
 
-fn field_label(theme: &IslandsTheme, text: String) -> Label {
+pub(super) fn field_label(theme: &IslandsTheme, text: String) -> Label {
     Label::new(text)
         .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
         .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))

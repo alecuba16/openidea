@@ -91,6 +91,12 @@ pub enum ShellAction {
     /// vcs.pull (Pull…, actions.tsx:599, A5-5): open the remote overlay
     /// on the Pull dialog (the upstream, with or without rebase).
     OpenRemotePull,
+    /// vcs.merge (Merge…, actions.tsx:619, A5-6): open the merge
+    /// overlay on the Merge dialog.
+    OpenMerge,
+    /// vcs.rebase (Rebase…, actions.tsx:628, A5-6): open the merge
+    /// overlay on the Rebase dialog.
+    OpenRebase,
     RepeatDocSearch(bool),
     OpenDocSearch(bool),
     ShowHoverAtCaret,
@@ -626,6 +632,12 @@ fn install_vcs(cx: &App) {
     register(cx, spec("vcs.fetch", "Fetch", Some("vcsAvailable"), None, ShellAction::OpenRemoteFetch));
     register(cx, spec("vcs.push", "Push…", Some("vcsAvailable"), None, ShellAction::OpenRemotePush));
     register(cx, spec("vcs.pull", "Pull…", Some("vcsAvailable"), None, ShellAction::OpenRemotePull));
+    // vcs.merge / vcs.rebase (actions.tsx:619/628, when VCS): the merge
+    // overlay — the Merge… / Rebase… dialogs over vcs_merge / vcs_rebase
+    // plus the stopped-operation banner. The TS ships no preset
+    // bindings for the two.
+    register(cx, spec("vcs.merge", "Merge…", Some("vcsAvailable"), None, ShellAction::OpenMerge));
+    register(cx, spec("vcs.rebase", "Rebase…", Some("vcsAvailable"), None, ShellAction::OpenRebase));
     // run.rerun's old run.is_focused gate is replaced by when; the Meta+R
     // collision with find.replaceInFile resolves by these clauses.
     register(

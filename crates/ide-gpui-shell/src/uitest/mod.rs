@@ -104,6 +104,15 @@
 //! remote_submit                submit the open dialog (Push / Pull)
 //! remote_cancel                cancel the running op (Esc's seam)
 //!
+//! merge verbs (A5-6, the merge overlay — vcs.merge / vcs.rebase):
+//! merge_open <merge|rebase|banner>  open the overlay on the Merge
+//!                                  dialog, the Rebase dialog or the
+//!                                  stopped-operation banner
+//! merge_select <branch>        select the dialog's branch row
+//! merge_submit                 submit the open dialog
+//! merge_control <continue|skip|abort>  run the banner's control
+//! merge_cancel                 the overlay's Esc seam
+//!
 //! stash verbs (A6-1, the Stashes overlay — vcs.stash / vcs.unstash):
 //! stash_open <create|list>  open the Stashes overlay on the Stash
 //!                            Changes dialog (create) or the list (list)
@@ -227,6 +236,17 @@ pub enum Action {
     /// The open dialog's submit / the running op's cancel (A5-5).
     RemoteSubmit,
     RemoteCancel,
+    /// The merge overlay open (A5-6): 1 Merge dialog, 2 Rebase
+    /// dialog, 3 the stopped-operation banner.
+    MergeOpen(u8),
+    /// The merge dialog's branch selection (A5-6).
+    MergeSelect(String),
+    /// The merge dialog's submit (A5-6).
+    MergeSubmit,
+    /// The banner's control run: continue | skip | abort (A5-6).
+    MergeControl(String),
+    /// The merge overlay's Esc seam (A5-6).
+    MergeCancel,
     /// The Stashes overlay view assert: 1 list, 2 create, 3 unstash.
     ExpectStashView(u8),
     /// The Stashes overlay confirm assert: 0 none, 1 drop, 2 clear,
@@ -448,6 +468,11 @@ impl Action {
             Action::RemoteToggleRebase => "remote_toggle_rebase",
             Action::RemoteSubmit => "remote_submit",
             Action::RemoteCancel => "remote_cancel",
+            Action::MergeOpen(_) => "merge_open",
+            Action::MergeSelect(_) => "merge_select",
+            Action::MergeSubmit => "merge_submit",
+            Action::MergeControl(_) => "merge_control",
+            Action::MergeCancel => "merge_cancel",
             Action::StashSetMessage(_) => "stash_set_message",
             Action::StashToggleKeep => "stash_toggle_keep",
             Action::StashToggleUntracked => "stash_toggle_untracked",
@@ -809,6 +834,21 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
             "remote_toggle_rebase" => Action::RemoteToggleRebase,
             "remote_submit" => Action::RemoteSubmit,
             "remote_cancel" => Action::RemoteCancel,
+            "merge_open" => {
+                let which = arg(verb, rest, idx)?;
+                match which.as_str() {
+                    "merge" => Action::MergeOpen(1),
+                    "rebase" => Action::MergeOpen(2),
+                    "banner" => Action::MergeOpen(3),
+                    _ => {
+                        return Err(format!("line {}: merge_open needs merge|rebase|banner, got '{}'", idx + 1, which));
+                    }
+                }
+            }
+            "merge_select" => Action::MergeSelect(arg(verb, rest, idx)?.to_string()),
+            "merge_submit" => Action::MergeSubmit,
+            "merge_control" => Action::MergeControl(arg(verb, rest, idx)?.to_string()),
+            "merge_cancel" => Action::MergeCancel,
             "stash_set_message" => Action::StashSetMessage(arg(verb, rest, idx)?.to_string()),
             "stash_toggle_keep" => Action::StashToggleKeep,
             "stash_toggle_untracked" => Action::StashToggleUntracked,

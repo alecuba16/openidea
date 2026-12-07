@@ -191,6 +191,9 @@ struct Shell {
     /// The Fetch/Pull/Push overlay (A5-5): `vcs.fetch` opens it on a
     /// fetch, `vcs.push` / `vcs.pull` on their dialogs.
     remote_overlay: Option<Entity<ide_gpui_shell::vcs::remote::RemoteOverlay>>,
+    /// The merge/rebase overlay (A5-6): Merge…/Rebase… dialogs plus the
+    /// stopped-operation banner.
+    merge_overlay: Option<Entity<ide_gpui_shell::vcs::merge::MergeOverlay>>,
     /// The Notifications tool window (right slot, activate.ts:98's
     /// "notifications"); mounted once, shown/hidden by right_window.
     notifications: Option<Entity<NotificationsToolWindow>>,
@@ -1799,6 +1802,53 @@ impl Shell {
         .detach();
         overlay.update(cx, |overlay, cx| overlay.run_action(action, window, cx));
         self.remote_overlay = Some(overlay);
+        cx.notify();
+    }
+
+    /// vcs.merge / vcs.rebase (Merge… / Rebase…): open the merge overlay
+    /// on its dialog, or run the action on the open overlay. The
+    /// stopped-operation banner (MergeOutcome::Conflicts, a stopped
+    /// rebase) lives in the same overlay.
+    fn open_merge(
+        &mut self,
+        action: ide_gpui_shell::vcs::merge::MergeAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        if let Some(overlay) = self.merge_overlay.clone() {
+            overlay.update(cx, |overlay, cx| overlay.run_action(action, window, cx));
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let overlay = cx.new(|cx| ide_gpui_shell::vcs::merge::MergeOverlay::new(host, action, window, cx));
+        cx.subscribe_in(&overlay, window, |shell, _, event: &ide_gpui_shell::vcs::merge::MergeEvent, window, cx| {
+            use ide_gpui_shell::vcs::merge::MergeEvent;
+            match event {
+                MergeEvent::Done { title } => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Info, title, None);
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                MergeEvent::Failed { message } => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                MergeEvent::Changed => {
+                    cx.notify();
+                }
+                MergeEvent::Closed => {
+                    shell.merge_overlay = None;
+                    shell.focus_editor_after_overlay(window, cx);
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        self.merge_overlay = Some(overlay);
         cx.notify();
     }
 
@@ -4032,6 +4082,54 @@ impl Shell {
                 overlay.update(cx, |overlay, cx| overlay.uitest_cancel(cx));
                 Ok(())
             }
+            Action::MergeOpen(which) => {
+                use ide_gpui_shell::vcs::merge::MergeAction;
+                let action = match which {
+                    1 => MergeAction::OpenMerge,
+                    2 => MergeAction::OpenRebase,
+                    _ => MergeAction::Back,
+                };
+                if *which == 3 {
+                    // The banner arm: open the overlay and land it on the
+                    // stopped-operation view.
+                    self.open_merge(MergeAction::OpenMerge, window, cx);
+                    let Some(overlay) = self.merge_overlay.clone() else {
+                        return Err("merge_open: the merge overlay is not open".into());
+                    };
+                    overlay.update(cx, |overlay, cx| overlay.uitest_show_banner(cx));
+                } else {
+                    self.open_merge(action, window, cx);
+                }
+                Ok(())
+            }
+            Action::MergeSelect(name) => {
+                let Some(overlay) = self.merge_overlay.clone() else {
+                    return Err("merge_select: the merge overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_select(name, cx));
+                Ok(())
+            }
+            Action::MergeSubmit => {
+                let Some(overlay) = self.merge_overlay.clone() else {
+                    return Err("merge_submit: the merge overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_submit(cx));
+                Ok(())
+            }
+            Action::MergeControl(control) => {
+                let Some(overlay) = self.merge_overlay.clone() else {
+                    return Err("merge_control: the merge overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_run_control(control, cx));
+                Ok(())
+            }
+            Action::MergeCancel => {
+                let Some(overlay) = self.merge_overlay.clone() else {
+                    return Err("merge_cancel: the merge overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_cancel(cx));
+                Ok(())
+            }
             Action::StashSetMessage(value) => {
                 let Some(overlay) = self.stashes_overlay.clone() else {
                     return Err("stash_set_message: the Stashes overlay is not open".into());
@@ -4961,6 +5059,7 @@ impl Shell {
             "branchesPopup" => self.branch_popup.is_some(),
             "stashesOverlay" => self.stashes_overlay.is_some(),
             "remoteOverlay" => self.remote_overlay.is_some(),
+            "mergeOverlay" => self.merge_overlay.is_some(),
             "diff" => self.diff_view.is_some(),
             "quickDocumentation" => self
                 .uitest_editor()
@@ -5431,6 +5530,8 @@ impl Shell {
             A::OpenRemoteFetch => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::Fetch, window, cx),
             A::OpenRemotePush => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::OpenPush, window, cx),
             A::OpenRemotePull => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::OpenPull, window, cx),
+            A::OpenMerge => self.open_merge(ide_gpui_shell::vcs::merge::MergeAction::OpenMerge, window, cx),
+            A::OpenRebase => self.open_merge(ide_gpui_shell::vcs::merge::MergeAction::OpenRebase, window, cx),
             A::ActivateGit => self.activate_bottom_window(BottomWindow::Git, window, cx),
             A::ActivateTerminal => self.activate_bottom_window(BottomWindow::Terminal, window, cx),
             A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),
@@ -6675,6 +6776,9 @@ impl Render for Shell {
                 self.remote_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.merge_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.run_anything.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
@@ -7222,6 +7326,7 @@ fn main() {
                         _branch_load: None,
                         stashes_overlay: None,
                         remote_overlay: None,
+                        merge_overlay: None,
                         notifications: None,
                         zoom: 100,
                         bookmarks: Arc::new(Mutex::new(Vec::new())),
@@ -7888,6 +7993,7 @@ mod tests {
             _branch_load: None,
             stashes_overlay: None,
             remote_overlay: None,
+            merge_overlay: None,
             notifications: None,
             zoom: 100,
             bookmarks: Arc::new(Mutex::new(Vec::new())),
