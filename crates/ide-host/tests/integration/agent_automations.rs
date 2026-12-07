@@ -1960,6 +1960,17 @@ async fn remote_daemon_stays_alive_across_disconnect_when_schedule_is_enabled() 
     use ide_jsonrpc::{Handler, Peer};
     use serde_json::{Value, json};
 
+    /// Kills the spawned server peers even when the test panics, instead of
+    /// relying on the daemon's idle timeout to reap them.
+    struct PeerGuard(Vec<Peer>);
+    impl Drop for PeerGuard {
+        fn drop(&mut self) {
+            for peer in &self.0 {
+                peer.kill();
+            }
+        }
+    }
+
     struct NoopClient;
     impl Handler for NoopClient {
         fn on_notification(&self, _: &str, _: Value) {}
@@ -1990,7 +2001,10 @@ async fn remote_daemon_stays_alive_across_disconnect_when_schedule_is_enabled() 
         Peer::spawn(server_bin, &args, &home, &env, Arc::new(NoopClient), Box::new(|_| {})).unwrap()
     };
 
+    let mut _guard = PeerGuard(Vec::new());
+
     let peer1 = spawn_attach();
+    _guard.0.push(peer1.clone());
     async fn call(peer: &Peer, cmd: &str, args: Value) -> Result<Value, ide_jsonrpc::RpcError> {
         let inv = Invoke { window: "main".into(), cmd: cmd.into(), args };
         peer.request::<_, Value>("invoke", inv, None).await
@@ -2033,6 +2047,7 @@ async fn remote_daemon_stays_alive_across_disconnect_when_schedule_is_enabled() 
 
     // Reattach, pause all schedules, disconnect, and verify daemon now exits after 1s idle timeout!
     let peer2 = spawn_attach();
+    _guard.0.push(peer2.clone());
     let snap = call(&peer2, "agent_automation_snapshot", json!({ "remote": true }))
         .await
         .map_err(rpc::error_from_reply)
@@ -2732,18 +2747,28 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     .unwrap();
 
     // Wait for `McpRequest` confirm dialog to appear in `"main"` and approve it!
-    let mut confirm_id = None;
-    for _ in 0..400 {
-        if let Some(id) = events.lock().unwrap().iter().rev().find_map(|(w, e)| match e {
-            ide_core::IdeEvent::McpRequest { id, .. } if w == "main" => Some(*id),
-            _ => None,
-        }) {
-            confirm_id = Some(id);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let confirm_id = confirm_id.expect("interactive turn must trigger McpRequest confirm dialog");
+    let confirm_id = {
+        let events = events.clone();
+        wait_until("interactive turn to trigger McpRequest confirm dialog", || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .any(|(w, e)| matches!((w.as_str(), e), ("main", ide_core::IdeEvent::McpRequest { .. })))
+        })
+        .await;
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|(w, e)| match e {
+                ide_core::IdeEvent::McpRequest { id, .. } if w == "main" => Some(*id),
+                _ => None,
+            })
+            .expect("interactive turn must trigger McpRequest confirm dialog")
+    };
     host.mcp_requests.answer("main", confirm_id, true, None).unwrap();
 
     wait_until("interactive turn finishes creating second automation", || {
