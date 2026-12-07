@@ -564,11 +564,6 @@ fn row_text(row: &Row) -> String {
     text.trim_end().to_string()
 }
 
-/// Row text for link detection over cells (spacers collapse).
-pub fn row_text_public(row: &Row) -> String {
-    row_text(row)
-}
-
 /// Test-visible row text (the pane's run builder derives from the same cells).
 #[cfg(test)]
 pub fn row_text_public_test(row: &Row) -> String {

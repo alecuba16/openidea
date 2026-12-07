@@ -8,7 +8,7 @@ mod pane;
 mod session;
 
 pub use grid::{AnsiSlot, Attrs, Bg, Cell, Fg, Grid, Row, SCROLLBACK_CAP};
-pub use links::find_url_spans;
+pub use links::{find_url_spans, find_url_spans_in_row};
 pub use pane::{TerminalPane, TerminalPaneEvent, terminal_pane};
 pub use session::{
     OutputQueue, TerminalSession, TerminalSessionState, TerminalSpawnOutcome, kill_terminal, resize_terminal,

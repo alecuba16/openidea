@@ -1,6 +1,8 @@
 //! URL detection over terminal rows, the port of links.ts URL half
-//! (FILE_RE file links are a follow-up lane). One span per `https?://` or
-//! `file://` match with trailing punctuation trimmed (links.ts:13,21-37).
+//! (FILE_RE file links are a follow-up lane). One span per `https?://`
+//! match with trailing punctuation trimmed (links.ts:13,21-37).
+
+use super::grid::Cell;
 
 /// A detected URL span in a row's text, cell columns [start, end).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,14 +40,43 @@ fn is_word_like(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '.' | '/' | '~' | '-')
 }
 
-/// All URL spans in `text` (links.ts:13 URL_RE, `\b(?:https?|file)://…`,
-/// stop chars whitespace, `<`, `>`, `"`, `'`, backtick).
+/// All URL spans in `text` (links.ts:13 URL_RE, `\bhttps?://…`, stop chars
+/// whitespace, `<`, `>`, `"`, `'`, backtick). `file://` is excluded this
+/// lane: file links open in the editor, not the browser, and ride with the
+/// file-links follow-up lane (TerminalView.tsx openFileLink machinery).
 pub fn find_url_spans(text: &str) -> Vec<UrlSpan> {
     let chars: Vec<char> = text.chars().collect();
+    find_url_spans_chars(&chars)
+}
+
+/// URL spans over a row's CELLS: one pass builds the row text from
+/// non-spacer cells (wide chars occupy two cells, their spacer folds),
+/// detects spans over chars, then maps each span's char range back to cell
+/// columns — a wide char before the URL shifts every later char index, so
+/// char indices must never be compared against cell columns directly.
+pub fn find_url_spans_in_row(cells: &[Cell]) -> Vec<UrlSpan> {
+    let mut text = String::new();
+    // Cell index per pushed char, ascending: the char->cell map.
+    let mut char_cells = Vec::new();
+    for (cell_idx, cell) in cells.iter().enumerate() {
+        if !cell.spacer {
+            char_cells.push(cell_idx);
+            text.push(cell.ch);
+        }
+    }
+    let chars: Vec<char> = text.chars().collect();
+    find_url_spans_chars(&chars)
+        .into_iter()
+        .map(|span| UrlSpan { start: char_cells[span.start], end: char_cells[span.end - 1] + 1, url: span.url })
+        .collect()
+}
+
+/// The detection core over chars, shared by the string and cell entry points.
+fn find_url_spans_chars(chars: &[char]) -> Vec<UrlSpan> {
     let mut spans = Vec::new();
     let mut i = 0;
     while i < chars.len() {
-        let Some(match_len) = url_at(&chars, i) else {
+        let Some(match_len) = url_at(chars, i) else {
             i += 1;
             continue;
         };
@@ -65,7 +96,7 @@ pub fn find_url_spans(text: &str) -> Vec<UrlSpan> {
 
 /// Length of a URL match starting exactly at `idx`, or None.
 fn url_at(chars: &[char], idx: usize) -> Option<usize> {
-    for scheme in ["https", "http", "file"] {
+    for scheme in ["https", "http"] {
         let sc: Vec<char> = scheme.chars().collect();
         if chars.len() >= idx + sc.len() + 3 && chars[idx..idx + sc.len()] == sc[..] {
             let after = &chars[idx + sc.len()..];
@@ -126,9 +157,11 @@ mod tests {
     }
 
     #[test]
-    fn http_and_file_schemes_both_match() {
+    fn http_matches_and_file_waits_for_its_lane() {
         assert_eq!(one("http://a.example").unwrap().url, "http://a.example");
-        assert_eq!(one("file:///src/A.kt").unwrap().url, "file:///src/A.kt");
+        // file:// detection arrives with the file-links follow-up lane; a
+        // browser-only opener would make it a dead click today.
+        assert!(one("file:///src/A.kt").is_none());
     }
 
     #[test]
@@ -137,5 +170,27 @@ mod tests {
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[0].url, "https://x.example");
         assert_eq!(spans[1].url, "http://y.example");
+    }
+
+    #[test]
+    fn cjk_before_url_maps_char_indices_to_cell_columns() {
+        // A wide char before the URL shifts every later char index by one
+        // against the cell columns; the cell entry point must resolve the
+        // span onto cells, not chars.
+        let mut cells = Vec::new();
+        let mut push = |ch: char, spacer: bool| {
+            cells.push(super::super::grid::Cell { ch, spacer, ..super::super::grid::Cell::blank() });
+        };
+        push('你', false);
+        push(' ', true); // the wide char's spacer folds out of the text
+        push(' ', false);
+        for ch in "https://a.example".chars() {
+            push(ch, false);
+        }
+        let spans = find_url_spans_in_row(&cells);
+        assert_eq!(spans.len(), 1);
+        // URL chars sit at text indices 1..=17, but on cells 3..=19.
+        assert_eq!((spans[0].start, spans[0].end), (3, 20));
+        assert_eq!(spans[0].url, "https://a.example");
     }
 }

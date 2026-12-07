@@ -9,7 +9,7 @@
 //! right-click context menu stays xterm-only for now.
 
 use super::grid::{AnsiSlot, Attrs, Bg, Cell, Fg, Row};
-use super::links::find_url_spans;
+use super::links::{UrlSpan, find_url_spans_in_row};
 use super::session::{
     OutputQueue, TerminalSession, TerminalSessionState, kill_terminal, resize_terminal, spawn_terminal, write_terminal,
 };
@@ -490,6 +490,9 @@ impl TerminalPane {
         highlight_hyperlinks: bool,
     ) -> (String, Vec<RowRun>) {
         let row: &Row = session.grid.row(idx).expect("row within total_rows");
+        // One detection pass per row; the per-cell lookups below only probe
+        // this list, never rescan (O(cells + chars), not O(cells * chars)).
+        let url_spans = self.url_spans_of(session, idx);
         let mut text = String::new();
         let mut runs: Vec<RowRun> = Vec::new();
         for (col, cell) in row.cells.iter().enumerate() {
@@ -498,10 +501,9 @@ impl TerminalPane {
             }
             let cell = self.cursor_cell(session, idx, col, cell);
             let hovered = self.hovered_link == Some((idx, col));
-            let is_url = !session.grid.in_alt_screen()
-                && highlight_hyperlinks
+            let is_url = highlight_hyperlinks
                 && cell.link.is_none()
-                && self.link_at(session, idx, col).is_some();
+                && url_spans.iter().any(|span| (span.start..span.end).contains(&col));
             let mut attrs = cell.attrs;
             let mut fg_kind = cell.fg;
             if cell.link.is_some() || is_url || hovered {
@@ -641,9 +643,19 @@ impl TerminalPane {
         Some(SelRange { anchor: (row_idx, start), head: (row_idx, end) })
     }
 
+    /// The row's regex URL spans, computed once per caller (the render and
+    /// hover paths must never rescan per cell — spans are cell columns,
+    /// CJK-safe, normal buffer only, links.ts:13 + linkHighlights.ts:58).
+    fn url_spans_of(&self, session: &TerminalSession, row_idx: usize) -> Vec<UrlSpan> {
+        if session.grid.in_alt_screen() {
+            return Vec::new();
+        }
+        session.grid.row(row_idx).map(|row| find_url_spans_in_row(&row.cells)).unwrap_or_default()
+    }
+
     /// The link a cell holds, if any: its OSC 8 id target, else the URL span
-    /// covering that column (links.ts detection, normal buffer only —
-    /// linkHighlights.ts:58; OSC 8 cells stay live in the alt screen).
+    /// covering that column (one scan per call — click and hover are single
+    /// probes; the render path uses `url_spans_of` directly).
     fn link_at(&self, session: &TerminalSession, row_idx: usize, col: usize) -> Option<String> {
         let row = session.grid.row(row_idx)?;
         let cell = row.cells.get(col)?;
@@ -653,11 +665,10 @@ impl TerminalPane {
         if let Some(id) = cell.link {
             return session.grid.link_uri(id).map(str::to_string);
         }
-        if session.grid.in_alt_screen() {
-            return None;
-        }
-        let text = super::grid::row_text_public(row);
-        find_url_spans(&text).into_iter().find(|span| (span.start..span.end).contains(&col)).map(|span| span.url)
+        self.url_spans_of(session, row_idx)
+            .into_iter()
+            .find(|span| (span.start..span.end).contains(&col))
+            .map(|span| span.url)
     }
 
     /// Mouse-down fold: single click anchors a plain drag (SelectionService.ts:547),
