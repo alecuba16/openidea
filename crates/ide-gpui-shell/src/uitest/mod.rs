@@ -152,6 +152,15 @@
 //! expect_stash_question <0|1|2|3>  assert the confirm kind
 //!                            (none/drop/clear/conflicted)
 //!
+//! svn verbs (the svn.* slice — the Subversion overlay):
+//! svn_open <view>  open the overlay on a dialog: updateOptions, cleanup,
+//!                  lock, unlock, relocate, properties, merge, browser,
+//!                  export, switch, compare or branches
+//! svn_cancel       the overlay's Esc seam
+//! expect_svn_view <n>  assert the open dialog: 0 updateOptions, 1 cleanup,
+//!                  2 lock, 3 unlock, 4 relocate, 5 properties, 6 merge,
+//!                  7 browser, 8 export, 9 switch, 10 compare, 11 branches
+//!
 //! The runner lives in main.rs's splice: it needs the Shell entity and its
 //! window, which this module never touches, so everything here is pure and
 //! unit-testable. `dump_png` needs gpui's `test-support` feature
@@ -431,6 +440,14 @@ pub enum Action {
     /// streamed output line count.
     ExpectCloneView(u8),
     ExpectCloneOutput(usize),
+    /// The SVN overlay open (the svn.* slice): the argument names the
+    /// dialog to land on, one per SvnView.
+    SvnOpen(String),
+    /// The SVN overlay's Esc seam.
+    SvnCancel,
+    /// The SVN overlay view assert: the uitest_view number
+    /// (0 updateOptions … 11 branches).
+    ExpectSvnView(usize),
     /// The gutter-marks count assert: how many diagnostic marks the pane
     /// paints right now (S4's highlighting-level gate surface).
     ExpectGutterMarks(usize),
@@ -690,6 +707,9 @@ impl Action {
             Action::ExpectChangelistView(_) => "expect_changelist_view",
             Action::ExpectCommitChecked(_) => "expect_commit_checked",
             Action::ExpectPatchPreview(_) => "expect_patch_preview",
+            Action::SvnOpen(_) => "svn_open",
+            Action::SvnCancel => "svn_cancel",
+            Action::ExpectSvnView(_) => "expect_svn_view",
             Action::RemoteOpen(_) => "remote_open",
             Action::RemoteSetRemote(_) => "remote_set_remote",
             Action::RemoteSetTarget(_) => "remote_set_target",
@@ -1560,6 +1580,48 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                     _ => return Err(format!("line {}: expect_clone_output needs a count, got '{}'", idx + 1, n)),
                 }
             }
+            "svn_open" => {
+                let view = arg(verb, rest, idx)?;
+                const SVN_VIEWS: [&str; 12] = [
+                    "updateOptions",
+                    "cleanup",
+                    "lock",
+                    "unlock",
+                    "relocate",
+                    "properties",
+                    "merge",
+                    "browser",
+                    "export",
+                    "switch",
+                    "compare",
+                    "branches",
+                ];
+                if !SVN_VIEWS.contains(&view.as_str()) {
+                    return Err(format!(
+                        "line {}: svn_open needs updateOptions|cleanup|lock|unlock|relocate|properties|merge|browser|export|switch|compare|branches, got '{}'",
+                        idx + 1,
+                        view
+                    ));
+                }
+                Action::SvnOpen(view)
+            }
+            "svn_cancel" => {
+                no_arg(verb, rest, idx)?;
+                Action::SvnCancel
+            }
+            "expect_svn_view" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) if n < 12 => Action::ExpectSvnView(n),
+                    _ => {
+                        return Err(format!(
+                            "line {}: expect_svn_view needs a view 0-11 (0 updateOptions, 1 cleanup, 2 lock, 3 unlock, 4 relocate, 5 properties, 6 merge, 7 browser, 8 export, 9 switch, 10 compare, 11 branches), got '{}'",
+                            idx + 1,
+                            n
+                        ));
+                    }
+                }
+            }
             "release_modifier" => {
                 let name = arg(verb, rest, idx)?;
                 if !known_modifier(&name) {
@@ -2300,6 +2362,33 @@ mod tests {
         assert!(parse("expect_stash_view 4").is_err());
         assert!(parse("expect_stash_question 9").is_err());
         assert!(parse("stash_select_confirm 2").is_err());
+    }
+
+    #[test]
+    fn parses_the_svn_verbs() {
+        let script = "svn_open merge\n\
+                     svn_cancel\n\
+                     svn_open branches\n\
+                     expect_svn_view 11\n";
+        let actions = parse(script).unwrap();
+        assert_eq!(
+            actions,
+            vec![
+                Action::SvnOpen("merge".into()),
+                Action::SvnCancel,
+                Action::SvnOpen("branches".into()),
+                Action::ExpectSvnView(11),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_bad_svn_verb_args() {
+        assert!(parse("svn_open").is_err());
+        assert!(parse("svn_open trunk").is_err());
+        assert!(parse("svn_cancel 1").is_err());
+        assert!(parse("expect_svn_view 12").is_err());
+        assert!(parse("expect_svn_view x").is_err());
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub mod remote;
 pub mod remotes_edit;
 pub mod shelf;
 pub mod stashes;
+pub mod svn;
 pub mod tags;
 pub mod worktrees;
 

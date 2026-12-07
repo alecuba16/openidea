@@ -2,8 +2,8 @@ use gpui_kit::component::input::RopeExt;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::gpui::{
-    AnyElement, AnyWindowHandle, AsyncApp, DragMoveEvent, FocusHandle, FontWeight, Hsla, IntoElement, Pixels, Point,
-    TitlebarOptions, WindowAppearance, WindowBounds, prelude::FluentBuilder, size,
+    AnyElement, AnyWindowHandle, AsyncApp, ClipboardItem, DragMoveEvent, FocusHandle, FontWeight, Hsla, IntoElement,
+    Pixels, Point, TitlebarOptions, WindowAppearance, WindowBounds, prelude::FluentBuilder, size,
 };
 use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, ParentElement, Render,
@@ -199,6 +199,8 @@ struct Shell {
     /// The open Shelf overlay (b.md #28, vcs.shelve / vcs.showShelf): the
     /// shelf list, Shelve/Unshelve dialogs, rename and the delete confirm.
     shelf_overlay: Option<Entity<ide_gpui_shell::vcs::shelf::ShelfOverlay>>,
+    /// The svn.* dialogs' overlay (one view at a time, merge.rs rule).
+    svn_overlay: Option<Entity<ide_gpui_shell::vcs::svn::dialogs::SvnOverlay>>,
     /// The open Changelists overlay (b.md #29): the lists, New/Edit/Move
     /// forms and the delete confirm.
     changelists_overlay: Option<Entity<ide_gpui_shell::vcs::changelists::ChangelistOverlay>>,
@@ -1879,6 +1881,185 @@ impl Shell {
         }
         self.shelf_overlay = Some(overlay);
         cx.notify();
+    }
+
+    /// The svn.* dialog openers (actions.tsx:1340-1540): open the svn
+    /// overlay on the action's view, or re-run it when one is already
+    /// up (the overlay shows one view at a time, merge.rs rule).
+    fn open_svn(
+        &mut self,
+        action: ide_gpui_shell::vcs::svn::dialogs::SvnAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        if let Some(overlay) = self.svn_overlay.clone() {
+            overlay.update(cx, |overlay, cx| overlay.run_action(action, window, cx));
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let overlay = cx.new(|cx| {
+            ide_gpui_shell::vcs::svn::dialogs::SvnOverlay::new(
+                ide_gpui_shell::vcs::svn::dialogs::SvnAction::Cleanup(None),
+                host,
+                window,
+                cx,
+            )
+        });
+        cx.subscribe_in(
+            &overlay,
+            window,
+            |shell, _, event: &ide_gpui_shell::vcs::svn::dialogs::SvnEvent, window, cx| {
+                use ide_gpui_shell::vcs::svn::dialogs::SvnEvent;
+                match event {
+                    SvnEvent::Done { title } => {
+                        if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                            vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                        }
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Info, title, None);
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                    }
+                    SvnEvent::Failed { message } => {
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                    }
+                    SvnEvent::Closed => {
+                        shell.svn_overlay = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+        overlay.update(cx, |overlay, cx| overlay.run_action(action, window, cx));
+        self.svn_overlay = Some(overlay);
+        cx.notify();
+    }
+
+    /// The commit panel's checked rows as strings — svn's focusedPaths
+    /// (actions.tsx passes the same rows to every path-scoped svn id).
+    fn svn_focused_paths(&self, cx: &App) -> Vec<String> {
+        if let ShellState::Ready { vcs, .. } = &self.state {
+            vcs.read(cx).checked_paths().into_iter().map(|path| path.to_string_lossy().into_owned()).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// svn.updateFiles (svn.tsx:50): `svn update` of the focused paths
+    /// through the shared remote round (RemoteOp::UpdateFiles), no
+    /// dialog.
+    fn run_svn_files(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let path_bufs = paths.into_iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+        cx.spawn(async move |_this, cx| {
+            let result = ide_host::ops::vcs::vcs_remote(
+                &host,
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                None,
+                ide_core::RequestId::next(),
+                ide_host::ops::vcs::RemoteOp::UpdateFiles { paths: path_bufs },
+                ide_host::ops::Channel::new(|_| {}),
+                None,
+            )
+            .await;
+            cx.update(|cx: &mut App| {
+                let (level, message) = match &result {
+                    Ok(_) => (
+                        ide_gpui_shell::notifications::NotificationLevel::Info,
+                        i18n::text_catalogs(cx).tx("Updated files", &[]),
+                    ),
+                    Err(e) => (ide_gpui_shell::notifications::NotificationLevel::Error, e.message.clone()),
+                };
+                ide_gpui_shell::notifications::notify(level, &message, None);
+            });
+        })
+        .detach();
+        let _ = window;
+    }
+
+    /// svn.copyUrl (svnWcOps.tsx:174): the focused path's repository URL
+    /// to the clipboard.
+    fn run_svn_copy_url(&mut self, path: String, _window: &mut Window, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let path = std::path::PathBuf::from(path);
+        cx.spawn(async move |_this, cx| {
+            let result =
+                ide_host::ops::svn::svn_item_url(&host, ide_gpui::platform::window::WindowRegistry::MAIN, path).await;
+            cx.update(|cx: &mut App| match result {
+                Ok(url) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                    ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Info,
+                        i18n::text_catalogs(cx).tx("Copied Subversion URL", &[]).as_str(),
+                        Some(url),
+                    );
+                }
+                Err(e) => {
+                    ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Error,
+                        i18n::text_catalogs(cx).tx("Copy URL failed", &[]).as_str(),
+                        Some(e.message.clone()),
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// svn.ignoreName / svn.ignoreExtension (svnWcOps.tsx:117/138): the
+    /// groupSvnIgnoreTargets split of the focused paths, each pattern
+    /// through `svn_ignore_pattern` serially (wc.db lock contention),
+    /// then one refresh.
+    fn run_svn_ignore(&mut self, paths: Vec<String>, by_extension: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let ops_list = if by_extension {
+            ide_gpui_shell::vcs::svn::group_ignore_ops(&paths, true)
+        } else {
+            ide_gpui_shell::vcs::svn::group_ignore_ops(&paths, false)
+        };
+        if ops_list.is_empty() {
+            return;
+        }
+        let count = ops_list.len();
+        cx.spawn(async move |_this, cx| {
+            let mut failure = None;
+            for (path, pattern) in ops_list {
+                let result = ide_host::ops::svn::svn_ignore_pattern(
+                    &host,
+                    ide_gpui::platform::window::WindowRegistry::MAIN,
+                    std::path::PathBuf::from(path),
+                    pattern,
+                )
+                .await;
+                if let Err(e) = result {
+                    failure = Some(e.message.clone());
+                    break;
+                }
+            }
+            cx.update(|cx: &mut App| match failure {
+                None => {
+                    ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Info,
+                        i18n::text_catalogs(cx).tx("Added to svn:ignore", &[]).as_str(),
+                        Some(format!("{count} pattern(s)")),
+                    );
+                }
+                Some(message) => {
+                    ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Error,
+                        i18n::text_catalogs(cx).tx("svn:ignore failed", &[]).as_str(),
+                        Some(message),
+                    );
+                }
+            });
+        })
+        .detach();
     }
 
     /// b.md #29: mount the Changelists overlay.
@@ -5456,6 +5637,44 @@ impl Shell {
                     Err(format!("expect_shelf_rows: expected {want} rows, overlay shows {got}"))
                 }
             }
+            Action::SvnOpen(view) => {
+                use ide_gpui_shell::vcs::svn::dialogs::SvnAction;
+                let action = match view.as_str() {
+                    "updateOptions" => SvnAction::UpdateOptions(None),
+                    "cleanup" => SvnAction::Cleanup(None),
+                    "lock" => SvnAction::Lock(Vec::new()),
+                    "unlock" => SvnAction::Unlock(Vec::new()),
+                    "relocate" => SvnAction::Relocate(None),
+                    "properties" => SvnAction::Properties(String::new()),
+                    "merge" => SvnAction::Merge(None),
+                    "browser" => SvnAction::Browser(None),
+                    "export" => SvnAction::Export(None),
+                    "switch" => SvnAction::Switch(None),
+                    "compare" => SvnAction::Compare(None, None),
+                    "branches" => SvnAction::ConfigureBranches(None),
+                    _ => {
+                        return Err(format!(
+                            "svn_open needs updateOptions|cleanup|lock|unlock|relocate|properties|merge|browser|export|switch|compare|branches, got '{view}'"
+                        ));
+                    }
+                };
+                self.open_svn(action, window, cx);
+                Ok(())
+            }
+            Action::SvnCancel => {
+                let Some(overlay) = self.svn_overlay.as_ref() else {
+                    return Err("svn_cancel: the SVN overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_cancel(cx));
+                Ok(())
+            }
+            Action::ExpectSvnView(want) => {
+                let Some(overlay) = self.svn_overlay.as_ref() else {
+                    return Err("expect_svn_view: the SVN overlay is not open".into());
+                };
+                let got = overlay.read(cx).uitest_view();
+                if got == *want { Ok(()) } else { Err(format!("expect_svn_view: expected {want}, view is {got}")) }
+            }
             Action::ExpectShelfView(want) => {
                 let Some(overlay) = self.shelf_overlay.as_ref() else {
                     return Err("expect_shelf_view: the Shelf overlay is not open".into());
@@ -6806,6 +7025,7 @@ impl Shell {
             "revisionChooser" => self.revision_chooser.is_some(),
             "stashesOverlay" => self.stashes_overlay.is_some(),
             "shelfOverlay" => self.shelf_overlay.is_some(),
+            "svnOverlay" => self.svn_overlay.is_some(),
             "changelistsOverlay" => self.changelists_overlay.is_some(),
             "patchOverlay" => self.patch_overlay.is_some(),
             "remoteOverlay" => self.remote_overlay.is_some(),
@@ -7436,6 +7656,95 @@ impl Shell {
             A::OpenRemotePull => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::OpenPull, window, cx),
             A::OpenMerge => self.open_merge(ide_gpui_shell::vcs::merge::MergeAction::OpenMerge, window, cx),
             A::OpenRebase => self.open_merge(ide_gpui_shell::vcs::merge::MergeAction::OpenRebase, window, cx),
+            // The svn.* surface (actions.tsx:1340-1540). Path-scoped ids
+            // take the commit panel's checked rows (focusedPaths); the
+            // dialogs route through the svn overlay.
+            A::SvnUpdateFiles => {
+                let paths = self.svn_focused_paths(cx);
+                if !paths.is_empty() {
+                    self.run_svn_files(paths, window, cx);
+                }
+            }
+            A::OpenSvnUpdateOptions => {
+                let paths = self.svn_focused_paths(cx);
+                self.open_svn(ide_gpui_shell::vcs::svn::dialogs::SvnAction::UpdateOptions(None), window, cx);
+                if let Some(overlay) = self.svn_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.set_update_paths(paths, cx));
+                }
+            }
+            A::SvnCleanup => {
+                self.open_svn(ide_gpui_shell::vcs::svn::dialogs::SvnAction::Cleanup(None), window, cx);
+                if let Some(overlay) = self.svn_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.submit_cleanup(cx));
+                }
+            }
+            A::OpenSvnLock => {
+                let paths = self.svn_focused_paths(cx);
+                self.open_svn(ide_gpui_shell::vcs::svn::dialogs::SvnAction::Lock(paths), window, cx);
+            }
+            A::SvnUnlock => {
+                let paths = self.svn_focused_paths(cx);
+                self.open_svn(ide_gpui_shell::vcs::svn::dialogs::SvnAction::Unlock(paths), window, cx);
+                if let Some(overlay) = self.svn_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.submit_unlock(cx));
+                }
+            }
+            A::OpenSvnProperties => {
+                let path = self.svn_focused_paths(cx).into_iter().next();
+                if let Some(path) = path {
+                    self.open_svn(ide_gpui_shell::vcs::svn::dialogs::SvnAction::Properties(path), window, cx);
+                }
+            }
+            A::OpenSvnRelocate => {
+                self.open_svn(ide_gpui_shell::vcs::svn::dialogs::SvnAction::Relocate(None), window, cx);
+            }
+            A::OpenSvnMerge => {
+                self.open_svn(ide_gpui_shell::vcs::svn::dialogs::SvnAction::Merge(None), window, cx);
+            }
+            A::SvnRevertRevision => {
+                // Reverse merge of a history commit's revision
+                // (svnRevertRevision, svn.ts:svn_merge with a negative
+                // range). The shell has no file-history pane yet, so
+                // there is no revision source — declared deviation in
+                // the lane report; the merge arm itself is live.
+                ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Error,
+                    i18n::text_catalogs(cx).tx("Select a revision in the file history first", &[]).as_str(),
+                    None,
+                );
+            }
+            A::OpenSvnBrowser => {
+                self.open_svn(ide_gpui_shell::vcs::svn::dialogs::SvnAction::Browser(None), window, cx);
+            }
+            A::ActivateSvnWorkingCopies => {
+                self.activate_left_window(LeftWindow::Commit, window, cx);
+            }
+            A::OpenSvnExport => {
+                self.open_svn(ide_gpui_shell::vcs::svn::dialogs::SvnAction::Export(None), window, cx);
+            }
+            A::SvnCopyUrl => {
+                let path = self.svn_focused_paths(cx).into_iter().next();
+                if let Some(path) = path {
+                    self.run_svn_copy_url(path, window, cx);
+                }
+            }
+            A::SvnIgnoreName | A::SvnIgnoreExtension => {
+                let by_extension = matches!(action, A::SvnIgnoreExtension);
+                let paths = self.svn_focused_paths(cx);
+                if !paths.is_empty() {
+                    self.run_svn_ignore(paths, by_extension, window, cx);
+                }
+            }
+            A::OpenSvnConfigureBranches => {
+                self.open_svn(ide_gpui_shell::vcs::svn::dialogs::SvnAction::ConfigureBranches(None), window, cx);
+            }
+            A::OpenSvnCompare => {
+                let path = self.svn_focused_paths(cx).into_iter().next();
+                self.open_svn(ide_gpui_shell::vcs::svn::dialogs::SvnAction::Compare(None, path), window, cx);
+            }
+            A::OpenSvnSwitch => {
+                self.open_svn(ide_gpui_shell::vcs::svn::dialogs::SvnAction::Switch(None), window, cx);
+            }
             // VCS slice 1 (gutter markers + blame): all five act on the
             // focused editor pane's caret state.
             A::StageGutterChange | A::UnstageGutterChange => {
@@ -8770,6 +9079,9 @@ impl Render for Shell {
                 self.shelf_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.svn_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.changelists_overlay
                     .clone()
                     .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
@@ -9350,6 +9662,7 @@ fn main() {
                         _branch_load: None,
                         stashes_overlay: None,
                         shelf_overlay: None,
+                        svn_overlay: None,
                         changelists_overlay: None,
                         patch_overlay: None,
                         tags_overlay: None,
@@ -10142,6 +10455,7 @@ mod tests {
             _branch_load: None,
             stashes_overlay: None,
             shelf_overlay: None,
+            svn_overlay: None,
             changelists_overlay: None,
             patch_overlay: None,
             tags_overlay: None,

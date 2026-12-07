@@ -1,0 +1,1178 @@
+//! The svn.* overlays (slice 5): Update Directory…, Cleanup, Lock…,
+//! Unlock, Properties…, Relocate…, Merge From…, the repository
+//! browser, Export from Subversion…, Switch to URL…, Compare with
+//! Branch… and Configure Branches…. One overlay entity, one view per
+//! dialog, the remote overlay's centred-card geometry. The Update
+//! File (updateFiles) and row ops (copy URL, svn:ignore, reverse
+//! merge) run straight through the host, no dialog.
+
+use super::super::remote::{dialog_heading, field_label, i18n_catalog};
+use super::core::{DEPTH_KEYS, MERGE_WHITESPACE_KEYS};
+use super::core::{branch_choices, depth_of, format_merge_revision_flags, normalize_url, revision_error};
+use crate::theme::IslandsTheme;
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::select::{Select, SelectState};
+use gpui_kit::gpui::AnyElement;
+use gpui_kit::gpui::accesskit::Role;
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    SharedString, Styled, Task, Window, div, px,
+};
+use ide_gpui::platform::i18n;
+use ide_gpui::platform::window::WindowRegistry;
+use ide_host::ops::svn as ops;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Which dialog the overlay shows; one at a time (merge.rs rule).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SvnView {
+    UpdateOptions,
+    Cleanup,
+    Lock,
+    Unlock,
+    Relocate,
+    Properties,
+    Merge,
+    Browser,
+    Export,
+    Switch,
+    Compare,
+    ConfigureBranches,
+}
+
+/// What opened the overlay (the svn.* action ids; main.rs routes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SvnAction {
+    UpdateOptions(Option<String>),
+    Cleanup(Option<String>),
+    Lock(Vec<String>),
+    Unlock(Vec<String>),
+    Relocate(Option<String>),
+    Properties(String),
+    Merge(Option<String>),
+    Browser(Option<String>),
+    Export(Option<String>),
+    Switch(Option<String>),
+    Compare(Option<String>, Option<String>),
+    ConfigureBranches(Option<String>),
+}
+
+/// What the overlay tells the shell (merge.rs MergeEvent shape).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SvnEvent {
+    /// An op succeeded: refresh and show the notice.
+    Done { title: String },
+    /// An op failed: show the error notice.
+    Failed { message: String },
+    /// A file needs opening (the browser's preview of a picked file).
+    Closed,
+}
+
+impl EventEmitter<SvnEvent> for SvnOverlay {}
+
+/// The overlay: every svn dialog, one view at a time.
+pub struct SvnOverlay {
+    theme: IslandsTheme,
+    host: Arc<ide_host::Host>,
+    view: SvnView,
+    focus_handle: FocusHandle,
+    /// The running op's task slot (the A5-5 rule: refreshes never take it).
+    _op: Option<Task<()>>,
+    /// The secondary load slot (branch layout, sources, properties).
+    _load: Option<Task<()>>,
+
+    // Update Directory / Export / Merge shared fields
+    repo: Option<String>,
+    revision_input: gpui_kit::Entity<InputState>,
+    depth_select: gpui_kit::Entity<SelectState<Vec<String>>>,
+    set_depth: bool,
+    ignore_externals: bool,
+
+    // Cleanup
+    remove_unversioned: bool,
+    remove_ignored: bool,
+    include_externals: bool,
+    vacuum_pristines: bool,
+
+    // Lock / Unlock
+    lock_paths: Vec<String>,
+    /// The focused paths the Update Directory form updates
+    /// (openSvnUpdateOptionsDialog's paths, svnWcOps.tsx).
+    update_paths: Vec<String>,
+    lock_comment: gpui_kit::Entity<InputState>,
+    lock_steal: bool,
+    unlock_force: bool,
+
+    // Relocate / Switch / Export / Merge source / Compare target
+    url_input: gpui_kit::Entity<InputState>,
+    ignore_ancestry: bool,
+    export_dest: gpui_kit::Entity<InputState>,
+    export_overwrite: bool,
+
+    // Properties
+    prop_path: String,
+    prop_rows: Vec<PropRow>,
+    prop_recursive: bool,
+
+    // Merge
+    merge_source: gpui_kit::Entity<InputState>,
+    merge_revisions: gpui_kit::Entity<InputState>,
+    merge_mode: u8, // 0 all, 1 select, 2 reintegrate
+    merge_record_only: bool,
+    merge_force: bool,
+    merge_dry_run: bool,
+    whitespace_select: gpui_kit::Entity<SelectState<Vec<String>>>,
+    merge_sources: Vec<ops::SvnMergeSource>,
+    eligible: Vec<ops::SvnEligibleRevision>,
+    eligible_selected: HashSet<u64>,
+    _eligible: Option<Task<()>>,
+
+    // Browser
+    browser_root: String,
+    browser_roots: Vec<String>,
+    browser_expanded: HashSet<String>,
+    browser_children: Vec<(String, Vec<ops::SvnRemoteEntry>)>,
+    browser_selected: Option<(String, bool)>,
+    browser_detail: u8, // 0 history, 1 preview
+    browser_history: Vec<ide_vcs::Commit>,
+    browser_preview: Option<String>,
+    _browser: Option<Task<()>>,
+
+    // Compare / ConfigureBranches
+    compare_path: Option<String>,
+    compare_results: Vec<ops::SvnBranchCompareEntry>,
+    compare_choices: Vec<(String, String)>,
+    branches_trunk: gpui_kit::Entity<InputState>,
+    branches_locations: Vec<String>,
+    branches_new: gpui_kit::Entity<InputState>,
+
+    busy: bool,
+    error: Option<String>,
+    log: Vec<String>,
+}
+
+/// One properties row (svnWcOps.tsx DiffRow).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropRow {
+    pub name: String,
+    pub value: String,
+    pub deleted: bool,
+    pub base_value: Option<String>,
+}
+
+impl PropRow {
+    /// The row's status badge (statusBadge, svnWcOps.tsx:503-508).
+    pub fn status(&self) -> Option<&'static str> {
+        if self.deleted {
+            Some("Deleted")
+        } else if self.base_value.is_none() {
+            Some("Added")
+        } else if Some(&self.value) != self.base_value.as_ref() {
+            Some("Modified")
+        } else {
+            None
+        }
+    }
+}
+
+impl SvnOverlay {
+    pub fn new(action: SvnAction, host: Arc<ide_host::Host>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
+        let revision_input = cx.new(|cx| InputState::new(window, cx));
+        let depth_options: Vec<String> = DEPTH_KEYS.iter().map(|s| s.to_string()).collect();
+        let depth_select =
+            cx.new(|cx| SelectState::new(depth_options, Some(gpui_kit::base::IndexPath::default().row(0)), window, cx));
+        let lock_comment = cx.new(|cx| InputState::new(window, cx));
+        let url_input = cx.new(|cx| InputState::new(window, cx));
+        let export_dest = cx.new(|cx| InputState::new(window, cx));
+        let merge_source = cx.new(|cx| InputState::new(window, cx));
+        let merge_revisions = cx.new(|cx| InputState::new(window, cx));
+        let whitespace_options: Vec<String> = MERGE_WHITESPACE_KEYS.iter().map(|s| s.to_string()).collect();
+        let whitespace_select = cx.new(|cx| {
+            SelectState::new(whitespace_options, Some(gpui_kit::base::IndexPath::default().row(0)), window, cx)
+        });
+        let branches_trunk = cx.new(|cx| InputState::new(window, cx));
+        let branches_new = cx.new(|cx| InputState::new(window, cx));
+        let focus_handle = cx.focus_handle();
+
+        let (view, repo) = match &action {
+            SvnAction::UpdateOptions(repo) => (SvnView::UpdateOptions, repo.clone()),
+            SvnAction::Cleanup(repo) => (SvnView::Cleanup, repo.clone()),
+            SvnAction::Lock(_) => (SvnView::Lock, None),
+            SvnAction::Unlock(_) => (SvnView::Unlock, None),
+            SvnAction::Relocate(repo) => (SvnView::Relocate, repo.clone()),
+            SvnAction::Properties(path) => (SvnView::Properties, Some(path.clone())),
+            SvnAction::Merge(repo) => (SvnView::Merge, repo.clone()),
+            SvnAction::Browser(url) => (SvnView::Browser, url.clone()),
+            SvnAction::Export(source) => (SvnView::Export, source.clone()),
+            SvnAction::Switch(repo) => (SvnView::Switch, repo.clone()),
+            SvnAction::Compare(repo, _) => (SvnView::Compare, repo.clone()),
+            SvnAction::ConfigureBranches(repo) => (SvnView::ConfigureBranches, repo.clone()),
+        };
+        let lock_paths = match &action {
+            SvnAction::Lock(paths) | SvnAction::Unlock(paths) => paths.clone(),
+            _ => Vec::new(),
+        };
+        let prop_path = match &action {
+            SvnAction::Properties(path) => path.clone(),
+            _ => String::new(),
+        };
+        let compare_path = match &action {
+            SvnAction::Compare(_, path) => path.clone(),
+            _ => None,
+        };
+        let compare_choices = Vec::new();
+
+        let mut this = Self {
+            theme,
+            host,
+            view,
+            focus_handle,
+            _op: None,
+            _load: None,
+            repo,
+            revision_input,
+            depth_select,
+            set_depth: false,
+            ignore_externals: false,
+            remove_unversioned: false,
+            remove_ignored: false,
+            include_externals: false,
+            vacuum_pristines: false,
+            lock_paths,
+            update_paths: Vec::new(),
+            lock_comment,
+            lock_steal: false,
+            unlock_force: false,
+            url_input,
+            ignore_ancestry: false,
+            export_dest,
+            export_overwrite: false,
+            prop_path,
+            prop_rows: Vec::new(),
+            prop_recursive: false,
+            merge_source,
+            merge_revisions,
+            merge_mode: 0,
+            merge_record_only: false,
+            merge_force: false,
+            merge_dry_run: false,
+            whitespace_select,
+            merge_sources: Vec::new(),
+            eligible: Vec::new(),
+            eligible_selected: HashSet::new(),
+            _eligible: None,
+            browser_root: String::new(),
+            browser_roots: Vec::new(),
+            browser_expanded: HashSet::new(),
+            browser_children: Vec::new(),
+            browser_selected: None,
+            browser_detail: 0,
+            browser_history: Vec::new(),
+            browser_preview: None,
+            _browser: None,
+            compare_path,
+            compare_results: Vec::new(),
+            compare_choices,
+            branches_trunk,
+            branches_locations: Vec::new(),
+            branches_new,
+            busy: false,
+            error: None,
+            log: Vec::new(),
+        };
+        this.open_action(action, window, cx);
+        this
+    }
+
+    /// Sets the focused paths the Update Directory form updates
+    /// (main.rs' svn.updateOptions drain).
+    pub fn set_update_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        self.update_paths = paths;
+        cx.notify();
+    }
+
+    /// An action on an already-open overlay swaps the dialog.
+    pub fn run_action(&mut self, action: SvnAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_action(action, window, cx);
+        cx.notify();
+    }
+
+    /// The overlay's Esc seam (uitest svn_cancel).
+    pub fn uitest_cancel(&mut self, cx: &mut Context<Self>) {
+        cx.emit(SvnEvent::Closed);
+    }
+
+    /// The current dialog as a stable number for expect_svn_view:
+    /// 0 updateOptions, 1 cleanup, 2 lock, 3 unlock, 4 relocate,
+    /// 5 properties, 6 merge, 7 browser, 8 export, 9 switch,
+    /// 10 compare, 11 branches.
+    pub fn uitest_view(&self) -> usize {
+        match self.view {
+            SvnView::UpdateOptions => 0,
+            SvnView::Cleanup => 1,
+            SvnView::Lock => 2,
+            SvnView::Unlock => 3,
+            SvnView::Relocate => 4,
+            SvnView::Properties => 5,
+            SvnView::Merge => 6,
+            SvnView::Browser => 7,
+            SvnView::Export => 8,
+            SvnView::Switch => 9,
+            SvnView::Compare => 10,
+            SvnView::ConfigureBranches => 11,
+        }
+    }
+
+    fn open_action(&mut self, action: SvnAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            SvnAction::UpdateOptions(repo) => {
+                self.view = SvnView::UpdateOptions;
+                self.repo = repo;
+            }
+            SvnAction::Cleanup(repo) => {
+                self.view = SvnView::Cleanup;
+                self.repo = repo;
+            }
+            SvnAction::Lock(paths) => {
+                self.view = SvnView::Lock;
+                self.lock_paths = paths;
+            }
+            SvnAction::Unlock(paths) => {
+                self.view = SvnView::Unlock;
+                self.lock_paths = paths;
+            }
+            SvnAction::Relocate(repo) => {
+                self.view = SvnView::Relocate;
+                self.repo = repo;
+                self.load_repository_url(window, cx);
+            }
+            SvnAction::Properties(path) => {
+                self.view = SvnView::Properties;
+                self.prop_path = path;
+                self.load_properties(cx);
+            }
+            SvnAction::Merge(repo) => {
+                self.view = SvnView::Merge;
+                self.repo = repo;
+                self.load_merge_sources(window, cx);
+            }
+            SvnAction::Browser(url) => {
+                self.view = SvnView::Browser;
+                if let Some(url) = url {
+                    self.browser_root = normalize_url(&url);
+                    self.browser_selected = Some((self.browser_root.clone(), true));
+                    self.browser_roots = vec![self.browser_root.clone()];
+                    self.load_dir(self.browser_root.clone(), cx);
+                }
+            }
+            SvnAction::Export(source) => {
+                self.view = SvnView::Export;
+                self.repo = source;
+            }
+            SvnAction::Switch(repo) => {
+                self.view = SvnView::Switch;
+                self.repo = repo;
+                self.load_branch_choices(window, cx);
+            }
+            SvnAction::Compare(repo, path) => {
+                self.view = SvnView::Compare;
+                self.repo = repo;
+                self.compare_path = path;
+                self.load_branch_choices(window, cx);
+            }
+            SvnAction::ConfigureBranches(repo) => {
+                self.view = SvnView::ConfigureBranches;
+                self.repo = repo;
+                self.load_working_copy_for_branches(window, cx);
+            }
+        }
+        let _ = window;
+    }
+
+    // ---- submit arms (one per dialog, runOp semantics) ----
+
+    /// Update Directory's submit (svnUpdateOptionsDialog.submit):
+    /// revision must be HEAD or numeric; the log collects the stream.
+    pub fn submit_update(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let rev = self.revision(cx);
+        let trimmed = rev.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("HEAD") && !trimmed.chars().all(|c| c.is_ascii_digit())
+        {
+            self.error = Some(i18n_catalog(cx, "Enter HEAD or a numeric revision"));
+            cx.notify();
+            return;
+        }
+        let host = self.host.clone();
+        let repo = self.repo.clone().map(path_to_buf);
+        let paths = if self.update_paths.is_empty() {
+            vec![repo.clone().unwrap_or_else(|| PathBuf::from("."))]
+        } else {
+            self.update_paths.clone().into_iter().map(path_to_buf).collect()
+        };
+        let depth = self.depth_of(cx);
+        let set_depth = self.set_depth;
+        let ignore_externals = self.ignore_externals;
+        self.busy = true;
+        self.log.clear();
+        cx.notify();
+        let revision = trimmed.to_string();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let options = ops::SvnUpdateOptions {
+                revision: (!revision.is_empty()).then_some(revision),
+                depth: Some(depth),
+                set_depth,
+                ignore_externals,
+            };
+            let result = ops::svn_update_options(
+                &host,
+                WindowRegistry::MAIN,
+                repo,
+                ide_core::RequestId::next(),
+                paths,
+                options,
+                ide_host::ops::Channel::new(|_| {}),
+            )
+            .await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.busy = false;
+                this._op = None;
+                match result {
+                    Ok(res) => {
+                        let t = i18n::text_catalogs(cx);
+                        let title = match res.revision {
+                            Some(r) => t.tx("Updated to r{revision}", &[("revision", r.to_string().as_str())]),
+                            None => t.tx("Updated working copy", &[]),
+                        };
+                        this.error = None;
+                        cx.emit(SvnEvent::Done { title });
+                    }
+                    Err(e) => this.error = Some(e.message.clone()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Cleanup's submit (SvnCleanupDialog.submit, svn_cleanup_options).
+    pub fn submit_cleanup(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let host = self.host.clone();
+        let repo = self.repo.clone().map(path_to_buf);
+        let options = ops::SvnCleanupOptions {
+            remove_unversioned: self.remove_unversioned,
+            remove_ignored: self.remove_ignored,
+            include_externals: self.include_externals,
+            vacuum_pristines: self.vacuum_pristines,
+        };
+        self.busy = true;
+        cx.notify();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result = ops::svn_cleanup_options(&host, WindowRegistry::MAIN, repo, options).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.busy = false;
+                this._op = None;
+                match result {
+                    Ok(()) => {
+                        this.error = None;
+                        cx.emit(SvnEvent::Done { title: i18n_catalog(cx, "Subversion cleanup completed") });
+                    }
+                    Err(e) => this.error = Some(e.message.clone()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Lock's submit (svnLock, svn.tsx:69-82).
+    pub fn submit_lock(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.lock_paths.is_empty() {
+            return;
+        }
+        let host = self.host.clone();
+        let paths = self.lock_paths.clone().into_iter().map(path_to_buf).collect::<Vec<_>>();
+        let comment = self.input_text(&self.lock_comment, cx);
+        let steal = self.lock_steal;
+        self.busy = true;
+        cx.notify();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result = ops::svn_lock(&host, WindowRegistry::MAIN, paths, comment, steal).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.busy = false;
+                this._op = None;
+                match result {
+                    Ok(()) => {
+                        this.error = None;
+                        cx.emit(SvnEvent::Done { title: i18n_catalog(cx, "Locked") });
+                    }
+                    Err(e) => this.error = Some(e.message.clone()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Unlock's submit (SvnUnlockDialog.submit, svn_unlock).
+    pub fn submit_unlock(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.lock_paths.is_empty() {
+            return;
+        }
+        let host = self.host.clone();
+        let paths = self.lock_paths.clone().into_iter().map(path_to_buf).collect::<Vec<_>>();
+        let force = self.unlock_force;
+        self.busy = true;
+        cx.notify();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result = ops::svn_unlock(&host, WindowRegistry::MAIN, paths, force).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.busy = false;
+                this._op = None;
+                match result {
+                    Ok(()) => {
+                        this.error = None;
+                        let t = i18n::text_catalogs(cx);
+                        let title =
+                            t.tx("Unlocked {length} files", &[("length", this.lock_paths.len().to_string().as_str())]);
+                        cx.emit(SvnEvent::Done { title });
+                    }
+                    Err(e) => this.error = Some(e.message.clone()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Relocate's submit (svnRelocate, svn.tsx:88-105): the new URL
+    /// must differ from the current one.
+    pub fn submit_relocate(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let url = normalize_url(&self.input_text(&self.url_input, cx));
+        if url.is_empty() || !url.contains("://") {
+            self.error = Some(i18n_catalog(cx, "Enter a repository URL"));
+            cx.notify();
+            return;
+        }
+        let host = self.host.clone();
+        let repo = self.repo.clone().map(path_to_buf);
+        let target = url.clone();
+        self.busy = true;
+        cx.notify();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result = ops::svn_relocate(&host, WindowRegistry::MAIN, repo, target.clone()).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.busy = false;
+                this._op = None;
+                match result {
+                    Ok(()) => {
+                        this.error = None;
+                        let t = i18n::text_catalogs(cx);
+                        cx.emit(SvnEvent::Done { title: t.tx("Relocated to {url}", &[("url", target.as_str())]) });
+                    }
+                    Err(e) => this.error = Some(e.message.clone()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Properties' save (SvnPropertiesDiffDialog.save): one serial
+    /// svn_set_property_options per change, deletes then sets.
+    pub fn submit_properties(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.prop_rows.is_empty() {
+            return;
+        }
+        let before: Vec<(String, String)> = self
+            .prop_rows
+            .iter()
+            .filter(|r| r.base_value.is_some())
+            .map(|r| (r.name.clone(), r.base_value.clone().unwrap_or_default()))
+            .collect();
+        let after: Vec<(String, Option<String>)> = self
+            .prop_rows
+            .iter()
+            .filter(|r| !r.deleted)
+            .map(|r| (r.name.trim().to_string(), Some(r.value.clone())))
+            .collect();
+        let changes = super::core::property_changes(&before, &after);
+        if changes.is_empty() {
+            cx.emit(SvnEvent::Closed);
+            return;
+        }
+        let host = self.host.clone();
+        let path = path_to_buf(self.prop_path.clone());
+        let recursive = self.prop_recursive;
+        self.busy = true;
+        cx.notify();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let mut failure = None;
+            for (name, value) in &changes {
+                // Serial propset/propdel calls: svn's wc.db takes one
+                // writer (svnWcOps.tsx:489-491).
+                if let Err(e) = ops::svn_set_property_options(
+                    &host,
+                    WindowRegistry::MAIN,
+                    path.clone(),
+                    name.clone(),
+                    value.clone(),
+                    recursive,
+                )
+                .await
+                {
+                    failure = Some(e.message);
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.busy = false;
+                this._op = None;
+                match failure {
+                    None => {
+                        this.error = None;
+                        cx.emit(SvnEvent::Done { title: i18n_catalog(cx, "Properties saved") });
+                    }
+                    Some(message) => this.error = Some(message),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Merge's submit (SvnMergeDialog.submit) over svn_merge; reverse
+    /// merge (svn.revertRevision) and Update File run outside the
+    /// overlay, in main.rs's action drains.
+    pub fn submit_merge(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let source = normalize_url(&self.input_text(&self.merge_source, cx));
+        if source.is_empty() {
+            self.error = Some(i18n_catalog(cx, "Select or enter a merge source URL"));
+            cx.notify();
+            return;
+        }
+        let revisions = if self.merge_mode == 1 {
+            let text = self.input_text(&self.merge_revisions, cx).trim().to_string();
+            if text.is_empty() {
+                let mut picked: Vec<u64> = self.eligible_selected.iter().copied().collect();
+                picked.sort_unstable();
+                if picked.is_empty() {
+                    self.error = Some(i18n_catalog(cx, "Select at least one revision or enter a revision range"));
+                    cx.notify();
+                    return;
+                }
+                Some(picked.into_iter().map(|r| r.to_string()).collect::<Vec<_>>().join(","))
+            } else {
+                Some(text)
+            }
+        } else {
+            None
+        };
+        if let Some(rev) = &revisions
+            && format_merge_revision_flags(rev).is_none()
+        {
+            self.error = Some(i18n_catalog(cx, "Enter revisions like 100:120 or 105,108"));
+            cx.notify();
+            return;
+        }
+        let host = self.host.clone();
+        let repo = self.repo.clone().map(path_to_buf);
+        let request = ide_core::RequestId::next();
+        let options = ops::SvnMergeOptions {
+            source_url: source.clone(),
+            revisions,
+            reintegrate: self.merge_mode == 2,
+            dry_run: self.merge_dry_run,
+            record_only: self.merge_record_only,
+            ignore_ancestry: self.ignore_ancestry,
+            force: self.merge_force,
+            ignore_whitespace: self.whitespace_selection(cx),
+            depth: Some(self.depth_of(cx)),
+        };
+        self.busy = true;
+        cx.notify();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result = ops::svn_merge(
+                &host,
+                WindowRegistry::MAIN,
+                repo,
+                request,
+                options,
+                ide_host::ops::Channel::new(|_| {}),
+            )
+            .await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.busy = false;
+                this._op = None;
+                match result {
+                    Ok(res) if res.conflicted > 0 => {
+                        this.error = None;
+                        let t = i18n::text_catalogs(cx);
+                        cx.emit(SvnEvent::Failed {
+                            message: t.tx(
+                                "Merge finished with {conflicted} conflicts",
+                                &[("conflicted", res.conflicted.to_string().as_str())],
+                            ),
+                        });
+                    }
+                    Ok(res) => {
+                        this.error = None;
+                        let t = i18n::text_catalogs(cx);
+                        cx.emit(SvnEvent::Done {
+                            title: t.tx("Merged from {trimmedSource}", &[("trimmedSource", source.as_str())]),
+                        });
+                        this.log = res.output;
+                    }
+                    Err(e) => this.error = Some(e.message.clone()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Export's submit (SvnExportDialog.submit, svn_export).
+    pub fn submit_export(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let source = self.input_text(&self.url_input, cx).trim().to_string();
+        let dest = self.input_text(&self.export_dest, cx).trim().to_string();
+        if source.is_empty() {
+            self.error = Some(i18n_catalog(cx, "Enter a Subversion URL or working copy path to export"));
+            cx.notify();
+            return;
+        }
+        if dest.is_empty() {
+            self.error = Some(i18n_catalog(cx, "Select a destination directory"));
+            cx.notify();
+            return;
+        }
+        if revision_error(&self.revision(cx)).is_some() {
+            self.error = Some(i18n_catalog(cx, "Enter HEAD, a numeric revision, or {YYYY-MM-DD}"));
+            cx.notify();
+            return;
+        }
+        let host = self.host.clone();
+        let revision = self.revision(cx).trim().to_string();
+        let revision = (!revision.is_empty()).then_some(revision);
+        let depth = Some(self.depth_of(cx));
+        let ignore_externals = self.ignore_externals;
+        let overwrite = self.export_overwrite;
+        let dest_path = path_to_buf(dest.clone());
+        self.busy = true;
+        self.log.clear();
+        cx.notify();
+        let src = source.clone();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let request = ide_core::RequestId::next();
+            let result = ops::svn_export(
+                &host,
+                WindowRegistry::MAIN,
+                request,
+                src.clone(),
+                dest_path.clone(),
+                revision,
+                depth,
+                Some(ignore_externals),
+                Some(overwrite),
+                ide_host::ops::Channel::new(|_| {}),
+            )
+            .await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.busy = false;
+                this._op = None;
+                match result {
+                    Ok(()) => {
+                        this.error = None;
+                        let t = i18n::text_catalogs(cx);
+                        cx.emit(SvnEvent::Done {
+                            title: t.tx("Exported Subversion tree to {dst}", &[("dst", dest.as_str())]),
+                        });
+                    }
+                    Err(e) => this.error = Some(e.message.clone()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Switch's submit (SvnSwitchUrlDialog.submit, svn_switch_url).
+    pub fn submit_switch(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let url = normalize_url(&self.input_text(&self.url_input, cx));
+        if url.is_empty() || !url.contains("://") {
+            self.error = Some(i18n_catalog(cx, "Enter a valid Subversion repository URL"));
+            cx.notify();
+            return;
+        }
+        if revision_error(&self.revision(cx)).is_some() {
+            self.error = Some(i18n_catalog(cx, "Enter HEAD, a numeric revision, or {YYYY-MM-DD}"));
+            cx.notify();
+            return;
+        }
+        let host = self.host.clone();
+        let target = self.repo.clone().unwrap_or_default();
+        let request = ide_core::RequestId::next();
+        let revision = {
+            let rev = self.revision(cx).trim().to_string();
+            (!rev.is_empty()).then_some(rev)
+        };
+        let depth = Some(self.depth_of(cx));
+        let ignore_ancestry = self.ignore_ancestry;
+        let url_for_note = url.clone();
+        self.busy = true;
+        cx.notify();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result = ops::svn_switch_url(
+                &host,
+                WindowRegistry::MAIN,
+                request,
+                Some(path_to_buf(target.clone())),
+                url.clone(),
+                revision,
+                depth,
+                Some(ignore_ancestry),
+            )
+            .await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.busy = false;
+                this._op = None;
+                match result {
+                    Ok(_) => {
+                        this.error = None;
+                        let t = i18n::text_catalogs(cx);
+                        cx.emit(SvnEvent::Done {
+                            title: t.tx(
+                                "Switched {switchTarget} to {targetUrl}",
+                                &[("switchTarget", target.as_str()), ("targetUrl", url_for_note.as_str())],
+                            ),
+                        });
+                    }
+                    Err(e) => this.error = Some(e.message.clone()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Compare's Compare button (SvnCompareWithBranchDialog.compare,
+    /// svn_compare_with_url).
+    pub fn submit_compare(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let target = normalize_url(&self.input_text(&self.url_input, cx));
+        if target.is_empty() {
+            self.error = Some(i18n_catalog(cx, "Enter or choose a Subversion branch URL"));
+            cx.notify();
+            return;
+        }
+        let host = self.host.clone();
+        let repo = self.repo.clone().unwrap_or_default();
+        let path = self.compare_path.clone().map(path_to_buf);
+        let request = ide_core::RequestId::next();
+        self.busy = true;
+        cx.notify();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result = ops::svn_compare_with_url(
+                &host,
+                WindowRegistry::MAIN,
+                request,
+                Some(path_to_buf(repo.clone())),
+                target,
+                path,
+            )
+            .await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.busy = false;
+                this._op = None;
+                match result {
+                    Ok(entries) => {
+                        this.error = None;
+                        this.compare_results = entries;
+                    }
+                    Err(e) => this.error = Some(e.message.clone()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Configure Branches' Save (SvnConfigureBranchesDialog.save): the
+    /// settings write happens on the shell side (SvnEvent::Done carries
+    /// the values; main.rs persists them), keeping this side pure host.
+    pub fn submit_configure_branches(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let trunk = normalize_url(&self.input_text(&self.branches_trunk, cx));
+        let locations: Vec<String> = self.branches_locations.iter().map(|l| normalize_url(l)).collect();
+        if trunk.is_empty() && locations.is_empty() {
+            self.error = Some(i18n_catalog(cx, "Enter a branch name, or tags/<name> for a tag"));
+            cx.notify();
+            return;
+        }
+        let repo = self.repo.clone().unwrap_or_default();
+        let t = i18n::text_catalogs(cx);
+        cx.emit(SvnEvent::Done {
+            title: t.tx("Saved Subversion branch configuration for {repo}", &[("repo", repo_name(&repo).as_str())]),
+        });
+        // The locations/trunk ride on the overlay's state; main.rs reads
+        // them through accessors before clearing the overlay.
+        cx.notify();
+    }
+
+    // ---- loads ----
+
+    fn load_repository_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let repo = self.repo.clone().map(path_to_buf);
+        self._load = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = ops::svn_repository_info(&host, WindowRegistry::MAIN, repo).await;
+            let _ = this.update_in(cx, |this: &mut Self, window, cx| {
+                if let Ok(info) = result {
+                    this.url_input.update(cx, |state, cx| state.set_value(info.url, window, cx));
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn load_properties(&mut self, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let path = path_to_buf(self.prop_path.clone());
+        self._load = Some(cx.spawn(async move |this, cx| {
+            let result = ops::svn_properties_diff(&host, WindowRegistry::MAIN, path).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                match result {
+                    Ok(diffs) => {
+                        this.prop_rows = diffs
+                            .into_iter()
+                            .map(|d| {
+                                let deleted = d.value.is_none();
+                                PropRow {
+                                    name: d.name,
+                                    value: d.value.unwrap_or_default(),
+                                    deleted,
+                                    base_value: d.base_value,
+                                }
+                            })
+                            .collect();
+                    }
+                    Err(e) => this.error = Some(e.message.clone()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn load_merge_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let repo = self.repo.clone().map(path_to_buf);
+        self._load = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = ops::svn_merge_sources(&host, WindowRegistry::MAIN, repo).await;
+            let _ = this.update_in(cx, |this: &mut Self, window, cx| {
+                if let Ok(sources) = result {
+                    this.merge_sources = sources;
+                    // The trunk is the default source when nothing else
+                    // was picked (svnMerge.tsx:187-190).
+                    if this.merge_mode != 2
+                        && let Some(trunk) = this.merge_sources.iter().find(|s| s.name == "trunk")
+                    {
+                        let url = trunk.url.clone();
+                        this.merge_source.update(cx, |state, cx| state.set_value(url, window, cx));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn load_eligible(&mut self, cx: &mut Context<Self>) {
+        let source = normalize_url(&self.input_text(&self.merge_source, cx));
+        if source.is_empty() {
+            return;
+        }
+        let host = self.host.clone();
+        let repo = self.repo.clone().map(path_to_buf);
+        let request = ide_core::RequestId::next();
+        self._eligible = Some(cx.spawn(async move |this, cx| {
+            let result =
+                ops::svn_eligible_revisions(&host, WindowRegistry::MAIN, repo, source, Some(200), None, request).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                match result {
+                    Ok(page) => this.eligible = page.items,
+                    Err(e) => this.error = Some(e.message.clone()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn load_branch_choices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let repo = self.repo.clone().map(path_to_buf);
+        self._load = Some(cx.spawn_in(window, async move |this, cx| {
+            let request = ide_core::RequestId::next();
+            let result = ops::svn_branch_layout(&host, WindowRegistry::MAIN, request, repo).await;
+            let _ = this.update_in(cx, |this: &mut Self, window, cx| {
+                match result {
+                    Ok(layout) => {
+                        this.compare_choices = branch_choices(&layout);
+                        // The first choice (trunk) is the initial target
+                        // (svnPanels.tsx:366-367 branchUrl default).
+                        if (this.view == SvnView::Switch || this.view == SvnView::Compare)
+                            && let Some((url, _)) = this.compare_choices.first()
+                        {
+                            let url = url.clone();
+                            this.url_input.update(cx, |state, cx| state.set_value(url, window, cx));
+                        }
+                    }
+                    Err(_) => this.compare_choices = Vec::new(),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn load_working_copy_for_branches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let repo = self.repo.clone().map(path_to_buf);
+        self._load = Some(cx.spawn_in(window, async move |this, cx| {
+            let request = ide_core::RequestId::next();
+            let result = ops::svn_working_copy_info(&host, WindowRegistry::MAIN, request, repo).await;
+            let _ = this.update_in(cx, |this: &mut Self, window, cx| {
+                if let Ok(infos) = result
+                    && let Some(info) = infos.first()
+                {
+                    // The default layout from the URL's trunk/branches/tags
+                    // folder (defaultLayoutBase, svnPanels.tsx:84-96).
+                    let root = normalize_url(&info.repository_root);
+                    let url = normalize_url(&info.url);
+                    let base = if url.starts_with(&root) { &url[root.len()..] } else { &url[..] }
+                        .find("/trunk")
+                        .map(|i| normalize_url(&url[..root.len() + i]))
+                        .unwrap_or(root);
+                    let trunk = format!("{base}/trunk");
+                    this.branches_trunk.update(cx, |state, cx| state.set_value(trunk, window, cx));
+                    this.branches_locations = vec![format!("{base}/branches"), format!("{base}/tags")];
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// One browser directory listing (fetchDir, svnBrowser.tsx:249).
+    fn load_dir(&mut self, url: String, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let request = ide_core::RequestId::next();
+        self._browser = Some(cx.spawn(async move |this, cx| {
+            let result = ops::svn_list_url(&host, WindowRegistry::MAIN, request, url.clone(), None).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                match result {
+                    Ok(entries) => {
+                        this.browser_children.retain(|(u, _)| u != &url);
+                        this.browser_children.push((url, entries));
+                    }
+                    Err(e) => this.error = Some(e.message.clone()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The browser's detail pane: history (svn_remote_log) or file
+    /// preview (svn_cat_url) for the selection.
+    fn load_detail(&mut self, cx: &mut Context<Self>) {
+        let Some((url, is_dir)) = self.browser_selected.clone() else { return };
+        let host = self.host.clone();
+        let request = ide_core::RequestId::next();
+        let detail = self.browser_detail;
+        self._browser = Some(cx.spawn(async move |this, cx| {
+            if detail == 1 && !is_dir {
+                let result = ops::svn_cat_url(&host, WindowRegistry::MAIN, request, url, None).await;
+                let _ = this.update(cx, |this: &mut Self, cx| {
+                    match result {
+                        Ok(content) => this.browser_preview = Some(content),
+                        Err(e) => this.error = Some(e.message.clone()),
+                    }
+                    cx.notify();
+                });
+            } else {
+                let result = ops::svn_remote_log(&host, WindowRegistry::MAIN, request, url, None, Some(100)).await;
+                let _ = this.update(cx, |this: &mut Self, cx| {
+                    match result {
+                        Ok(commits) => this.browser_history = commits,
+                        Err(e) => this.error = Some(e.message.clone()),
+                    }
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    // ---- state accessors ----
+
+    /// The browser's loaded directory listings (core::walk_tree).
+    pub fn children(&self) -> impl Iterator<Item = (&String, &Vec<ops::SvnRemoteEntry>)> {
+        self.browser_children.iter().map(|(url, entries)| (url, entries))
+    }
+
+    /// The browser's expanded directory urls (core::walk_tree).
+    pub fn expanded(&self) -> &HashSet<String> {
+        &self.browser_expanded
+    }
+
+    fn revision(&self, cx: &App) -> String {
+        self.input_text(&self.revision_input, cx)
+    }
+
+    fn input_text(&self, input: &gpui_kit::Entity<InputState>, cx: &App) -> String {
+        input.read(cx).value().to_string()
+    }
+
+    fn depth_of(&self, cx: &App) -> ops::SvnDepth {
+        let index = self.depth_select.read(cx).selected_index(cx).map(|i| i.row).unwrap_or(0);
+        depth_of(index)
+    }
+
+    fn whitespace_selection(&self, cx: &App) -> Option<String> {
+        let index = self.whitespace_select.read(cx).selected_index(cx).map(|i| i.row).unwrap_or(0);
+        (index > 0).then(|| MERGE_WHITESPACE_KEYS[index].to_string())
+    }
+
+    /// Configure Branches' saved values (main.rs persists them).
+    pub fn branches_config(&self, cx: &App) -> (String, Vec<String>) {
+        (self.input_text(&self.branches_trunk, cx), self.branches_locations.clone())
+    }
+
+    /// The ignore rows the svn.ignoreName / svn.ignoreExtension drains
+    /// run on (groupSvnIgnoreTargets over the commit panel's selection).
+    pub fn ignore_op_paths(paths: &[String]) -> Vec<(String, String)> {
+        paths.iter().map(|p| (p.clone(), p.clone())).collect()
+    }
+}
+
+fn path_to_buf(path: String) -> std::path::PathBuf {
+    std::path::PathBuf::from(path)
+}
+
+fn repo_name(repo: &str) -> String {
+    std::path::Path::new(repo).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| repo.to_string())
+}
+
+// render + views live in render.rs to keep this file at the op layer
+include!("dialogs_render.rs");
