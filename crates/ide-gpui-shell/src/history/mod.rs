@@ -8,6 +8,7 @@
 //! files in place (vcs_commit_files) and a file click opens its diff.
 
 pub mod actions;
+pub mod local;
 pub mod ops;
 
 use crate::theme::IslandsTheme;

@@ -180,6 +180,8 @@ struct Shell {
     /// The open nav picker (gotoClass/gotoSymbol/recentLocations/
     /// fileStructure), one at a time like search_everywhere.
     nav_picker: Option<Entity<NavPickerOverlay>>,
+    /// The Put Label prompt (localHistory.putLabel's promptText overlay).
+    put_label_dialog: Option<Entity<ide_gpui_shell::history::local::PutLabelDialog>>,
     /// The open revision chooser (vcs.compareWithBranch's pick surface,
     /// RevisionChooser.tsx): one at a time like the nav picker.
     revision_chooser: Option<Entity<ide_gpui_shell::diff::dialogs::RevisionChooserOverlay>>,
@@ -326,6 +328,9 @@ enum ShellState {
         /// The mounted `github.timeline` kind tabs, keyed by PR number
         /// (github/index.ts:349).
         timelines: BTreeMap<u32, Entity<TimelineEditor>>,
+        /// The mounted `localHistory` kind tabs, keyed by the history's
+        /// path (localHistoryKind.ts:11's localHistory:${path} key).
+        local_histories: BTreeMap<PathBuf, Entity<ide_gpui_shell::history::local::LocalHistoryEditor>>,
         status: Box<StatusData>,
     },
     Failed(String),
@@ -833,6 +838,7 @@ impl Shell {
             tabs: TabsList::new(),
             sessions: BTreeMap::new(),
             timelines: BTreeMap::new(),
+            local_histories: BTreeMap::new(),
             status: Box::new(StatusData::default()),
         };
         // Boot focus lands on the tree, the reference's
@@ -3286,6 +3292,134 @@ impl Shell {
     /// (Tabs.module.css:44-46), so 28 inside the 40px strip.
     const TAB_PILL_HEIGHT: f32 = 28.0;
 
+    /// Runs one local history action (localHistoryActions.ts:32-52,
+    /// actions.tsx:1136-1146). Nothing gates on repo presence: the store
+    /// records every save (KEPT_WITHOUT_GIT, actions.tsx:462).
+    fn run_local_history_action(
+        &mut self,
+        action: ide_gpui_shell::history::local::LocalHistoryAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::history::local::LocalHistoryAction;
+        match action {
+            LocalHistoryAction::PutLabel => self.open_put_label_dialog(window, cx),
+            LocalHistoryAction::RecentChanges => self.show_recent_changes(window, cx),
+            LocalHistoryAction::ShowHistory => {
+                // vcs.localHistory (actions.tsx:1137-1145): the active
+                // editor's path, else the TS info notice.
+                let path = if let ShellState::Ready { editor: Some(pane), .. } = &self.state {
+                    Some(pane.read(cx).path().to_path_buf())
+                } else {
+                    None
+                };
+                match path {
+                    Some(path) => self.open_local_history(path, window, cx),
+                    None => ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Info,
+                        "Open a file to show its local history",
+                        None,
+                    ),
+                }
+            }
+        }
+    }
+
+    /// The Put Label prompt (promptText, localHistoryActions.ts:10-15):
+    /// a modal text input; OK runs history_put_label, the notice follows.
+    fn open_put_label_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::history::local::{PutLabelDialog, PutLabelEvent};
+        self.put_label_dialog = None;
+        let host = ipc::host(cx);
+        let dialog = cx.new(|cx| PutLabelDialog::new(host, window, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &PutLabelEvent, window, cx| match event {
+            PutLabelEvent::Submitted(label) => {
+                shell.put_label_dialog = None;
+                let title = ide_gpui::platform::i18n::text_catalogs(cx)
+                    .tx("Label '{label}' added to Local History", &[("label", label.as_str())]);
+                ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Info,
+                    title.as_str(),
+                    None,
+                );
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            PutLabelEvent::Closed => {
+                shell.put_label_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        dialog.update(cx, |dialog, cx| dialog.focus_input(window, cx));
+        self.put_label_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// View › Recent Changes (recentChanges.ts:37-56): the project's
+    /// latest history events in the picker popup; a pick opens that
+    /// path's Local History tab (the root for labels).
+    fn show_recent_changes(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let root = host.project(WindowRegistry::MAIN).ok().map(|p| p.root.clone());
+        let Some(root) = root else { return };
+        cx.spawn(async move |this, cx| {
+            let history = ide_host::ops::history::history_list_dir(&host, WindowRegistry::MAIN, root.clone()).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                match history {
+                    Ok(history) => {
+                        let entries = ide_gpui_shell::history::local::recent_changes(&history.entries, 40);
+                        let mut rows: Vec<PickerRow> = Vec::new();
+                        for e in &entries {
+                            let name = if e.kind == ide_workspace::HistoryKind::Label {
+                                e.label.clone()
+                            } else {
+                                let rel = e
+                                    .path
+                                    .0
+                                    .strip_prefix(&root)
+                                    .map(|p| p.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|_| e.path.0.to_string_lossy().into_owned());
+                                if e.label.is_empty() { rel } else { format!("{rel} — {}", e.label) }
+                            };
+                            let detail = ide_gpui_shell::history::local::format_time(e.timestamp_ms);
+                            rows.push(PickerRow {
+                                name,
+                                detail,
+                                path: if e.kind == ide_workspace::HistoryKind::Label {
+                                    root.clone()
+                                } else {
+                                    e.path.0.clone()
+                                },
+                                line: 0,
+                                col: 0,
+                            });
+                        }
+                        // The empty list shows the picker's own no-match
+                        // note; the TS popup's disabled "No recent changes"
+                        // row rides the same surface.
+                        shell.open_nav_picker("Recent Changes", PickerSource::Rows(rows), window, cx);
+                    }
+                    Err(e) => ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Error,
+                        &e.to_string(),
+                        None,
+                    ),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a path's Local History tab (openLocalHistory,
+    /// localHistoryKind.ts:11): one kind tab per path, the timeline mount
+    /// shape.
+    fn open_local_history(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = TabKind::LocalHistory { path };
+        self.open_kind_tab(kind, window, cx);
+    }
+
     /// Runs one diff.* / vcs compare action (compare.tsx:163-428,
     /// actions.tsx:990-1030). The navigator family targets the shell's
     /// single diff view (focusedDiffNavigator's one window); the dialogs
@@ -4684,6 +4818,33 @@ impl Shell {
                 }
                 self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
             }
+            TabKind::LocalHistory { path } => {
+                let host = ipc::host(cx);
+                let mounted = if let ShellState::Ready { local_histories, .. } = &self.state {
+                    local_histories.get(&path).cloned()
+                } else {
+                    return;
+                };
+                let entity = match mounted {
+                    Some(entity) => entity,
+                    None => {
+                        let p = path.clone();
+                        let entity =
+                            cx.new(|cx| ide_gpui_shell::history::local::LocalHistoryEditor::new(p, host, window, cx));
+                        if let ShellState::Ready { local_histories, .. } = &mut self.state {
+                            local_histories.insert(path.clone(), entity.clone());
+                        }
+                        entity
+                    }
+                };
+                let tab_path = TabKind::LocalHistory { path: path.clone() }
+                    .to_path()
+                    .expect("LocalHistory kind carries a tab path");
+                if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.open(tab_path);
+                }
+                self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
+            }
             TabKind::File => {}
         }
     }
@@ -4805,12 +4966,15 @@ impl Shell {
     /// active — the editor pane renders — else the mounted session or
     /// timeline entity. The render's swap above reads this.
     fn active_kind_surface(&self) -> Option<AnyElement> {
-        let ShellState::Ready { tabs, sessions, timelines, .. } = &self.state else { return None };
+        let ShellState::Ready { tabs, sessions, timelines, local_histories, .. } = &self.state else { return None };
         let active = tabs.entries().iter().find(|entry| entry.active)?;
         match TabKind::from_path(&active.path) {
             Some(TabKind::AgentSession { task }) => sessions.get(&task).map(|stream| stream.clone().into_any_element()),
             Some(TabKind::PrTimeline { number }) => {
                 timelines.get(&number).map(|editor| editor.clone().into_any_element())
+            }
+            Some(TabKind::LocalHistory { path }) => {
+                local_histories.get(&path).map(|editor| editor.clone().into_any_element())
             }
             _ => None,
         }
@@ -4859,7 +5023,7 @@ impl Shell {
         // The closed tab's kind entity drops with it in every path —
         // the maps hold only tabs that are open.
         if let Some(kind) = closed_kind
-            && let ShellState::Ready { sessions, timelines, .. } = &mut self.state
+            && let ShellState::Ready { sessions, timelines, local_histories, .. } = &mut self.state
         {
             match kind {
                 TabKind::AgentSession { task } => {
@@ -4867,6 +5031,9 @@ impl Shell {
                 }
                 TabKind::PrTimeline { number } => {
                     timelines.remove(&number);
+                }
+                TabKind::LocalHistory { path } => {
+                    local_histories.remove(&path);
                 }
                 TabKind::File => {}
             }
@@ -6804,6 +6971,7 @@ impl Shell {
             "scratchChooser" => self.scratch_chooser.is_some(),
             "branchesPopup" => self.branch_popup.is_some(),
             "revisionChooser" => self.revision_chooser.is_some(),
+            "localHistoryPrompt" => self.put_label_dialog.is_some(),
             "stashesOverlay" => self.stashes_overlay.is_some(),
             "shelfOverlay" => self.shelf_overlay.is_some(),
             "changelistsOverlay" => self.changelists_overlay.is_some(),
@@ -7491,6 +7659,7 @@ impl Shell {
                 }
             }
             A::DiffAction(action) => self.run_diff_action(action, window, cx),
+            A::LocalHistoryAction(action) => self.run_local_history_action(action, window, cx),
             A::ActivateGit => self.activate_bottom_window(BottomWindow::Git, window, cx),
             A::ActivateTerminal => self.activate_bottom_window(BottomWindow::Terminal, window, cx),
             A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),
@@ -8754,6 +8923,11 @@ impl Render for Shell {
                 self.nav_picker.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.put_label_dialog
+                    .clone()
+                    .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.revision_chooser
                     .clone()
                     .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
@@ -9343,6 +9517,7 @@ fn main() {
                         debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
                         nav_history: ide_gpui_shell::navigation::NavHistory::default(),
                         nav_picker: None,
+                        put_label_dialog: None,
                         revision_chooser: None,
                         revision_chooser_path: None,
                         _revision_chooser_load: None,
@@ -10135,6 +10310,7 @@ mod tests {
             debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
             nav_history: ide_gpui_shell::navigation::NavHistory::default(),
             nav_picker: None,
+            put_label_dialog: None,
             revision_chooser: None,
             revision_chooser_path: None,
             _revision_chooser_load: None,
