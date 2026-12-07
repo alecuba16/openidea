@@ -185,6 +185,9 @@ struct Shell {
     branch_popup: Option<Entity<ide_gpui_shell::vcs::branches::BranchPopupOverlay>>,
     /// The branch-list load while `vcs_branches` runs, so it is not dropped.
     _branch_load: Option<Task<()>>,
+    /// The open Stashes overlay (vcs.stash / vcs.unstash, A6-1): the stash
+    /// list, Stash Changes dialog, Unstash dialog and the typed confirms.
+    stashes_overlay: Option<Entity<ide_gpui_shell::vcs::stashes::StashesOverlay>>,
     /// The Notifications tool window (right slot, activate.ts:98's
     /// "notifications"); mounted once, shown/hidden by right_window.
     notifications: Option<Entity<NotificationsToolWindow>>,
@@ -1652,6 +1655,89 @@ impl Shell {
     /// backend's VcsChanged emission stays the fallback refresh path.
     fn open_branches_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_branches_popup_inner(false, window, cx);
+    }
+
+    /// vcs.stash (Stash Changes…, actions.tsx:1548) and vcs.unstash
+    /// (Unstash Changes…, actions.tsx:1652, A6-1): load `vcs_stashes` and
+    /// mount the Stashes overlay — `on_create` lands on the Stash Changes
+    /// dialog (the stash form), the plain open on the list. Ops emit the
+    /// runOp-style notifications and nudge the Changes window like the
+    /// branches popup does; a conflict keeps the entry (git semantics) and
+    /// surfaces the resolve disclosure.
+    fn open_stashes(&mut self, on_create: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        if let Some(overlay) = self.stashes_overlay.clone() {
+            // Already up: reuse it, refresh the list or land on the form.
+            overlay.update(cx, |overlay, cx| {
+                if on_create {
+                    overlay.open_create(window, cx);
+                } else {
+                    overlay.refresh(cx);
+                }
+            });
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        // The overlay loads `vcs_stashes` itself (its refresh), so mounting
+        // is synchronous — no shell-side load task to keep alive.
+        let overlay = cx.new(|cx| ide_gpui_shell::vcs::stashes::StashesOverlay::new(host, window, cx));
+        cx.subscribe_in(
+            &overlay,
+            window,
+            |shell, _, event: &ide_gpui_shell::vcs::stashes::StashEvent, window, cx| {
+                match event {
+                    ide_gpui_shell::vcs::stashes::StashEvent::Changed => {
+                        if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                            vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                        }
+                        cx.notify();
+                    }
+                    ide_gpui_shell::vcs::stashes::StashEvent::Note { title, body } => {
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Info, title, body.clone());
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                    }
+                    ide_gpui_shell::vcs::stashes::StashEvent::Failed { message } => {
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                    }
+                    ide_gpui_shell::vcs::stashes::StashEvent::Conflict { repository, stash } => {
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Warning,
+                            &i18n::text_catalogs(cx).tx(
+                                "Unstash Changes in {name}",
+                                &[("name", repository.as_str())],
+                            ),
+                            Some(i18n::text_catalogs(cx).tx(
+                                "The stash could not be applied cleanly. Resolve the conflicts, then apply or drop the stash.",
+                                &[],
+                            )),
+                        );
+                        let _ = stash;
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                    }
+                    ide_gpui_shell::vcs::stashes::StashEvent::Closed => {
+                        shell.stashes_overlay = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+        overlay.update(cx, |overlay, cx| {
+            if on_create {
+                overlay.open_create(window, cx);
+            } else {
+                overlay.refresh(cx);
+            }
+        });
+        self.stashes_overlay = Some(overlay);
+        cx.notify();
     }
 
     /// vcs.newBranch (New Branch…, BranchWidget.tsx:209): the popup's
@@ -3814,6 +3900,137 @@ impl Shell {
                 let got = popup.read(cx).form_mode().unwrap_or(0);
                 if got == *want { Ok(()) } else { Err(format!("expect_branch_form: expected {want}, form is {got}")) }
             }
+            Action::StashOpen(on_create) => {
+                self.open_stashes(*on_create, window, cx);
+                Ok(())
+            }
+            Action::StashSetMessage(value) => {
+                let Some(overlay) = self.stashes_overlay.clone() else {
+                    return Err("stash_set_message: the Stashes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_message(value, window, cx));
+                Ok(())
+            }
+            Action::StashToggleKeep => {
+                let Some(overlay) = self.stashes_overlay.clone() else {
+                    return Err("stash_toggle_keep: the Stashes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_toggle_keep_index(cx));
+                Ok(())
+            }
+            Action::StashToggleUntracked => {
+                let Some(overlay) = self.stashes_overlay.clone() else {
+                    return Err("stash_toggle_untracked: the Stashes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_toggle_untracked(cx));
+                Ok(())
+            }
+            Action::StashSubmitCreate => {
+                let Some(overlay) = self.stashes_overlay.clone() else {
+                    return Err("stash_submit_create: the Stashes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_submit_create(window, cx));
+                Ok(())
+            }
+            Action::StashOpenUnstash => {
+                let Some(overlay) = self.stashes_overlay.clone() else {
+                    return Err("stash_open_unstash: the Stashes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_open_unstash(window, cx));
+                Ok(())
+            }
+            Action::StashSelectEntry(index) => {
+                let Some(overlay) = self.stashes_overlay.clone() else {
+                    return Err("stash_select_entry: the Stashes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_select_unstash(*index, cx));
+                Ok(())
+            }
+            Action::StashTogglePop => {
+                let Some(overlay) = self.stashes_overlay.clone() else {
+                    return Err("stash_toggle_pop: the Stashes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_toggle_pop(cx));
+                Ok(())
+            }
+            Action::StashToggleReinstate => {
+                let Some(overlay) = self.stashes_overlay.clone() else {
+                    return Err("stash_toggle_reinstate: the Stashes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_toggle_reinstate(cx));
+                Ok(())
+            }
+            Action::StashSetBranch(value) => {
+                let Some(overlay) = self.stashes_overlay.clone() else {
+                    return Err("stash_set_branch: the Stashes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_branch(value, window, cx));
+                Ok(())
+            }
+            Action::StashSubmitUnstash => {
+                let Some(overlay) = self.stashes_overlay.clone() else {
+                    return Err("stash_submit_unstash: the Stashes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_submit_unstash(cx));
+                Ok(())
+            }
+            Action::StashSelectRow(index) => {
+                let Some(overlay) = self.stashes_overlay.clone() else {
+                    return Err("stash_select_row: the Stashes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_select(*index, cx));
+                Ok(())
+            }
+            Action::StashSelectConfirm(which) => {
+                let Some(overlay) = self.stashes_overlay.clone() else {
+                    return Err("stash_select_confirm: the Stashes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_select(u8::from(*which == 1) as usize, cx));
+                Ok(())
+            }
+            Action::StashDrop => {
+                let Some(overlay) = self.stashes_overlay.clone() else {
+                    return Err("stash_drop: the Stashes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_drop(cx));
+                Ok(())
+            }
+            Action::StashClear => {
+                let Some(overlay) = self.stashes_overlay.clone() else {
+                    return Err("stash_clear: the Stashes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_clear(cx));
+                Ok(())
+            }
+            Action::ExpectStashRows(want) => {
+                let Some(overlay) = self.stashes_overlay.as_ref() else {
+                    return Err("expect_stash_rows: the Stashes overlay is not open".into());
+                };
+                let got = overlay.read(cx).visible_rows().len();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_stash_rows: expected {want} rows, overlay shows {got}"))
+                }
+            }
+            Action::ExpectStashView(want) => {
+                let Some(overlay) = self.stashes_overlay.as_ref() else {
+                    return Err("expect_stash_view: the Stashes overlay is not open".into());
+                };
+                let got = overlay.read(cx).view_kind();
+                if got == *want { Ok(()) } else { Err(format!("expect_stash_view: expected {want}, view is {got}")) }
+            }
+            Action::ExpectStashQuestion(want) => {
+                let Some(overlay) = self.stashes_overlay.as_ref() else {
+                    return Err("expect_stash_question: the Stashes overlay is not open".into());
+                };
+                let got = overlay.read(cx).question_pending();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_stash_question: expected {want}, question is {got}"))
+                }
+            }
             Action::ExpandTree(name) => {
                 let row = self
                     .uitest_find_row(name, cx)
@@ -5079,6 +5296,8 @@ impl Shell {
             A::ActivateCommit => self.activate_left_window(LeftWindow::Commit, window, cx),
             A::OpenBranchesPopup => self.open_branches_popup(window, cx),
             A::OpenNewBranchForm => self.open_new_branch_form(window, cx),
+            A::OpenStashCreate => self.open_stashes(true, window, cx),
+            A::OpenStashList => self.open_stashes(false, window, cx),
             A::ActivateGit => self.activate_bottom_window(BottomWindow::Git, window, cx),
             A::ActivateTerminal => self.activate_bottom_window(BottomWindow::Terminal, window, cx),
             A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),
@@ -6315,6 +6534,11 @@ impl Render for Shell {
                 self.branch_popup.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.stashes_overlay
+                    .clone()
+                    .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.run_anything.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
@@ -6860,6 +7084,7 @@ fn main() {
                         nav_picker: None,
                         branch_popup: None,
                         _branch_load: None,
+                        stashes_overlay: None,
                         notifications: None,
                         zoom: 100,
                         bookmarks: Arc::new(Mutex::new(Vec::new())),
@@ -7524,6 +7749,7 @@ mod tests {
             nav_picker: None,
             branch_popup: None,
             _branch_load: None,
+            stashes_overlay: None,
             notifications: None,
             zoom: 100,
             bookmarks: Arc::new(Mutex::new(Vec::new())),

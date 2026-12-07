@@ -7,6 +7,7 @@
 
 pub mod branches;
 pub mod commit;
+pub mod stashes;
 
 use crate::diff::DiffSource;
 use crate::tabbable;

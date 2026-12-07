@@ -76,6 +76,12 @@ pub enum ShellAction {
     /// open when the popup is up; from elsewhere it opens the popup on
     /// the form.
     OpenNewBranchForm,
+    /// vcs.stash (Stash Changes…, actions.tsx:1548, A6-1): open the
+    /// Stashes overlay on the Stash Changes dialog.
+    OpenStashCreate,
+    /// vcs.unstash (Unstash Changes…, actions.tsx:1652, A6-1): open the
+    /// Stashes overlay on the list (the Unstash dialog's entry point).
+    OpenStashList,
     RepeatDocSearch(bool),
     OpenDocSearch(bool),
     ShowHoverAtCaret,
@@ -600,6 +606,11 @@ fn install_vcs(cx: &App) {
     // parity (intellij ⌥⌘N, BranchWidget.tsx:333 shares it with Inline);
     // the spec wires the id so the keymap's binding fires.
     register(cx, spec("vcs.newBranch", "New Branch…", Some("vcsAvailable"), None, ShellAction::OpenNewBranchForm));
+    // vcs.stash / vcs.unstash (actions.tsx:1548/1652, when VCS): the
+    // Stashes overlay — Stash Changes opens on the create dialog,
+    // Unstash Changes on the list.
+    register(cx, spec("vcs.stash", "Stash Changes…", Some("vcsAvailable"), None, ShellAction::OpenStashCreate));
+    register(cx, spec("vcs.unstash", "Unstash Changes…", Some("vcsAvailable"), None, ShellAction::OpenStashList));
     // run.rerun's old run.is_focused gate is replaced by when; the Meta+R
     // collision with find.replaceInFile resolves by these clauses.
     register(

@@ -590,6 +590,8 @@
   "Select branch or tag": "Select branch or tag",
   "Unstash As…": "Unstash As…",
   "Unstash Changes in {name}": "Unstash Changes in {name}",
+  "The stash could not be applied cleanly. Resolve the conflicts, then apply or drop the stash.": "The stash could not be applied cleanly. Resolve the conflicts, then apply or drop the stash.",
+  "Resolve Conflicts": "Resolve Conflicts",
   "The selected stash is no longer available": "The selected stash is no longer available",
   "The selected stash is ambiguous because the stash list changed": "The selected stash is ambiguous because the stash list changed",
   "Stash changes were restored, but the stash entry could not be dropped: {error}": "Stash changes were restored, but the stash entry could not be dropped: {error}",

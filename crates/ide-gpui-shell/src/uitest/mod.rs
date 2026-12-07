@@ -93,6 +93,29 @@
 //! no_review_toolbar           assert it does not
 //! ```
 //!
+//! stash verbs (A6-1, the Stashes overlay — vcs.stash / vcs.unstash):
+//! stash_open <create|list>  open the Stashes overlay on the Stash
+//!                            Changes dialog (create) or the list (list)
+//! stash_set_message <text>  set the create dialog's message field
+//! stash_toggle_keep         toggle Keep index
+//! stash_toggle_untracked    toggle Include untracked files
+//! stash_submit_create       submit the create dialog (Create Stash)
+//! stash_open_unstash        open the Unstash dialog on the selected row
+//! stash_select_entry <n>    select the unstash dialog's entry n
+//! stash_toggle_pop          toggle Pop stash
+//! stash_toggle_reinstate    toggle Reinstate index
+//! stash_set_branch <name>   set the As new branch field
+//! stash_submit_unstash      submit (Apply Stash / Pop Stash)
+//! stash_select_row <n>      select list row n (or answer a pending
+//!                            confirm: 0 = ok, 1 = cancel via
+//!                            stash_select_confirm)
+//! stash_drop                ask Drop Stash on the selected row
+//! stash_clear                ask Clear Stashes
+//! expect_stash_rows <n>     assert the overlay's row count
+//! expect_stash_view <1|2|3> assert the view (list/create/unstash)
+//! expect_stash_question <0|1|2|3>  assert the confirm kind
+//!                            (none/drop/clear/conflicted)
+//!
 //! The runner lives in main.rs's splice: it needs the Shell entity and its
 //! window, which this module never touches, so everything here is pure and
 //! unit-testable. `dump_png` needs gpui's `test-support` feature
@@ -148,6 +171,42 @@ pub enum Action {
     /// The branches-popup form assert (A5-2): 1 = the Create form, 2 =
     /// the Rename form, 0 = no form.
     ExpectBranchForm(u8),
+    /// The Stashes overlay open (A6-1): on the create dialog (vcs.stash)
+    /// or the list (vcs.unstash).
+    StashOpen(bool),
+    /// The Stash Changes dialog's message field set (A6-1).
+    StashSetMessage(String),
+    /// The Stash Changes dialog's Keep index / Include untracked toggle.
+    StashToggleKeep,
+    StashToggleUntracked,
+    /// The Stash Changes dialog's Create Stash submit.
+    StashSubmitCreate,
+    /// The Unstash dialog open from the list's selected row.
+    StashOpenUnstash,
+    /// The Unstash dialog's entry select (its radio list).
+    StashSelectEntry(usize),
+    /// The Unstash dialog's Pop stash / Reinstate index toggles.
+    StashTogglePop,
+    StashToggleReinstate,
+    /// The Unstash dialog's As new branch field set.
+    StashSetBranch(String),
+    /// The Unstash dialog's submit (Apply Stash / Pop Stash).
+    StashSubmitUnstash,
+    /// The list's selected row change.
+    StashSelectRow(usize),
+    /// The list's pending confirm select: 0 = the danger confirm's ok,
+    /// 1 = its cancel.
+    StashSelectConfirm(u8),
+    /// The list's Drop Stash / Clear Stashes toolbar asks.
+    StashDrop,
+    StashClear,
+    /// The Stashes overlay rows assert (A6-1).
+    ExpectStashRows(usize),
+    /// The Stashes overlay view assert: 1 list, 2 create, 3 unstash.
+    ExpectStashView(u8),
+    /// The Stashes overlay confirm assert: 0 none, 1 drop, 2 clear,
+    /// 3 the conflicted disclosure.
+    ExpectStashQuestion(u8),
     /// The gutter-marks count assert: how many diagnostic marks the pane
     /// paints right now (S4's highlighting-level gate surface).
     ExpectGutterMarks(usize),
@@ -355,6 +414,24 @@ impl Action {
             Action::BranchUndoDismiss => "branch_undo_dismiss",
             Action::ExpectBranchUndo(_) => "expect_branch_undo",
             Action::ExpectBranchForm(_) => "expect_branch_form",
+            Action::StashOpen(_) => "stash_open",
+            Action::StashSetMessage(_) => "stash_set_message",
+            Action::StashToggleKeep => "stash_toggle_keep",
+            Action::StashToggleUntracked => "stash_toggle_untracked",
+            Action::StashSubmitCreate => "stash_submit_create",
+            Action::StashOpenUnstash => "stash_open_unstash",
+            Action::StashSelectEntry(_) => "stash_select_entry",
+            Action::StashTogglePop => "stash_toggle_pop",
+            Action::StashToggleReinstate => "stash_toggle_reinstate",
+            Action::StashSetBranch(_) => "stash_set_branch",
+            Action::StashSubmitUnstash => "stash_submit_unstash",
+            Action::StashSelectRow(_) => "stash_select_row",
+            Action::StashSelectConfirm(_) => "stash_select_confirm",
+            Action::StashDrop => "stash_drop",
+            Action::StashClear => "stash_clear",
+            Action::ExpectStashRows(_) => "expect_stash_rows",
+            Action::ExpectStashView(_) => "expect_stash_view",
+            Action::ExpectStashQuestion(_) => "expect_stash_question",
             Action::ExpectGutterMarks(_) => "expect_gutter_marks",
             Action::ExpectBreakpointMarks(_) => "expect_breakpoint_marks",
             Action::ExpectSemanticTokens(_) => "expect_semantic_tokens",
@@ -674,6 +751,67 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                     return Err(format!("line {}: press_modifier needs shift|ctrl|alt|cmd, got '{}'", idx + 1, name));
                 }
                 Action::PressModifier(name)
+            }
+            "stash_open" => {
+                let which = arg(verb, rest, idx)?;
+                match which.as_str() {
+                    "create" => Action::StashOpen(true),
+                    "list" => Action::StashOpen(false),
+                    _ => return Err(format!("line {}: stash_open needs create|list, got '{}'", idx + 1, which)),
+                }
+            }
+            "stash_set_message" => Action::StashSetMessage(arg(verb, rest, idx)?.to_string()),
+            "stash_toggle_keep" => Action::StashToggleKeep,
+            "stash_toggle_untracked" => Action::StashToggleUntracked,
+            "stash_submit_create" => Action::StashSubmitCreate,
+            "stash_open_unstash" => Action::StashOpenUnstash,
+            "stash_select_entry" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::StashSelectEntry(n),
+                    _ => return Err(format!("line {}: stash_select_entry needs a row index, got '{}'", idx + 1, n)),
+                }
+            }
+            "stash_toggle_pop" => Action::StashTogglePop,
+            "stash_toggle_reinstate" => Action::StashToggleReinstate,
+            "stash_set_branch" => Action::StashSetBranch(arg(verb, rest, idx)?.to_string()),
+            "stash_submit_unstash" => Action::StashSubmitUnstash,
+            "stash_select_row" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::StashSelectRow(n),
+                    _ => return Err(format!("line {}: stash_select_row needs a row index, got '{}'", idx + 1, n)),
+                }
+            }
+            "stash_select_confirm" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 1 => Action::StashSelectConfirm(n),
+                    _ => return Err(format!("line {}: stash_select_confirm needs 0|1, got '{}'", idx + 1, n)),
+                }
+            }
+            "stash_drop" => Action::StashDrop,
+            "stash_clear" => Action::StashClear,
+            "expect_stash_rows" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectStashRows(n),
+                    _ => return Err(format!("line {}: expect_stash_rows needs a count, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_stash_view" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if (1..=3).contains(&n) => Action::ExpectStashView(n),
+                    _ => return Err(format!("line {}: expect_stash_view needs 1|2|3, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_stash_question" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 3 => Action::ExpectStashQuestion(n),
+                    _ => return Err(format!("line {}: expect_stash_question needs 0|1|2|3, got '{}'", idx + 1, n)),
+                }
             }
             "release_modifier" => {
                 let name = arg(verb, rest, idx)?;
@@ -1329,6 +1467,67 @@ mod tests {
     fn blank_and_comment_lines_are_skipped() {
         let actions = parse("\n# a\n   \n# b\nse_open\n").unwrap();
         assert_eq!(actions, vec![Action::SeOpen]);
+    }
+
+    #[test]
+    fn parses_the_stash_verbs() {
+        // A6-1: the Stashes overlay's driving verbs — the open, both
+        // dialogs' fields and toggles, the two danger asks, and the three
+        // asserts.
+        let script = "stash_open create\n\
+                     stash_set_message my work\n\
+                     stash_toggle_keep\n\
+                     stash_toggle_untracked\n\
+                     stash_submit_create\n\
+                     stash_open_unstash\n\
+                     stash_select_entry 0\n\
+                     stash_toggle_pop\n\
+                     stash_toggle_reinstate\n\
+                     stash_set_branch fix\n\
+                     stash_submit_unstash\n\
+                     stash_select_row 1\n\
+                     stash_drop\n\
+                     stash_select_confirm 0\n\
+                     stash_clear\n\
+                     stash_select_confirm 1\n\
+                     expect_stash_rows 2\n\
+                     expect_stash_view 3\n\
+                     expect_stash_question 1\n";
+        let actions = parse(script).unwrap();
+        assert_eq!(
+            actions,
+            vec![
+                Action::StashOpen(true),
+                Action::StashSetMessage("my work".into()),
+                Action::StashToggleKeep,
+                Action::StashToggleUntracked,
+                Action::StashSubmitCreate,
+                Action::StashOpenUnstash,
+                Action::StashSelectEntry(0),
+                Action::StashTogglePop,
+                Action::StashToggleReinstate,
+                Action::StashSetBranch("fix".into()),
+                Action::StashSubmitUnstash,
+                Action::StashSelectRow(1),
+                Action::StashDrop,
+                Action::StashSelectConfirm(0),
+                Action::StashClear,
+                Action::StashSelectConfirm(1),
+                Action::ExpectStashRows(2),
+                Action::ExpectStashView(3),
+                Action::ExpectStashQuestion(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_bad_stash_verb_args() {
+        // stash_open's arg, the numeric asserts, and the confirm's 0|1.
+        assert!(parse("stash_open forms").is_err());
+        assert!(parse("expect_stash_rows x").is_err());
+        assert!(parse("expect_stash_view 4").is_err());
+        assert!(parse("expect_stash_question 9").is_err());
+        assert!(parse("stash_select_confirm 2").is_err());
     }
 
     #[test]
