@@ -80,6 +80,36 @@ branch is fast-forwarded into `gpui` (same tip); `gpui` is the porting line
 openidea_builder skill). `origin/gpui` is 64 commits behind local: push only
 on user ask.
 
+## 2026-12-07 — Functionality waves plan (supersedes the lane order above; lanes 1-4 remain the reference briefs for A3/A4/A5 items)
+
+Full catalogue: `~/.jcode/scratch/gpui-evidence/functional-gaps/functional-gaps.md`
+(user-action gap table, 459 TS action ids vs 59 shell ids, deps and traps).
+User directive: bring functionality in user-visible waves, each landing a
+coherent set of things a user can DO.
+
+- **A1 Workbench frame** — menu bar (menu_model is desktop-only: needs
+  port-or-scope ruling), notifications surface + tool window (shell code
+  currently swallows errors, main.rs:1761/:2638), tree file ops
+  (newPopup/fileRefactor overlays), find.inPath scope. Start: notifications +
+  tree file ops + find.inPath (no ruling needed).
+- **A2 Navigate & source intel** — nav suite (back/gotoClass/switcher/
+  recentLocations), usages/hierarchy tool windows, bookmarks, tab splits/
+  pin/reopen, font zoom, inline completion/lens half of github S6.
+- **A3 Settings parity** — keymap editor page first (unblocked, brief done),
+  then appearance/theme, per-language pages, file types. Preset count
+  decision (8 vs 12) before the keymap page lands.
+- **A4 Terminal & Run** — terminal links (brief done), terminal find/zoom/
+  splits, run config editor early (unblocks debugger picker + producers).
+- **A5 VCS depth** — branch widget+ops (brief done, slice order), log+graph,
+  commit amend, blame (gutter lane), shelf/SVN, diff editor depth.
+- **A6 Long tail** — viewers, vim, templates/macros, http client, notebook,
+  remote-dev UI, plugins page, whats-new.
+
+Wave status rows live in the Wave-6 table below; slices carry their wave tag
+in the Landed-as column (e.g. `A1-notifications`). Blocked items stay parked:
+agents S8 (risk 16), database S5 ext/S6 (risk 15), debugger S7/S8, github S7,
+menu_model ruling, keymap list row kind (risk 13).
+
 ## Todo (next actions)
 
 1. **Settings keymap page** — from parity checklists. TS `settingsPages.ts` +
