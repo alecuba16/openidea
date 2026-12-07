@@ -26,6 +26,15 @@ cargo nextest run -p ide-host --test integration vcs_flow::   # one integration 
 
 Plugins have their own workspaces: see [Plugin host › Testing the host](/en/contribute/architecture/plugin-host#testing-the-host).
 
+### Agent and server test rules
+
+Tests that spawn the real server or real agent children follow one contract:
+
+- The `openidea-server` binary comes from `env!("CARGO_BIN_EXE_openidea-server")`, which cargo sets for integration tests of `ide-host` (it owns the `[[bin]]`), so `cargo nextest run --workspace` builds it automatically. Tests in other crates must not assume it exists; there is no `OPENIDEA_SERVER_BIN` env var.
+- Server children run with an isolated `HOME`/`OPENIDEA_SERVER_HOME` and `OPENIDEA_SERVER_IDLE_TIMEOUT_SECONDS=1`, so a leaked daemon exits on its own; explicit kills and drop guards (`HostGuard`, `PeerGuard`) are still added so a panicking test reaps children during unwind.
+- Every listener binds port 0 and reads the assigned port back; never hardcode 8787 or 8080 in a test. MCP stdio tests need no port at all.
+- Waits that gate a real process spawn or readiness use a 45s deadline (`wait_for` in `agent_automations.rs`); in-process fakes keep 5-10s. Fixed-iteration sleep loops are the flake source this replaces.
+
 ## Frontend unit tests
 
 `pnpm test` runs `vitest run` over `src/**/*.test.{ts,tsx}`, `perf/**/*.test.ts` and `scripts/**/*.test.ts` in jsdom. The full suite takes several minutes, so while iterating run a subset:
