@@ -335,26 +335,34 @@ _browser slots), dialogs_render, panels (working copies format check
   worktree (stale duplicate, all content verified in HEAD) removed,
   its old stash preserved at scratch/gpui-evidence/
   blame-worktree-stash/turn_stats-pre-rebase.patch.
-  ROUND-3 IN FLIGHT: branch extras (squid, ../gpui-vcs-branchextras
-  — favorites store pair + update + rebaseOnto + compare editor tab
-  - checkoutAndRebase, owns vcs.log.branches.update). Touches
-    ide-host + ide-vcs + i18n.rs, so its landing needs the wider gate
-    set. Remaining after it lands: full-workspace battery on a quiet
-    machine (agent_automations pair verdict), round-4 fresh 3-reviewer
-    quorum certifies 230/230 before any next-area ruling (USER decides:
-    editor 262 ids, run 188, database 73, debugger 69).
-    KNOWN CATALOG DEBT (pre-existing at HEAD, verified by receiver sweep
-    2026-12-07): 66 en / 5 zh tx-receivers missing catalog keys
-    (stash/breakpoints/agents lanes — e.g. 'Pop Stash', 'View
-    Breakpoints', 'WIP', 'Press Enter to confirm', zh 'Name
-    <mail@example.com>'). NOT any single lane's defect; fold into a
-    small cleanup lane or per-lane going forward.
-    Inline-completion lane landed as c51bebb0f (ghost text via
-    lsp_inline_completion, six editor.inlineCompletion.* actions, kit
-    vendor wrappers pub(crate) workaround, en +6; zh restyle by the worker
-    reverted by the coordinator — keys already existed with different
-    wording). Gate at commit: fmt PASS, clippy 0, nextest 1342/1342,
-    locale 81 passed + known pre-existing zh script failure only.
+  ROUND-3 IN FLIGHT: none. Branch extras landed as slice 16 (squid,
+  merge 46c82be6a): favorites store pair (vcs_favorite_branches_load/
+  save, bindings.ts + commands.snap regenerated, export_bindings
+  green), compareBranches kind tab, checkoutAndRebase planned flow,
+  rebaseOnto, update, toggleFavorite. Wide gates on the merged tree:
+  fmt clean, clippy 0 errors (shell+host+vcs), shell nextest
+  1483/1483, ide-host 1056/1058 — the 2 failures are the known
+  agent_automations pair, failing on the clean base too (squid
+  verified), deadline-shaped. Locale vitest surfaced 2 orphaned keys
+  (monkey/lizard drafting leftovers, no receiver anywhere) — removed,
+  9dec2f8b6. Remaining acceptable failures: pre-existing zh
+  '#{n}: {name}' i18n pair.
+  NEXT: full-workspace battery (running, quiet machine) decides the
+  agent_automations verdict; then round-4 fresh 3-reviewer quorum
+  certifies 230/230 before any next-area ruling (USER decides:
+  editor 262 ids, run 188, database 73, debugger 69).
+  KNOWN CATALOG DEBT (pre-existing at HEAD, verified by receiver sweep
+  2026-12-07): 66 en / 5 zh tx-receivers missing catalog keys
+  (stash/breakpoints/agents lanes — e.g. 'Pop Stash', 'View
+  Breakpoints', 'WIP', 'Press Enter to confirm', zh 'Name
+  <mail@example.com>'). NOT any single lane's defect; fold into a
+  small cleanup lane or per-lane going forward.
+  Inline-completion lane landed as c51bebb0f (ghost text via
+  lsp_inline_completion, six editor.inlineCompletion.* actions, kit
+  vendor wrappers pub(crate) workaround, en +6; zh restyle by the worker
+  reverted by the coordinator — keys already existed with different
+  wording). Gate at commit: fmt PASS, clippy 0, nextest 1342/1342,
+  locale 81 passed + known pre-existing zh script failure only.
 
 Deferred keymap items on record:
 mouse shortcuts, IntelliJ XML import, JSON export, settings search
