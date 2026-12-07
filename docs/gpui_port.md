@@ -136,16 +136,23 @@ Integrated tree: fmt PASS, clippy 0, nextest 1366/1366, locale 81
 passed + known pre-existing zh #{n}: {name} failure only. Spider
 reassigned to the diff lane (vcs-slices/diff/brief.md, 22 ids,
 ../gpui-vcs-diff).
-ROUND-2 RUNNING: squid on shelf/changelists/patches fix round
-(../gpui-vcs-shelf) after coordinator review found 5 defects in the
-first pass: show_diff drops all but the first file pair (TS chains the
-shelf, shelf.tsx:659-685), vcs.shelveSilently missing (per-changelist
-shelves, shelf.tsx:160-178), vcs.changelist.commit missing
-(commitFiles semantics), the 9 vcs.patch.* directory-mapping ids have
-zero surface, only 4 of 33 census ids registered. Fix brief
-vcs-slices/shelf/fix-brief.md. First pass: shelf.rs 1662 + changelists.
-rs 1186 + patch.rs 1015 lines new, en +58 / zh +14, nextest 1363/1363
-lane tree.
+ROUND-2 LANDED: slice 4 shelf + changelists + patch create/apply
+88e627965 (squid; two review rounds. Round 1 found 5 defects: show_diff
+dropped all but the first pair, vcs.shelveSilently absent, vcs.
+changelist.commit absent, 9 vcs.patch.* mapping ids zero surface, 4 of
+33 ids registered — all fixed round 2 and verified at source: multi-
+pair ShowDiff event, per-changelist shelve_silently w/ shelfName rule
+(default_shelf_name), commit_changelist sets checks All/None per
+changes row exactly like commitFiles, patch mapping surface w/
+vcs_apply_mapped_patch + row menu (7 items reusing catalog keys), 14
+ids registered. Declared deviations: diff opens first pair not chain
+(diff lane owns the chain), no save-all before silent shelve, notify()
+has no action buttons. shelf.rs 1743 + changelists.rs ~1200 + patch.rs
+~1300 lines, en +62 / zh +16 total (fix round +3/+2), uitest verbs
+changelist_commit + expect_commit_checked. Lane gates: fmt PASS,
+clippy 0, nextest 1363/1363, locale known-failure only. Integrated
+tree: fmt PASS, clippy 0, nextest 1387/1387 (1366 + 21), locale 81
+passed + known pre-existing. Squid reassigned to SVN lane.
 ROUND-2 BRIEFS READY (spawn as workers free): tags/worktrees/clone/
 remotes (vcs-slices/tags/brief.md, 14 ids), interactive rebase
 (vcs-slices/rebase/brief.md, 9 ids, host editor fully built), SVN
