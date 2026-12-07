@@ -6722,5 +6722,20 @@
   "Use the Gradle wrapper": "Use the Gradle wrapper",
   "Use the Maven wrapper": "Use the Maven wrapper",
   "VM options": "VM options",
-  "pytest options": "pytest options"
+  "pytest options": "pytest options",
+  "Run/Debug Configurations": "Run/Debug Configurations",
+  "Add before-launch task": "Add before-launch task",
+  "Back to configurations": "Back to configurations",
+  "Edit configuration templates": "Edit configuration templates",
+  "Edit environment variables": "Edit environment variables",
+  "Environment variables": "Environment variables",
+  "Before launch": "Before launch",
+  "Import from VS Code": "Import from VS Code",
+  "Import from JetBrains": "Import from JetBrains",
+  "Run another configuration": "Run another configuration",
+  "Build Project": "Build Project",
+  "Run Maven goal": "Run Maven goal",
+  "Run Gradle task": "Run Gradle task",
+  "Run external tool": "Run external tool",
+  "Run shell command": "Run shell command"
 }

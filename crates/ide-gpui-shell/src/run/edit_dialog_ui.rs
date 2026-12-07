@@ -17,8 +17,8 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Role, ScrollHandle, Window,
-    div, px,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Role, ScrollHandle,
+    Window, div, px,
 };
 use ide_gpui::platform::i18n;
 use ide_run::RunConfig;
@@ -27,12 +27,38 @@ use super::config_types::{self, FieldControl};
 use super::edit_dialog::{self, ExtraFolder, TreeRow};
 
 /// What the dialog asks its owner to do (the breakpoint-dialog split).
+#[derive(Clone, Debug)]
 pub enum EditConfigsEvent {
     /// OK or Apply: save `configs` (the user-only projection is the
     /// owner's call, `user_projection`) plus the removed detected ids.
     Save {
         configs: Vec<RunConfig>,
         removed_detected_ids: Vec<String>,
+    },
+    /// OK/Apply with edited templates: persist them (`run_save_templates`).
+    SaveTemplates {
+        templates: Vec<RunConfig>,
+    },
+    /// An import link was clicked: run `run_import_configs` and hand the
+    /// result back (the dialog appends the imported configs and notifies).
+    Import {
+        source: String,
+    },
+    /// The notification an import produced (skip reasons), shown by the
+    /// owner through the notifications surface.
+    ImportNotice {
+        title: String,
+        body: Vec<String>,
+        warning: bool,
+    },
+    /// The footer's Run/Debug after a valid save (`launch`,
+    /// EditConfigsDialog.tsx:382): close, then start/debug `config`.
+    /// The config rides the event because the pane lists reload
+    /// asynchronously after the Save — reading them back would race
+    /// the just-saved state; the committed draft is already in hand.
+    Launch {
+        config: Box<RunConfig>,
+        debug: bool,
     },
     /// OK after a valid save: close too, then run/debug nothing.
     Done,
@@ -46,8 +72,20 @@ impl EventEmitter<EditConfigsEvent> for EditConfigsDialog {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Selection {
     Config(String),
-    Folder { kind: String, name: String },
+    Folder {
+        kind: String,
+        name: String,
+    },
     Group(String),
+    /// Templates mode: the type whose template the form edits.
+    Template(String),
+}
+
+/// The sidebar's mode (`mode`, EditConfigsDialog.tsx:123).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditMode {
+    Configs,
+    Templates,
 }
 
 pub struct EditConfigsDialog {
@@ -67,6 +105,20 @@ pub struct EditConfigsDialog {
     /// The open select field's param key, if any (the form's select
     /// popup, the add-popup precedent).
     select_open: Option<&'static str>,
+    /// Configs or templates sidebar (`mode`, EditConfigsDialog.tsx:123).
+    mode: EditMode,
+    /// Configuration templates (`templates`, :128): `None` until
+    /// `run_templates` answers; the blank template covers each type.
+    templates: Option<Vec<RunConfig>>,
+    templates_dirty: bool,
+    /// Import links (`importSources`, :175) — `run_import_sources` ids.
+    import_sources: Vec<String>,
+    /// The env editor's row drafts (key, value), synced from the config
+    /// when opened (EnvDialog's rows).
+    env_rows: Option<Vec<(Entity<InputState>, Entity<InputState>)>>,
+    /// The before-launch add popup (BeforeLaunchTasks' add dialog), with
+    /// the common kinds the shell's editor manages.
+    before_open: bool,
     /// Per-config form input entities, keyed by config id then param key
     /// (plus the fixed fields name/folder/command).
     inputs: BTreeMap<String, BTreeMap<String, Entity<InputState>>>,
@@ -95,6 +147,12 @@ impl EditConfigsDialog {
             add_open: false,
             add_filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter".to_owned())),
             select_open: None,
+            mode: EditMode::Configs,
+            templates: None,
+            templates_dirty: false,
+            import_sources: Vec::new(),
+            env_rows: None,
+            before_open: false,
             inputs: BTreeMap::new(),
             focus_handle: cx.focus_handle(),
             sidebar_scroll: ScrollHandle::new(),
@@ -152,6 +210,50 @@ impl EditConfigsDialog {
         }
     }
 
+    /// The template form's inputs, synced like a config's but under the
+    /// `template:<kind>` id, with the template's own values (the form
+    /// edits the blank when no template is stored).
+    fn sync_template_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Selection::Template(kind)) = self.selection.clone() else { return };
+        let Some(template) = edit_dialog::template_for(&kind, self.templates.as_deref().unwrap_or(&[])) else { return };
+        let id = template.id.clone();
+        let env_text = edit_dialog::format_env(&template.env);
+        let entry = self.inputs.entry(id.clone()).or_default();
+        let make = |v: &str, cx: &mut Context<Self>, window: &mut Window| {
+            let state = cx.new(|cx| InputState::new(window, cx));
+            if !v.is_empty() {
+                state.update(cx, |state, cx| state.set_value(v.to_owned(), window, cx));
+            }
+            state
+        };
+        let values: Vec<(&'static str, String)> = vec![
+            ("name", template.name.clone()),
+            ("cwd", template.cwd.as_ref().map(|p| p.0.display().to_string()).unwrap_or_default()),
+            ("target", template.extras.target.clone().unwrap_or_default()),
+            ("debug_adapter", template.debug_adapter.clone().unwrap_or_default()),
+            ("env_files", template.extras.env_files.join(";")),
+            ("stdin_file", template.extras.stdin_file.clone().unwrap_or_default()),
+            ("output_file", template.extras.output_file.clone().unwrap_or_default()),
+            ("is_test", if template.is_test { "true".to_owned() } else { String::new() }),
+            ("allow_parallel", if template.allow_parallel { "true".to_owned() } else { String::new() }),
+            ("include_system_env", if template.extras.include_system_env { "true".to_owned() } else { String::new() }),
+            ("emulate_terminal", if template.extras.emulate_terminal { "true".to_owned() } else { String::new() }),
+            ("show_on_stdout", if template.extras.show_on_stdout { "true".to_owned() } else { String::new() }),
+            ("show_on_stderr", if template.extras.show_on_stderr { "true".to_owned() } else { String::new() }),
+            ("focus_tool_window", if template.extras.focus_tool_window { "true".to_owned() } else { String::new() }),
+            ("env", env_text),
+        ];
+        for (key, v) in values {
+            entry.entry(key.to_owned()).or_insert_with(|| make(&v, cx, window));
+        }
+        if let Some(t) = config_types::type_for(&kind) {
+            for field in t.fields {
+                let v = template.extras.params.get(field.key).cloned().unwrap_or_default();
+                entry.entry(field.key.to_owned()).or_insert_with(|| make(&v, cx, window));
+            }
+        }
+    }
+
     /// Writes the form's current values back onto the draft config
     /// (`replace`, EditConfigsDialog.tsx:255): name, folder, then the
     /// params + derived command line (`withParams`).
@@ -187,7 +289,20 @@ impl EditConfigsDialog {
             Some(Selection::Folder { kind: k, name }) if k == kind => Some(name),
             _ => None,
         };
-        let config = edit_dialog::new_config_of_type(kind, &self.configs, folder.as_deref());
+        let mut config = edit_dialog::new_config_of_type(kind, &self.configs, folder.as_deref());
+        // The type's template is applied over the defaults (add,
+        // EditConfigsDialog.tsx:263 `newConfigOfType(type, draft,
+        // templateFor(type.id), folder)`).
+        if let Some(template) = edit_dialog::template_for(kind, self.templates.as_deref().unwrap_or(&[])) {
+            edit_dialog::apply_template(&mut config, &template);
+            let mut params = config.extras.params.clone();
+            for (k, v) in template.extras.params.clone() {
+                params.insert(k, v);
+            }
+            let kind_owned = config.kind.clone();
+            super::config_types::with_params(&mut config, params.clone(), &kind_owned);
+            config.extras.params = params;
+        }
         let id = config.id.clone();
         self.configs.push(config);
         self.selection = Some(Selection::Config(id.clone()));
@@ -337,6 +452,24 @@ impl EditConfigsDialog {
         cx.notify();
     }
 
+    /// Toggles a template checkbox: flips the input, then commits the
+    /// template (`updateTemplate` follows the form edit).
+    fn toggle_template_checkbox(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Selection::Template(_)) = self.selection.clone()
+            && let Some(template) = self.template_for_selection()
+        {
+            let id = template.id.clone();
+            let next =
+                self.inputs.get(&id).and_then(|m| m.get(key)).map(|s| s.read(cx).value() != "true").unwrap_or(true);
+            if let Some(state) = self.inputs.get(&id).and_then(|m| m.get(key)) {
+                let value = if next { "true".to_owned() } else { String::new() };
+                state.update(cx, |state, cx| state.set_value(value, window, cx));
+            }
+            self.commit_template_form(cx);
+        }
+        cx.notify();
+    }
+
     /// Picks a select option (`option` row click): sets the param and
     /// closes the popup.
     fn pick_option(&mut self, key: &'static str, value: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -469,9 +602,57 @@ impl EditConfigsDialog {
             .unwrap_or(0)
     }
 
-    /// The visible rows, for the uitest count assert.
+    /// The visible rows, counting the templates sidebar in templates mode.
     pub fn uitest_row_count(&self) -> usize {
+        if self.mode == EditMode::Templates {
+            return config_types::TYPES.iter().filter(|t| t.id != "compound").count();
+        }
         edit_dialog::tree_rows(&self.configs, &self.extra_folders, &self.collapsed).len()
+    }
+
+    /// The stored template count (rows marked Modified).
+    pub fn uitest_template_count(&self) -> usize {
+        self.templates.as_ref().map(|t| t.len()).unwrap_or(0)
+    }
+
+    /// The selected config's before-launch task count.
+    pub fn uitest_before_count(&self) -> usize {
+        self.selected_config().map(|c| c.extras.before_launch.len()).unwrap_or(0)
+    }
+
+    /// The env editor's row count.
+    pub fn uitest_env_row_count(&self) -> usize {
+        self.env_rows.as_ref().map(|r| r.len()).unwrap_or(0)
+    }
+
+    /// Whether Run/Debug can go (a selected config with a valid draft).
+    pub fn launch_ready(&self) -> bool {
+        self.selected_id().is_some() && self.draft_valid()
+    }
+
+    /// The uitest surface: open the env editor.
+    pub fn uitest_env_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_env_editor(window, cx);
+    }
+
+    /// The uitest surface: set env row `index`'s key/value, adding a row
+    /// when out of range.
+    pub fn uitest_env_set(
+        &mut self,
+        index: usize,
+        key: &str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        while self.env_rows.as_ref().map(|r| r.len()).unwrap_or(0) <= index {
+            self.env_add_row(window, cx);
+        }
+        if let Some((key_state, value_state)) = self.env_rows.as_ref().and_then(|r| r.get(index)) {
+            key_state.update(cx, |state, cx| state.set_value(key.to_owned(), window, cx));
+            value_state.update(cx, |state, cx| state.set_value(value.to_owned(), window, cx));
+        }
+        cx.notify();
     }
 
     /// The uitest surface: the row key whose label (config name, group
@@ -517,6 +698,12 @@ impl EditConfigsDialog {
         let configs = edit_dialog::user_projection(&self.configs);
         let removed = self.removed_detected_ids.clone();
         cx.emit(EditConfigsEvent::Save { configs, removed_detected_ids: removed });
+        if self.templates_dirty
+            && let Some(templates) = self.templates.clone()
+        {
+            self.templates_dirty = false;
+            cx.emit(EditConfigsEvent::SaveTemplates { templates });
+        }
     }
 
     /// OK: save + close (:372-379).
@@ -568,11 +755,14 @@ impl EditConfigsDialog {
             .on_click(move |event: &ClickEvent, window, cx| on_click(event, window, cx))
     }
 
-    fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&mut self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
         let theme = self.theme.clone();
         let typography = crate::theme::IslandsTheme::TYPOGRAPHY;
         let tx = i18n::text_catalogs(cx);
         let row_h = px(super::pane::ROW_HEIGHT);
+        if self.mode == EditMode::Templates {
+            return self.templates_sidebar(cx);
+        }
         let rows = edit_dialog::tree_rows(&self.configs, &self.extra_folders, &self.collapsed);
         let mut list = div().id("edit-dialog-rows").flex().flex_col().py(px(crate::theme::IslandsTheme::SPACING.half));
         for row in rows {
@@ -667,11 +857,344 @@ impl EditConfigsDialog {
             })
     }
 
+    /// The templates sidebar (`mode === 'templates'`, :680-697): one row
+    /// per type that has a template form, plus the back link.
+    fn templates_sidebar(&mut self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        let theme = self.theme.clone();
+        let typography = crate::theme::IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let row_h = px(super::pane::ROW_HEIGHT);
+        let mut list =
+            div().id("edit-dialog-template-rows").flex().flex_col().py(px(crate::theme::IslandsTheme::SPACING.half));
+        for t in config_types::TYPES.iter().filter(|t| t.id != "compound") {
+            let kind = t.id;
+            let key = format!("t:{kind}");
+            let selected = self.selection == Some(Selection::Template(kind.to_owned()));
+            let label = config_types::kind_label(kind);
+            let stored = self.templates.as_deref().unwrap_or(&[]).iter().any(|tpl| tpl.kind == kind);
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("edit-dialog-row-{key}")))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .h(row_h)
+                    .pl(px(6.0))
+                    .pr(px(crate::theme::IslandsTheme::SPACING.one))
+                    .text_color(if selected { theme.ink() } else { theme.ink_secondary() })
+                    .when(selected, |b| b.bg(theme.palette.bg_tree_hover))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .child(
+                        Label::new(label).font_family(typography.font_ui).text_size(px(typography.fs_small)).truncate(),
+                    )
+                    .when(stored, |b| {
+                        b.child(
+                            div()
+                                .id(SharedString::from(format!("edit-dialog-template-stored-{kind}")))
+                                .ml_auto()
+                                .child(
+                                    Label::new(tx.tx("Modified", &[]))
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_small))
+                                        .text_color(theme.ink_muted()),
+                                ),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _e: &gpui_kit::ClickEvent, window, cx| {
+                        this.select_template_row(&key, window, cx);
+                    })),
+            );
+        }
+        div()
+            .id("edit-dialog-sidebar")
+            .w(px(240.0))
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(theme.palette.border)
+            .bg(theme.palette.bg_elev)
+            .child(
+                div()
+                    .id("edit-dialog-template-rows-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll)
+                    .child(list),
+            )
+            .child(
+                div()
+                    .id("edit-dialog-back-link")
+                    .p(px(crate::theme::IslandsTheme::SPACING.two))
+                    .border_t_1()
+                    .border_color(theme.palette.border)
+                    .child(
+                        div()
+                            .id("edit-dialog-back-link-row")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .on_click(cx.listener(|this, _e: &gpui_kit::ClickEvent, _window, cx| {
+                                this.back_to_configs(cx);
+                            }))
+                            .child(
+                                Label::new(tx.tx("Back to configurations", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink_secondary()),
+                            ),
+                    ),
+            )
+    }
+
+    /// `run_templates` answered (the dialog's effect, :163-172).
+    pub fn set_templates(&mut self, templates: Vec<RunConfig>, cx: &mut Context<Self>) {
+        self.templates = Some(templates);
+        cx.notify();
+    }
+
+    /// `run_import_sources` answered (:201-207).
+    pub fn set_import_sources(&mut self, sources: Vec<String>, cx: &mut Context<Self>) {
+        self.import_sources = sources;
+        cx.notify();
+    }
+
+    /// The selected template (templates mode), or its blank when none is
+    /// stored (`templateFor`, EditConfigsDialog.tsx:215).
+    fn template_for_selection(&self) -> Option<RunConfig> {
+        match &self.selection {
+            Some(Selection::Template(kind)) => {
+                edit_dialog::template_for(kind, self.templates.as_deref().unwrap_or(&[]))
+            }
+            _ => None,
+        }
+    }
+
+    /// Enters templates mode (`mode` footer link, :650-660): the compound
+    /// type has no template row (templateTypes, :420).
+    pub fn open_templates(&mut self, cx: &mut Context<Self>) {
+        self.mode = EditMode::Templates;
+        let first = config_types::TYPES.iter().find(|t| t.id != "compound").map(|t| t.id.to_owned());
+        self.selection = first.map(Selection::Template);
+        cx.notify();
+    }
+
+    /// Back to configurations (the templates sidebar's link, :685-690).
+    pub fn back_to_configs(&mut self, cx: &mut Context<Self>) {
+        self.mode = EditMode::Configs;
+        self.selection = self.configs.first().map(|c| Selection::Config(c.id.clone()));
+        cx.notify();
+    }
+
+    /// Entering/leaving templates mode, or moving within it, syncs the
+    /// template form's inputs.
+    fn select_template_row(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(kind) = key.strip_prefix("t:") {
+            self.commit_template_form(cx);
+            self.selection = Some(Selection::Template(kind.to_owned()));
+            self.sync_template_inputs(window, cx);
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// `updateTemplate` (EditConfigsDialog.tsx:336-344): the form's edit
+    /// replaces the stored template of its kind, id normalized to
+    /// `template:<kind>`.
+    fn commit_template_form(&mut self, cx: &mut Context<Self>) {
+        let Some(Selection::Template(kind)) = self.selection.clone() else { return };
+        let Some(template) = self.template_for_selection() else { return };
+        let id = template.id.clone();
+        let Some(entry) = self.inputs.get(&id) else { return };
+        let value = |key: &str, cx: &App| entry.get(key).map(|i| i.read(cx).value().to_string()).unwrap_or_default();
+        let mut template = template;
+        template.name = value("name", cx);
+        if let Some(t) = config_types::type_for(&kind) {
+            let mut params = t.default_params();
+            for field in t.fields {
+                params.insert(field.key.to_owned(), value(field.key, cx));
+            }
+            super::config_types::with_params(&mut template, params, &kind);
+        } else {
+            template.command = value("command", cx);
+            template.args = config_types::parse_args(&value("arguments", cx));
+        }
+        let cwd = value("cwd", cx);
+        template.cwd = (!cwd.trim().is_empty()).then(|| ide_core::IpcPath::from(cwd.trim().to_owned()));
+        // env rows, when the editor is open, are the source of truth.
+        if let Some(rows) = self.env_rows.as_ref() {
+            let env: BTreeMap<String, String> = rows
+                .iter()
+                .filter_map(|(k, v)| {
+                    let key = k.read(cx).value().trim().to_string();
+                    let value = v.read(cx).value().to_string();
+                    (!key.is_empty()).then_some((key, value))
+                })
+                .collect();
+            template.env = env;
+        }
+        template.id = edit_dialog::template_id(&kind);
+        template.detected = false;
+        let templates = self.templates.get_or_insert_with(Vec::new);
+        templates.retain(|t| t.kind != kind);
+        templates.push(template);
+        self.templates_dirty = true;
+    }
+
+    /// The import link (`runImport`, EditConfigsDialog.tsx:174-190): the
+    /// host op is the owner's; the result lands through
+    /// `import_finished`.
+    pub fn run_import(&mut self, source: &str, cx: &mut Context<Self>) {
+        cx.emit(EditConfigsEvent::Import { source: source.to_owned() });
+    }
+
+    /// `run_import_configs` answered (`importConfigs`, importConfigs.tsx:121):
+    /// the imported configs join the draft, the first becomes the
+    /// selection, the skip reasons notify.
+    pub fn import_finished(&mut self, result: ide_run::import::RunImport, window: &mut Window, cx: &mut Context<Self>) {
+        let (title, lines) = edit_dialog::import_summary_lines(&result);
+        let n = result.imported.len();
+        let mut first_id = None;
+        for imported in result.imported {
+            let config = imported.config;
+            let id = config.id.clone();
+            self.configs.push(config);
+            if first_id.is_none() {
+                first_id = Some(id);
+            }
+        }
+        if let Some(id) = first_id {
+            self.mode = EditMode::Configs;
+            self.selection = Some(Selection::Config(id));
+            self.sync_form_inputs(window, cx);
+        }
+        cx.emit(EditConfigsEvent::ImportNotice { title, body: lines, warning: n == 0 });
+        cx.notify();
+    }
+
+    /// Opens the env editor's rows from the selected config's env
+    /// (`setEnvOpen(true)`, ConfigForm.tsx:704).
+    fn open_env_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(config) = self.selected_config().cloned() else { return };
+        let rows: Vec<(Entity<InputState>, Entity<InputState>)> = config
+            .env
+            .iter()
+            .map(|(k, v)| {
+                let key = cx.new(|cx| InputState::new(window, cx));
+                key.update(cx, |state, cx| state.set_value(k.clone(), window, cx));
+                let value = cx.new(|cx| InputState::new(window, cx));
+                value.update(cx, |state, cx| state.set_value(v.clone(), window, cx));
+                (key, value)
+            })
+            .collect();
+        self.env_rows = Some(rows);
+        cx.notify();
+    }
+
+    /// Adds an empty row to the env editor (EnvDialog's add).
+    fn env_add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = cx.new(|cx| InputState::new(window, cx));
+        let value = cx.new(|cx| InputState::new(window, cx));
+        self.env_rows.get_or_insert_with(Vec::new).push((key, value));
+        cx.notify();
+    }
+
+    /// Drops env row `index`.
+    fn env_remove_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(rows) = self.env_rows.as_mut()
+            && index < rows.len()
+        {
+            rows.remove(index);
+        }
+        cx.notify();
+    }
+
+    /// Env editor OK: the rows become the config's env (`onOk`,
+    /// ConfigForm.tsx:851-856).
+    pub fn env_apply(&mut self, cx: &mut Context<Self>) {
+        self.commit_selected_form(cx);
+        let Some(config) = self.selected_config().cloned() else { return };
+        let Some(rows) = self.env_rows.as_ref() else { return };
+        let env: BTreeMap<String, String> = rows
+            .iter()
+            .filter_map(|(k, v)| {
+                let key = k.read(cx).value().trim().to_string();
+                let value = v.read(cx).value().to_string();
+                (!key.is_empty()).then_some((key, value))
+            })
+            .collect();
+        let mut config = config;
+        config.env = env;
+        if let Some(at) = self.configs.iter().position(|c| c.id == config.id) {
+            self.configs[at] = config;
+        }
+        self.env_rows = None;
+        cx.notify();
+    }
+
+    /// The footer's Run/Debug (`launch`, EditConfigsDialog.tsx:382-385):
+    /// save, close, then start/debug the selected configuration. The
+    /// committed draft rides the event: `commit_selected_form` already
+    /// wrote the form back, so the launched config is exactly what the
+    /// form showed (the pane lists reload async; reading them back
+    /// would miss a just-added config or run stale params).
+    pub fn launch_selected(&mut self, debug: bool, cx: &mut Context<Self>) {
+        if !self.draft_valid() {
+            return;
+        }
+        self.commit_selected_form(cx);
+        let Some(config) = self.selected_config().cloned() else { return };
+        self.emit_save(cx);
+        cx.emit(EditConfigsEvent::Launch { config: Box::new(config), debug });
+    }
+
+    /// Adds a before-launch task of `kind` (the add popup's row,
+    /// BeforeLaunchTasks.tsx:34): `run` targets the picked configuration,
+    /// `command`/`maven`/`gradle` take a command line, `build` runs the
+    /// project build.
+    pub fn add_before_launch(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_selected_form(cx);
+        let Some(config) = self.selected_config().cloned() else { return };
+        let mut config = config;
+        let target = match kind {
+            "run" => self.configs.iter().find(|c| c.id != config.id).map(|c| c.id.clone()).unwrap_or_default(),
+            // The other kinds' target is edited through the row's fields
+            // later (the add dialog's input); an empty target is valid for
+            // `build` and starts empty for the line kinds.
+            _ => String::new(),
+        };
+        config.extras.before_launch.push(ide_run::BeforeLaunchTask {
+            kind: kind.to_owned(),
+            target,
+            project_dir: None,
+        });
+        if let Some(at) = self.configs.iter().position(|c| c.id == config.id) {
+            self.configs[at] = config;
+        }
+        self.before_open = false;
+        self.sync_form_inputs(window, cx);
+        cx.notify();
+    }
+
+    /// Drops the before-launch task `index`.
+    pub fn remove_before_launch(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.commit_selected_form(cx);
+        let Some(config) = self.selected_config().cloned() else { return };
+        let mut config = config;
+        if index < config.extras.before_launch.len() {
+            config.extras.before_launch.remove(index);
+        }
+        if let Some(at) = self.configs.iter().position(|c| c.id == config.id) {
+            self.configs[at] = config;
+        }
+        cx.notify();
+    }
+
     fn selection_key(&self) -> String {
         match &self.selection.clone() {
             Some(Selection::Config(id)) => format!("c:{id}"),
             Some(Selection::Folder { kind, name }) => format!("f:{kind}:{name}"),
             Some(Selection::Group(kind)) => format!("g:{kind}"),
+            Some(Selection::Template(kind)) => format!("t:{kind}"),
             None => String::new(),
         }
     }
@@ -733,7 +1256,10 @@ impl EditConfigsDialog {
 
     /// The form panel (`ConfigForm`, slice 1: name + folder + the type's
     /// fields + working directory + env as text).
-    fn form(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn form(&mut self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        if self.mode == EditMode::Templates {
+            return self.template_form(cx);
+        }
         let theme = self.theme.clone();
         let spacing = crate::theme::IslandsTheme::SPACING;
         let typography = crate::theme::IslandsTheme::TYPOGRAPHY;
@@ -832,6 +1358,12 @@ impl EditConfigsDialog {
                             let state = entry.get(key).cloned();
                             form = form.child(self.select_field(key, label, options, open, state, cx));
                         }
+                        FieldControl::Env => {
+                            form = form.child(self.env_field(cx));
+                        }
+                        FieldControl::BeforeLaunch => {
+                            form = form.child(self.before_launch_section(cx));
+                        }
                         FieldControl::Checkbox => {
                             // The checkbox control: a row whose value is
                             // "true"; clicking toggles it (set + commit).
@@ -887,8 +1419,305 @@ impl EditConfigsDialog {
                     .child(field("arguments", arguments_label, entry.get("arguments").cloned(), None));
             }
             form = form.child(field("cwd", cwd_label, entry.get("cwd").cloned(), None));
+            form = form.child(self.env_field(cx));
+            form = form.child(self.before_launch_section(cx));
         }
         div().id("edit-dialog-form-panel").flex_1().flex().flex_col().overflow_y_scroll().child(form)
+    }
+
+    /// The env field: a button opening the env editor
+    /// (ConfigForm.tsx:680-856); the parsed one-line text rides the
+    /// config, the rows edit it.
+    fn env_field(&mut self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        let theme = self.theme.clone();
+        let spacing = crate::theme::IslandsTheme::SPACING;
+        let typography = crate::theme::IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let summary = self.selected_config().map(|c| edit_dialog::format_env(&c.env)).unwrap_or_default();
+        div()
+            .id("edit-dialog-field-env")
+            .flex()
+            .flex_col()
+            .gap(px(spacing.half))
+            .child(
+                Label::new(tx.tx("Environment variables", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_secondary()),
+            )
+            .when(!summary.is_empty(), |b| {
+                b.child(
+                    Label::new(summary)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                )
+            })
+            .child(
+                div()
+                    .id("edit-dialog-env-open")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .h(px(26.0))
+                    .px(px(spacing.one))
+                    .flex()
+                    .items_center()
+                    .rounded(px(crate::theme::IslandsTheme::RADIUS.toolbar_button))
+                    .border_1()
+                    .border_color(theme.palette.border)
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .on_click(cx.listener(|this, _e: &gpui_kit::ClickEvent, window, cx| {
+                        this.open_env_editor(window, cx);
+                    }))
+                    .child(
+                        Label::new(tx.tx("Edit environment variables", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_secondary()),
+                    ),
+            )
+    }
+
+    /// The before-launch rows + add button with its kind popup
+    /// (BeforeLaunchTasks.tsx:23-78).
+    fn before_launch_section(&mut self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        let theme = self.theme.clone();
+        let spacing = crate::theme::IslandsTheme::SPACING;
+        let typography = crate::theme::IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let tasks = self.selected_config().map(|c| c.extras.before_launch.clone()).unwrap_or_default();
+        let mut rows = div().id("edit-dialog-before-rows").flex().flex_col().gap(px(spacing.half));
+        for (index, task) in tasks.iter().enumerate() {
+            let label = edit_dialog::before_launch_label(task, &self.configs);
+            let theme_row = theme.clone();
+            rows = rows.child(
+                div()
+                    .id(SharedString::from(format!("edit-dialog-before-row-{index}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.one))
+                    .h(px(26.0))
+                    .child(
+                        Label::new(label)
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme_row.ink_secondary()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("edit-dialog-before-remove-{index}")))
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .ml_auto()
+                            .on_click(cx.listener(move |this, _e: &gpui_kit::ClickEvent, _window, cx| {
+                                this.remove_before_launch(index, cx);
+                            }))
+                            .child(
+                                Label::new(tx.tx("Remove", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme_row.ink_muted()),
+                            ),
+                    ),
+            );
+        }
+        let mut section = div()
+            .id("edit-dialog-field-before_launch")
+            .flex()
+            .flex_col()
+            .gap(px(spacing.half))
+            .child(
+                Label::new(tx.tx("Before launch", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_secondary()),
+            )
+            .child(rows)
+            .child(
+                div()
+                    .id("edit-dialog-before-add")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .h(px(26.0))
+                    .px(px(spacing.two))
+                    .flex()
+                    .items_center()
+                    .rounded(px(crate::theme::IslandsTheme::RADIUS.toolbar_button))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .on_click(cx.listener(|this, _e: &gpui_kit::ClickEvent, _window, cx| {
+                        this.before_open = !this.before_open;
+                        cx.notify();
+                    }))
+                    .child(
+                        Label::new(tx.tx("Add before-launch task", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_secondary()),
+                    ),
+            )
+            .relative();
+        if self.before_open {
+            let kinds = [
+                ("run", "Run another configuration"),
+                ("build", "Build Project"),
+                ("maven", "Run Maven goal"),
+                ("gradle", "Run Gradle task"),
+                ("tool", "Run external tool"),
+                ("command", "Run shell command"),
+                ("toolWindow", "Activate tool window"),
+            ];
+            let mut list = div().id("edit-dialog-before-popup-rows").flex().flex_col();
+            for (kind, label) in kinds {
+                let label = tx.tx(label, &[]);
+                let theme_popup = theme.clone();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("edit-dialog-before-popup-{kind}")))
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .flex()
+                        .items_center()
+                        .h(px(super::pane::ROW_HEIGHT))
+                        .px(px(spacing.two))
+                        .hover(|s| s.bg(theme_popup.palette.bg_tree_hover))
+                        .on_click(cx.listener(move |this, _e: &gpui_kit::ClickEvent, window, cx| {
+                            this.add_before_launch(kind, window, cx);
+                        }))
+                        .child(
+                            Label::new(label)
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme_popup.ink_secondary()),
+                        ),
+                );
+            }
+            section = section.child(
+                div()
+                    .id("edit-dialog-before-popup")
+                    .absolute()
+                    .top(px(0.0))
+                    .left(px(spacing.two))
+                    .w(px(240.0))
+                    .flex()
+                    .flex_col()
+                    .bg(theme.palette.bg_popup)
+                    .border_1()
+                    .border_color(theme.palette.border_popup)
+                    .rounded(px(crate::theme::IslandsTheme::RADIUS.popup))
+                    .shadow_lg()
+                    .p(px(spacing.one))
+                    .child(list),
+            );
+        }
+        section
+    }
+
+    /// The templates form (`templateFor`'s ConfigForm, :713-735): name +
+    /// the type's own fields + the TEMPLATE_KEYS extras.
+    fn template_form(&mut self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        let theme = self.theme.clone();
+        let spacing = crate::theme::IslandsTheme::SPACING;
+        let typography = crate::theme::IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let Some(Selection::Template(kind)) = self.selection.clone() else {
+            return div().id("edit-dialog-template-form-empty").flex_1();
+        };
+        let Some(template) = self.template_for_selection() else {
+            return div().id("edit-dialog-template-form-empty").flex_1();
+        };
+        let id = template.id.clone();
+        let entry = self.inputs.get(&id).cloned();
+        let mut form =
+            div().id("edit-dialog-template-form").flex_1().flex().flex_col().p(px(spacing.two)).gap(px(spacing.one));
+        if let Some(entry) = entry {
+            // Resolve every field label first: the select control needs
+            // `cx` mutably, and `tx` borrows it (form's precedent).
+            let mut fields: Vec<(&'static crate::run::config_types::TypeField, String)> = Vec::new();
+            if let Some(t) = config_types::type_for(&kind) {
+                fields.extend(
+                    t.fields.iter().filter(|f| f.is_visible(&template.extras.params)).map(|f| (f, tx.tx(f.label, &[]))),
+                );
+            }
+            fields.extend(super::template_types::template_fields().into_iter().map(|f| (f, tx.tx(f.label, &[]))));
+            if let Some(state) = entry.get("name").cloned() {
+                form = form.child(
+                    div()
+                        .id("edit-dialog-field-name")
+                        .flex()
+                        .flex_col()
+                        .gap(px(spacing.half))
+                        .child(
+                            Label::new(tx.tx("Name", &[]))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_secondary()),
+                        )
+                        .child(Input::new(&state).h(px(28.)).w_full().aria_label("name")),
+                );
+            }
+            for (f, label) in fields {
+                let key = f.key;
+                match f.control {
+                    FieldControl::Checkbox => {
+                        let checked = entry.get(key).map(|s| s.read(cx).value() == "true").unwrap_or(false);
+                        let theme = theme.clone();
+                        form = form.child(
+                            div()
+                                .id(SharedString::from(format!("edit-dialog-field-{key}")))
+                                .flex()
+                                .items_center()
+                                .gap(px(spacing.one))
+                                .h(px(28.0))
+                                .role(Role::Button)
+                                .tab_index(0)
+                                .on_click(cx.listener(move |this, _e: &gpui_kit::ClickEvent, window, cx| {
+                                    this.toggle_template_checkbox(key, window, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("edit-dialog-check-{key}")))
+                                        .size(px(14.0))
+                                        .rounded(px(3.0))
+                                        .border_1()
+                                        .border_color(if checked { theme.accent() } else { theme.palette.border })
+                                        .when(checked, |b| b.bg(theme.accent())),
+                                )
+                                .child(
+                                    Label::new(label)
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_small))
+                                        .text_color(theme.ink_secondary()),
+                                ),
+                        );
+                    }
+                    FieldControl::Select => {
+                        let open = self.select_open == Some(key);
+                        let state = entry.get(key).cloned();
+                        let options = f.options;
+                        form = form.child(self.select_field(key, label, options, open, state, cx));
+                    }
+                    _ => {
+                        if let Some(state) = entry.get(key).cloned() {
+                            form = form.child(
+                                div()
+                                    .id(SharedString::from(format!("edit-dialog-field-{key}")))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(spacing.half))
+                                    .child(
+                                        Label::new(label)
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_small))
+                                            .text_color(theme.ink_secondary()),
+                                    )
+                                    .child(Input::new(&state).h(px(28.)).w_full().aria_label(key)),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        div().id("edit-dialog-template-form-panel").flex_1().flex().flex_col().overflow_y_scroll().child(form)
     }
 
     fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -960,6 +1789,128 @@ impl EditConfigsDialog {
                 cx.listener(|this, _e, window, cx| this.move_selected(1, window, cx)),
             ))
             .when(self.add_open, |b| b.child(self.add_popup(cx)))
+    }
+
+    /// The env editor overlay (EnvDialog, ConfigForm.tsx:704-856): a
+    /// centered panel of key/value rows with add/remove and OK.
+    fn env_editor(&mut self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        let theme = self.theme.clone();
+        let spacing = crate::theme::IslandsTheme::SPACING;
+        let typography = crate::theme::IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let Some(rows) = self.env_rows.clone() else { return div().id("edit-dialog-env-editor-empty") };
+        let mut list = div().id("edit-dialog-env-editor-rows").flex().flex_col().gap(px(spacing.one));
+        for (index, (key_state, value_state)) in rows.iter().enumerate() {
+            let theme_row = theme.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("edit-dialog-env-row-{index}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.one))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("edit-dialog-env-key-{index}")))
+                            .w(px(160.0))
+                            .child(Input::new(key_state).h(px(26.)).w_full().aria_label("env key")),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("edit-dialog-env-value-{index}")))
+                            .flex_1()
+                            .child(Input::new(value_state).h(px(26.)).w_full().aria_label("env value")),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("edit-dialog-env-remove-{index}")))
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .on_click(cx.listener(move |this, _e: &gpui_kit::ClickEvent, _window, cx| {
+                                this.env_remove_row(index, cx);
+                            }))
+                            .child(
+                                Label::new(tx.tx("Remove", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme_row.ink_muted()),
+                            ),
+                    ),
+            );
+        }
+        div()
+            .id("edit-dialog-env-editor-overlay")
+            .absolute()
+            .size_full()
+            .top_0()
+            .left_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.frame().opacity(0.5))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_this, _: &gpui_kit::MouseDownEvent, _window, _cx| {
+                    // The panel stops propagation; the editor has no
+                    // cancel (the TS dialog's only exit is OK).
+                }),
+            )
+            .child(
+                div()
+                    .id("edit-dialog-env-editor-panel")
+                    .w(px(520.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(spacing.one))
+                    .p(px(spacing.two))
+                    .bg(theme.palette.bg_popup)
+                    .border_1()
+                    .border_color(theme.hairline())
+                    .rounded(px(crate::theme::IslandsTheme::RADIUS.popup))
+                    .shadow_lg()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_this, _: &gpui_kit::MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        Label::new(tx.tx("Environment variables", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink()),
+                    )
+                    .child(list)
+                    .child(
+                        div()
+                            .id("edit-dialog-env-add")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .h(px(26.0))
+                            .px(px(spacing.two))
+                            .flex()
+                            .items_center()
+                            .rounded(px(crate::theme::IslandsTheme::RADIUS.toolbar_button))
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                            .on_click(cx.listener(|this, _e: &gpui_kit::ClickEvent, window, cx| {
+                                this.env_add_row(window, cx);
+                            }))
+                            .child(
+                                Label::new(tx.tx("Add", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink_secondary()),
+                            ),
+                    )
+                    .child(div().id("edit-dialog-env-footer").flex().justify_end().child(self.button(
+                        "edit-dialog-env-ok",
+                        tx.tx("OK", &[]),
+                        true,
+                        true,
+                        cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                            this.env_apply(cx);
+                        }),
+                    ))),
+            )
     }
 }
 
@@ -1059,13 +2010,96 @@ impl Render for EditConfigsDialog {
                             .items_center()
                             .gap(px(spacing.one))
                             .child(
-                                div().id("edit-dialog-footer-hint").flex_1().child(
-                                    Label::new(if can_save { String::new() } else { fix_hint.clone() })
-                                        .font_family(typography.font_ui)
-                                        .text_size(px(typography.fs_small))
-                                        .text_color(theme.danger()),
-                                ),
+                                div()
+                                    .id("edit-dialog-footer-hint")
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(spacing.one))
+                                    .child(
+                                        Label::new(if can_save { String::new() } else { fix_hint.clone() })
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_small))
+                                            .text_color(theme.danger()),
+                                    )
+                                    .when(self.mode == EditMode::Configs, |b| {
+                                        b.child(
+                                            div()
+                                                .id("edit-dialog-templates-link")
+                                                .role(Role::Button)
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                                                    this.open_templates(cx);
+                                                }))
+                                                .child(
+                                                    Label::new(
+                                                        i18n::text_catalogs(cx).tx("Edit configuration templates", &[]),
+                                                    )
+                                                    .font_family(typography.font_ui)
+                                                    .text_size(px(typography.fs_small))
+                                                    .text_color(theme.ink_secondary()),
+                                                ),
+                                        )
+                                    })
+                                    .when(self.mode == EditMode::Configs && !self.import_sources.is_empty(), |b| {
+                                        let sources = self.import_sources.clone();
+                                        let theme = theme.clone();
+                                        let mut row = div()
+                                            .id("edit-dialog-import-links")
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(spacing.one));
+                                        for source in sources {
+                                            let theme = theme.clone();
+                                            row = row.child(
+                                                div()
+                                                    .id(SharedString::from(format!("edit-dialog-import-{source}")))
+                                                    .role(Role::Button)
+                                                    .tab_index(0)
+                                                    .on_click({
+                                                        let source = source.clone();
+                                                        cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                                                            this.run_import(&source, cx);
+                                                        })
+                                                    })
+                                                    .child(
+                                                        Label::new(i18n::text_catalogs(cx).tx(
+                                                            match source.as_str() {
+                                                                "vscode" => "Import from VS Code",
+                                                                "jetbrains" => "Import from JetBrains",
+                                                                _ => "Import",
+                                                            },
+                                                            &[],
+                                                        ))
+                                                        .font_family(typography.font_ui)
+                                                        .text_size(px(typography.fs_small))
+                                                        .text_color(theme.ink_secondary()),
+                                                    ),
+                                            );
+                                        }
+                                        b.child(row)
+                                    }),
                             )
+                            .when(self.mode == EditMode::Configs, |b| {
+                                b.child(self.button(
+                                    "edit-dialog-run",
+                                    i18n::text_catalogs(cx).tx("Run", &[]),
+                                    false,
+                                    can_save && self.selected_id().is_some(),
+                                    cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                                        this.launch_selected(false, cx);
+                                    }),
+                                ))
+                                .child(self.button(
+                                    "edit-dialog-debug",
+                                    i18n::text_catalogs(cx).tx("Debug", &[]),
+                                    false,
+                                    can_save && self.selected_id().is_some(),
+                                    cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                                        this.launch_selected(true, cx);
+                                    }),
+                                ))
+                            })
                             .child(self.button(
                                 "edit-dialog-cancel",
                                 cancel,
@@ -1092,5 +2126,72 @@ impl Render for EditConfigsDialog {
                     ),
             )
             .when(add_open, |b| b)
+            .when(self.env_rows.is_some(), |b| b.child(self.env_editor(cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, size};
+
+    /// `launch_selected` must emit `Launch` carrying the committed form
+    /// config, not an id looked up later (the pane lists reload async
+    /// after the Save; an id read-back would miss a just-added config).
+    #[gpui_kit::test]
+    fn launch_emits_the_committed_config(cx: &mut TestAppContext) {
+        let events: std::sync::Arc<std::sync::Mutex<Vec<EditConfigsEvent>>> = Default::default();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.background_executor().allow_parking();
+            ide_gpui::platform::theme::init(
+                cx,
+                ide_gpui::platform::theme::Theme::new(ide_gpui::platform::theme::ThemeMode::Light),
+            );
+            let _ = ide_gpui::platform::i18n::init(
+                cx,
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+                None,
+                "en",
+            );
+            let bounds = Bounds { origin: Default::default(), size: size(gpui_kit::px(900.), gpui_kit::px(700.)) };
+            let for_subscription = events.clone();
+            let (_window, dialog) = gpui_kit::open_window(
+                WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+                cx,
+                |window, cx| {
+                    let configs: Vec<RunConfig> = Vec::new();
+                    let dialog = cx.new(|cx| EditConfigsDialog::new(configs, None, window, cx));
+                    cx.subscribe(&dialog, move |_, event: &EditConfigsEvent, _| {
+                        for_subscription.lock().unwrap().push(event.clone());
+                    })
+                    .detach();
+                    dialog
+                },
+            )
+            .unwrap();
+
+            let window_handle = _window;
+            let _ = cx.update_window(window_handle, |_, window, cx| {
+                // A fresh config added in the dialog: the exact case that
+                // raced — its id is not in any pre-save pane list.
+                dialog.update(cx, |dialog, cx| {
+                    dialog.add_config_of_kind("shell", window, cx);
+                    dialog.uitest_set_field("name", "From the form", window, cx);
+                    // The shell type derives its command from `path`.
+                    dialog.uitest_set_field("path", "script.sh", window, cx);
+                });
+                dialog.update(cx, |dialog, cx| dialog.launch_selected(false, cx));
+            });
+        });
+        cx.run_until_parked();
+        let events = events.lock().unwrap();
+        let Some(EditConfigsEvent::Launch { config, .. }) =
+            events.iter().rev().find(|e| matches!(e, EditConfigsEvent::Launch { .. }))
+        else {
+            panic!("launch_selected emitted no Launch event");
+        };
+        assert_eq!(config.name, "From the form", "Launch carries the committed form value");
+        assert_eq!(config.command, "script.sh", "the type's derived command line rides along");
     }
 }

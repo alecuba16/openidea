@@ -22,6 +22,10 @@ pub enum FieldControl {
     Arguments,
     Select,
     Checkbox,
+    /// The env editor trigger (slice 3's EnvDialog equivalent).
+    Env,
+    /// The before-launch rows with their add popup (slice 3).
+    BeforeLaunch,
 }
 
 /// One declarative field of a type's form.
@@ -54,7 +58,7 @@ pub struct TypeField {
 
 impl TypeField {
     /// A plain text field, the common shape.
-    const fn text(key: &'static str, label: &'static str) -> Self {
+    pub const fn text(key: &'static str, label: &'static str) -> Self {
         Self {
             key,
             label,
@@ -71,54 +75,66 @@ impl TypeField {
         }
     }
 
-    const fn mono(mut self) -> Self {
+    pub const fn mono(mut self) -> Self {
         self.mono = true;
         self
     }
 
-    const fn required(mut self) -> Self {
+    pub const fn required(mut self) -> Self {
         self.required = true;
         self
     }
 
-    const fn placeholder(mut self, placeholder: &'static str) -> Self {
+    pub const fn placeholder(mut self, placeholder: &'static str) -> Self {
         self.placeholder = placeholder;
         self
     }
 
-    const fn hint(mut self, hint: &'static str) -> Self {
+    pub const fn hint(mut self, hint: &'static str) -> Self {
         self.hint = hint;
         self
     }
 
-    const fn visible(mut self, key: &'static str, value: &'static str) -> Self {
+    pub const fn visible(mut self, key: &'static str, value: &'static str) -> Self {
         self.visible_when = Some((key, value));
         self
     }
 
-    const fn visible_not(mut self, key: &'static str, value: &'static str) -> Self {
+    pub const fn visible_not(mut self, key: &'static str, value: &'static str) -> Self {
         self.visible_not = Some((key, value));
         self
     }
 
-    const fn visible_fn(mut self, f: fn(&BTreeMap<String, String>) -> bool) -> Self {
+    pub const fn visible_fn(mut self, f: fn(&BTreeMap<String, String>) -> bool) -> Self {
         self.visible_fn = Some(f);
         self
     }
 
-    const fn checkbox(mut self) -> Self {
+    pub const fn checkbox(mut self) -> Self {
         self.control = FieldControl::Checkbox;
         self
     }
 
-    const fn select(mut self, options: &'static [(&'static str, &'static str)]) -> Self {
+    pub const fn select(mut self, options: &'static [(&'static str, &'static str)]) -> Self {
         self.control = FieldControl::Select;
         self.options = options;
         self
     }
 
-    const fn textarea(mut self) -> Self {
+    pub const fn textarea(mut self) -> Self {
         self.control = FieldControl::Textarea;
+        self
+    }
+
+    /// An env-editor trigger field (slice 3).
+    pub const fn env(mut self) -> Self {
+        self.control = FieldControl::Env;
+        self
+    }
+
+    /// A before-launch rows field (slice 3).
+    pub const fn before_launch(mut self) -> Self {
+        self.control = FieldControl::BeforeLaunch;
         self
     }
 
@@ -142,7 +158,7 @@ impl TypeField {
         self.visible_fn.map(|f| f(params)).unwrap_or(true)
     }
 
-    const fn visible_non_empty(mut self, key: &'static str) -> Self {
+    pub const fn visible_non_empty(mut self, key: &'static str) -> Self {
         self.visible_non_empty = key;
         self
     }

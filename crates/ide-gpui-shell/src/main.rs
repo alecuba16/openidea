@@ -1785,6 +1785,45 @@ impl Shell {
             ide_gpui_shell::run::edit_dialog_ui::EditConfigsDialog::new(configs, target.as_deref(), window, cx)
         });
         let host = ipc::host(cx);
+        // Templates and import sources load like the configs (the dialog's
+        // mount effects, EditConfigsDialog.tsx:163-207).
+        {
+            let dialog = dialog.clone();
+            let host = host.clone();
+            cx.spawn(async move |_this, cx| {
+                let inner = host.clone();
+                let templates = host.blocking(move || {
+                    let root = inner.project(WindowRegistry::MAIN)?.root.clone();
+                    ide_run::load_templates(&root)
+                });
+                if let Ok(templates) = templates.await {
+                    dialog.update(cx, |dialog, cx| dialog.set_templates(templates, cx));
+                }
+            })
+            .detach();
+        }
+        {
+            let dialog = dialog.clone();
+            let host = host.clone();
+            cx.spawn(async move |_this, cx| {
+                let inner = host.clone();
+                let sources = host.blocking(move || {
+                    let root = inner.project(WindowRegistry::MAIN)?.root.clone();
+                    Ok(ide_run::import::available(&root))
+                });
+                if let Ok(sources) = sources.await {
+                    let names: Vec<String> = sources
+                        .iter()
+                        .map(|s| match s {
+                            ide_run::import::RunImportSource::Vscode => "vscode".to_owned(),
+                            ide_run::import::RunImportSource::Jetbrains => "jetbrains".to_owned(),
+                        })
+                        .collect();
+                    dialog.update(cx, |dialog, cx| dialog.set_import_sources(names, cx));
+                }
+            })
+            .detach();
+        }
         cx.subscribe_in(
             &dialog,
             window,
@@ -1810,6 +1849,81 @@ impl Shell {
                             });
                         })
                         .detach();
+                    }
+                    EditConfigsEvent::SaveTemplates { templates } => {
+                        let templates = templates.clone();
+                        let host = host.clone();
+                        cx.spawn(async move |this, cx| {
+                            let inner = host.clone();
+                            let saved = host
+                                .blocking(move || {
+                                    let root = inner.project(WindowRegistry::MAIN)?.root.clone();
+                                    ide_run::save_templates(&root, &templates)
+                                })
+                                .await
+                                .is_ok();
+                            let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
+                                if saved {
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                    EditConfigsEvent::Import { source } => {
+                        let source = source.clone();
+                        let host = host.clone();
+                        let existing =
+                            shell.edit_configs.as_ref().map(|d| d.read(cx).configs.clone()).unwrap_or_default();
+                        cx.spawn(async move |this, cx| {
+                            let inner = host.clone();
+                            let result = host
+                                .blocking(move || {
+                                    let source = match source.as_str() {
+                                        "vscode" => ide_run::import::RunImportSource::Vscode,
+                                        "jetbrains" => ide_run::import::RunImportSource::Jetbrains,
+                                        other => {
+                                            return Err(ide_core::IdeError::internal(format!(
+                                                "bad import source {other}"
+                                            )));
+                                        }
+                                    };
+                                    let root = inner.project(WindowRegistry::MAIN)?.root.clone();
+                                    ide_run::import_configs(&root, source, &existing)
+                                })
+                                .await;
+                            let _ = this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx| {
+                                let Some(dialog) = shell.edit_configs.clone() else { return };
+                                match result {
+                                    Ok(import) => {
+                                        dialog.update(cx, |dialog, cx| dialog.import_finished(import, window, cx));
+                                    }
+                                    Err(e) => {
+                                        ide_gpui_shell::notifications::notify(
+                                            ide_gpui_shell::notifications::NotificationLevel::Error,
+                                            "Cannot import run configurations",
+                                            Some(e.to_string()),
+                                        );
+                                    }
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                    EditConfigsEvent::ImportNotice { title, body, warning } => {
+                        let level = if *warning {
+                            ide_gpui_shell::notifications::NotificationLevel::Warning
+                        } else {
+                            ide_gpui_shell::notifications::NotificationLevel::Info
+                        };
+                        ide_gpui_shell::notifications::notify(level, title, Some(body.join("\n")));
+                        cx.notify();
+                    }
+                    EditConfigsEvent::Launch { config, debug } => {
+                        shell.edit_configs = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        shell.launch_config_after_edit(config.as_ref().clone(), *debug, window, cx);
+                        cx.notify();
                     }
                     EditConfigsEvent::Done => {
                         shell.edit_configs = None;
@@ -1848,6 +1962,37 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// The dialog footer's Run/Debug after a save (`launch`,
+    /// EditConfigsDialog.tsx:382-385): reload the saved configs into the
+    /// panes, then start/debug the in-hand committed config (the save and
+    /// reload land async; the launch never reads the pane's list).
+    fn launch_config_after_edit(
+        &mut self,
+        config: ide_run::RunConfig,
+        debug: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The reload keeps the pickers in sync with the save; the launch
+        // itself uses the config carried by the event (the reload is
+        // async — reading the pane's list back would race it and miss a
+        // just-added config, or run an edited one with stale params).
+        self.reload_run_configs(cx);
+        if let ShellState::Ready { run, debug: debug_pane, .. } = &self.state {
+            let host = ipc::host(cx);
+            let Ok(project) = host.project(WindowRegistry::MAIN) else { return };
+            let root = project.root.clone();
+            if debug {
+                debug_pane.update(cx, |pane, cx| pane.start(config, root, BTreeMap::new(), window, cx));
+            } else {
+                // `run_temporary`: started as-is, never added to the
+                // picker's config list (pane.rs) — the picker gets the
+                // saved list from the reload instead.
+                run.update(cx, |pane, cx| pane.run_temporary(config, window, cx));
+            }
+        }
     }
 
     /// The trust dialog's decision (project-trust/index.tsx project.trust /
@@ -3949,6 +4094,100 @@ impl Shell {
                     Ok(())
                 } else {
                     Err(format!("expect_edit_dialog_rows: expected {want} rows, tree shows {got}"))
+                }
+            }
+
+            Action::EditDialogTemplates => {
+                let Some(dialog) = self.edit_configs.clone() else {
+                    return Err("edit_dialog_templates: the editor is not open".into());
+                };
+                dialog.update(cx, |dialog, cx| dialog.open_templates(cx));
+                Ok(())
+            }
+            Action::EditDialogImport(source) => {
+                let Some(dialog) = self.edit_configs.clone() else {
+                    return Err("edit_dialog_import: the editor is not open".into());
+                };
+                dialog.update(cx, |dialog, cx| dialog.run_import(source, cx));
+                Ok(())
+            }
+            Action::EditDialogLaunch { debug } => {
+                let Some(dialog) = self.edit_configs.clone() else {
+                    return Err("edit_dialog_launch: the editor is not open".into());
+                };
+                let ready = dialog.read(cx).launch_ready();
+                if !ready {
+                    return Err("edit_dialog_launch: no valid selection to launch".into());
+                }
+                dialog.update(cx, |dialog, cx| dialog.launch_selected(*debug, cx));
+                Ok(())
+            }
+            Action::EditDialogEnvOpen => {
+                let Some(dialog) = self.edit_configs.clone() else {
+                    return Err("edit_dialog_env_open: the editor is not open".into());
+                };
+                dialog.update(cx, |dialog, cx| dialog.uitest_env_open(window, cx));
+                Ok(())
+            }
+            Action::EditDialogEnvSet(index, key, value) => {
+                let Some(dialog) = self.edit_configs.clone() else {
+                    return Err("edit_dialog_env_set: the editor is not open".into());
+                };
+                dialog.update(cx, |dialog, cx| dialog.uitest_env_set(*index, key, value, window, cx));
+                Ok(())
+            }
+            Action::EditDialogEnvOk => {
+                let Some(dialog) = self.edit_configs.clone() else {
+                    return Err("edit_dialog_env_ok: the editor is not open".into());
+                };
+                dialog.update(cx, |dialog, cx| dialog.env_apply(cx));
+                Ok(())
+            }
+            Action::EditDialogBeforeAdd(kind) => {
+                let Some(dialog) = self.edit_configs.clone() else {
+                    return Err("edit_dialog_before_add: the editor is not open".into());
+                };
+                dialog.update(cx, |dialog, cx| dialog.add_before_launch(kind, window, cx));
+                Ok(())
+            }
+            Action::EditDialogBeforeRemove(index) => {
+                let Some(dialog) = self.edit_configs.clone() else {
+                    return Err("edit_dialog_before_remove: the editor is not open".into());
+                };
+                dialog.update(cx, |dialog, cx| dialog.remove_before_launch(*index, cx));
+                Ok(())
+            }
+            Action::ExpectEditDialogBefore(want) => {
+                let Some(dialog) = self.edit_configs.as_ref() else {
+                    return Err("expect_edit_dialog_before: the editor is not open".into());
+                };
+                let got = dialog.read(cx).uitest_before_count();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_edit_dialog_before: expected {want} tasks, got {got}"))
+                }
+            }
+            Action::ExpectEditDialogEnvRows(want) => {
+                let Some(dialog) = self.edit_configs.as_ref() else {
+                    return Err("expect_edit_dialog_env_rows: the editor is not open".into());
+                };
+                let got = dialog.read(cx).uitest_env_row_count();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_edit_dialog_env_rows: expected {want} rows, got {got}"))
+                }
+            }
+            Action::ExpectEditDialogTemplates(want) => {
+                let Some(dialog) = self.edit_configs.as_ref() else {
+                    return Err("expect_edit_dialog_templates: the editor is not open".into());
+                };
+                let got = dialog.read(cx).uitest_template_count();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_edit_dialog_templates: expected {want} stored templates, got {got}"))
                 }
             }
             Action::ExpectEditDialogErrors(want) => {

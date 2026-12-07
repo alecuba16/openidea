@@ -8,6 +8,7 @@ pub mod edit_dialog;
 pub mod edit_dialog_ui;
 pub mod pane;
 pub mod session;
+pub mod template_types;
 
 pub use console::{ConsoleLine, ConsoleModel, LineKind, MAX_LINE_LENGTH, MAX_LINES, OutputQueue};
 pub use pane::{RunPane, RunPaneEvent, run_pane};

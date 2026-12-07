@@ -274,6 +274,30 @@ pub enum Action {
     ExpectEditDialogRows(usize),
     /// The selected config's error count assert.
     ExpectEditDialogErrors(usize),
+    /// Opens the templates sidebar (the footer link).
+    EditDialogTemplates,
+    /// Clicks an import link by source name (vscode/jetbrains).
+    EditDialogImport(String),
+    /// The footer's Run/Debug on the selected config (save then launch).
+    EditDialogLaunch {
+        debug: bool,
+    },
+    /// Opens the env editor (the config form's env button).
+    EditDialogEnvOpen,
+    /// Sets env row `index`'s key/value, or adds a row when out of range.
+    EditDialogEnvSet(usize, String, String),
+    /// Applies the env editor (its OK).
+    EditDialogEnvOk,
+    /// Adds a before-launch task of the kind (the add popup's row).
+    EditDialogBeforeAdd(String),
+    /// Removes before-launch task `index`.
+    EditDialogBeforeRemove(usize),
+    /// The selected config's before-launch task count assert.
+    ExpectEditDialogBefore(usize),
+    /// The env row count assert.
+    ExpectEditDialogEnvRows(usize),
+    /// The stored-template count assert (templates marked Modified).
+    ExpectEditDialogTemplates(usize),
 }
 
 impl Action {
@@ -348,6 +372,23 @@ impl Action {
             Action::EditDialogSave => "edit_dialog_save",
             Action::ExpectEditDialogRows(_) => "expect_edit_dialog_rows",
             Action::ExpectEditDialogErrors(_) => "expect_edit_dialog_errors",
+            Action::EditDialogTemplates => "edit_dialog_templates",
+            Action::EditDialogImport(_) => "edit_dialog_import",
+            Action::EditDialogLaunch { debug } => {
+                if *debug {
+                    "edit_dialog_debug"
+                } else {
+                    "edit_dialog_run"
+                }
+            }
+            Action::EditDialogEnvOpen => "edit_dialog_env_open",
+            Action::EditDialogEnvSet(..) => "edit_dialog_env_set",
+            Action::EditDialogEnvOk => "edit_dialog_env_ok",
+            Action::EditDialogBeforeAdd(_) => "edit_dialog_before_add",
+            Action::EditDialogBeforeRemove(_) => "edit_dialog_before_remove",
+            Action::ExpectEditDialogBefore(_) => "expect_edit_dialog_before",
+            Action::ExpectEditDialogEnvRows(_) => "expect_edit_dialog_env_rows",
+            Action::ExpectEditDialogTemplates(_) => "expect_edit_dialog_templates",
         }
     }
 }
@@ -786,6 +827,43 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                     }
                 }
             }
+
+            "edit_dialog_templates" => Action::EditDialogTemplates,
+            "edit_dialog_import" => Action::EditDialogImport(arg(verb, rest, idx)?),
+            "edit_dialog_run" => Action::EditDialogLaunch { debug: false },
+            "edit_dialog_debug" => Action::EditDialogLaunch { debug: true },
+            "edit_dialog_env_open" => Action::EditDialogEnvOpen,
+            "edit_dialog_env_set" => {
+                let rest = rest.trim();
+                let bad = || format!("line {}: edit_dialog_env_set needs <index> <key> <value>", idx + 1);
+                let mut parts = rest.split_whitespace();
+                let index = parts.next().and_then(|n| n.parse::<usize>().ok()).ok_or_else(bad)?;
+                let key = parts.next().ok_or_else(bad)?.to_string();
+                let value = parts.next().ok_or_else(bad)?.to_string();
+                Action::EditDialogEnvSet(index, key, value)
+            }
+            "edit_dialog_env_ok" => Action::EditDialogEnvOk,
+            "edit_dialog_before_add" => Action::EditDialogBeforeAdd(arg(verb, rest, idx)?),
+            "edit_dialog_before_remove" => Action::EditDialogBeforeRemove(
+                rest.trim()
+                    .parse()
+                    .map_err(|_| format!("line {}: edit_dialog_before_remove needs an index", idx + 1))?,
+            ),
+            "expect_edit_dialog_before" => Action::ExpectEditDialogBefore(
+                rest.trim()
+                    .parse()
+                    .map_err(|_| format!("line {}: expect_edit_dialog_before needs a count", idx + 1))?,
+            ),
+            "expect_edit_dialog_env_rows" => Action::ExpectEditDialogEnvRows(
+                rest.trim()
+                    .parse()
+                    .map_err(|_| format!("line {}: expect_edit_dialog_env_rows needs a count", idx + 1))?,
+            ),
+            "expect_edit_dialog_templates" => Action::ExpectEditDialogTemplates(
+                rest.trim()
+                    .parse()
+                    .map_err(|_| format!("line {}: expect_edit_dialog_templates needs a count", idx + 1))?,
+            ),
             "expect_agent_tasks" => {
                 let n = arg(verb, rest, idx)?;
                 match n.parse::<usize>() {
@@ -1258,6 +1336,41 @@ mod tests {
         assert!(known_key("cmd+shift+-"));
         // Two key parts is a gpui parse error downstream.
         assert!(!known_key("cmd+a+b"));
+    }
+
+    #[test]
+    fn parses_slice3_edit_dialog_verbs() {
+        let script = "edit_dialog_templates
+edit_dialog_import vscode
+edit_dialog_run
+edit_dialog_debug
+edit_dialog_env_open
+edit_dialog_env_set 0 A 1
+edit_dialog_env_ok
+edit_dialog_before_add build
+edit_dialog_before_remove 0
+expect_edit_dialog_before 0
+expect_edit_dialog_env_rows 1
+expect_edit_dialog_templates 2
+";
+        let actions = parse(script).unwrap();
+        assert_eq!(
+            actions,
+            vec![
+                Action::EditDialogTemplates,
+                Action::EditDialogImport("vscode".into()),
+                Action::EditDialogLaunch { debug: false },
+                Action::EditDialogLaunch { debug: true },
+                Action::EditDialogEnvOpen,
+                Action::EditDialogEnvSet(0, "A".into(), "1".into()),
+                Action::EditDialogEnvOk,
+                Action::EditDialogBeforeAdd("build".into()),
+                Action::EditDialogBeforeRemove(0),
+                Action::ExpectEditDialogBefore(0),
+                Action::ExpectEditDialogEnvRows(1),
+                Action::ExpectEditDialogTemplates(2),
+            ]
+        );
     }
 
     #[test]
