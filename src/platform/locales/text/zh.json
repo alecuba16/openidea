@@ -14468,5 +14468,7 @@
   "Read only": "只读",
   "Select Repository": "选择仓库",
   "Follow External Repository": "跟随外部仓库",
-  "Unfollow External Repository": "取消跟随外部仓库"
+  "Unfollow External Repository": "取消跟随外部仓库",
+  "Open Folder…": "打开文件夹…",
+  "Choose a folder for the task": "选择任务的文件夹"
 }

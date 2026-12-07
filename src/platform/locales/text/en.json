@@ -7670,5 +7670,9 @@
   "Read only": "Read only",
   "Select Repository": "Select Repository",
   "Follow External Repository": "Follow External Repository",
-  "Unfollow External Repository": "Unfollow External Repository"
+  "Unfollow External Repository": "Unfollow External Repository",
+  "Worktrees": "Worktrees",
+  "New Worktree…": "New Worktree…",
+  "Open Folder…": "Open Folder…",
+  "Choose a folder for the task": "Choose a folder for the task"
 }

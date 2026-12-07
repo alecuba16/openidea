@@ -191,7 +191,7 @@ describe("openProjectInWindow", () => {
   it("opens in this window when the backend says `current`", async () => {
     windowOpenProject.mockResolvedValue(ok({ kind: "current" }));
     await openProjectInWindow("/p/a", false);
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/a", false, [], false, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/a", false, [], false, null, null);
     expect(openProject).toHaveBeenCalledWith("/p/a");
   });
 
@@ -213,7 +213,7 @@ describe("openProjectInWindow", () => {
     useProject.setState(projectState("/p/b") as never);
     windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-1" }));
     await openProjectInWindow("/p/a", false);
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/a", true, [], false, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/a", true, [], false, null, null);
     expect(openProject).not.toHaveBeenCalled();
   });
 
@@ -221,7 +221,7 @@ describe("openProjectInWindow", () => {
     useProject.setState({ lightEdit: true });
     windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-1" }));
     await openProjectInWindow("/p/a", false);
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/a", true, [], false, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/a", true, [], false, null, null);
   });
 
   it("opens in the phone's one window, also a project New Project just created (no desktop windows)", async () => {
@@ -290,7 +290,7 @@ describe("replacing a project in this window", () => {
     vi.mocked(isRemoteWindow).mockReturnValue(true);
     windowOpenProject.mockResolvedValue(ok({ kind: "current" }));
     await openProjectWithPolicy("/same");
-    expect(windowOpenProject).toHaveBeenCalledWith("/same", false, [], false, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/same", false, [], false, null, null);
     expect(openProject).toHaveBeenCalledWith("/same");
   });
 });
@@ -309,7 +309,7 @@ describe("a recent project opened with a modifier key", () => {
     } as never);
     windowOpenProject.mockResolvedValue(ok(newWindow ? { kind: "opened", label: "project-2" } : { kind: "current" }));
     await openProjectWithPolicy("/p/b", [], override);
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", newWindow, [], false, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", newWindow, [], false, null, null);
     expect(ask).not.toHaveBeenCalled();
     // Only the current window takes the project here; a new one leaves this project alone.
     expect(openProject.mock.calls).toEqual(newWindow ? [] : [["/p/b"]]);
@@ -318,7 +318,7 @@ describe("a recent project opened with a modifier key", () => {
   it("opens a new window from a window that has no project", async () => {
     windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-2" }));
     await openProjectWithPolicy("/p/b", [], "new");
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", true, [], false, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", true, [], false, null, null);
     expect(openProject).not.toHaveBeenCalled();
   });
 
@@ -341,9 +341,9 @@ describe("a recent project opened with a modifier key", () => {
     windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-2" }));
     const action = windowActions().find((a) => a.id === "file.openRecentProject")!;
     await action.run({ arg: { path: "/p/b", window: "new" } } as never);
-    expect(windowOpenProject).toHaveBeenLastCalledWith("/p/b", true, [], false, null);
+    expect(windowOpenProject).toHaveBeenLastCalledWith("/p/b", true, [], false, null, null);
     await action.run({ arg: "/p/b" } as never);
-    expect(windowOpenProject).toHaveBeenLastCalledWith("/p/b", false, [], false, null);
+    expect(windowOpenProject).toHaveBeenLastCalledWith("/p/b", false, [], false, null, null);
   });
 
   it("opens a Remote Development project from Open Recent on its host (#6124)", async () => {
@@ -408,7 +408,7 @@ describe("loose files (LightEdit)", () => {
     } as never);
     await openPaths(["/x/a.txt", "/work/app"], async (p) => p === "/work/app");
     expect(lightEditOpen).toHaveBeenCalledWith("/x/a.txt");
-    expect(windowOpenProject).toHaveBeenCalledWith("/work/app", true, [], false, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/work/app", true, [], false, null, null);
   });
 
   it("opens a dropped folder alone exactly as before", async () => {
@@ -454,7 +454,7 @@ describe("Open Containing Folder as Project", () => {
     activePath = "/x/notes/a.txt";
     windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-1" }));
     await openLightEditFileAsProject();
-    expect(windowOpenProject).toHaveBeenCalledWith("/x/notes", true, ["/x/notes/a.txt"], false, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/x/notes", true, ["/x/notes/a.txt"], false, null, null);
     expect(openProject).not.toHaveBeenCalled();
   });
 
@@ -466,7 +466,7 @@ describe("Open Containing Folder as Project", () => {
     activePath = "/x/notes/a.txt";
     windowOpenProject.mockResolvedValue(ok({ kind: "current" }));
     await openLightEditFileAsProject();
-    expect(windowOpenProject).toHaveBeenCalledWith("/x/notes", false, ["/x/notes/a.txt"], false, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/x/notes", false, ["/x/notes/a.txt"], false, null, null);
     expect(openProject).toHaveBeenCalledWith("/x/notes");
     expect(useProject.getState()).toMatchObject({
       lightEdit: false,
@@ -966,7 +966,7 @@ describe("Project tabs", () => {
     windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "main-2" }));
     await openProjectWithPolicy("/p/b", ["/p/b/file.txt"]);
     expect(confirmProjectTrust).toHaveBeenCalledWith("/p/b", "local");
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", true, ["/p/b/file.txt"], true, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", true, ["/p/b/file.txt"], true, null, null);
     expect(windowGroupJoin).not.toHaveBeenCalled();
     // The new window opens its own files, and this window keeps its project.
     expect(opened).toEqual([]);
@@ -978,7 +978,43 @@ describe("Project tabs", () => {
     vi.mocked(ask).mockResolvedValueOnce({ button: "tab", checked: false });
     windowOpenProject.mockResolvedValue(ok({ kind: "focused", label: "main-3" }));
     await openProjectWithPolicy("/p/b");
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", true, [], true, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", true, [], true, null, null);
+  });
+  it("carries a New Task spec to the tab window", async () => {
+    useProject.setState(projectState("/p/a"));
+    vi.mocked(ask).mockResolvedValueOnce({ button: "tab", checked: false });
+    windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "main-2" }));
+    await openProjectWithPolicy("/p/b", [], null, {
+      prompt: { text: "do it", files: [], images: [] },
+      provider: "claude",
+      config: [],
+      isolation: "local",
+      base: null,
+      worktreePath: null,
+      mcpOverrides: {},
+      skillOverrides: {},
+      memoryOverrides: null,
+      idle: false,
+    });
+    expect(windowOpenProject).toHaveBeenCalledWith(
+      "/p/b",
+      true,
+      [],
+      true,
+      null,
+      JSON.stringify({
+        prompt: { text: "do it", files: [], images: [] },
+        provider: "claude",
+        config: [],
+        isolation: "local",
+        base: null,
+        worktreePath: null,
+        mcpOverrides: {},
+        skillOverrides: {},
+        memoryOverrides: null,
+        idle: false,
+      }),
+    );
   });
   it("reports a window it could not group", async () => {
     useProject.setState(projectState("/p/a"));
@@ -1171,7 +1207,7 @@ describe("explicit project-window requests", () => {
     windowOpenProject.mockResolvedValue(ok({ kind: "current" }));
     const action = windowActions().find((a) => a.id === "file.openProjectPath")!;
     await action.run({ arg: { path: "/p/new", newWindow: false } } as never);
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/new", false, [], false, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/new", false, [], false, null, null);
     expect(openProject).toHaveBeenCalledWith("/p/new");
   });
   it("opens a new window without replacing the current project", async () => {
@@ -1179,7 +1215,7 @@ describe("explicit project-window requests", () => {
     windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-1" }));
     const action = windowActions().find((a) => a.id === "file.openProjectPath")!;
     await action.run({ arg: { path: "/p/new", newWindow: true } } as never);
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/new", true, [], false, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/new", true, [], false, null, null);
     expect(openProject).not.toHaveBeenCalled();
     expect(useProject.getState().project?.root).toBe("/p/old");
   });
@@ -1221,7 +1257,7 @@ describe("trust is asked before a new project window opens", () => {
     expect(vi.mocked(confirmProjectTrust).mock.invocationCallOrder[0]).toBeLessThan(
       windowOpenProject.mock.invocationCallOrder[0]!,
     );
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", true, [], false, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", true, [], false, null, null);
   });
 
   it.each(newWindowEntries)("%s opens no window when the user chooses Don't Open", async (_, open) => {
@@ -1251,7 +1287,7 @@ describe("trust is asked before a new project window opens", () => {
   it("asks once this window takes the project, before leaving its current one", async () => {
     windowOpenProject.mockResolvedValue(ok({ kind: "current" }));
     await openProjectInWindow("/p/b", false);
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", false, [], false, null);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", false, [], false, null, null);
     expect(confirmProjectTrust).toHaveBeenCalledOnce();
     expect(vi.mocked(confirmProjectTrust).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(confirmLeaveProject).mock.invocationCallOrder[0]!,
