@@ -756,6 +756,36 @@ pub struct EditorPane {
     /// The bookmark provider's collection (its own slot so the diagnostics
     /// and breakpoint swap sites never touch it).
     bookmark_collection: Option<LineDecorationCollection>,
+    /// The change-marker hunks the VCS gutter provider paints (vcs/blame.rs
+    /// EditorHunk, gutter.ts hunkField): swapped in after each line-hunks
+    /// fetch, kept separate from the diagnostics/breakpoint vectors.
+    change_hunks: Rc<RefCell<Vec<crate::vcs::blame::EditorHunk>>>,
+    /// The change-marker provider's collection (same slot discipline).
+    change_collection: Option<LineDecorationCollection>,
+    /// The in-flight line-hunks fetch (gutter.ts HunkFetcher's ticket: a
+    /// new fetch replaces the Task, which cancels the old one).
+    _change_fetch: Option<Task<()>>,
+    /// The fetch generation: a stale answer's fold checks this before
+    /// swapping the shared vector (HunkFetcher's seq ticket).
+    change_generation: u64,
+    /// The in-flight stage/unstage-lines edit (gutter.ts's stagingEdits
+    /// re-entry guard: replacing the Task cancels the previous edit).
+    _stage_lines: Option<Task<()>>,
+    /// The show-diff-for-lines popup's data (None = closed).
+    line_diff_popup: Option<crate::vcs::blame::LineDiffPopupData>,
+    /// The loaded blame for the current document version (inlineBlame.ts's
+    /// BlameCache: cleared on edits, re-fetched after the debounce).
+    blame_lines: Vec<ide_vcs::BlameLine>,
+    /// The blame generation (BlameCache's doc identity: a stale answer's
+    /// fold checks this before swapping).
+    blame_generation: u64,
+    /// The in-flight blame fetch (Task drop cancels).
+    _blame_fetch: Option<Task<()>>,
+    /// The blame popup's loaded commit details (BlamePopup.tsx loadCommit),
+    /// None when the popup is closed.
+    blame_popup: Option<crate::vcs::blame::BlameDetails>,
+    /// The blame popup's commit-details load (Task drop cancels).
+    _blame_popup_load: Option<Task<()>>,
     /// The editor's line-decoration collection the provider is registered in.
     gutter_collection: Option<LineDecorationCollection>,
     /// The breakpoint provider's own collection (create_line_decorations
@@ -1074,6 +1104,17 @@ impl EditorPane {
             breakpoint_marks: Rc::new(RefCell::new(Vec::new())),
             bookmark_marks: Rc::new(RefCell::new(Vec::new())),
             bookmark_collection: None,
+            change_hunks: Rc::new(RefCell::new(Vec::new())),
+            change_collection: None,
+            _change_fetch: None,
+            change_generation: 0,
+            _stage_lines: None,
+            line_diff_popup: None,
+            blame_lines: Vec::new(),
+            blame_generation: 0,
+            _blame_fetch: None,
+            blame_popup: None,
+            _blame_popup_load: None,
             gutter_collection: None,
             breakpoint_collection: None,
             diagnostics_collection: None,
@@ -1201,6 +1242,17 @@ impl EditorPane {
                         cx,
                     )
                 });
+                // Change markers, gutter.ts changeMarkers (VCS slice 1): a
+                // FIFTH provider on its own collection over the shared hunks
+                // vector; the pane swaps the hunks after each host fetch
+                // (refresh_change_hunks) and the fetch rides the edits
+                // subscription's debounce discipline.
+                let change_collection = editor.update(cx, |state, cx| {
+                    state.create_line_decorations_collection(
+                        Rc::new(crate::vcs::blame::ChangeMarksLineDecorations::new(self.change_hunks.clone())),
+                        cx,
+                    )
+                });
                 // executionMarks.ts `executionMarks`: a THIRD gutter
                 // provider plus the wash and frame collections, all on
                 // their own slots so the diagnostics swap sites never
@@ -1281,6 +1333,7 @@ impl EditorPane {
                 self.gutter_collection = Some(gutter_collection);
                 self.breakpoint_collection = Some(breakpoint_collection);
                 self.bookmark_collection = Some(bookmark_collection);
+                self.change_collection = Some(change_collection);
                 self.execution_collection = Some(execution_collection);
                 self.execution_washes = Some(execution_washes);
                 self.execution_frames = Some(execution_frames);
@@ -1289,6 +1342,12 @@ impl EditorPane {
                 // (the shared list is global): paint the marks now
                 // (bookmarks/gutter.ts's create-time build).
                 self.refresh_bookmark_marks(cx);
+                // The first line-hunks fetch (gutter.ts schedules 30ms after
+                // create; the shell fetches immediately, the async answers
+                // whenever the host returns).
+                self.refresh_change_hunks(cx);
+                // The first blame fetch (inlineBlame.ts schedules 300ms).
+                self.refresh_blame(cx);
                 // signature.rs: the per-document fetcher. doc_generation rides
                 // the fold stamp (RefreshGuard is the pane's editor-generation
                 // idiom — every handle_edits bump already invalidates in-flight
@@ -1358,6 +1417,14 @@ impl EditorPane {
         self.schedule_fold_refresh(cx);
         self.schedule_outline_refresh(cx);
         self.paint_rainbow(cx);
+        // gutter.ts HunkFetcher.update: an edit re-asks after the debounce;
+        // the shell re-fetches immediately (the fetch is async and the
+        // generation guard drops stale answers).
+        self.refresh_change_hunks(cx);
+        // inlineBlame.ts update: an edit clears the cache and re-asks; the
+        // caret move's label redraw comes free (cursor refreshes on Change).
+        self.blame_lines.clear();
+        self.refresh_blame(cx);
         // executionMarks.ts:82-107 and :299-315: the run state and the
         // preview move with the batch, and an edit cancels the open ask
         // (the console pane reads the cancelled flag as its answer).
@@ -1820,6 +1887,309 @@ impl EditorPane {
             .map(|list| crate::bookmarks::for_doc(&list, &self.path).into_iter().cloned().collect())
             .unwrap_or_default();
         *self.bookmark_marks.borrow_mut() = marks;
+        cx.notify();
+    }
+
+    /// Re-fetches the line hunks and swaps the change-marker provider's
+    /// vector (gutter.ts HunkFetcher.fetch: staging hunks when the file has
+    /// an index, plain line hunks otherwise). The in-flight Task is replaced
+    /// (its drop cancels), and a generation counter keeps a stale answer
+    /// from overwriting a newer one when both were in flight.
+    pub fn refresh_change_hunks(&mut self, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let path = self.path.clone();
+        let hunks = self.change_hunks.clone();
+        let generation = self.change_generation.wrapping_add(1);
+        self.change_generation = generation;
+        self._change_fetch = Some(cx.spawn(async move |this, cx| {
+            let staged = crate::vcs::blame::load_staging_hunks(&host, &path).await;
+            let fetched = match staged {
+                Ok(Some(staging)) if !staging.is_empty() => Some(staging),
+                _ => crate::vcs::blame::load_line_hunks(&host, &path).await.ok(),
+            };
+            let _ = this.update(cx, |pane: &mut EditorPane, cx| {
+                if pane.change_generation != generation {
+                    return; // a newer fetch superseded this one
+                }
+                *hunks.borrow_mut() = fetched.unwrap_or_default();
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The change-marker hunks the gutter provider would paint right now
+    /// (expect_change_marks' data; gutter.ts editorHunks).
+    pub fn change_hunk_count(&self) -> usize {
+        self.change_hunks.borrow().len()
+    }
+
+    /// The hunks touched by the current cursor row (gutter.ts
+    /// hunksInSelection for a bare caret): the gutter-click and
+    /// stage/unstage-lines targets.
+    pub fn hunks_at_caret(&self) -> Vec<crate::vcs::blame::EditorHunk> {
+        let row = self.cursor.line;
+        crate::vcs::blame::hunks_at_row(&self.change_hunks.borrow(), row, row)
+    }
+
+    /// vcs.stageGutterChange / vcs.unstageGutterChange (gutter.ts
+    /// updateStagedLines): the caret's hunks move between index and working
+    /// copy. Only hunks with the matching staging flag take part; a plain
+    /// (non-index) hunk is not stageable (the TS bails the same way).
+    pub fn stage_lines(&mut self, stage: bool, cx: &mut Context<Self>) {
+        let flag_ok = |h: &crate::vcs::blame::EditorHunk| {
+            h.staging.as_ref().is_some_and(|s| if stage { s.unstaged } else { s.staged })
+        };
+        let hunks: Vec<_> = self.hunks_at_caret().into_iter().filter(|h| flag_ok(h)).collect();
+        if hunks.is_empty() {
+            return;
+        }
+        let PaneState::Ready { doc, .. } = &self.state else { return };
+        let host = self.host.clone();
+        let path = self.path.clone();
+        let text = doc.text.clone();
+        // Task drop cancels the in-flight edit; the refresh below re-fetches
+        // the markers once the save lands (or fails) — gutter.ts re-schedules
+        // on the staging-area change either way.
+        self._stage_lines = Some(cx.spawn(async move |this, cx| {
+            let result = crate::vcs::blame::save_next_staged_text(&host, &path, &text, &hunks, stage).await;
+            let _ = this.update(cx, |pane: &mut EditorPane, cx| {
+                if result.is_ok() {
+                    pane.refresh_change_hunks(cx);
+                }
+            });
+        }));
+    }
+
+    /// vcs.showDiffForLines (actions.tsx:1078): the caret's first hunk's
+    /// before/after text, the popup's data. None when the caret has no hunk
+    /// (the TS bails on an empty target).
+    pub fn show_diff_for_lines(&mut self, cx: &mut Context<Self>) {
+        let Some(first) = self.hunks_at_caret().into_iter().next() else { return };
+        self.open_line_diff(first, cx);
+    }
+
+    /// The gutter-click entry (gutter.ts hunkAtPos + showHunkPopup): the
+    /// clicked row's first hunk, not the caret's.
+    fn show_diff_for_lines_at(&mut self, row: u32, cx: &mut Context<Self>) {
+        let Some(first) = crate::vcs::blame::hunks_at_row(&self.change_hunks.borrow(), row, row).into_iter().next()
+        else {
+            return;
+        };
+        self.open_line_diff(first, cx);
+    }
+
+    /// Re-fetches the blame for the current document text (inlineBlame.ts
+    /// refresh: cache cleared on docChanged, one in-flight request per
+    /// version, answers below a newer generation drop).
+    fn refresh_blame(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, .. } = &self.state else { return };
+        let host = self.host.clone();
+        let path = self.path.clone();
+        let text = doc.text.clone();
+        let generation = self.blame_generation.wrapping_add(1);
+        self.blame_generation = generation;
+        self._blame_fetch = Some(cx.spawn(async move |this, cx| {
+            let lines = crate::vcs::blame::load_blame(&host, &path, &text).await.ok().unwrap_or_default();
+            let _ = this.update(cx, |pane: &mut EditorPane, cx| {
+                if pane.blame_generation != generation {
+                    return;
+                }
+                pane.blame_lines = lines;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The caret line's blame, the strip's label (inlineBlame.ts's
+    /// `lines[caret.number - 1]`). None while unloaded or past the end.
+    pub fn blame_at_caret(&self) -> Option<ide_vcs::BlameLine> {
+        self.blame_lines.get(self.cursor.line as usize).cloned()
+    }
+
+    /// Whether the inline blame strip shows (inlineBlame.ts enabled(): a
+    /// repository file with blame loaded; the settings gate is the shell's
+    /// editor settings, which this slice reads as always-on for repository
+    /// files — the TS default is on).
+    pub fn blame_shown(&self) -> bool {
+        self.blame_at_caret().is_some()
+    }
+
+    /// The blame popup (BlamePopup.tsx): loads the caret line's commit
+    /// details, replacing any open popup.
+    pub fn open_blame_popup(&mut self, cx: &mut Context<Self>) {
+        let Some(line) = self.blame_at_caret() else { return };
+        if crate::vcs::blame::is_uncommitted(&line) {
+            return; // the working copy's label: no commit to show
+        }
+        let host = self.host.clone();
+        let commit = line.commit.clone();
+        self.blame_popup = Some(crate::vcs::blame::blame_details(&line, None));
+        cx.notify();
+        self._blame_popup_load = Some(cx.spawn(async move |this, cx| {
+            let commit = crate::vcs::blame::load_commit_message(&host, &commit).await;
+            let _ = this.update(cx, |pane: &mut EditorPane, cx| {
+                let Some(open) = pane.blame_popup.take() else { return };
+                // The commit row wins where the log found it (BlamePopup's
+                // commit?.author || line.author).
+                if let Some(commit) = commit {
+                    let line = ide_vcs::BlameLine {
+                        commit: open.commit.clone(),
+                        author: open.author.clone(),
+                        time_ms: open.time_ms,
+                        summary: open.subject.clone(),
+                        origin_path: None,
+                        origin_line: None,
+                    };
+                    pane.blame_popup = Some(crate::vcs::blame::blame_details(&line, Some(&commit)));
+                } else {
+                    pane.blame_popup = Some(open);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Closes the blame popup (closeBlamePopup).
+    pub fn close_blame_popup(&mut self, cx: &mut Context<Self>) {
+        if self.blame_popup.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The blame popup's uitest surface: whether it is open.
+    pub fn blame_popup_open(&self) -> bool {
+        self.blame_popup.is_some()
+    }
+
+    /// The strip's (label, clickable) pair, resolved up front so the render
+    /// arms that borrow cx mutably never overlap the catalog borrow
+    /// (inlineBlame.ts formatInlineBlame's strings; the age goes through the
+    /// catalog like Intl.RelativeTimeFormat at the reference).
+    fn blame_texts(&self, tx: &ide_gpui::platform::i18n::TextCatalogs) -> Option<(String, bool)> {
+        let line = self.blame_at_caret()?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as f64)
+            .unwrap_or(0.0);
+        let age = crate::vcs::blame::blame_age(line.time_ms, now_ms).map(|(count, unit)| {
+            let (one, many) = unit.ago_keys();
+            if count == 1 { tx.tx(one, &[]) } else { tx.tx(many, &[("n", count.to_string().as_str())]) }
+        });
+        let label = crate::vcs::blame::inline_blame_label(
+            &line,
+            &age.unwrap_or_default(),
+            &tx.tx("You, now · Uncommitted changes", &[]),
+        );
+        Some((label, !crate::vcs::blame::is_uncommitted(&line)))
+    }
+
+    /// The inline blame strip (inlineBlame.ts BlameWidget, shell edition):
+    /// the kit has no line-end inlay surface, so the label lives in a thin
+    /// strip below the editor (the execution banner's slot class). Clicking
+    /// the strip opens the blame popup (the TS's clickable label).
+    fn blame_strip(
+        &self,
+        theme: &IslandsTheme,
+        ty: &crate::theme::Typography,
+        label: String,
+        clickable: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let strip = div()
+            .id("vcs-inline-blame")
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(24.0))
+            .px_2()
+            .border_t_1()
+            .border_color(theme.palette.border)
+            .bg(theme.palette.bg_editor)
+            .child(Label::new(label).text_size(px(ty.fs_small)).text_color(theme.palette.fg_muted));
+        if clickable {
+            return strip.cursor_pointer().on_click(cx.listener(move |pane, _event, _window, cx| {
+                pane.open_blame_popup(cx);
+            }));
+        }
+        strip
+    }
+
+    /// The blame popup's island (BlamePopup.tsx's content, shell edition):
+    /// commit / Author / Date header, subject, body.
+    fn blame_popup_view(
+        &self,
+        theme: &IslandsTheme,
+        ty: &crate::theme::Typography,
+        author_label: String,
+        date_label: String,
+    ) -> Option<impl IntoElement> {
+        let details = self.blame_popup.as_ref()?;
+        let mut view =
+            div()
+                .id("vcs-blame-popup")
+                .absolute()
+                .top_2()
+                .right_2()
+                .w(px(360.0))
+                .max_h(px(320.0))
+                .overflow_y_scroll()
+                .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                .border_1()
+                .border_color(theme.palette.border)
+                .bg(theme.island())
+                .shadow_md()
+                .p_2()
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .text_size(px(ty.fs_small))
+                        .child(Label::new("commit").text_color(theme.palette.fg_muted))
+                        .child(Label::new(details.commit.clone()).text_color(theme.palette.fg)),
+                )
+                .child(div().text_size(px(ty.fs_small)).child(
+                    Label::new(format!("{}: {}", author_label, details.author)).text_color(theme.palette.fg_muted),
+                ))
+                .child(
+                    div().text_size(px(ty.fs_small)).child(
+                        Label::new(format!("{}: {}", date_label, crate::history::format_date(details.time_ms)))
+                            .text_color(theme.palette.fg_muted),
+                    ),
+                )
+                .child(
+                    div()
+                        .pt_1()
+                        .text_size(px(ty.fs_small))
+                        .child(Label::new(details.subject.clone()).text_color(theme.palette.fg)),
+                );
+        if !details.body.is_empty() {
+            view = view.child(
+                div()
+                    .pt_1()
+                    .text_size(px(ty.fs_small))
+                    .child(Label::new(details.body.clone()).text_color(theme.palette.fg_muted)),
+            );
+        }
+        Some(view)
+    }
+
+    /// Public re-blame after an ignore-revision write (the dispatch arm's
+    /// follow-up; the private fetch is the same).
+    pub fn refresh_blame_after_ignore(&mut self, cx: &mut Context<Self>) {
+        self.refresh_blame(cx);
+    }
+
+    /// The line-diff popup's presence (expect_line_diff_popup's data).
+    pub fn line_diff_popup_open(&self) -> bool {
+        self.line_diff_popup.is_some()
+    }
+
+    /// Fills the popup from one hunk's HEAD/current text.
+    fn open_line_diff(&mut self, first: crate::vcs::blame::EditorHunk, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, .. } = &self.state else { return };
+        let new_text =
+            crate::vcs::blame::current_hunk_text(&doc.text, &first, &crate::vcs::blame::line_starts(&doc.text));
+        self.line_diff_popup = Some(crate::vcs::blame::LineDiffPopupData { old_text: first.old_text, new_text });
         cx.notify();
     }
 
@@ -2380,6 +2750,23 @@ impl EditorPane {
             return;
         }
         let Some(row) = hit.row else { return };
+        // gutter.ts laneMouseDown (VCS slice 1): a plain left click on a
+        // change-marker row opens the show-diff popup; modifier clicks keep
+        // their existing meanings (⌘ bookmark below, the rest breakpoints).
+        // Runs before the breakpoint handlers so the marker row's own
+        // gesture wins, and only when the row actually carries a hunk
+        // (hunkAtPos' find), else the click falls through.
+        if button == GutterClickButton::Left
+            && !event.modifiers.platform
+            && !event.modifiers.shift
+            && !event.modifiers.alt
+            && crate::vcs::blame::hunks_at_row(&self.change_hunks.borrow(), row as u32, row as u32)
+                .iter()
+                .any(|h| h.start == row as u32 || (h.start..h.start + h.lines.max(1)).contains(&(row as u32)))
+        {
+            self.show_diff_for_lines_at(row as u32, cx);
+            return;
+        }
         // bookmarks/gutter.ts capture-phase mousedown: a plain ⌘-click
         // (Ctrl-click off macOS) toggles a bookmark and must never reach
         // the breakpoint handler; shift/alt combinations stay with the
@@ -3396,6 +3783,10 @@ impl EditorPane {
                     doc.base_version = version;
                     doc.text = value;
                 }
+                // A save changes HEAD's base for the markers (inlineBlame
+                // re-blames on docSaved; the markers re-ask the same way).
+                self.refresh_change_hunks(cx);
+                self.refresh_blame(cx);
             }
             Err(e) => self.save_error = Some(e.to_string()),
         }
@@ -3436,6 +3827,11 @@ impl Render for EditorPane {
         // the end. The ask adds its Execute / Execute and Suppress actions
         // (:290).
         let tx = i18n::text_catalogs(cx);
+        // The blame strings resolve here, before later arms borrow cx
+        // mutably (the strip's element builds inside the Ready match).
+        let blame_texts = self.blame_texts(tx);
+        let blame_labels = (tx.tx("Author", &[]), tx.tx("Date", &[]));
+        let blame_popup_open = self.blame_popup_open();
         let execution_banner = self.execution.as_ref().and_then(|execution| {
             let ask = execution.run.ask.as_ref();
             let message = ask.map(|ask| ask.message.clone()).or_else(|| execution.run.banner.clone())?;
@@ -3676,6 +4072,48 @@ impl Render for EditorPane {
                         )
                         .children(signature_popup)
                         .children(execution_banner)
+                        .children(
+                            blame_texts.map(|(label, clickable)| self.blame_strip(&theme, ty, label, clickable, cx)),
+                        )
+                        .children(if blame_popup_open {
+                            self.blame_popup_view(&theme, ty, blame_labels.0, blame_labels.1)
+                                .map(|el| el.into_any_element())
+                        } else {
+                            None
+                        })
+                        .children(self.line_diff_popup.as_ref().map(|data| {
+                            // HunkPopup.tsx's diff body, shell edition: a
+                            // floating island at the top-right over the
+                            // editor, - / + rows in the danger/success tokens
+                            // (HunkPopup.module.css rows). Esc / next gutter
+                            // click replaces it; edits leave it (the TS
+                            // closes on docChanged — the shell's popup is
+                            // data-only, the next fetch replaces it).
+                            let rows = crate::vcs::blame::line_diff_rows(data);
+                            div()
+                                .id("vcs-line-diff-popup")
+                                .absolute()
+                                .top_2()
+                                .right_2()
+                                .w(px(320.0))
+                                .max_h(px(240.0))
+                                .overflow_y_scroll()
+                                .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                                .border_1()
+                                .border_color(theme.palette.border)
+                                .bg(theme.island())
+                                .shadow_md()
+                                .p_2()
+                                .children(rows.into_iter().map(|(sign, text)| {
+                                    let color = if sign == '-' { theme.danger() } else { theme.success() };
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .text_size(px(ty.fs_code))
+                                        .font_family(ty.font_mono)
+                                        .child(Label::new(format!("{sign} {text}")).text_color(color))
+                                }))
+                        }))
                         .children(
                             // The properties dialog paints above the
                             // editor island (Overlays.tsx's overlay stack).

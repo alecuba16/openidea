@@ -13018,5 +13018,12 @@
   "{count} dropped": "已丢弃 {count} 行",
   "1 conflict": "1 个冲突",
   "Another operation is in progress": "另一个操作正在进行",
-  "Cherry-pick": "优选"
+  "Cherry-pick": "优选",
+  "Close Blame Popup": "关闭 Blame 弹窗",
+  "Ignore Revision": "忽略修订",
+  "1 day ago": "1 天前",
+  "1 month ago": "1 个月前",
+  "{n} months ago": "{n} 个月前",
+  "1 year ago": "1 年前",
+  "{n} years ago": "{n} 年前"
 }

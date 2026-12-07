@@ -5,6 +5,7 @@
 //! the Commit button (`vcs_commit`). Amend, staging actions, diffs and
 //! Commit and Push are non-goals.
 
+pub mod blame;
 pub mod branches;
 pub mod commit;
 pub mod merge;

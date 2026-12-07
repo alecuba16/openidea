@@ -6825,5 +6825,16 @@
   "Insert Inline Proposal: Next Word": "Insert Inline Proposal: Next Word",
   "Hide Inline Proposal": "Hide Inline Proposal",
   "Show Next Inline Proposal": "Show Next Inline Proposal",
-  "Show Previous Inline Proposal": "Show Previous Inline Proposal"
+  "Show Previous Inline Proposal": "Show Previous Inline Proposal",
+  "Annotate with Git Blame": "Annotate with Git Blame",
+  "Close Blame Popup": "Close Blame Popup",
+  "Ignore Revision": "Ignore Revision",
+  "Date": "Date",
+  "You, now · Uncommitted changes": "You, now · Uncommitted changes",
+  "Cannot annotate": "Cannot annotate",
+  "1 day ago": "1 day ago",
+  "1 month ago": "1 month ago",
+  "{n} months ago": "{n} months ago",
+  "1 year ago": "1 year ago",
+  "{n} years ago": "{n} years ago"
 }

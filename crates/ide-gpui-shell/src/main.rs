@@ -4311,6 +4311,15 @@ impl Shell {
                 // showing_inline_completion.
                 Err(format!("{}: polled by the runner, not run in-shell", action.name()))
             }
+            Action::ExpectChangeMarks(_) => {
+                // Gutter markers arrive after the vcs_line_hunks round-trip;
+                // the runner polls change_hunk_count.
+                Err(format!("{}: polled by the runner, not run in-shell", action.name()))
+            }
+            Action::ExpectBlamePopup(_) | Action::ExpectLineDiffPopup(_) => {
+                // Same polled class: the popups open after blame/hunk loads.
+                Err(format!("{}: polled by the runner, not run in-shell", action.name()))
+            }
             Action::PressModifier(_) | Action::ReleaseModifier(_) => {
                 Err(format!("{}: dispatched by the runner (shell update for the detector feed)", action.name()))
             }
@@ -5538,6 +5547,54 @@ impl Shell {
             A::OpenRemotePull => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::OpenPull, window, cx),
             A::OpenMerge => self.open_merge(ide_gpui_shell::vcs::merge::MergeAction::OpenMerge, window, cx),
             A::OpenRebase => self.open_merge(ide_gpui_shell::vcs::merge::MergeAction::OpenRebase, window, cx),
+            // VCS slice 1 (gutter markers + blame): all five act on the
+            // focused editor pane's caret state.
+            A::StageGutterChange | A::UnstageGutterChange => {
+                let stage = matches!(action, A::StageGutterChange);
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.stage_lines(stage, cx));
+                }
+            }
+            A::ShowDiffForLines => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.show_diff_for_lines(cx));
+                }
+            }
+            A::AnnotateWithBlame => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.open_blame_popup(cx));
+                }
+            }
+            A::CloseBlamePopup => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.close_blame_popup(cx));
+                }
+            }
+            A::IgnoreBlameRevision => {
+                // annotateRevision.ts: the caret line's commit goes to the
+                // repo's ignore file, then the pane re-blames (the VcsChanged
+                // event the op emits refreshes the Changes window; the blame
+                // re-fetch is local).
+                let Some(pane) = self.ready_editor() else { return };
+                let Some(line) = pane.read(cx).blame_at_caret() else { return };
+                if ide_gpui_shell::vcs::blame::is_uncommitted(&line) {
+                    return;
+                }
+                let host = ide_gpui::platform::ipc::host(cx);
+                let path = pane.read(cx).path().to_path_buf();
+                let commit = line.commit;
+                let pane = pane.clone();
+                cx.spawn(async move |_this, cx| {
+                    let result = ide_gpui_shell::vcs::blame::ignore_blame_revision(&host, &path, &commit).await;
+                    if result.is_ok() {
+                        pane.update(cx, |pane, cx| {
+                            pane.close_blame_popup(cx);
+                            pane.refresh_blame_after_ignore(cx);
+                        });
+                    }
+                })
+                .detach();
+            }
             A::ActivateGit => self.activate_bottom_window(BottomWindow::Git, window, cx),
             A::ActivateTerminal => self.activate_bottom_window(BottomWindow::Terminal, window, cx),
             A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),
@@ -7718,6 +7775,89 @@ fn main() {
                             };
                             if !found {
                                 eprintln!("uitest: expect_signature_help: wanted {want} (1 = open, 0 = closed) within 2s");
+                                std::process::exit(1);
+                            }
+                            continue;
+                        }
+                        if let Action::ExpectChangeMarks(want) = &action {
+                            let want = *want;
+                            // The gutter-marker min-count assert (VCS slice
+                            // 1): hunks arrive after the vcs_line_hunks host
+                            // round-trip, so poll the pane's stored count for
+                            // up to 2s (same shape as the semantic-token gate).
+                            let mut waited = 0u32;
+                            let found = loop {
+                                let got = shell
+                                    .update_in(cx, |shell, _window, cx| {
+                                        shell.uitest_editor().map(|pane| pane.read(cx).change_hunk_count())
+                                    })
+                                    .unwrap_or(None)
+                                    .unwrap_or(usize::MAX);
+                                if got >= want {
+                                    break true;
+                                }
+                                waited += 1;
+                                if waited > 40 {
+                                    break false;
+                                }
+                                _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                            };
+                            if !found {
+                                eprintln!("uitest: expect_change_marks: wanted at least {want} marked hunks within 2s");
+                                std::process::exit(1);
+                            }
+                            continue;
+                        }
+                        if let Action::ExpectBlamePopup(want) = &action {
+                            let want = *want;
+                            // Presence assert (VCS slice 1): the blame popup
+                            // fills after the vcs_blame round-trip; poll the
+                            // pane's open flag for up to 2s.
+                            let mut waited = 0u32;
+                            let found = loop {
+                                let open = shell
+                                    .update_in(cx, |shell, _window, cx| {
+                                        shell.uitest_editor().is_some_and(|pane| pane.read(cx).blame_popup_open())
+                                    })
+                                    .unwrap_or(false);
+                                if open as u8 == want {
+                                    break true;
+                                }
+                                waited += 1;
+                                if waited > 40 {
+                                    break false;
+                                }
+                                _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                            };
+                            if !found {
+                                eprintln!("uitest: expect_blame_popup: wanted {want} (1 = open, 0 = closed) within 2s");
+                                std::process::exit(1);
+                            }
+                            continue;
+                        }
+                        if let Action::ExpectLineDiffPopup(want) = &action {
+                            let want = *want;
+                            // Presence assert (VCS slice 1): the hunk popup
+                            // fills after the staging/hunk round-trip; poll
+                            // the pane's open flag for up to 2s.
+                            let mut waited = 0u32;
+                            let found = loop {
+                                let open = shell
+                                    .update_in(cx, |shell, _window, cx| {
+                                        shell.uitest_editor().is_some_and(|pane| pane.read(cx).line_diff_popup_open())
+                                    })
+                                    .unwrap_or(false);
+                                if open as u8 == want {
+                                    break true;
+                                }
+                                waited += 1;
+                                if waited > 40 {
+                                    break false;
+                                }
+                                _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                            };
+                            if !found {
+                                eprintln!("uitest: expect_line_diff_popup: wanted {want} (1 = open, 0 = closed) within 2s");
                                 std::process::exit(1);
                             }
                             continue;

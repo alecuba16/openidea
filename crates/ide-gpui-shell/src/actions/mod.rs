@@ -97,6 +97,25 @@ pub enum ShellAction {
     /// vcs.rebase (Rebase…, actions.tsx:628, A5-6): open the merge
     /// overlay on the Rebase dialog.
     OpenRebase,
+    /// vcs.stageGutterChange (Stage Change, actions.tsx:1060): stage the
+    /// caret's gutter hunks (gutter.ts updateStagedLines).
+    StageGutterChange,
+    /// vcs.unstageGutterChange (Unstage Change, actions.tsx:1069): unstage
+    /// the caret's gutter hunks.
+    UnstageGutterChange,
+    /// vcs.showDiffForLines (Show Diff for Lines, actions.tsx:1078): the
+    /// hunk popup at the caret (HunkPopup.tsx's shell edition).
+    ShowDiffForLines,
+    /// vcs.annotate (Annotate with Git Blame, actions.tsx:1108): the blame
+    /// surface toggle — the slice's strip + popup are always-on, so the
+    /// action opens the blame popup at the caret (the annotations view is
+    /// a later slice; declared in the report).
+    AnnotateWithBlame,
+    /// The blame popup's close (BlamePopup closeBlamePopup).
+    CloseBlamePopup,
+    /// vcs.ignoreBlameRevision (Ignore Revision, annotateRevision.ts):
+    /// add the caret line's commit to the blame ignore file.
+    IgnoreBlameRevision,
     RepeatDocSearch(bool),
     OpenDocSearch(bool),
     ShowHoverAtCaret,
@@ -708,6 +727,38 @@ fn install_vcs(cx: &App) {
     // bindings for the two.
     register(cx, spec("vcs.merge", "Merge…", Some("vcsAvailable"), None, ShellAction::OpenMerge));
     register(cx, spec("vcs.rebase", "Rebase…", Some("vcsAvailable"), None, ShellAction::OpenRebase));
+    // vcs.stageGutterChange / vcs.unstageGutterChange / vcs.showDiffForLines
+    // (actions.tsx:1060/1069/1078, when VCS + an editor): the gutter
+    // change actions on the caret's hunks (VCS slice 1). No preset
+    // bindings (the TS gutter is click-driven).
+    register(
+        cx,
+        spec("vcs.stageGutterChange", "Stage Change", Some(EDITOR_WHEN), None, ShellAction::StageGutterChange),
+    );
+    register(
+        cx,
+        spec("vcs.unstageGutterChange", "Unstage Change", Some(EDITOR_WHEN), None, ShellAction::UnstageGutterChange),
+    );
+    register(
+        cx,
+        spec("vcs.showDiffForLines", "Show Diff for Lines", Some(EDITOR_WHEN), None, ShellAction::ShowDiffForLines),
+    );
+    // vcs.annotate (actions.tsx:1108) and the ignore-revision flow
+    // (annotateRevision.ts): the blame popup at the caret; palette-only in
+    // TS for ignore (the popup's own menu entry), annotate has the gutter
+    // menu entry.
+    register(
+        cx,
+        spec("vcs.annotate", "Annotate with Git Blame", Some(EDITOR_WHEN), None, ShellAction::AnnotateWithBlame),
+    );
+    register(
+        cx,
+        spec("vcs.closeBlamePopup", "Close Blame Popup", Some(EDITOR_WHEN), None, ShellAction::CloseBlamePopup),
+    );
+    register(
+        cx,
+        spec("vcs.ignoreBlameRevision", "Ignore Revision", Some(EDITOR_WHEN), None, ShellAction::IgnoreBlameRevision),
+    );
     // run.rerun's old run.is_focused gate is replaced by when; the Meta+R
     // collision with find.replaceInFile resolves by these clauses.
     register(

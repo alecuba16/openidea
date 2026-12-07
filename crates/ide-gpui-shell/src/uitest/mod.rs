@@ -273,6 +273,15 @@ pub enum Action {
     /// The ghost-text assert: 1 = a suggestion shows, 0 = none
     /// (S7's inline completion surface).
     ExpectInlineCompletion(u8),
+    /// The change-marker count assert: at least N marked hunks in the
+    /// gutter (VCS slice 1's editorHunks surface, gutter.ts).
+    ExpectChangeMarks(usize),
+    /// The blame-popup assert: 1 = open at the caret, 0 = closed
+    /// (VCS slice 1's BlamePopup surface).
+    ExpectBlamePopup(u8),
+    /// The line-diff popup assert: 1 = the hunk popup shows, 0 = closed
+    /// (VCS slice 1's HunkPopup surface).
+    ExpectLineDiffPopup(u8),
     PressModifier(String),
     ReleaseModifier(String),
     PresetSwitch(String),
@@ -501,6 +510,9 @@ impl Action {
             Action::ExpectMergePending(_) => "expect_merge_pending",
             Action::ExpectSignatureHelp(_) => "expect_signature_help",
             Action::ExpectInlineCompletion(_) => "expect_inline_completion",
+            Action::ExpectChangeMarks(_) => "expect_change_marks",
+            Action::ExpectBlamePopup(_) => "expect_blame_popup",
+            Action::ExpectLineDiffPopup(_) => "expect_line_diff_popup",
             Action::PressModifier(_) => "press_modifier",
             Action::ReleaseModifier(_) => "release_modifier",
             Action::PresetSwitch(_) => "preset_switch",
@@ -734,6 +746,42 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                     Ok(n) if n <= 1 => Action::ExpectInlineCompletion(n),
                     _ => {
                         return Err(format!("line {}: expect_inline_completion needs 0 or 1, got '{}'", idx + 1, n));
+                    }
+                }
+            }
+            "expect_change_marks" => {
+                // Min-count like expect_semantic_tokens: the marked hunks
+                // arrive after the vcs_line_hunks round-trip, and a test
+                // cares that the gutter painted at least its hunk count.
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectChangeMarks(n),
+                    Err(_) => {
+                        return Err(format!(
+                            "line {}: expect_change_marks needs a minimum count, got '{}'",
+                            idx + 1,
+                            n
+                        ));
+                    }
+                }
+            }
+            "expect_blame_popup" => {
+                // Presence class: 0 = closed, 1 = open.
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 1 => Action::ExpectBlamePopup(n),
+                    _ => {
+                        return Err(format!("line {}: expect_blame_popup needs 0 or 1, got '{}'", idx + 1, n));
+                    }
+                }
+            }
+            "expect_line_diff_popup" => {
+                // Presence class: 0 = closed, 1 = open.
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 1 => Action::ExpectLineDiffPopup(n),
+                    _ => {
+                        return Err(format!("line {}: expect_line_diff_popup needs 0 or 1, got '{}'", idx + 1, n));
                     }
                 }
             }
@@ -1828,6 +1876,17 @@ expect_edit_dialog_templates 2
         assert_eq!(parse("expect_gutter_marks 3\n").unwrap(), vec![Action::ExpectGutterMarks(3)]);
         assert!(parse("expect_gutter_marks x\n").is_err());
         assert!(parse("expect_gutter_marks\n").is_err());
+    }
+
+    #[test]
+    fn vcs_slice1_verbs_parse() {
+        assert_eq!(parse("expect_change_marks 2\n").unwrap(), vec![Action::ExpectChangeMarks(2)]);
+        assert!(parse("expect_change_marks x\n").is_err());
+        assert!(parse("expect_change_marks\n").is_err());
+        assert_eq!(parse("expect_blame_popup 1\n").unwrap(), vec![Action::ExpectBlamePopup(1)]);
+        assert!(parse("expect_blame_popup 2\n").is_err());
+        assert_eq!(parse("expect_line_diff_popup 0\n").unwrap(), vec![Action::ExpectLineDiffPopup(0)]);
+        assert!(parse("expect_line_diff_popup\n").is_err());
     }
 
     #[test]
