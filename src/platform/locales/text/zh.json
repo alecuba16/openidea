@@ -13055,5 +13055,18 @@
   "{name} (shelved)": "{name}（已搁置）",
   "{n} of 1 file will be shelved and reverted in the working tree.": "1 个文件中的 {n} 个将被搁置并在工作树中还原。",
   "Unshelved: 1 file with conflicts": "已取消搁置：1 个文件存在冲突",
-  "Unshelved: {n} files with conflicts": "已取消搁置：{n} 个文件存在冲突"
+  "Unshelved: {n} files with conflicts": "已取消搁置：{n} 个文件存在冲突",
+  "Branch:": "分支：",
+  "Clone cancelled": "克隆已取消",
+  "Create Repository…": "创建仓库…",
+  "Invalid tag name": "无效的标签名称",
+  "No tags": "暂无标签",
+  "No worktrees": "暂无工作树",
+  "Remote '{n}' added": "已添加远程“{n}”",
+  "Remote '{n}' already exists": "远程“{n}”已存在",
+  "Remote '{n}' updated": "已更新远程“{n}”",
+  "Remove it anyway, discarding its changes?": "仍要移除并丢弃其中的更改吗？",
+  "Repository created": "仓库已创建",
+  "Tag '{name}' already exists": "标签“{name}”已存在",
+  "Tag name must not be empty": "标签名称不能为空"
 }

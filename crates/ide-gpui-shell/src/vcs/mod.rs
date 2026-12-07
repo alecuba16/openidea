@@ -8,12 +8,16 @@
 pub mod blame;
 pub mod branches;
 pub mod changelists;
+pub mod clone;
 pub mod commit;
 pub mod merge;
 pub mod patch;
 pub mod remote;
+pub mod remotes_edit;
 pub mod shelf;
 pub mod stashes;
+pub mod tags;
+pub mod worktrees;
 
 use crate::actions;
 use crate::diff::DiffSource;

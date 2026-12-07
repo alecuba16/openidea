@@ -197,6 +197,15 @@ struct Shell {
     /// The open Patch overlay (b.md #30, vcs.createPatch / vcs.applyPatch):
     /// the Create Patch form and the Apply preview.
     patch_overlay: Option<Entity<ide_gpui_shell::vcs::patch::PatchOverlay>>,
+    /// The Tags overlay (round-2): vcs.newTag and the list rows' delete /
+    /// push / merge / restore.
+    tags_overlay: Option<Entity<ide_gpui_shell::vcs::tags::TagsOverlay>>,
+    /// The Worktrees overlay (round-2): vcs.newWorktree / vcs.worktrees.
+    worktrees_overlay: Option<Entity<ide_gpui_shell::vcs::worktrees::WorktreesOverlay>>,
+    /// The Remotes overlay (round-2): vcs.manageRemotes / vcs.defineRemote.
+    remotes_overlay: Option<Entity<ide_gpui_shell::vcs::remotes_edit::RemotesOverlay>>,
+    /// The Clone overlay (round-2): vcs.clone / vcs.cloneProject.
+    clone_overlay: Option<Entity<ide_gpui_shell::vcs::clone::CloneOverlay>>,
     /// The Fetch/Pull/Push overlay (A5-5): `vcs.fetch` opens it on a
     /// fetch, `vcs.push` / `vcs.pull` on their dialogs.
     remote_overlay: Option<Entity<ide_gpui_shell::vcs::remote::RemoteOverlay>>,
@@ -2067,7 +2076,222 @@ impl Shell {
         }
         cx.notify();
     }
+    /// vcs.newTag / the Tags list (round-2): mount the Tags overlay —
+    /// `on_create` lands on the New Tag form (historyActions.tsx:372),
+    /// else the list whose rows carry delete/push/merge.
+    fn open_tags(&mut self, on_create: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        if let Some(overlay) = self.tags_overlay.clone() {
+            overlay.update(cx, |overlay, cx| {
+                if on_create {
+                    overlay.open_create(window, cx);
+                } else {
+                    overlay.refresh(cx);
+                }
+            });
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let overlay = cx.new(|cx| ide_gpui_shell::vcs::tags::TagsOverlay::new(host, window, cx));
+        cx.subscribe_in(&overlay, window, |shell, _, event: &ide_gpui_shell::vcs::tags::TagEvent, window, cx| {
+            match event {
+                ide_gpui_shell::vcs::tags::TagEvent::Changed => {
+                    if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                        vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                    }
+                    cx.notify();
+                }
+                ide_gpui_shell::vcs::tags::TagEvent::Note { title, body } => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Info, title, body.clone());
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                ide_gpui_shell::vcs::tags::TagEvent::Failed { message } => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                ide_gpui_shell::vcs::tags::TagEvent::Closed => {
+                    shell.tags_overlay = None;
+                    shell.focus_editor_after_overlay(window, cx);
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        overlay.update(cx, |overlay, cx| {
+            if on_create {
+                overlay.open_create(window, cx);
+            } else {
+                overlay.refresh(cx);
+            }
+        });
+        self.tags_overlay = Some(overlay);
+        cx.notify();
+    }
 
+    /// vcs.newWorktree / vcs.worktrees (round-2): mount the Worktrees
+    /// overlay — `on_create` lands on the New Worktree form, else the
+    /// list.
+    fn open_worktrees(&mut self, on_create: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        if let Some(overlay) = self.worktrees_overlay.clone() {
+            overlay.update(cx, |overlay, cx| {
+                if on_create {
+                    overlay.open_create(window, cx);
+                } else {
+                    overlay.refresh(cx);
+                }
+            });
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let overlay = cx.new(|cx| ide_gpui_shell::vcs::worktrees::WorktreesOverlay::new(host, window, cx));
+        cx.subscribe_in(
+            &overlay,
+            window,
+            |shell, _, event: &ide_gpui_shell::vcs::worktrees::WorktreeEvent, window, cx| match event {
+                ide_gpui_shell::vcs::worktrees::WorktreeEvent::Changed => {
+                    if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                        vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                    }
+                    cx.notify();
+                }
+                ide_gpui_shell::vcs::worktrees::WorktreeEvent::Note { title, body } => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Info, title, body.clone());
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                ide_gpui_shell::vcs::worktrees::WorktreeEvent::Failed { message } => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                ide_gpui_shell::vcs::worktrees::WorktreeEvent::Closed => {
+                    shell.worktrees_overlay = None;
+                    shell.focus_editor_after_overlay(window, cx);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        overlay.update(cx, |overlay, cx| {
+            if on_create {
+                overlay.open_create(window, cx);
+            } else {
+                overlay.refresh(cx);
+            }
+        });
+        self.worktrees_overlay = Some(overlay);
+        cx.notify();
+    }
+
+    /// vcs.manageRemotes / vcs.defineRemote (round-2): mount the
+    /// Remotes overlay — `define` straight into the add form
+    /// (showDefineRemote), else the list.
+    fn open_remotes(&mut self, define: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        if let Some(overlay) = self.remotes_overlay.clone() {
+            overlay.update(cx, |overlay, cx| {
+                if define {
+                    overlay.open_define(window, cx);
+                } else {
+                    overlay.open(cx);
+                }
+            });
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let overlay = cx.new(|cx| ide_gpui_shell::vcs::remotes_edit::RemotesOverlay::new(host, window, cx));
+        cx.subscribe_in(
+            &overlay,
+            window,
+            |shell, _, event: &ide_gpui_shell::vcs::remotes_edit::RemotesEvent, window, cx| match event {
+                ide_gpui_shell::vcs::remotes_edit::RemotesEvent::Changed => {
+                    if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                        vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                    }
+                    cx.notify();
+                }
+                ide_gpui_shell::vcs::remotes_edit::RemotesEvent::Note { title, body } => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Info, title, body.clone());
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                ide_gpui_shell::vcs::remotes_edit::RemotesEvent::Failed { message } => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                ide_gpui_shell::vcs::remotes_edit::RemotesEvent::Closed => {
+                    shell.remotes_overlay = None;
+                    shell.focus_editor_after_overlay(window, cx);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        overlay.update(cx, |overlay, cx| {
+            if define {
+                overlay.open_define(window, cx);
+            } else {
+                overlay.open(cx);
+            }
+        });
+        self.remotes_overlay = Some(overlay);
+        cx.notify();
+    }
+
+    /// vcs.clone / vcs.cloneProject (round-2): mount the Clone overlay.
+    /// Unlike the other VCS overlays it runs without a project (the TS
+    /// opens it from the welcome screen), so no Ready gate.
+    fn open_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clone_overlay.is_some() {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let overlay = cx.new(|cx| ide_gpui_shell::vcs::clone::CloneOverlay::new(host, window, cx));
+        cx.subscribe_in(&overlay, window, |shell, _, event: &ide_gpui_shell::vcs::clone::CloneEvent, window, cx| {
+            match event {
+                ide_gpui_shell::vcs::clone::CloneEvent::Cloned { dir } => {
+                    shell.clone_overlay = None;
+                    // openCloned (clone.tsx:190): the cloned folder opens
+                    // as the project — the welcome-open route over the
+                    // welcome screen, the switch route over Ready.
+                    let path = std::path::PathBuf::from(dir.clone());
+                    match &shell.state {
+                        ShellState::Welcome(_) => shell.open_from_welcome(path, window, cx),
+                        ShellState::Ready { .. } => shell.open_recent_switch(path, window, cx),
+                        _ => {}
+                    }
+                }
+                ide_gpui_shell::vcs::clone::CloneEvent::Note { title, body } => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Info, title, body.clone());
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                ide_gpui_shell::vcs::clone::CloneEvent::Failed { message } => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                ide_gpui_shell::vcs::clone::CloneEvent::Closed => {
+                    shell.clone_overlay = None;
+                    shell.focus_editor_after_overlay(window, cx);
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        self.clone_overlay = Some(overlay);
+        cx.notify();
+    }
     /// vcs.fetch / vcs.push / vcs.pull (actions.tsx:574/599/685, A5-5):
     /// mount the remote overlay. `fetch` starts the fetch op at once
     /// (FetchButton's vcs.fetch); `push` / `pull` land on their dialogs
@@ -4928,6 +5152,330 @@ impl Shell {
                     Err(format!("expect_patch_preview: expected {want} rows, preview shows {got}"))
                 }
             }
+            // Round-2 VCS verbs (tags / worktrees / remotes / clone).
+            Action::TagOpen(on_create) => {
+                self.open_tags(*on_create, window, cx);
+                Ok(())
+            }
+            Action::TagSetName(value) => {
+                let Some(overlay) = self.tags_overlay.clone() else {
+                    return Err("tag_set_name: the Tags overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_name(value, window, cx));
+                Ok(())
+            }
+            Action::TagSetBranch(value) => {
+                let Some(overlay) = self.tags_overlay.clone() else {
+                    return Err("tag_set_branch: the Tags overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_commit(value, window, cx));
+                Ok(())
+            }
+            Action::TagSetMessage(value) => {
+                let Some(overlay) = self.tags_overlay.clone() else {
+                    return Err("tag_set_message: the Tags overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_message(value, window, cx));
+                Ok(())
+            }
+            Action::TagToggleForce => {
+                let Some(overlay) = self.tags_overlay.clone() else {
+                    return Err("tag_toggle_force: the Tags overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_toggle_force(cx));
+                Ok(())
+            }
+            Action::TagSubmitCreate => {
+                let Some(overlay) = self.tags_overlay.clone() else {
+                    return Err("tag_submit_create: the Tags overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_submit_create(window, cx));
+                Ok(())
+            }
+            Action::TagSelectRow(index) => {
+                let Some(overlay) = self.tags_overlay.clone() else {
+                    return Err("tag_select_row: the Tags overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_select(*index, cx));
+                Ok(())
+            }
+            Action::TagDelete => {
+                let Some(overlay) = self.tags_overlay.clone() else {
+                    return Err("tag_delete: the Tags overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_delete(window, cx));
+                Ok(())
+            }
+            Action::TagUndo => {
+                let Some(overlay) = self.tags_overlay.clone() else {
+                    return Err("tag_undo: the Tags overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_restore(cx));
+                Ok(())
+            }
+            Action::TagDeleteOnRemotes => {
+                let Some(overlay) = self.tags_overlay.clone() else {
+                    return Err("tag_delete_on_remotes: the Tags overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_delete_on_remotes(cx));
+                Ok(())
+            }
+            Action::ExpectTagRows(want) => {
+                let Some(overlay) = self.tags_overlay.as_ref() else {
+                    return Err("expect_tag_rows: the Tags overlay is not open".into());
+                };
+                let got = overlay.read(cx).visible_rows().len();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_tag_rows: expected {want} rows, overlay shows {got}"))
+                }
+            }
+            Action::ExpectTagView(want) => {
+                let Some(overlay) = self.tags_overlay.as_ref() else {
+                    return Err("expect_tag_view: the Tags overlay is not open".into());
+                };
+                let got = overlay.read(cx).view_kind();
+                if got == *want { Ok(()) } else { Err(format!("expect_tag_view: expected {want}, view is {got}")) }
+            }
+            Action::ExpectTagQuestion(want) => {
+                let Some(overlay) = self.tags_overlay.as_ref() else {
+                    return Err("expect_tag_question: the Tags overlay is not open".into());
+                };
+                let got = u8::from(overlay.read(cx).undo_pending().is_some());
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_tag_question: expected {want}, question is {got}"))
+                }
+            }
+            Action::WorktreeOpen(on_create) => {
+                self.open_worktrees(*on_create, window, cx);
+                Ok(())
+            }
+            Action::WorktreeSetName(value) => {
+                let Some(overlay) = self.worktrees_overlay.clone() else {
+                    return Err("worktree_set_name: the Worktrees overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_name(value, window, cx));
+                Ok(())
+            }
+            Action::WorktreeSetLocation(value) => {
+                let Some(overlay) = self.worktrees_overlay.clone() else {
+                    return Err("worktree_set_location: the Worktrees overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_location(value, window, cx));
+                Ok(())
+            }
+            Action::WorktreeSetBranch(value) => {
+                let Some(overlay) = self.worktrees_overlay.clone() else {
+                    return Err("worktree_set_branch: the Worktrees overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_branch(value, window, cx));
+                Ok(())
+            }
+            Action::WorktreeSetSource(value) => {
+                let Some(overlay) = self.worktrees_overlay.clone() else {
+                    return Err("worktree_set_source: the Worktrees overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_source(value, window, cx));
+                Ok(())
+            }
+            Action::WorktreeSubmitCreate => {
+                let Some(overlay) = self.worktrees_overlay.clone() else {
+                    return Err("worktree_submit_create: the Worktrees overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_submit_create(window, cx));
+                Ok(())
+            }
+            Action::WorktreeSelectRow(index) => {
+                let Some(overlay) = self.worktrees_overlay.clone() else {
+                    return Err("worktree_select_row: the Worktrees overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_select(*index, cx));
+                Ok(())
+            }
+            Action::WorktreeAskRemove => {
+                let Some(overlay) = self.worktrees_overlay.clone() else {
+                    return Err("worktree_ask_remove: the Worktrees overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_ask_remove(cx));
+                Ok(())
+            }
+            Action::WorktreeAcceptQuestion => {
+                let Some(overlay) = self.worktrees_overlay.clone() else {
+                    return Err("worktree_accept_question: the Worktrees overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_accept_question(cx));
+                Ok(())
+            }
+            Action::WorktreeCancelQuestion => {
+                let Some(overlay) = self.worktrees_overlay.clone() else {
+                    return Err("worktree_cancel_question: the Worktrees overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| {
+                    overlay.cancel_question(cx);
+                });
+                Ok(())
+            }
+            Action::WorktreeMove => Ok(()),
+            Action::ExpectWorktreeRows(want) => {
+                let Some(overlay) = self.worktrees_overlay.as_ref() else {
+                    return Err("expect_worktree_rows: the Worktrees overlay is not open".into());
+                };
+                let got = overlay.read(cx).visible_rows().len();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_worktree_rows: expected {want} rows, overlay shows {got}"))
+                }
+            }
+            Action::ExpectWorktreeView(want) => {
+                let Some(overlay) = self.worktrees_overlay.as_ref() else {
+                    return Err("expect_worktree_view: the Worktrees overlay is not open".into());
+                };
+                let got = overlay.read(cx).view_kind();
+                if got == *want { Ok(()) } else { Err(format!("expect_worktree_view: expected {want}, view is {got}")) }
+            }
+            Action::ExpectWorktreeQuestion(want) => {
+                let Some(overlay) = self.worktrees_overlay.as_ref() else {
+                    return Err("expect_worktree_question: the Worktrees overlay is not open".into());
+                };
+                let got = overlay.read(cx).question_pending();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_worktree_question: expected {want}, question is {got}"))
+                }
+            }
+            Action::RemotesOpen(define) => {
+                self.open_remotes(*define, window, cx);
+                Ok(())
+            }
+            Action::RemotesOpenForm(row) => {
+                let Some(overlay) = self.remotes_overlay.clone() else {
+                    return Err("remotes_open_form: the Remotes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_open_form(*row, window, cx));
+                Ok(())
+            }
+            Action::RemotesSetName(value) => {
+                let Some(overlay) = self.remotes_overlay.clone() else {
+                    return Err("remotes_set_name: the Remotes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_name(value, window, cx));
+                Ok(())
+            }
+            Action::RemotesSetUrl(value) => {
+                let Some(overlay) = self.remotes_overlay.clone() else {
+                    return Err("remotes_set_url: the Remotes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_url(value, window, cx));
+                Ok(())
+            }
+            Action::RemotesSubmitForm => {
+                let Some(overlay) = self.remotes_overlay.clone() else {
+                    return Err("remotes_submit_form: the Remotes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_submit_form(window, cx));
+                Ok(())
+            }
+            Action::RemotesSelectRow(index) => {
+                let Some(overlay) = self.remotes_overlay.clone() else {
+                    return Err("remotes_select_row: the Remotes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_select(*index, cx));
+                Ok(())
+            }
+            Action::RemotesAskRemove => {
+                let Some(overlay) = self.remotes_overlay.clone() else {
+                    return Err("remotes_ask_remove: the Remotes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_ask_remove(cx));
+                Ok(())
+            }
+            Action::RemotesAcceptRemove => {
+                let Some(overlay) = self.remotes_overlay.clone() else {
+                    return Err("remotes_accept_remove: the Remotes overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_accept_remove(cx));
+                Ok(())
+            }
+            Action::ExpectRemotesRows(want) => {
+                let Some(overlay) = self.remotes_overlay.as_ref() else {
+                    return Err("expect_remotes_rows: the Remotes overlay is not open".into());
+                };
+                let got = overlay.read(cx).visible_rows().len();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_remotes_rows: expected {want} rows, overlay shows {got}"))
+                }
+            }
+            Action::ExpectRemotesView(want) => {
+                let Some(overlay) = self.remotes_overlay.as_ref() else {
+                    return Err("expect_remotes_view: the Remotes overlay is not open".into());
+                };
+                let got = overlay.read(cx).view_kind();
+                if got == *want { Ok(()) } else { Err(format!("expect_remotes_view: expected {want}, view is {got}")) }
+            }
+            Action::CloneOpen => {
+                self.open_clone(window, cx);
+                Ok(())
+            }
+            Action::CloneSetUrl(value) => {
+                let Some(overlay) = self.clone_overlay.clone() else {
+                    return Err("clone_set_url: the Clone overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_url(value, window, cx));
+                Ok(())
+            }
+            Action::CloneSetParent(value) => {
+                let Some(overlay) = self.clone_overlay.clone() else {
+                    return Err("clone_set_parent: the Clone overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_parent(value, window, cx));
+                Ok(())
+            }
+            Action::CloneSetDir(value) => {
+                let Some(overlay) = self.clone_overlay.clone() else {
+                    return Err("clone_set_dir: the Clone overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_dir(value, window, cx));
+                Ok(())
+            }
+            Action::CloneSubmit => {
+                let Some(overlay) = self.clone_overlay.clone() else {
+                    return Err("clone_submit: the Clone overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_submit(window, cx));
+                Ok(())
+            }
+            Action::CloneCancel => {
+                let Some(overlay) = self.clone_overlay.clone() else {
+                    return Err("clone_cancel: the Clone overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_cancel(cx));
+                Ok(())
+            }
+            Action::ExpectCloneView(want) => {
+                let Some(overlay) = self.clone_overlay.as_ref() else {
+                    return Err("expect_clone_view: the Clone overlay is not open".into());
+                };
+                let got = overlay.read(cx).view_kind();
+                if got == *want { Ok(()) } else { Err(format!("expect_clone_view: expected {want}, view is {got}")) }
+            }
+            Action::ExpectCloneOutput(want) => {
+                let Some(overlay) = self.clone_overlay.as_ref() else {
+                    return Err("expect_clone_output: the Clone overlay is not open".into());
+                };
+                let got = overlay.read(cx).visible_output().len();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_clone_output: expected {want} lines, overlay shows {got}"))
+                }
+            }
             Action::ExpandTree(name) => {
                 let row = self
                     .uitest_find_row(name, cx)
@@ -6325,6 +6873,51 @@ impl Shell {
                 }
             }
             A::CopyChangesAsPatch => self.copy_changes_as_patch(window, cx),
+            A::OpenTagCreate => self.open_tags(true, window, cx),
+            A::OpenTagList => self.open_tags(false, window, cx),
+            A::OpenWorktreeCreate => self.open_worktrees(true, window, cx),
+            A::OpenWorktreeList => self.open_worktrees(false, window, cx),
+            A::OpenRemotes => self.open_remotes(false, window, cx),
+            A::OpenDefineRemote => self.open_remotes(true, window, cx),
+            A::OpenClone => self.open_clone(window, cx),
+            A::CreateRepository => {
+                let host = ide_gpui::platform::ipc::host(cx);
+                let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: None,
+                });
+                cx.spawn(async move |this, cx| {
+                    let Ok(Ok(Some(paths))) = receiver.await else { return };
+                    let Some(dir) = paths.into_iter().next() else { return };
+                    let initialized =
+                        ide_host::ops::vcs::vcs_init(&host, ide_gpui::platform::window::WindowRegistry::MAIN, dir)
+                            .await;
+                    let _ = this.update(cx, |shell: &mut Shell, cx| {
+                        match initialized {
+                            Ok(()) => {
+                                let title = i18n::text_catalogs(cx).tx("Repository created", &[]);
+                                ide_gpui_shell::notifications::notify(
+                                    ide_gpui_shell::notifications::NotificationLevel::Info,
+                                    &title,
+                                    None,
+                                );
+                            }
+                            Err(e) => {
+                                ide_gpui_shell::notifications::notify(
+                                    ide_gpui_shell::notifications::NotificationLevel::Error,
+                                    &e.message,
+                                    None,
+                                );
+                            }
+                        }
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
             A::OpenRemoteFetch => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::Fetch, window, cx),
             A::OpenRemotePush => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::OpenPush, window, cx),
             A::OpenRemotePull => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::OpenPull, window, cx),
@@ -7666,6 +8259,22 @@ impl Render for Shell {
                 self.patch_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.tags_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
+                self.worktrees_overlay
+                    .clone()
+                    .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
+                self.remotes_overlay
+                    .clone()
+                    .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
+                self.clone_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.remote_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
@@ -8221,6 +8830,10 @@ fn main() {
                         shelf_overlay: None,
                         changelists_overlay: None,
                         patch_overlay: None,
+                        tags_overlay: None,
+                        worktrees_overlay: None,
+                        remotes_overlay: None,
+                        clone_overlay: None,
                         remote_overlay: None,
                         merge_overlay: None,
                         notifications: None,
@@ -9006,6 +9619,10 @@ mod tests {
             shelf_overlay: None,
             changelists_overlay: None,
             patch_overlay: None,
+            tags_overlay: None,
+            worktrees_overlay: None,
+            remotes_overlay: None,
+            clone_overlay: None,
             remote_overlay: None,
             merge_overlay: None,
             notifications: None,

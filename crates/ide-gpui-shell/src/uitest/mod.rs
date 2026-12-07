@@ -358,6 +358,79 @@ pub enum Action {
     ExpectCommitChecked(usize),
     /// The Patch overlay preview rows assert (b.md #30).
     ExpectPatchPreview(usize),
+    /// The Tags overlay open (round-2, vcs.newTag / vcs.mergeTag's
+    /// list): on the create dialog (new) or the list (list).
+    TagOpen(bool),
+    /// The tag create form's name field set.
+    TagSetName(String),
+    /// The tag create form's optional branch / message fields set.
+    TagSetBranch(String),
+    TagSetMessage(String),
+    /// The tag create form's Force toggle / submit.
+    TagToggleForce,
+    TagSubmitCreate,
+    /// The list's selected row change, the Delete Tag ask and its
+    /// pending confirm (0 none, 1 delete, 2 delete-on-remotes).
+    TagSelectRow(usize),
+    TagDelete,
+    TagUndo,
+    TagDeleteOnRemotes,
+    /// The Tags overlay asserts: rows, view (1 list, 2 create),
+    /// question kind.
+    ExpectTagRows(usize),
+    ExpectTagView(u8),
+    ExpectTagQuestion(u8),
+    /// The Worktrees overlay open (round-2, vcs.worktrees / vcs.newWorktree):
+    /// on the list (list) or the New Worktree form (new).
+    WorktreeOpen(bool),
+    /// The New Worktree form's name / location / branch / source fields.
+    WorktreeSetName(String),
+    WorktreeSetLocation(String),
+    WorktreeSetBranch(String),
+    WorktreeSetSource(String),
+    /// The New Worktree form's submit.
+    WorktreeSubmitCreate,
+    /// The list's selected row change, the Remove ask, its confirm
+    /// (accept/cancel) and the Move seam.
+    WorktreeSelectRow(usize),
+    WorktreeAskRemove,
+    WorktreeAcceptQuestion,
+    WorktreeCancelQuestion,
+    WorktreeMove,
+    /// The Worktrees overlay asserts: rows, view (1 list, 2 create),
+    /// question kind (0 none, 1 remove, 2 force).
+    ExpectWorktreeRows(usize),
+    ExpectWorktreeView(u8),
+    ExpectWorktreeQuestion(u8),
+    /// The Remotes overlay open (round-2, vcs.manageRemotes / vcs.defineRemote):
+    /// the list (manage) or straight into the add form (define).
+    RemotesOpen(bool),
+    /// The remote form open on a row (add when None) + its name / url
+    /// fields + submit.
+    RemotesOpenForm(Option<usize>),
+    RemotesSetName(String),
+    RemotesSetUrl(String),
+    RemotesSubmitForm,
+    /// The list's selected row change, the Remove ask and its confirm.
+    RemotesSelectRow(usize),
+    RemotesAskRemove,
+    RemotesAcceptRemove,
+    /// The Remotes overlay asserts: rows, view (1 list, 2 form,
+    /// 3 confirm-remove).
+    ExpectRemotesRows(usize),
+    ExpectRemotesView(u8),
+    /// The Clone overlay open (round-2, vcs.clone) and its url /
+    /// directory / name fields, submit and cancel.
+    CloneOpen,
+    CloneSetUrl(String),
+    CloneSetParent(String),
+    CloneSetDir(String),
+    CloneSubmit,
+    CloneCancel,
+    /// The Clone overlay asserts: view (1 form, 2 running) and the
+    /// streamed output line count.
+    ExpectCloneView(u8),
+    ExpectCloneOutput(usize),
     /// The gutter-marks count assert: how many diagnostic marks the pane
     /// paints right now (S4's highlighting-level gate surface).
     ExpectGutterMarks(usize),
@@ -651,6 +724,51 @@ impl Action {
             Action::ExpectStashRows(_) => "expect_stash_rows",
             Action::ExpectStashView(_) => "expect_stash_view",
             Action::ExpectStashQuestion(_) => "expect_stash_question",
+            Action::TagOpen(_) => "tag_open",
+            Action::TagSetName(_) => "tag_set_name",
+            Action::TagSetBranch(_) => "tag_set_branch",
+            Action::TagSetMessage(_) => "tag_set_message",
+            Action::TagToggleForce => "tag_toggle_force",
+            Action::TagSubmitCreate => "tag_submit_create",
+            Action::TagSelectRow(_) => "tag_select_row",
+            Action::TagDelete => "tag_delete",
+            Action::TagUndo => "tag_undo",
+            Action::TagDeleteOnRemotes => "tag_delete_on_remotes",
+            Action::ExpectTagRows(_) => "expect_tag_rows",
+            Action::ExpectTagView(_) => "expect_tag_view",
+            Action::ExpectTagQuestion(_) => "expect_tag_question",
+            Action::WorktreeOpen(_) => "worktree_open",
+            Action::WorktreeSetName(_) => "worktree_set_name",
+            Action::WorktreeSetLocation(_) => "worktree_set_location",
+            Action::WorktreeSetBranch(_) => "worktree_set_branch",
+            Action::WorktreeSetSource(_) => "worktree_set_source",
+            Action::WorktreeSubmitCreate => "worktree_submit_create",
+            Action::WorktreeSelectRow(_) => "worktree_select_row",
+            Action::WorktreeAskRemove => "worktree_ask_remove",
+            Action::WorktreeAcceptQuestion => "worktree_accept_question",
+            Action::WorktreeCancelQuestion => "worktree_cancel_question",
+            Action::WorktreeMove => "worktree_move",
+            Action::ExpectWorktreeRows(_) => "expect_worktree_rows",
+            Action::ExpectWorktreeView(_) => "expect_worktree_view",
+            Action::ExpectWorktreeQuestion(_) => "expect_worktree_question",
+            Action::RemotesOpen(_) => "remotes_open",
+            Action::RemotesOpenForm(_) => "remotes_open_form",
+            Action::RemotesSetName(_) => "remotes_set_name",
+            Action::RemotesSetUrl(_) => "remotes_set_url",
+            Action::RemotesSubmitForm => "remotes_submit_form",
+            Action::RemotesSelectRow(_) => "remotes_select_row",
+            Action::RemotesAskRemove => "remotes_ask_remove",
+            Action::RemotesAcceptRemove => "remotes_accept_remove",
+            Action::ExpectRemotesRows(_) => "expect_remotes_rows",
+            Action::ExpectRemotesView(_) => "expect_remotes_view",
+            Action::CloneOpen => "clone_open",
+            Action::CloneSetUrl(_) => "clone_set_url",
+            Action::CloneSetParent(_) => "clone_set_parent",
+            Action::CloneSetDir(_) => "clone_set_dir",
+            Action::CloneSubmit => "clone_submit",
+            Action::CloneCancel => "clone_cancel",
+            Action::ExpectCloneView(_) => "expect_clone_view",
+            Action::ExpectCloneOutput(_) => "expect_clone_output",
             Action::ExpectGutterMarks(_) => "expect_gutter_marks",
             Action::ExpectBreakpointMarks(_) => "expect_breakpoint_marks",
             Action::ExpectSemanticTokens(_) => "expect_semantic_tokens",
@@ -1282,6 +1400,164 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 match n.parse::<usize>() {
                     Ok(n) => Action::ExpectPatchPreview(n),
                     _ => return Err(format!("line {}: expect_patch_preview needs a count, got '{}'", idx + 1, n)),
+                }
+            }
+            // Round-2 VCS verbs (tags / worktrees / remotes / clone).
+            "tag_open" => {
+                let which = arg(verb, rest, idx)?;
+                match which.as_str() {
+                    "new" => Action::TagOpen(true),
+                    "list" => Action::TagOpen(false),
+                    _ => return Err(format!("line {}: tag_open needs new|list, got '{}'", idx + 1, which)),
+                }
+            }
+            "tag_set_name" => Action::TagSetName(arg(verb, rest, idx)?.to_string()),
+            "tag_set_branch" => Action::TagSetBranch(arg(verb, rest, idx)?.to_string()),
+            "tag_set_message" => Action::TagSetMessage(arg(verb, rest, idx)?.to_string()),
+            "tag_toggle_force" => Action::TagToggleForce,
+            "tag_submit_create" => Action::TagSubmitCreate,
+            "tag_select_row" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::TagSelectRow(n),
+                    _ => return Err(format!("line {}: tag_select_row needs a row index, got '{}'", idx + 1, n)),
+                }
+            }
+            "tag_delete" => Action::TagDelete,
+            "tag_undo" => Action::TagUndo,
+            "tag_delete_on_remotes" => Action::TagDeleteOnRemotes,
+            "expect_tag_rows" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectTagRows(n),
+                    _ => return Err(format!("line {}: expect_tag_rows needs a count, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_tag_view" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if (1..=2).contains(&n) => Action::ExpectTagView(n),
+                    _ => return Err(format!("line {}: expect_tag_view needs 1|2, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_tag_question" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 2 => Action::ExpectTagQuestion(n),
+                    _ => return Err(format!("line {}: expect_tag_question needs 0|1|2, got '{}'", idx + 1, n)),
+                }
+            }
+            "worktree_open" => {
+                let which = arg(verb, rest, idx)?;
+                match which.as_str() {
+                    "new" => Action::WorktreeOpen(true),
+                    "list" => Action::WorktreeOpen(false),
+                    _ => return Err(format!("line {}: worktree_open needs new|list, got '{}'", idx + 1, which)),
+                }
+            }
+            "worktree_set_name" => Action::WorktreeSetName(arg(verb, rest, idx)?.to_string()),
+            "worktree_set_location" => Action::WorktreeSetLocation(arg(verb, rest, idx)?.to_string()),
+            "worktree_set_branch" => Action::WorktreeSetBranch(arg(verb, rest, idx)?.to_string()),
+            "worktree_set_source" => Action::WorktreeSetSource(arg(verb, rest, idx)?.to_string()),
+            "worktree_submit_create" => Action::WorktreeSubmitCreate,
+            "worktree_select_row" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::WorktreeSelectRow(n),
+                    _ => return Err(format!("line {}: worktree_select_row needs a row index, got '{}'", idx + 1, n)),
+                }
+            }
+            "worktree_ask_remove" => Action::WorktreeAskRemove,
+            "worktree_accept_question" => Action::WorktreeAcceptQuestion,
+            "worktree_cancel_question" => Action::WorktreeCancelQuestion,
+            "worktree_move" => Action::WorktreeMove,
+            "expect_worktree_rows" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectWorktreeRows(n),
+                    _ => return Err(format!("line {}: expect_worktree_rows needs a count, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_worktree_view" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if (1..=2).contains(&n) => Action::ExpectWorktreeView(n),
+                    _ => return Err(format!("line {}: expect_worktree_view needs 1|2, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_worktree_question" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 2 => Action::ExpectWorktreeQuestion(n),
+                    _ => return Err(format!("line {}: expect_worktree_question needs 0|1|2, got '{}'", idx + 1, n)),
+                }
+            }
+            "remotes_open" => {
+                let which = arg(verb, rest, idx)?;
+                match which.as_str() {
+                    "manage" => Action::RemotesOpen(false),
+                    "define" => Action::RemotesOpen(true),
+                    _ => return Err(format!("line {}: remotes_open needs manage|define, got '{}'", idx + 1, which)),
+                }
+            }
+            "remotes_open_form" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::RemotesOpenForm(Some(n)),
+                    Err(_) if n == "add" => Action::RemotesOpenForm(None),
+                    Err(_) => {
+                        return Err(format!(
+                            "line {}: remotes_open_form needs a row index or add, got '{}'",
+                            idx + 1,
+                            n
+                        ));
+                    }
+                }
+            }
+            "remotes_set_name" => Action::RemotesSetName(arg(verb, rest, idx)?.to_string()),
+            "remotes_set_url" => Action::RemotesSetUrl(arg(verb, rest, idx)?.to_string()),
+            "remotes_submit_form" => Action::RemotesSubmitForm,
+            "remotes_select_row" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::RemotesSelectRow(n),
+                    _ => return Err(format!("line {}: remotes_select_row needs a row index, got '{}'", idx + 1, n)),
+                }
+            }
+            "remotes_ask_remove" => Action::RemotesAskRemove,
+            "remotes_accept_remove" => Action::RemotesAcceptRemove,
+            "expect_remotes_rows" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectRemotesRows(n),
+                    _ => return Err(format!("line {}: expect_remotes_rows needs a count, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_remotes_view" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if (1..=3).contains(&n) => Action::ExpectRemotesView(n),
+                    _ => return Err(format!("line {}: expect_remotes_view needs 1|2|3, got '{}'", idx + 1, n)),
+                }
+            }
+            "clone_open" => Action::CloneOpen,
+            "clone_set_url" => Action::CloneSetUrl(arg(verb, rest, idx)?.to_string()),
+            "clone_set_parent" => Action::CloneSetParent(arg(verb, rest, idx)?.to_string()),
+            "clone_set_dir" => Action::CloneSetDir(arg(verb, rest, idx)?.to_string()),
+            "clone_submit" => Action::CloneSubmit,
+            "clone_cancel" => Action::CloneCancel,
+            "expect_clone_view" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if (1..=2).contains(&n) => Action::ExpectCloneView(n),
+                    _ => return Err(format!("line {}: expect_clone_view needs 1|2, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_clone_output" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectCloneOutput(n),
+                    _ => return Err(format!("line {}: expect_clone_output needs a count, got '{}'", idx + 1, n)),
                 }
             }
             "release_modifier" => {

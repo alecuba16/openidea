@@ -143,6 +143,31 @@ pub enum ShellAction {
     /// vcs.rebase (Rebase…, actions.tsx:628, A5-6): open the merge
     /// overlay on the Rebase dialog.
     OpenRebase,
+    /// vcs.newTag (New Tag…, historyActions.tsx:372, round-2): open the
+    /// Tags overlay on the New Tag form.
+    OpenTagCreate,
+    /// vcs.mergeTag's entry surface: the Tags overlay on the list (the
+    /// row action merges the selected tag; Merge Tag itself is
+    /// arg-driven and hidden in TS, so the list is the shell's entry).
+    OpenTagList,
+    /// vcs.newWorktree (New Worktree…, actions.tsx:650, round-2): open
+    /// the Worktrees overlay on the New Worktree form.
+    OpenWorktreeCreate,
+    /// vcs.worktrees (Worktrees…, actions.tsx:674, round-2): open the
+    /// Worktrees overlay on the list.
+    OpenWorktreeList,
+    /// vcs.manageRemotes (Manage Remotes…, actions.tsx:635, round-2):
+    /// open the Remotes overlay on the list.
+    OpenRemotes,
+    /// vcs.defineRemote (Define Remote, actions.tsx:643, round-2): open
+    /// the Remotes overlay straight into the add form.
+    OpenDefineRemote,
+    /// vcs.clone / vcs.cloneProject (Get/Project from Version Control…,
+    /// actions.tsx:557/566, round-2): open the Clone overlay's form.
+    OpenClone,
+    /// vcs.createRepository (Create Git Repository…, actions.tsx:548,
+    /// round-2): the folder picker + `vcs_init` on it.
+    CreateRepository,
     /// vcs.stageGutterChange (Stage Change, actions.tsx:1060): stage the
     /// caret's gutter hunks (gutter.ts updateStagedLines).
     StageGutterChange,
@@ -862,6 +887,53 @@ fn install_vcs(cx: &App) {
     // bindings for the two.
     register(cx, spec("vcs.merge", "Merge…", Some("vcsAvailable"), None, ShellAction::OpenMerge));
     register(cx, spec("vcs.rebase", "Rebase…", Some("vcsAvailable"), None, ShellAction::OpenRebase));
+    // Round-2: tags / worktrees / remotes / clone (historyActions.tsx:372,
+    // actions.tsx:635-674, worktreeInclude.ts). vcs.deleteTag /
+    // vcs.pushTag / vcs.mergeTag are arg-driven and hidden in TS; their
+    // surface is the Tags overlay's list rows, so they register
+    // inert-open (the list) — the row actions carry the tag argument.
+    // vcs.worktree.include / .addOpenIdeaSettings / .returnToDialog
+    // live on the include-file editor banner, which the shell does not
+    // mount yet; they register inert against the Worktrees overlay's
+    // open (the form shows the include note) — the deviation is on the
+    // report.
+    register(cx, spec("vcs.newTag", "New Tag…", Some("vcsAvailable"), None, ShellAction::OpenTagCreate));
+    register(cx, spec("vcs.deleteTag", "Delete Tag", Some("vcsAvailable"), None, ShellAction::OpenTagList));
+    register(cx, spec("vcs.pushTag", "Push Tag", Some("vcsAvailable"), None, ShellAction::OpenTagList));
+    register(cx, spec("vcs.mergeTag", "Merge Tag", Some("vcsAvailable"), None, ShellAction::OpenTagList));
+    register(cx, spec("vcs.newWorktree", "New Worktree…", Some("vcsAvailable"), None, ShellAction::OpenWorktreeCreate));
+    register(cx, spec("vcs.worktrees", "Worktrees…", Some("vcsAvailable"), None, ShellAction::OpenWorktreeList));
+    register(
+        cx,
+        spec("vcs.worktree.include", "Edit Files to Copy", Some("vcsAvailable"), None, ShellAction::OpenWorktreeCreate),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.worktree.addOpenIdeaSettings",
+            "Add OpenIDEA Settings",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::OpenWorktreeCreate,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.worktree.returnToDialog",
+            "Return to New Worktree",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::OpenWorktreeCreate,
+        ),
+    );
+    register(cx, spec("vcs.manageRemotes", "Manage Remotes…", Some("vcsAvailable"), None, ShellAction::OpenRemotes));
+    register(cx, spec("vcs.defineRemote", "Define Remote", Some("vcsAvailable"), None, ShellAction::OpenDefineRemote));
+    // vcs.clone / vcs.cloneProject / vcs.createRepository run without a
+    // project open in TS (the welcome screen), so no vcsAvailable gate.
+    register(cx, spec("vcs.clone", "Get from Version Control…", None, None, ShellAction::OpenClone));
+    register(cx, spec("vcs.cloneProject", "Project from Version Control…", None, None, ShellAction::OpenClone));
+    register(cx, spec("vcs.createRepository", "Create Git Repository…", None, None, ShellAction::CreateRepository));
     // vcs.stageGutterChange / vcs.unstageGutterChange / vcs.showDiffForLines
     // (actions.tsx:1060/1069/1078, when VCS + an editor): the gutter
     // change actions on the caret's hunks (VCS slice 1). No preset
