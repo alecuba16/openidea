@@ -72,31 +72,34 @@ as slices are defined, never delete history — supersede instead.
 | A5-3 branch delete + undo/restore                                                           | Done    | 56af713c2 (branches.rs +425: RowAction::Delete danger menu item, start_delete plain vcs_delete_branch w/ DeletedBranch payload carried, read-first finding: ide-vcs write.rs:1571-1581 already retries -D internally and flags unmerged/unmerged_base so the confirm is an after-the-fact typed guard UnmergedDeleted (Delete Unmerged Branch / Restore), no pre-check; restore via vcs_restore_branch at recorded tip + undo-create via vcs_undo_branch_creation w/ {created, previous_head} capture (previous only when checked out, TS before.headCommit guard); undo offer rides the popup leading row because shell notifications carry no actions (Notification struct title/body/read only, declared); CreationUndone reloads branch label; coordinator fix: temp_repo pins --initial-branch main (env-dependent test failure caught by coordinator gate run, vcs/mod.rs:1521); 3 uitest verbs, en +2 zh +2 new keys + 2 en backfills, 1310 tests)                             |
 | A5-4 stash (Stashes overlay)                                                                | Done    | a4d5fd934 (vcs/stashes.rs 1567 LOC new: StashesOverlay w/ stash_rows porting model.ts:173 stashLabel WIP-on/On split + relative times, Stash Changes dialog message/keep-index/include-untracked over vcs_stash_push, Unstash dialog entry radios/pop/reinstate-index/as-new-branch over vcs_stash_apply w/ conflict-keeps-entry semantics verified write.rs:1993-1994 (drop only on Done+pop/branch), declared deviation: hard would-be-overwritten abort surfaces Failed not Conflicts, StashQuestion Drop/Clear/Conflicted typed confirm family, vcs.stash+vcs.unstash actions, Changed event refreshes Changes window, 19 uitest verbs, en+zh +2 keys; 1317 tests)                                                                                                                                                                                                                                                                                                                |
 | A5-5 fetch/pull/push (remote overlay)                                                       | Done    | 9ec041c96 (vcs/remote.rs ~1340 LOC new: RemoteOverlay streaming op view over vcs_remote w/ RequestId cancel + Channel<String>, notify-driven drain per run/pane.rs:370-398 (notified() park + 16ms coalesce + fold; stop pass and completion/cancel fold the tail so no line dies with the task), separate _op/_drain/_badge/_choices task slots (Task drop cancels immediately, the single slot clobbered running ops), Fetch runs RemoteOp::Fetch at once, Push dialog over vcs_push_target_choices w/ force-with-lease/set-upstream, Pull w/ rebase flag, describePush verbatim w/ ref grouping + tags + mixed-status arms, is_push_rejected TS regex, SyncBadge incoming/outgoing/unfetched per unfetchedBranch tip-match, vcs.fetch/vcs.push/vcs.pull actions, 8 uitest verbs, en +16/+3-backfill (Rebase/Set upstream/Update) zh +6 keys (2 pre-existing zh lines reverted after review); 1327 tests, review caught 5 defects + coordinator fixed the drain-vs-completion race) |
+| A5-6 merge/rebase plain (dialogs + conflict banner)                                         | Done    | 0e600bb81 (vcs/merge.rs ~1100 LOC new: MergeOverlay w/ Merge/Rebase dialogs over vcs_merge/vcs_rebase reusing branch rows, already-merged guard via vcs_merge_base, conflict banner per operations.tsx (title parts incl. am + empty-op arms, singular/plural count) w/ Continue/Skip/Abort through vcs_operation, success titles carry the real head from branch_info (branchOps.ts:754, HEAD fallback), per-op control titles are TS literals (operations.tsx:445-458), 12 tests; en +42+1-backfill zh +3; 1339 tests, review caught 5 defects: en key gap (sweep 47 consumed/0 missing), {current} head capture, invented {op} templates replaced, am/empty banner arms, {branch} param)                                                                                                                                                                                                                                                                                           |
 
-| github S7 (issues tool window + share/gist) | Not started | scope candidate, survey github.md S7 |
+| github S7 (issues tool window + share/gist) | Scoped | zero backend gap (surveys/github-s7-brief.md): issues window M, issue editor tab S-M, gist dialog S, share wizard M-L (riskiest); inline completion S-M unbundled, lands first |
 | Perf audit (busy loops, leaks, live CPU) + UI foundations audit (2026-12-07) | Done | verdicts: PASS on 800%-CPU (idle 0.1%, RSS flat ~200MB, 73 threads; perf/report.md); UI mostly well set (0 hardcoded colors, tx used, focus machinery tested; perf/ui-foundations.md). Fixes: 7565263f5 (agents drain drop-exit, Notify-wake terminal/run drains, NotificationStore cap 200) + c9cba8db3 (tab close real button, tx-wrap automations/settings, tree focus ring) |
 | welcome 5-6 | Done | 1cd70f8a3 |
-| debugger S7/S8 (JVM heap/memory, language-specific) | Blocked | survey scope question, doc :316-321 |
+| debugger S7/S8 (JVM heap/memory, language-specific) | Scoped | surveys/debugger-s78-brief.md: keep hot-reload/hotswap/thread-dump (one S-M slice) + disassembly S-M + raw memory S-M; heap editor (L), stream trace, JS extras = later lanes; inline values parked on kit API risk 9 |
 
 ## Wave-6 parity checklists (survey `parity-checklists.md`)
 
-| Surface          | Gaps listed by the survey                                                                                                                                                                             | Status      |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| run              | config editor (EditConfigsDialog/ConfigForm/ConfigChooser), runList/applySettings/attach/test reports, producers, services pane rows, Tomcat/JVM panels, test tree, console links/filters, remote run | In progress |
-| vcs              | branch ops (create/checkout/rebase/stash/shelf/push/pull), log+graph, blame, shelf/patches, SVN browser, BranchWidget, commit amend/recent messages/author override, DiffEditor depth                 | Not started |
-| settings         | keymap editor page, appearance/theme pages, per-language pages, fileTypes, list row kind (risk 13)                                                                                                    | Done (A3)   |
-| terminal         | link detection (OSC 8 + URL click), font zoom, find-in-terminal, scrollback setting, splits verify, shell-integration marks                                                                           | In progress |
-| problems/history | not surveyed (small surfaces)                                                                                                                                                                         | Unverified  |
+| Surface          | Gaps listed by the survey                                                                                                                                                                             | Status                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| run              | config editor (EditConfigsDialog/ConfigForm/ConfigChooser), runList/applySettings/attach/test reports, producers, services pane rows, Tomcat/JVM panels, test tree, console links/filters, remote run | In progress                          |
+| vcs              | branch ops (create/checkout/rebase/stash/shelf/push/pull), log+graph, blame, shelf/patches, SVN browser, BranchWidget, commit amend/recent messages/author override, DiffEditor depth                 | In progress (A5 branch ops 6/6 done) |
+| settings         | keymap editor page, appearance/theme pages, per-language pages, fileTypes, list row kind (risk 13)                                                                                                    | Done (A3)                            |
+| terminal         | link detection (OSC 8 + URL click), font zoom, find-in-terminal, scrollback setting, splits verify, shell-integration marks                                                                           | In progress                          |
+| problems/history | Problems tool window already deep-ported (5 small polish gaps); Local History missing entirely, host ops complete (surveys/problems-history-brief.md)                                                 | Scoped                               |
 
 ## Resume state (updated every session end)
 
-Last session ended clean: tree clean at `9ec041c96` (A5-5
-fetch/pull/push landed: RemoteOverlay w/ streamed output, drain race
-fixed by coordinator. A5-4 a4d5fd934, A5-3 56af713c2, A5-2 0185aa936,
-A5-1 4b2dd7f69 before it, gate 1327/1327 + locale 81 + known. Next:
-A5-6 merge/rebase plain (M, shares the vcs_operation streaming seam,
-todo item 1). Swarm: frog idle, reassign or stop.
-seam outside run, todo item 1). Swarm: frog idle, reassign or stop.
+Last session ended clean: tree clean at `0e600bb81` (A5-6
+merge/rebase plain landed, wave A5 CLOSED, 6/6 slices: A5-1
+`4b2dd7f69`, A5-2 `0185aa936`, A5-3 `56af713c2`, A5-4 `a4d5fd934`,
+A5-5 `9ec041c96`, A5-6 `0e600bb81`; gate 1339/1339 + locale 81 +
+known. User directive: 100% parity. Surveys landed at
+gpui-evidence/surveys/ (problems/history, github S7, debugger
+S7/S8) + action census (1,318 remaining action gap). Next: fold
+briefs into wave plan, inline-completion lane on frog. Swarm: frog
+on the inline-completion lane.
 Deferred keymap items on record:
 mouse shortcuts, IntelliJ XML import, JSON export, settings search
 dynamicLabels. Deferred UI findings live in perf/ui-foundations.md (spacing
@@ -117,8 +120,10 @@ on user ask.
 
 ## 2026-12-07 — Functionality waves plan (supersedes the lane order above; lanes 1-4 remain the reference briefs for A3/A4/A5 items)
 
-Full catalogue: `~/.jcode/scratch/gpui-evidence/functional-gaps/functional-gaps.md`
-(user-action gap table, 459 TS action ids vs 59 shell ids, deps and traps).
+Full catalogue: `~/.jcode/scratch/gpui-evidence/surveys/action-census.md`
+(refreshed 2026-12-07: 1,442 TS action ids + 93 settings-page routes vs
+124 shell ids, shell-only 0, remaining action gap 1,318; the old 459-vs-59
+table functional-gaps/functional-gaps.md is superseded, kept for deps/traps).
 User directive: bring functionality in user-visible waves, each landing a
 coherent set of things a user can DO.
 
@@ -147,25 +152,18 @@ menu_model ruling, keymap list row kind (risk 13).
 
 ## Todo (next actions)
 
-1. **VCS branch ops** — A5, 6 slices per the fresh survey brief:
-   `~/.jcode/scratch/gpui-evidence/vcs-survey/brief.md` (verified: zero
-   backend gaps, all cuts are frontend-depth). Slice 1 (branch popup +
-   checkout) DONE: `4b2dd7f69` (branches.rs 825 LOC, pure core + overlay,
-   guard flow per branchOps.ts reviewCheckout, refresh_now + label reload,
-   gate 1301/1301). Create/rename DONE `0185aa936` (validate port,
-   form modes, LocalBranchAhead fold, overwrite merge-base guard,
-   undo-create, 1310/1310, coordinator temp_repo initial-branch fix).
-   A5-5 fetch/pull/push DONE `9ec041c96` (RemoteOverlay, streamed
-   output, 1327/1327; review caught 5 defects: no mid-op drain,
-   task-slot clobber, locale drift, rejected-regex drift, describePush
-   arms; coordinator fixed the drain-vs-completion race). Next:
-   merge/rebase plain (M). Shares: A5-1/2/3 one BranchWidget popup,
-   A5-5/6 the vcs_operation streaming seam. CUT rows on record: SVN
-   browser,
-   merge editor family, interactive rebase plan UI, worktrees/tags/remotes.
-   Deferred-flagged: log+graph (own lane), blame, shelf/patches, DiffEditor
-   depth. Favorites persistence needs a decision. Shell already has:
-   commit tool window, diff editor, linear history window, gutter markers
+1. **VCS branch ops** — A5 COMPLETE (wave closed), 6/6 slices: A5-1
+   `4b2dd7f69` (branch popup + checkout), A5-2 `0185aa936`
+   (create/rename + overwrite guard), A5-3 `56af713c2` (delete +
+   undo/restore), A5-4 `a4d5fd934` (stash overlay), A5-5 `9ec041c96`
+   (fetch/pull/push + sync badge), A5-6 `0e600bb81` (merge/rebase
+   dialogs + conflict banner; review caught 5 defects, all fixed;
+   gate 1339/1339). Remaining vcs depth is on the parity backlog:
+   log+graph (own lane), blame, shelf/patches, DiffEditor depth.
+   CUT rows on record: SVN browser, merge editor family,
+   interactive rebase plan UI, worktrees/tags/remotes. Favorites
+   persistence needs a decision. Shell already has: commit tool
+   window, diff editor, linear history window, gutter markers
    are diagnostics-only.
 2. **Terminal link detection** — DONE: 83f38c281 + b52642004 (see wave table).
    Follow-up lane on record: file links (path:line:col → editor open,
@@ -185,10 +183,15 @@ menu_model ruling, keymap list row kind (risk 13).
    (inlays/gutters in text editors, reviewMode/editor.tsx) + arming
    `github.pullRequest.reviewMode.showDiff`; the diff-view half landed
    (6f9e6bc8c).
-5. **Github S7 (issues/gist)** — after maintainer scope ruling; lowest value
-   per survey.
-6. **Agents S8 + database S5/S6 + debugger S7/S8** — parked on risks 15/16
-   and the scope question; revisit after maintainer rulings.
+5. **Github S7 (issues/gist)** — in scope per the 100% parity directive.
+   Survey surveys/github-s7-brief.md: zero backend gap; issues window (M),
+   issue editor tab (S-M), gist dialog (S), share wizard (M-L, riskiest).
+   Inline completion (S-M) unbundled and assigned first (frog lane).
+6. **Agents S8 + database S5/S6** — still parked on risks 15/16.
+   **Debugger S7/S8** — scoped (surveys/debugger-s78-brief.md), in scope
+   per the parity directive: hot-reload/hotswap/thread-dump one S-M
+   slice, disassembly + raw memory S-M each; heap editor (L), stream
+   trace, JS extras later; inline values parked on kit API (risk 9).
 
 Sizing note: items 1-4 are each one worker lane, roughly a session each;
 item 4 is largest (TS dialogs ~2800 LOC). Before spawning any worker: read
