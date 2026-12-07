@@ -1516,7 +1516,9 @@ pub(crate) mod tests {
         let ok = |args: &[&str]| {
             std::process::Command::new("git").args(args).current_dir(&root).output().unwrap().status.success()
         };
-        assert!(ok(&["init", "-q"]), "git init failed");
+        // The initial branch must not depend on the machine's global
+        // init.defaultBranch: name it explicitly for every consumer.
+        assert!(ok(&["init", "-q", "--initial-branch", "main"]), "git init failed");
         assert!(ok(&["config", "user.email", "test@example.test"]));
         assert!(ok(&["config", "user.name", "Test"]));
         std::fs::write(root.join("committed.txt"), "one\n").unwrap();

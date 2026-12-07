@@ -139,6 +139,12 @@ pub enum Action {
     BranchFormCheckout,
     /// The branches-popup form submit (A5-2).
     BranchFormSubmit,
+    /// Run the popup's pending Restore/Undo offer.
+    BranchUndo,
+    /// Drop the pending Restore/Undo offer.
+    BranchUndoDismiss,
+    /// Assert the undo offer: 0 none, 1 Restore, 2 Undo.
+    ExpectBranchUndo(u8),
     /// The branches-popup form assert (A5-2): 1 = the Create form, 2 =
     /// the Rename form, 0 = no form.
     ExpectBranchForm(u8),
@@ -345,6 +351,9 @@ impl Action {
             Action::BranchFormSet(_) => "branch_form_set",
             Action::BranchFormCheckout => "branch_form_checkout",
             Action::BranchFormSubmit => "branch_form_submit",
+            Action::BranchUndo => "branch_undo",
+            Action::BranchUndoDismiss => "branch_undo_dismiss",
+            Action::ExpectBranchUndo(_) => "expect_branch_undo",
             Action::ExpectBranchForm(_) => "expect_branch_form",
             Action::ExpectGutterMarks(_) => "expect_gutter_marks",
             Action::ExpectBreakpointMarks(_) => "expect_breakpoint_marks",
@@ -625,12 +634,12 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 let n = parts.next().unwrap_or("");
                 let action = parts.next().unwrap_or("").trim().to_string();
                 match n.parse::<usize>() {
-                    Ok(n) if ["rename", "newFrom", "copy", "new"].contains(&action.as_str()) => {
+                    Ok(n) if ["rename", "newFrom", "copy", "new", "delete"].contains(&action.as_str()) => {
                         Action::BranchRowAction(n, action)
                     }
                     _ => {
                         return Err(format!(
-                            "line {}: branch_row_action needs a row index and new|rename|newFrom|copy, got '{}'",
+                            "line {}: branch_row_action needs a row index and new|rename|newFrom|copy|delete, got '{}'",
                             idx + 1,
                             rest
                         ));
@@ -643,6 +652,15 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
             }
             "branch_form_checkout" => Action::BranchFormCheckout,
             "branch_form_submit" => Action::BranchFormSubmit,
+            "branch_undo" => Action::BranchUndo,
+            "branch_undo_dismiss" => Action::BranchUndoDismiss,
+            "expect_branch_undo" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 2 => Action::ExpectBranchUndo(n),
+                    _ => return Err(format!("line {}: expect_branch_undo needs 0|1|2, got '{}'", idx + 1, n)),
+                }
+            }
             "expect_branch_form" => {
                 let n = arg(verb, rest, idx)?;
                 match n.parse::<u8>() {

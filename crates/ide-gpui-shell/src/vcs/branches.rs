@@ -43,6 +43,12 @@ pub enum RowAction {
     /// Open the Create form with this row as the source (vcs.newBranch's
     /// `{ from }` arg, branchOps.ts newBranch).
     NewFrom,
+    /// Delete this branch (branchMenu.ts:238 Delete); only the row
+    /// context menu and `branch_row_action delete` set it.
+    Delete,
+    /// The pending undo offer's row (the TS notification's Restore/Undo
+    /// action): Restore after a delete, Undo after a create.
+    Undo,
     /// Open the Rename form for this branch (branchMenu.ts:231 Rename…).
     Rename,
     /// Copy the branch name to the clipboard (copyBranchName.ts).
@@ -263,6 +269,13 @@ pub enum GuardQuestion {
     /// back to the form. The merge-base-untouched case skips this
     /// question and overwrites directly.
     OverwriteBranch { name: String },
+    /// Deleting a branch Git reported as not fully merged
+    /// (DeletedBranch.unmerged): the delete already ran with force
+    /// (`branch -D`, write.rs:1553), this is the after-the-fact danger
+    /// disclosure — Delete Unmerged Branch moves on, Keep Branch offers
+    /// Restore on the follow-up row (the TS notification's Restore
+    /// action, notifyBranchDeletion branchOps.ts:921).
+    UnmergedDeleted { name: String },
 }
 
 /// The overwrite plan's decision from the merge-base answer
@@ -272,6 +285,25 @@ pub enum GuardQuestion {
 /// and needs the danger confirm.
 pub fn overwrite_needs_confirm(base: Option<&str>, tip: &str) -> bool {
     !matches!(base, Some(b) if b == tip)
+}
+
+/// The after-the-fact question for a delete that came back `unmerged`
+/// (DeletedBranch.unmerged, write.rs:1553: Git refused `-d` and the retry
+/// force-deleted): disclose it, Restore stays available on the undo row
+/// either way.
+pub fn delete_question(name: &str, unmerged: bool) -> Option<GuardQuestion> {
+    unmerged.then(|| GuardQuestion::UnmergedDeleted { name: name.to_string() })
+}
+
+/// The undo receipt for a finished create (branchOps.ts:548-559): the
+/// creation's tip receipt plus the branch checked out before it — only
+/// when the create checked out — as the previous head to go back to.
+pub fn create_undo_offer(
+    created: Option<&ide_vcs::BranchCreation>,
+    checkout: bool,
+    previous_head: Option<ide_vcs::HistoryTip>,
+) -> Option<(ide_vcs::BranchCreation, Option<ide_vcs::HistoryTip>)> {
+    created.map(|created| (created.clone(), if checkout { previous_head } else { None }))
 }
 
 /// Maps a checkout outcome to the next step of the review loop
@@ -338,6 +370,32 @@ pub enum BranchPopupEvent {
         from: String,
         to: String,
     },
+    /// `vcs_delete_branch` finished (branchOps.ts:1047-1052 →
+    /// notifyBranchDeletion): the notification is the shell's to show
+    /// ("Deleted branch {name}", "Unmerged commits were discarded" body
+    /// when Git force-deleted); the popup stays open with a Restore row
+    /// because the notification surface carries no actions.
+    Deleted {
+        name: String,
+        unmerged: bool,
+        deleted: ide_vcs::DeletedBranch,
+    },
+    /// `vcs_restore_branch` finished ("Restored branch {name}").
+    Restored {
+        name: String,
+    },
+    /// `vcs_undo_branch_creation` finished (branchOps.ts:548-559's
+    /// single-repo subset); the branch is gone (and the previous one
+    /// checked out again when it was checked out at create time).
+    CreationUndone {
+        branch: String,
+    },
+    /// A delete/restore/undo failed on the host: the message lands as
+    /// the warning list (the reference's error notification), the
+    /// popup stays as it was.
+    OperationFailed {
+        message: String,
+    },
     Closed,
 }
 
@@ -362,6 +420,12 @@ pub struct BranchPopupOverlay {
     guard: Option<GuardQuestion>,
     /// The branch the guard question is about.
     guard_branch: String,
+    /// The undo row while a restore/undo-creation is offered (the TS
+    /// notification's action, which the shell notification surface
+    /// cannot carry): the leading action row after a delete/create.
+    undo: Option<UndoOffer>,
+    /// The branch the undo offer is about.
+    undo_branch: String,
     /// The Create or Rename form while one is open (branchOps.ts's
     /// promptBranchName / promptBranchRename dialogs); the name input is
     /// the form's field.
@@ -395,6 +459,21 @@ struct BranchForm {
     overwriting: Option<String>,
 }
 
+/// The undo offer after a delete or a create (the TS notification's
+/// Restore / Undo action): a leading action row in the popup while the
+/// offer stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UndoOffer {
+    /// "Deleted branch {name}" → Restore recreates it at its tip
+    /// (notifyBranchDeletion's Restore, vcs_restore_branch).
+    Restore(ide_vcs::DeletedBranch),
+    /// "Created branch {name}" / "Created and checked out {name}" → Undo
+    /// removes it again (eachRepo's undo, vcs_undo_branch_creation);
+    /// `created` carries the create's receipt, `previous_head` the
+    /// checked-out branch to go back to when the create checked out.
+    UndoCreate { created: ide_vcs::BranchCreation, previous_head: Option<ide_vcs::HistoryTip> },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FormMode {
     /// The New Branch dialog (branchMenu.ts:231 New Branch… / the row's
@@ -415,7 +494,7 @@ impl BranchPopupOverlay {
         cx.subscribe(&query_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.selected = 0;
-                this.rows = filter_rows(&this.branches, &this.query(cx));
+                this.sync_rows(cx);
                 cx.notify();
             }
         })
@@ -430,6 +509,8 @@ impl BranchPopupOverlay {
             _checkout: None,
             guard: None,
             guard_branch: String::new(),
+            undo: None,
+            undo_branch: String::new(),
             form: None,
             form_error_message: None,
             focus_handle: cx.focus_handle(),
@@ -456,6 +537,15 @@ impl BranchPopupOverlay {
     /// The guard question pending, if any (the uitest guard assert).
     pub fn guard_pending(&self) -> Option<&GuardQuestion> {
         self.guard.as_ref()
+    }
+
+    /// The undo offer pending, if any: 1 = Restore, 2 = Undo (the
+    /// uitest undo assert).
+    pub fn undo_pending(&self) -> Option<u8> {
+        self.undo.as_ref().map(|offer| match offer {
+            UndoOffer::Restore(_) => 1,
+            UndoOffer::UndoCreate { .. } => 2,
+        })
     }
 
     /// The open form's mode, if any (the uitest form asserts): 1 = Create,
@@ -636,10 +726,101 @@ impl BranchPopupOverlay {
         self.start_create(name, form.source.clone(), form.checkout, true, window, cx);
     }
 
+    /// Delete (branchMenu.ts:238 Delete, branchOps.ts:1047 deleteBranch):
+    /// the plain `vcs_delete_branch` call, no confirm — Git's own `-d`
+    /// refusal rides the payload as `unmerged` (write.rs:1553 retries
+    /// `-D` internally), and the undo row is the safety net.
+    pub fn start_delete(&mut self, row: &BranchPopupRow, window: &mut Window, cx: &mut Context<Self>) {
+        if row.current {
+            // Deleting the checked-out branch is Git's own refusal; keep
+            // the honest error surface instead of pre-empting it.
+            return;
+        }
+        let host = self.host.clone();
+        let name = row.name.clone();
+        self._checkout = Some(cx.spawn_in(window, async move |this, cx| {
+            let deleted = ide_host::ops::vcs::vcs_delete_branch(&host, WindowRegistry::MAIN, None, name.clone()).await;
+            let _ = this.update_in(cx, |this: &mut Self, _window, cx| match deleted {
+                Ok(deleted) => {
+                    this.undo = Some(UndoOffer::Restore(deleted.clone()));
+                    this.undo_branch = name.clone();
+                    this.selected = 0;
+                    if let Some(question) = delete_question(&name, deleted.unmerged) {
+                        this.guard = Some(question);
+                    }
+                    cx.notify();
+                    cx.emit(BranchPopupEvent::Deleted { name, unmerged: deleted.unmerged, deleted });
+                }
+                Err(e) => {
+                    // The row stays; the message lands as the warning
+                    // list (the reference's error notification).
+                    cx.emit(BranchPopupEvent::OperationFailed { message: e.message });
+                }
+            });
+        }));
+    }
+
+    /// The undo row's Restore answer (notifyBranchDeletion's Restore,
+    /// vcs_restore_branch): recreates the deleted branch at its tip.
+    fn start_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(UndoOffer::Restore(deleted)) = self.undo.clone() else { return };
+        let name = deleted.name.clone();
+        self.undo = None;
+        let host = self.host.clone();
+        self._checkout = Some(cx.spawn_in(window, async move |this, cx| {
+            let restored = ide_host::ops::vcs::vcs_restore_branch(&host, WindowRegistry::MAIN, None, deleted).await;
+            let _ = this.update_in(cx, |this: &mut Self, _window, cx| match restored {
+                Ok(()) => {
+                    this.undo_branch = String::new();
+                    this.selected = 0;
+                    cx.notify();
+                    cx.emit(BranchPopupEvent::Restored { name });
+                }
+                Err(e) => {
+                    // The offer stands; the failure is the warning list.
+                    cx.emit(BranchPopupEvent::OperationFailed { message: e.message });
+                }
+            });
+        }));
+    }
+
+    /// The undo row's Undo answer after a create (eachRepo's undo,
+    /// branchOps.ts:548-559 single-repo subset, vcs_undo_branch_creation).
+    fn start_undo_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(UndoOffer::UndoCreate { created, previous_head }) = self.undo.clone() else { return };
+        let name = self.undo_branch.clone();
+        self.undo = None;
+        self.undo_branch = String::new();
+        let host = self.host.clone();
+        self._checkout = Some(cx.spawn_in(window, async move |this, cx| {
+            let undone = ide_host::ops::vcs::vcs_undo_branch_creation(
+                &host,
+                WindowRegistry::MAIN,
+                None,
+                name.clone(),
+                created,
+                previous_head,
+            )
+            .await;
+            let _ = this.update_in(cx, |this: &mut Self, _window, cx| match undone {
+                Ok(()) => {
+                    this.selected = 0;
+                    cx.notify();
+                    cx.emit(BranchPopupEvent::CreationUndone { branch: name });
+                }
+                Err(e) => {
+                    cx.emit(BranchPopupEvent::OperationFailed { message: e.message });
+                }
+            });
+        }));
+    }
+
     /// Runs `vcs_create_branch` on the host runtime, then folds the
     /// checkout part of `BranchCreationOutcome` through the same review
     /// loop as a plain checkout (branchOps.ts:483-494 create →
-    /// reviewCheckout).
+    /// reviewCheckout). The undo row replaces the TS notification's
+    /// Undo action (branchOps.ts:548-559): `created` plus the branch
+    /// checked out before the create, when the create checked out.
     fn start_create(
         &mut self,
         name: String,
@@ -650,6 +831,10 @@ impl BranchPopupOverlay {
         cx: &mut Context<Self>,
     ) {
         let expected_tip = self.form.as_ref().and_then(|f| f.overwriting.clone());
+        let previous_head = self.branches.iter().find(|r| r.current && !r.remote).and_then(|r| {
+            let commit = r.tip.clone()?;
+            (!commit.is_empty()).then(|| ide_vcs::HistoryTip { branch: Some(r.name.clone()), commit })
+        });
         self.form = None;
         let host = self.host.clone();
         self._checkout = Some(cx.spawn_in(window, async move |this, cx| {
@@ -669,6 +854,14 @@ impl BranchPopupOverlay {
             let _ = this.update_in(cx, |this: &mut Self, _window, cx| match outcome {
                 Ok(outcome) => {
                     this.form = None;
+                    // The undo receipt for the offer row (branchOps.ts:548-559).
+                    if let Some((created, previous_head)) =
+                        create_undo_offer(outcome.created.as_ref(), checkout, previous_head.clone())
+                    {
+                        this.undo = Some(UndoOffer::UndoCreate { created, previous_head });
+                        this.undo_branch = name.clone();
+                        this.selected = 0;
+                    }
                     if !checkout {
                         cx.emit(BranchPopupEvent::Created { branch: name, checked_out: false, warning: None });
                         return;
@@ -761,6 +954,42 @@ impl BranchPopupOverlay {
         self.submit_form(window, cx);
     }
 
+    /// Recomputes the visible rows: the filter over the branches with
+    /// the pending undo offer's action row prepended (the same leading
+    /// slot as the New Branch… row).
+    fn sync_rows(&mut self, cx: &App) {
+        self.rows = filter_rows(&self.branches, &self.query(cx));
+        if self.undo.is_some() {
+            self.rows.insert(
+                0,
+                BranchPopupRow {
+                    name: self
+                        .undo
+                        .as_ref()
+                        .map(|offer| match offer {
+                            UndoOffer::Restore(_) => "Restore",
+                            UndoOffer::UndoCreate { .. } => "Undo",
+                        })
+                        .unwrap_or_default()
+                        .to_string(),
+                    detail: String::new(),
+                    tip: None,
+                    remote: false,
+                    current: false,
+                    action: RowAction::Undo,
+                },
+            );
+        }
+    }
+
+    fn accept_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.undo.clone() {
+            Some(UndoOffer::Restore(_)) => self.start_restore(window, cx),
+            Some(UndoOffer::UndoCreate { .. }) => self.start_undo_create(window, cx),
+            None => {}
+        }
+    }
+
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.form.is_some() {
             // Enter in the form submits it (the dialog's primary button).
@@ -791,6 +1020,8 @@ impl BranchPopupOverlay {
             RowAction::NewFrom => self.open_create_form(Some(&row), window, cx),
             RowAction::Rename => self.open_rename_form(&row, window, cx),
             RowAction::CopyName => self.copy_name(&row, cx),
+            RowAction::Delete => self.start_delete(&row, window, cx),
+            RowAction::Undo => self.accept_undo(window, cx),
         }
     }
 
@@ -857,6 +1088,12 @@ impl BranchPopupOverlay {
                 self.retry_guarded(ide_vcs::CheckoutMode::Smart, Some(ide_vcs::DivergedLocal::Rebase), window, cx)
             }
             Some(GuardQuestion::OverwriteBranch { .. }) => self.start_overwrite_create(window, cx),
+            // The delete already ran; the question is the after-the-fact
+            // disclosure. Primary moves on and keeps the Restore offer.
+            Some(GuardQuestion::UnmergedDeleted { .. }) => {
+                self.guard = None;
+                cx.notify();
+            }
             None => {}
         }
     }
@@ -912,8 +1149,23 @@ impl BranchPopupOverlay {
             "rename" => self.open_rename_form(&row, window, cx),
             "newFrom" => self.open_create_form(Some(&row), window, cx),
             "copy" => self.copy_name(&row, cx),
+            "delete" => self.start_delete(&row, window, cx),
             _ => {}
         }
+    }
+
+    /// The uitest undo seam: run the pending offer's action
+    /// (`branch_undo`), or drop it (`branch_undo_dismiss`).
+    pub fn uitest_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.accept_undo(window, cx);
+    }
+
+    pub fn uitest_undo_dismiss(&mut self, cx: &mut Context<Self>) {
+        self.undo = None;
+        self.undo_branch = String::new();
+        self.selected = 0;
+        self.sync_rows(cx);
+        cx.notify();
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -928,6 +1180,10 @@ impl BranchPopupOverlay {
                 self.form = None;
                 self.form_error_message = None;
                 cx.notify();
+            } else if self.undo.is_some() {
+                // Escape on the undo offer dismisses it; a second Escape
+                // closes the popup.
+                self.uitest_undo_dismiss(cx);
             } else {
                 cx.emit(BranchPopupEvent::Closed);
             }
@@ -960,7 +1216,7 @@ impl BranchPopupOverlay {
     }
 
     /// The row's context menu (branchMenu.ts): New Branch from '{name}'…,
-    /// Rename…, Copy Branch Name. Delete lands with A5-3.
+    /// Rename…, Copy Branch Name, Delete (danger). Delete lands with A5-3.
     fn build_row_menu(
         weak: gpui_kit::WeakEntity<Self>,
         menu: PopupMenu,
@@ -970,6 +1226,7 @@ impl BranchPopupOverlay {
     ) -> PopupMenu {
         let tx = i18n::text_catalogs(cx);
         let from_label = tx.tx("New Branch from '{name}'…", &[("name", row.name.as_str())]);
+        let delete_label = tx.tx("Delete", &[]);
         menu.item(PopupMenuItem::new(from_label).on_click({
             let weak = weak.clone();
             let row = row.clone();
@@ -989,6 +1246,13 @@ impl BranchPopupOverlay {
             let row = row.clone();
             move |_, _, cx| {
                 weak.update(cx, |popup, cx| popup.copy_name(&row, cx)).ok();
+            }
+        }))
+        .item(PopupMenuItem::new(delete_label).danger().on_click({
+            let weak = weak.clone();
+            let row = row.clone();
+            move |_, window, cx| {
+                weak.update(cx, |popup, cx| popup.start_delete(&row, window, cx)).ok();
             }
         }))
     }
@@ -1079,6 +1343,19 @@ impl BranchPopupOverlay {
                     // The TS danger confirm's okLabel plus the dialog's
                     // default cancel button.
                     [("Drop Local Commits", "Drop Local Commits"), ("Cancel", "Cancel")].into_iter().collect(),
+                )
+            }
+            Some(GuardQuestion::UnmergedDeleted { name }) => {
+                let title = tx.tx("Deleted branch {name}", &[("name", name.as_str())]);
+                let line = tx.tx("Unmerged commits were discarded", &[]);
+                (
+                    title,
+                    vec![line],
+                    // Move on; Restore stays on the undo row either way
+                    // (the TS notification's actions).
+                    [("Delete Unmerged Branch", "Delete Unmerged Branch"), ("Restore", "Restore")]
+                        .into_iter()
+                        .collect(),
                 )
             }
             None => (String::new(), Vec::new(), Vec::new()),
@@ -1799,6 +2076,148 @@ mod tests {
         assert!(outcome.created.is_some(), "overwrite created over the existing branch");
         git(&["checkout", "-q", "side"]);
         assert_eq!(git(&["rev-parse", "HEAD"]), head, "the branch tip moved to the start point");
+        drop(base);
+    }
+
+    #[test]
+    fn delete_question_only_for_unmerged() {
+        // write.rs:1553: `unmerged` rides the payload only when Git refused
+        // `-d` and the retry force-deleted; a plain delete needs no
+        // disclosure.
+        assert_eq!(delete_question("side", false), None);
+        assert_eq!(delete_question("side", true), Some(GuardQuestion::UnmergedDeleted { name: "side".into() }));
+    }
+
+    #[test]
+    fn create_undo_offer_carries_previous_head_only_when_checked_out() {
+        // branchOps.ts:548-559: the undo goes back to the previous head
+        // only when the create checked out; no creation, no offer.
+        let created = ide_vcs::BranchCreation { tip: "abc".into(), previous_tip: Some("000".into()) };
+        let previous = ide_vcs::HistoryTip { branch: Some("main".into()), commit: "000".into() };
+        let offer = create_undo_offer(Some(&created), true, Some(previous.clone())).unwrap();
+        assert_eq!(offer, (created.clone(), Some(previous.clone())));
+        // Create without checkout: the branch stays where it is, the undo
+        // has no head to go back to.
+        let offer = create_undo_offer(Some(&created), false, Some(previous.clone())).unwrap();
+        assert_eq!(offer, (created, None));
+        assert!(create_undo_offer(None, true, None).is_none());
+    }
+
+    /// Delete through the real host: a merged branch deletes cleanly
+    /// (no question, the payload is restorable), an unmerged branch
+    /// comes back `unmerged` with the question, and `vcs_restore_branch`
+    /// brings it back at its tip (branchOps.ts:1047-1052 →
+    /// notifyBranchDeletion's Restore).
+    #[test]
+    fn delete_restore_and_undo_create_through_the_host() {
+        let (base, root) = super::super::tests::temp_repo();
+        let host = super::super::tests::open_host(&root);
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(&root).output().unwrap();
+            if !out.status.success() {
+                panic!("git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+            }
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        // A merged branch: commit it on side, merge into main, delete.
+        git(&["checkout", "-q", "-b", "merged"]);
+        std::fs::write(root.join("merged.txt"), "m\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "merged"]);
+        let merged_tip = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "main"]);
+        git(&["merge", "-q", "--no-ff", "-m", "merge merged", "merged"]);
+        let deleted = host
+            .runtime()
+            .block_on(ide_host::ops::vcs::vcs_delete_branch(
+                host.host(),
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                None,
+                "merged".into(),
+            ))
+            .unwrap();
+        assert_eq!(deleted.name, "merged");
+        assert_eq!(deleted.tip, merged_tip);
+        assert!(!deleted.unmerged, "a merged branch deletes without the force retry");
+        assert_eq!(delete_question("merged", deleted.unmerged), None);
+
+        // An unmerged branch: its own commit, never merged — Git refuses
+        // `-d`, the host retries `-D` and flags it.
+        git(&["checkout", "-q", "-b", "unmerged"]);
+        std::fs::write(root.join("unmerged.txt"), "u\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "unmerged"]);
+        let unmerged_tip = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "main"]);
+        let deleted = host
+            .runtime()
+            .block_on(ide_host::ops::vcs::vcs_delete_branch(
+                host.host(),
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                None,
+                "unmerged".into(),
+            ))
+            .unwrap();
+        assert!(deleted.unmerged, "Git refused -d and the retry force-deleted");
+        assert!(deleted.unmerged_base.is_some());
+        assert_eq!(
+            delete_question("unmerged", deleted.unmerged),
+            Some(GuardQuestion::UnmergedDeleted { name: "unmerged".into() })
+        );
+
+        // The undo row's Restore: recreate at the recorded tip.
+        host.runtime()
+            .block_on(ide_host::ops::vcs::vcs_restore_branch(
+                host.host(),
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                None,
+                deleted.clone(),
+            ))
+            .unwrap();
+        assert_eq!(git(&["rev-parse", "--verify", "unmerged"]), unmerged_tip, "the branch is back at its tip");
+
+        // Undo of a create: create+checkout from main, then undo goes
+        // back (branchOps.ts:548-559 single-repo subset).
+        let outcome = host
+            .runtime()
+            .block_on(ide_host::ops::vcs::vcs_create_branch(
+                host.host(),
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                None,
+                "fresh".into(),
+                None,
+                true,
+                Some(false),
+                None,
+                None,
+                None,
+            ))
+            .unwrap();
+        outcome.created.as_ref().expect("the branch was created");
+        // The branch checked out before the create: main at its tip
+        // (previous_tip may be absent when the tip did not move, so read
+        // main itself — undo_branch_creation accepts the plain branch).
+        let previous = ide_vcs::HistoryTip { branch: Some("main".into()), commit: git(&["rev-parse", "main"]) };
+        let (receipt, previous_head) =
+            create_undo_offer(outcome.created.as_ref(), true, Some(previous.clone())).unwrap();
+        assert!(previous_head.is_some(), "a checked-out create offers the way back");
+        host.runtime()
+            .block_on(ide_host::ops::vcs::vcs_undo_branch_creation(
+                host.host(),
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                None,
+                "fresh".into(),
+                receipt,
+                previous_head,
+            ))
+            .unwrap();
+        assert_eq!(git(&["branch", "--show-current"]), "main", "the undo checked out the previous branch");
+        let gone = std::process::Command::new("git")
+            .args(["rev-parse", "--verify", "fresh"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(!gone.status.success(), "the created branch is gone");
         drop(base);
     }
 }

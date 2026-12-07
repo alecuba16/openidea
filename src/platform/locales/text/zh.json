@@ -4368,6 +4368,8 @@
   "Deleted branch {name}": "已删除分支 {name}",
   "Unmerged commits were discarded": "未合并的提交已被丢弃",
   "Restored branch {name}": "已恢复分支 {name}",
+  "Removed branch {name}": "已移除分支 {name}",
+  "Delete Unmerged Branch": "删除未合并分支",
   "Commits of {name}": "{name} 的提交",
   "All files are up-to-date": "所有文件都是最新的",
   "Nothing to update": "没有可更新的内容",

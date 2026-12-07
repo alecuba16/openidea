@@ -1755,7 +1755,65 @@ impl Shell {
                                     ),
                                     None,
                                 );
+                                shell.refresh_notifications(cx);
                                 shell.focus_editor_after_overlay(window, cx);
+                                cx.notify();
+                            }
+                            // A5-3: the delete/restore/undo-creation family.
+                            // The popup stays open (its Restore/Undo row is
+                            // the undo surface), so no focus dance here.
+                            ide_gpui_shell::vcs::branches::BranchPopupEvent::Deleted { name, unmerged, .. } => {
+                                if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                                    vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                                }
+                                let tx = i18n::text_catalogs(cx);
+                                let title = tx.tx("Deleted branch {name}", &[("name", name.as_str())]);
+                                let body = (*unmerged).then(|| tx.tx("Unmerged commits were discarded", &[]));
+                                ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, body);
+                                shell.refresh_notifications(cx);
+                                cx.notify();
+                            }
+                            ide_gpui_shell::vcs::branches::BranchPopupEvent::Restored { name } => {
+                                if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                                    vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                                }
+                                ide_gpui_shell::notifications::notify(
+                                    NotificationLevel::Info,
+                                    &i18n::text_catalogs(cx).tx("Restored branch {name}", &[("name", name.as_str())]),
+                                    None,
+                                );
+                                shell.refresh_notifications(cx);
+                                cx.notify();
+                            }
+                            ide_gpui_shell::vcs::branches::BranchPopupEvent::CreationUndone { branch } => {
+                                if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                                    vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                                }
+                                // The status bar's branch label may have
+                                // changed (the undo checked out the previous
+                                // branch): reload it through the host read.
+                                let host = ide_gpui::platform::ipc::host(cx);
+                                cx.spawn_in(window, async move |this, cx| {
+                                    let branch = statusbar::collect_branch(&host).await;
+                                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                                        if let ShellState::Ready { name, status, .. } = &mut shell.state {
+                                            **status = StatusData::new(name.clone(), branch);
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                                ide_gpui_shell::notifications::notify(
+                                    NotificationLevel::Info,
+                                    &i18n::text_catalogs(cx).tx("Removed branch {name}", &[("name", branch.as_str())]),
+                                    None,
+                                );
+                                shell.refresh_notifications(cx);
+                                cx.notify();
+                            }
+                            ide_gpui_shell::vcs::branches::BranchPopupEvent::OperationFailed { message } => {
+                                ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                                shell.refresh_notifications(cx);
                                 cx.notify();
                             }
                             ide_gpui_shell::vcs::branches::BranchPopupEvent::Closed => {
@@ -3727,6 +3785,27 @@ impl Shell {
                 };
                 popup.update(cx, |popup, cx| popup.uitest_submit_form(window, cx));
                 Ok(())
+            }
+            Action::BranchUndo => {
+                let Some(popup) = self.branch_popup.clone() else {
+                    return Err("branch_undo: the branches popup is not open".into());
+                };
+                popup.update(cx, |popup, cx| popup.uitest_undo(window, cx));
+                Ok(())
+            }
+            Action::BranchUndoDismiss => {
+                let Some(popup) = self.branch_popup.clone() else {
+                    return Err("branch_undo_dismiss: the branches popup is not open".into());
+                };
+                popup.update(cx, |popup, cx| popup.uitest_undo_dismiss(cx));
+                Ok(())
+            }
+            Action::ExpectBranchUndo(want) => {
+                let Some(popup) = self.branch_popup.as_ref() else {
+                    return Err("expect_branch_undo: the branches popup is not open".into());
+                };
+                let got = popup.read(cx).undo_pending().unwrap_or(0);
+                if got == *want { Ok(()) } else { Err(format!("expect_branch_undo: expected {want}, offer is {got}")) }
             }
             Action::ExpectBranchForm(want) => {
                 let Some(popup) = self.branch_popup.as_ref() else {
