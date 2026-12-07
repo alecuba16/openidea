@@ -686,6 +686,14 @@ impl VcsToolWindow {
         self.focus_handle.clone()
     }
 
+    /// Sets the commit message box (the history slice's Fixup flow:
+    /// prepareForFixup activates the commit view with the prepared
+    /// message, logPaneActions.ts / operations.tsx's shape).
+    pub fn set_commit_message(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.message.update(cx, |state, cx| state.set_value(message, window, cx));
+        cx.notify();
+    }
+
     /// Whether the pane or one of its rows holds focus: Meta+D only acts
     /// when the commit view owns focus, the reference's `focusedSelection`
     /// (actions.tsx:339-341) plus its keyWhen guard on editor focus

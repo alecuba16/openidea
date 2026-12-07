@@ -128,6 +128,20 @@
 //! stash_toggle_reinstate    toggle Reinstate index
 //! stash_set_branch <name>   set the As new branch field
 //! stash_submit_unstash      submit (Apply Stash / Pop Stash)
+//!
+//! log verbs (slice 3, the history pane — vcs.log.*):
+//! log_select <n>              select the history row n
+//! log_run <action>            run one vcs.log.* row action over the
+//!                              selected commit (cherryPick, revert,
+//!                              resetToHere, undoCommit, editMessage,
+//!                              dropCommit, squashCommits, fixup,
+//!                              squashInto, pushUpToHere,
+//!                              rebaseOntoCommit, goToChild, goToParent,
+//!                              copyRevision, copyCommitSubject)
+//! log_filter <text>           set the text filter without the debounce
+//! log_expect_dialog <k>        assert the pending dialog kind (0 none,
+//!                              1 reset, 2 reword, 3 drop, 4 push-up-to,
+//!                              5 undo-confirm)
 //! stash_select_row <n>      select list row n (or answer a pending
 //!                            confirm: 0 = ok, 1 = cancel via
 //!                            stash_select_confirm)
@@ -214,6 +228,17 @@ pub enum Action {
     StashSetBranch(String),
     /// The Unstash dialog's submit (Apply Stash / Pop Stash).
     StashSubmitUnstash,
+    /// The history pane's row select (slice 3, log_select verb).
+    LogSelect(usize),
+    /// Run one vcs.log.* row action over the history pane's selected
+    /// commit (slice 3, log_run verb); the arg is the LogRowAction name
+    /// (cherryPick, revert, …).
+    LogRun(String),
+    /// Set the history pane's filter fields without the debounce
+    /// (log_filter verb).
+    LogFilter(String),
+    /// Assert the history pane's pending dialog kind (log_expect_dialog).
+    LogExpectDialog(u8),
     /// The list's selected row change.
     StashSelectRow(usize),
     /// The list's pending confirm select: 0 = the danger confirm's ok,
@@ -497,6 +522,10 @@ impl Action {
             Action::StashToggleReinstate => "stash_toggle_reinstate",
             Action::StashSetBranch(_) => "stash_set_branch",
             Action::StashSubmitUnstash => "stash_submit_unstash",
+            Action::LogSelect(_) => "log_select",
+            Action::LogRun(_) => "log_run",
+            Action::LogFilter(_) => "log_filter",
+            Action::LogExpectDialog(_) => "log_expect_dialog",
             Action::StashSelectRow(_) => "stash_select_row",
             Action::StashSelectConfirm(_) => "stash_select_confirm",
             Action::StashDrop => "stash_drop",
@@ -915,6 +944,18 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
             "merge_control" => Action::MergeControl(arg(verb, rest, idx)?.to_string()),
             "merge_cancel" => Action::MergeCancel,
             "stash_set_message" => Action::StashSetMessage(arg(verb, rest, idx)?.to_string()),
+            "log_select" => Action::LogSelect(
+                arg(verb, rest, idx)?
+                    .parse()
+                    .map_err(|_| format!("line {}: log_select needs a row index, got '{}'", idx + 1, rest))?,
+            ),
+            "log_run" => Action::LogRun(arg(verb, rest, idx)?.to_string()),
+            "log_filter" => Action::LogFilter(arg(verb, rest, idx)?.to_string()),
+            "log_expect_dialog" => Action::LogExpectDialog(
+                arg(verb, rest, idx)?
+                    .parse()
+                    .map_err(|_| format!("line {}: log_expect_dialog needs a kind 0-5, got '{}'", idx + 1, rest))?,
+            ),
             "stash_toggle_keep" => Action::StashToggleKeep,
             "stash_toggle_untracked" => Action::StashToggleUntracked,
             "stash_submit_create" => Action::StashSubmitCreate,
@@ -1580,6 +1621,30 @@ fn mac_function_key(k: &str) -> bool {
 pub fn resolve_path(root: &std::path::Path, script_path: &str) -> PathBuf {
     let p = PathBuf::from(script_path);
     if p.is_absolute() { p } else { root.join(p) }
+}
+
+/// The log_run verb's action-name parser (slice 3): the LogRowAction
+/// variant names, the vcs.log.* id suffixes.
+pub fn log_action(name: &str) -> Option<crate::history::actions::LogRowAction> {
+    use crate::history::actions::LogRowAction::*;
+    Some(match name {
+        "cherryPick" => CherryPick,
+        "revert" => Revert,
+        "resetToHere" => ResetToHere,
+        "undoCommit" => UndoCommit,
+        "editMessage" => EditMessage,
+        "dropCommit" => DropCommit,
+        "squashCommits" => SquashCommits,
+        "fixup" => Fixup,
+        "squashInto" => SquashInto,
+        "pushUpToHere" => PushUpToHere,
+        "rebaseOntoCommit" => RebaseOntoCommit,
+        "goToChild" => GoToChild,
+        "goToParent" => GoToParent,
+        "copyRevision" => CopyRevision,
+        "copyCommitSubject" => CopyCommitSubject,
+        _ => return None,
+    })
 }
 
 /// The dump dir for `dump_png` actions: `<root>/.uitest-dumps`, inside the

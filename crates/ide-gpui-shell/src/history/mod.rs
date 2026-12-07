@@ -1,16 +1,26 @@
-//! History tool window, the GitLog.tsx CommitList slice: rows of short hash,
-//! summary, author, date, vcs_log fed. Click a row expands its changed files
-//! in place (vcs_commit_files), the cheapest real action the data supports;
-//! the diff view is a later lane.
+//! History tool window, the GitLog.tsx CommitList slice taken to log
+//! depth: rows of short hash, summary, author, date over `vcs_log` with a
+//! filter bar (author/text, logStore/logSearch), selection with details
+//! pane (`vcs_log_details` / `vcs_log_refs`), parent/child navigation
+//! (`vcs_revision_children`), and the `vcs.log.*` row-action family
+//! (history/actions.rs). The graph column, bookmarks and users panes are
+//! later-round capabilities. Click a row's file list expands its changed
+//! files in place (vcs_commit_files) and a file click opens its diff.
+
+pub mod actions;
+pub mod ops;
 
 use crate::theme::IslandsTheme;
+use actions::HistoryDialog;
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
@@ -39,10 +49,14 @@ const BUTTON_HEIGHT: f32 = 28.0;
 /// How many commits the first page asks for, CommitList's page size ballpark.
 pub const PAGE_LIMIT: u32 = 100;
 
+/// FilterBar's text-field debounce, ms (FilterBar.tsx:178-182's 300).
+const FILTER_DEBOUNCE_MS: u64 = 300;
+
 /// What the shell needs to know. A changed-file click asks the shell to open
 /// the commit's diff for that file (first parent ↔ commit, the reference's
 /// commitFileDiffData, diffInput.ts:337-358); main.rs routes it, diff/
-/// renders it, this lane ends at the emit.
+/// renders it. PrepareCommitMessage asks the Commit tool window to preset
+/// its message field (Fixup… / Squash Into…, prepareFixup).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HistoryToolWindowEvent {
     /// Open the diff of one file changed by one commit. `path`/`old_path` are
@@ -58,6 +72,9 @@ pub enum HistoryToolWindowEvent {
         old_path: Option<String>,
         kind: ide_vcs::ChangeKind,
     },
+    /// Preset the commit interface's message and activate it
+    /// (prepareFixup's useCommit.setState + openCommit).
+    PrepareCommitMessage { message: String },
 }
 
 impl EventEmitter<HistoryToolWindowEvent> for HistoryToolWindow {}
@@ -224,28 +241,45 @@ pub fn toggle_expanded(rows: &mut [CommitRow], expanded: &mut Vec<usize>, at: us
     }
 }
 
-/// Spawns `vcs_log` on the host runtime, the vcs/mod.rs spawn pattern: the op
-/// takes no RequestId, staleness is dropped by a generation counter at fold.
-pub async fn load_log(host: &Arc<ide_host::Host>, query: LogQuery) -> ide_core::IdeResult<Vec<Commit>> {
-    // vcs_log hits tokio spawn_blocking inside the op, so it must run inside
-    // the host runtime, never a bare GPUI executor thread.
-    let inner = host.clone();
-    host.runtime
-        .spawn(async move { ide_host::ops::vcs::vcs_log(&inner, WindowRegistry::MAIN, None, query).await })
-        .await
-        .map_err(|e| ide_core::error::IdeError::internal(e.to_string()))?
+/// The filter bar's state, FilterBar's text + author fields mapped to the
+/// LogQuery fields (logStore setLogFilters → LogQuery author/text).
+/// Change-driven only: the pane reloads when a value commits, never
+/// per-frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LogFilters {
+    pub text: String,
+    pub author: String,
 }
 
-/// Spawns `vcs_commit_files` for one commit's expand.
-pub async fn load_commit_files(
-    host: &Arc<ide_host::Host>,
-    commit: String,
-) -> ide_core::IdeResult<Vec<ide_vcs::ChangedFile>> {
-    let inner = host.clone();
-    host.runtime
-        .spawn(async move { ide_host::ops::vcs::vcs_commit_files(&inner, WindowRegistry::MAIN, None, commit).await })
-        .await
-        .map_err(|e| ide_core::error::IdeError::internal(e.to_string()))?
+/// Builds the LogQuery for a page from the filters, logStore's
+/// filter→query mapping (author/text needles). Pure, unit-testable.
+pub fn page_query(filters: &LogFilters, skip: u32) -> LogQuery {
+    let author = (!filters.author.trim().is_empty()).then(|| filters.author.trim().to_string());
+    let text = (!filters.text.trim().is_empty()).then(|| filters.text.trim().to_string());
+    LogQuery { skip, limit: PAGE_LIMIT, author, text, ..Default::default() }
+}
+
+/// The details pane's data for the selected commit: the full message
+/// (LogDetails.message), the containing branches and the refs column
+/// (logRefs' map). Plain data, unit-testable.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CommitDetails {
+    /// The full message, subject plus body.
+    pub message: String,
+    /// Branch names containing the commit (LogDetails.containingBranches).
+    pub branches: Vec<String>,
+    /// The refs annotation of the commit (vcs_log_refs' value).
+    pub refs: String,
+}
+
+/// Folds the details/refs answers for one commit, ts's LogDetails +
+/// logRefs join. Pure, unit-testable.
+pub fn fold_details(details: &ide_vcs::LogDetails, refs: Option<&String>) -> CommitDetails {
+    CommitDetails {
+        message: details.message.clone(),
+        branches: details.containing_branches.clone(),
+        refs: refs.cloned().unwrap_or_default(),
+    }
 }
 
 pub struct HistoryToolWindow {
@@ -259,28 +293,88 @@ pub struct HistoryToolWindow {
     loading_more: bool,
     /// Row indices whose changed files render expanded.
     expanded: Vec<usize>,
+    /// The lead-selection row index (CommitList's selection).
+    selected: Option<usize>,
+    /// The details pane's data for the selected commit.
+    details: Option<CommitDetails>,
+    /// The filter bar's committed values (logStore's filters).
+    filters: LogFilters,
     focus_handle: FocusHandle,
     /// Tracks the commit list scroll for the themed scrollbar overlay.
     scroll_handle: ScrollHandle,
+    /// The filter text field (FilterBar's SearchField).
+    filter_input: gpui_kit::gpui::Entity<InputState>,
+    /// The filter author field (the User filter as text).
+    author_input: gpui_kit::gpui::Entity<InputState>,
+    /// The pending dialog (reset/reword/squash/drop/push), stashes.rs's
+    /// typed confirm family.
+    dialog: Option<HistoryDialog>,
+    /// The reword dialog's message field.
+    message_input: gpui_kit::gpui::Entity<TextareaState>,
+    /// The reset dialog's chosen mode (RESET_MODES, default Mixed).
+    reset_mode: ide_vcs::ResetMode,
     _load: Option<Task<()>>,
     _page_load: Option<Task<()>>,
     _file_loads: Vec<Task<()>>,
+    /// The details/refs load for the selection.
+    _details_load: Option<Task<()>>,
+    /// The go-to-child load.
+    _nav_load: Option<Task<()>>,
+    /// The pending filter debounce (FilterBar.tsx:178-182).
+    _filter_debounce: Option<Task<()>>,
+    /// One running history op (cherry-pick/revert/rebase-onto), never
+    /// overwritten while live.
+    _op: Option<Task<()>>,
+    /// The undo precheck's branch-info load (run_undo_commit), the
+    /// `_nav_load` pattern.
+    _precheck: Option<Task<()>>,
 }
 
 impl HistoryToolWindow {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut window = Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Text or hash", &[])));
+        let author_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("User", &[])));
+        let message_input = cx.new(|cx| TextareaState::new(window, cx));
+        // FilterBar.tsx:178-182: commit on the 300ms debounce.
+        cx.subscribe(&filter_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.debounce_filters(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&author_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.debounce_filters(cx);
+            }
+        })
+        .detach();
+        let mut this = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: HistoryState::Loading,
             generation: 0,
             finished: false,
             loading_more: false,
             expanded: Vec::new(),
+            selected: None,
+            details: None,
+            filters: LogFilters::default(),
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
+            filter_input,
+            author_input,
+            dialog: None,
+            message_input,
+            reset_mode: ide_vcs::ResetMode::Mixed,
             _load: None,
             _page_load: None,
             _file_loads: Vec::new(),
+            _details_load: None,
+            _nav_load: None,
+            _filter_debounce: None,
+            _op: None,
+            _precheck: None,
         };
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|window, cx| {
@@ -288,8 +382,8 @@ impl HistoryToolWindow {
             cx.notify();
         })
         .detach();
-        window.refresh(cx);
-        window
+        this.refresh(cx);
+        this
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
@@ -302,6 +396,60 @@ impl HistoryToolWindow {
         self.focus_handle.contains_focused(window, cx)
     }
 
+    /// The uitest / action runner's selected row (log_select verb).
+    pub fn selected_index(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// The uitest select (log_select verb): selects a row without the
+    /// expand toggle the click path rides.
+    pub fn uitest_select(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.select_row(at, cx);
+    }
+
+    /// The pending dialog kind for asserts: 0 none, 1 reset, 2 reword,
+    /// 3 drop, 4 push-up-to, 5 undo-confirm.
+    pub fn dialog_kind(&self) -> u8 {
+        match &self.dialog {
+            None => 0,
+            Some(HistoryDialog::Reset { .. }) => 1,
+            Some(HistoryDialog::Reword { .. }) => 2,
+            Some(HistoryDialog::DropConfirm { .. }) => 3,
+            Some(HistoryDialog::PushUpTo { .. }) => 4,
+            Some(HistoryDialog::UndoConfirm { .. }) => 5,
+        }
+    }
+
+    /// The uitest filter setter: commits the fields without the debounce
+    /// (real typing rides the debounce).
+    pub fn uitest_set_filters(&mut self, text: String, author: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter_input.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.author_input.update(cx, |state, cx| state.set_value(author, window, cx));
+        self.commit_filters(cx);
+    }
+
+    /// Commits the filter fields to `filters` and reloads (setLogFilters →
+    /// the store's reload effect). Only a change reloads.
+    fn commit_filters(&mut self, cx: &mut Context<Self>) {
+        let text = self.filter_input.read(cx).value().trim().to_string();
+        let author = self.author_input.read(cx).value().trim().to_string();
+        if self.filters.text == text && self.filters.author == author {
+            return;
+        }
+        self.filters = LogFilters { text, author };
+        self.refresh(cx);
+    }
+
+    /// Schedules the debounced filter commit (FilterBar.tsx:178-182).
+    fn debounce_filters(&mut self, cx: &mut Context<Self>) {
+        self._filter_debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(FILTER_DEBOUNCE_MS)).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.commit_filters(cx);
+            });
+        }));
+    }
+
     /// Reloads the log, GitLog's refresh; auto-load on open is the reference
     /// behavior (logStore loads a first page on mount).
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -310,11 +458,13 @@ impl HistoryToolWindow {
         self.generation += 1;
         self.finished = false;
         self.loading_more = false;
+        self.selected = None;
+        self.details = None;
         cx.notify();
 
         let host = ipc::host(cx);
         let generation = self.generation;
-        let query = LogQuery { skip: 0, limit: PAGE_LIMIT, ..Default::default() };
+        let query = page_query(&self.filters, 0);
         let load = cx.spawn(async move |this, cx| {
             let result = load_log(&host, query).await;
             let _ = this.update(cx, move |history: &mut Self, cx| {
@@ -344,7 +494,7 @@ impl HistoryToolWindow {
         cx.notify();
         let host = ipc::host(cx);
         let generation = self.generation;
-        let query = LogQuery { skip, limit: PAGE_LIMIT, ..Default::default() };
+        let query = page_query(&self.filters, skip);
         let load = cx.spawn(async move |this, cx| {
             let result = load_log(&host, query).await;
             let _ = this.update(cx, move |history: &mut Self, cx| {
@@ -367,10 +517,83 @@ impl HistoryToolWindow {
         self._page_load = Some(load);
     }
 
-    /// Click/Enter on a row: expand its changed files in place (the honest
-    /// cheapest action; the diff view is a separate lane). A second click
-    /// collapses. Files cache on the row after the first load.
+    /// Selects a row (CommitList's lead selection) and loads its details
+    /// pane data: `vcs_log_details` for the message/branches plus
+    /// `vcs_log_refs` for the refs column.
+    fn select_row(&mut self, at: usize, cx: &mut Context<Self>) {
+        let HistoryState::Loaded(rows) = &self.state else { return };
+        if at >= rows.len() {
+            return;
+        }
+        self.selected = Some(at);
+        self.details = None;
+        cx.notify();
+        let Some(row) = self.selected_commit() else { return };
+        let host = ipc::host(cx);
+        let generation = self.generation;
+        let revision = row.id.clone();
+        self._details_load = Some(cx.spawn(async move |this, cx| {
+            let details = ops::log_details(&host, revision.clone()).await;
+            let refs = ops::log_refs(&host).await.ok();
+            let _ = this.update(cx, move |history: &mut Self, cx| {
+                if history.generation != generation {
+                    return;
+                }
+                let refs_value = refs.as_ref().and_then(|map| map.get(&revision));
+                history.details = details.ok().map(|d| fold_details(&d, refs_value));
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Go-to-parent / go-to-child target: seeks the row whose id matches
+    /// (`seek` would jump the server-side window; the loaded rows cover the
+    /// honest case, a missing target reloads with `seek`).
+    fn go_to_revision(&mut self, revision: String, cx: &mut Context<Self>) {
+        let found = match &self.state {
+            HistoryState::Loaded(rows) => rows.iter().position(|r| r.id == revision),
+            _ => None,
+        };
+        if let Some(at) = found {
+            self.select_row(at, cx);
+            return;
+        }
+        // Not in the loaded rows: seek the server-side log window to it
+        // (LogQuery.seek, 50 rows of context around it).
+        self.state = HistoryState::Loading;
+        self.generation += 1;
+        self.finished = true;
+        cx.notify();
+        let host = ipc::host(cx);
+        let generation = self.generation;
+        let query = LogQuery { seek: Some(revision.clone()), skip: 0, limit: PAGE_LIMIT, ..Default::default() };
+        let load = cx.spawn(async move |this, cx| {
+            let result = load_log(&host, query).await;
+            let _ = this.update(cx, move |history: &mut Self, cx| {
+                if history.generation != generation {
+                    return;
+                }
+                history.state = match result {
+                    Ok(commits) => HistoryState::Loaded(fold_commits(&commits)),
+                    Err(e) => HistoryState::Failed(e.to_string()),
+                };
+                // Select the sought commit when the page shows it.
+                if let HistoryState::Loaded(rows) = &history.state
+                    && let Some(at) = rows.iter().position(|r| r.id == revision)
+                {
+                    history.selected = Some(at);
+                }
+                cx.notify();
+            });
+        });
+        self._load = Some(load);
+    }
+
+    /// Click/Enter on a row: select it and expand its changed files in
+    /// place. A second click collapses. Files cache on the row after the
+    /// first load.
     fn toggle_row(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.select_row(at, cx);
         let HistoryState::Loaded(rows) = &self.state else { return };
         if at >= rows.len() {
             return;
@@ -407,17 +630,336 @@ impl HistoryToolWindow {
         self._file_loads.push(load);
     }
 
+    /// Opens one of the pane's dialogs (stashes.rs's typed dialog family).
+    /// The message-editing dialogs preset the field first (needs the window).
+    fn open_dialog(&mut self, dialog: HistoryDialog, window: &mut Window, cx: &mut Context<Self>) {
+        if let HistoryDialog::Reword { message, .. } = &dialog {
+            self.message_input.update(cx, |state, cx| state.set_value(message.clone(), window, cx));
+        }
+        self.open_dialog_inner(dialog, cx);
+    }
+
+    /// The window-free half: the async guards call this after their check;
+    /// message fields preset at the call site that owns the window.
+    pub(super) fn open_dialog_inner(&mut self, dialog: HistoryDialog, cx: &mut Context<Self>) {
+        if let HistoryDialog::Reset { mode, .. } = &dialog {
+            self.reset_mode = *mode;
+        }
+        self.dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// Closes the pending dialog (Cancel / Escape).
+    fn cancel_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialog = None;
+        cx.notify();
+    }
+
+    /// The dialog's primary answer (Reset/Undo Commit/Save/Drop/Push).
+    fn submit_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.dialog.take() else { return };
+        cx.notify();
+        match dialog {
+            HistoryDialog::Reset { commit, short, .. } => self.run_reset(commit, short, self.reset_mode, cx),
+            HistoryDialog::UndoConfirm { commit, short, summary, .. } => {
+                self.run_undo(commit, short, summary, cx);
+            }
+            HistoryDialog::Reword { commit, short, .. } => {
+                let message = self.message_input.read(cx).value().trim().to_string();
+                if message.is_empty() {
+                    return;
+                }
+                if self._op.is_some() {
+                    return;
+                }
+                let host = ipc::host(cx);
+                self._op = Some(cx.spawn(async move |this, cx| {
+                    let result = ops::reword(&host, commit, message).await;
+                    let _ = this.update(cx, |this: &mut Self, cx| {
+                        this._op = None;
+                        match result {
+                            Ok(_) => {
+                                let t = i18n::text_catalogs(cx);
+                                let title = t.tx("Commit message of {id} changed", &[("id", short.as_str())]).clone();
+                                crate::notifications::notify(
+                                    crate::notifications::NotificationLevel::Info,
+                                    &title,
+                                    None,
+                                );
+                                this.refresh(cx);
+                            }
+                            Err(e) => this.report_failure(&e.message.clone(), cx),
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+            HistoryDialog::DropConfirm { commit, short, parent, .. } => self.run_rewrite(commit, short, parent, cx),
+            HistoryDialog::PushUpTo { commit, .. } => {
+                if self._op.is_some() {
+                    return;
+                }
+                let host = ipc::host(cx);
+                self._op = Some(cx.spawn(async move |this, cx| {
+                    // Push-up-to-here pushes to the first remote (the TS
+                    // runs vcs.push with the revision; PushDialog resolves
+                    // the destination, the row action has none).
+                    let remotes = ops::remotes(&host).await.unwrap_or_default();
+                    let Some(remote) = remotes.first().map(|r| r.name.clone()) else {
+                        let _ = this.update(cx, |this: &mut Self, cx| {
+                            this._op = None;
+                            this.report_failure(&i18n::text_catalogs(cx).tx("No remotes configured", &[]).clone(), cx);
+                        });
+                        return;
+                    };
+                    let result = ops::push_revision(&host, commit, remote).await;
+                    let _ = this.update(cx, |this: &mut Self, cx| {
+                        this._op = None;
+                        match result {
+                            Ok(_) => {
+                                crate::notifications::notify(
+                                    crate::notifications::NotificationLevel::Info,
+                                    &i18n::text_catalogs(cx).tx("Pushed", &[]).clone(),
+                                    None,
+                                );
+                            }
+                            Err(e) => this.report_failure(&e.message.clone(), cx),
+                        }
+                        this.refresh(cx);
+                    });
+                }));
+            }
+        }
+    }
+
+    /// Undo's op (rebase.tsx:118-140): `vcs_undo_commit`, the success
+    /// notice, and the returned message preset into the Commit window
+    /// (`useCommit.setState({ message })` — the PrepareCommitMessage pipe).
+    fn run_undo(&mut self, commit: String, short: String, summary: String, cx: &mut Context<Self>) {
+        if self._op.is_some() {
+            return;
+        }
+        let host = ipc::host(cx);
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result = ops::undo_commit(&host, commit).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this._op = None;
+                match result {
+                    Ok(message) => {
+                        let t = i18n::text_catalogs(cx);
+                        let title = t
+                            .tx(
+                                "Undid commit {id} “{summary}”",
+                                &[("id", short.as_str()), ("summary", summary.as_str())],
+                            )
+                            .clone();
+                        crate::notifications::notify(crate::notifications::NotificationLevel::Info, &title, None);
+                        // rebase.tsx:132-140: the undone message lands in
+                        // the commit box (useCommit.setState({ message })).
+                        cx.emit(HistoryToolWindowEvent::PrepareCommitMessage { message });
+                        this.refresh(cx);
+                    }
+                    Err(e) => this.report_failure(&e.message.clone(), cx),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Reset Current Branch to Here's op (ResetDialog's run): `vcs_operation`
+    /// with Reset + the chosen mode, the TS success notice shape
+    /// ("Reset <branch> to <short> (<mode>)").
+    fn run_reset(&mut self, commit: String, short: String, mode: ide_vcs::ResetMode, cx: &mut Context<Self>) {
+        if self._op.is_some() {
+            return;
+        }
+        let host = ipc::host(cx);
+        let op = ide_host::ops::vcs::GitOperation::Reset { commit, mode };
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let result = ops::operation(&host, op).await;
+            // operations.tsx:752: the success title names the branch —
+            // head, "Detached HEAD" when headCommit is set and head is
+            // not, else "HEAD".
+            let branch = ops::branch_info(&host).await.ok();
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this._op = None;
+                match result {
+                    Ok(_) => {
+                        let t = i18n::text_catalogs(cx);
+                        let mode_word = match mode {
+                            ide_vcs::ResetMode::Soft => "soft",
+                            ide_vcs::ResetMode::Mixed => "mixed",
+                            ide_vcs::ResetMode::Hard => "hard",
+                            ide_vcs::ResetMode::Keep => "keep",
+                        };
+                        let head_word = match &branch {
+                            Some(info) => info.head.clone().unwrap_or_else(|| {
+                                if info.head_commit.is_some() {
+                                    t.tx("Detached HEAD", &[]).clone()
+                                } else {
+                                    "HEAD".to_string()
+                                }
+                            }),
+                            None => "HEAD".to_string(),
+                        };
+                        let title = t
+                            .tx(
+                                "Reset {head} to {rev} ({mode})",
+                                &[("head", head_word.as_str()), ("rev", short.as_str()), ("mode", mode_word)],
+                            )
+                            .clone();
+                        crate::notifications::notify(crate::notifications::NotificationLevel::Info, &title, None);
+                        this.refresh(cx);
+                    }
+                    Err(e) => this.report_failure(&e.message.clone(), cx),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Drop Commit's op (dropCommit over runRebase): the rewrite range
+    /// `base..HEAD` (rewriteHistory, rebase.tsx:165) folded into a plan,
+    /// run through `vcs_operation`'s InteractiveRebase arm. `parent` = the
+    /// commit's first parent (the range base), passed from the taken
+    /// dialog — run_rewrite never reads `self.dialog` (the dialog is gone
+    /// by the time it runs).
+    fn run_rewrite(&mut self, commit: String, short: String, parent: Option<String>, cx: &mut Context<Self>) {
+        if self._op.is_some() {
+            return;
+        }
+        let base = parent;
+        self.dialog = None;
+        let host = ipc::host(cx);
+        let range_str = base.clone().map(|b| format!("{b}..HEAD"));
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let Some(range_str) = range_str else {
+                let _ = this.update(cx, |this: &mut Self, cx| {
+                    this.report_failure(&i18n::text_catalogs(cx).tx("Cannot drop commit", &[]).clone(), cx);
+                });
+                return;
+            };
+            let branch = match ops::branch_info(&host).await {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = this.update(cx, |this: &mut Self, cx| this.report_failure(&e.message.clone(), cx));
+                    return;
+                }
+            };
+            if branch.operation.is_some() {
+                let _ = this.update(cx, |this: &mut Self, cx| {
+                    this.report_failure(&i18n::text_catalogs(cx).tx("Cannot drop commit", &[]).clone(), cx);
+                });
+                return;
+            }
+            let log = match ops::log_range(&host, range_str).await {
+                Ok(log) => log,
+                Err(e) => {
+                    let _ = this.update(cx, |this: &mut Self, cx| this.report_failure(&e.message.clone(), cx));
+                    return;
+                }
+            };
+            let ids = log.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+            let Some(range) = actions::fold_rewrite_range(base, ids) else {
+                let _ = this.update(cx, |this: &mut Self, cx| {
+                    this.report_failure(
+                        &i18n::text_catalogs(cx).tx("The commit is not in the current branch", &[]).clone(),
+                        cx,
+                    );
+                });
+                return;
+            };
+            let entries = actions::drop_plan(&range, &commit);
+            let op = ide_host::ops::vcs::GitOperation::InteractiveRebase { base: range.base, entries };
+            let result = ops::operation(&host, op).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this._op = None;
+                match result {
+                    Ok(_) => {
+                        crate::notifications::notify(
+                            crate::notifications::NotificationLevel::Info,
+                            &i18n::text_catalogs(cx).tx("Dropped commit {id}", &[("id", short.as_str())]).clone(),
+                            None,
+                        );
+                        this.refresh(cx);
+                    }
+                    Err(e) => this.report_failure(&e.message.clone(), cx),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The row context menu (commitMenu.ts over the family), branches.rs's
+    /// build_row_menu shape.
+    fn build_row_menu(weak: gpui_kit::WeakEntity<Self>, menu: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
+        use actions::LogRowAction::*;
+        let items = [
+            CherryPick,
+            Revert,
+            ResetToHere,
+            UndoCommit,
+            EditMessage,
+            DropCommit,
+            SquashCommits,
+            Fixup,
+            SquashInto,
+            PushUpToHere,
+            RebaseOntoCommit,
+            GoToChild,
+            GoToParent,
+            CopyRevision,
+            CopyCommitSubject,
+        ];
+        let mut menu = menu;
+        for action in items {
+            let weak = weak.clone();
+            let title = actions::action_title(cx, action);
+            let danger = matches!(action, DropCommit | ResetToHere);
+            let mut item = PopupMenuItem::new(title).on_click(move |_, window, cx| {
+                weak.update(cx, |this, cx| this.run_row_action(action, window, cx)).ok();
+            });
+            if danger {
+                item = item.danger();
+            }
+            menu = menu.item(item);
+        }
+        menu
+    }
+
+    /// Reports an op failure as an error notification.
+    fn report_failure(&mut self, message: &str, cx: &mut Context<Self>) {
+        crate::notifications::notify(crate::notifications::NotificationLevel::Error, message, None);
+        cx.notify();
+    }
+
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let HistoryState::Loaded(rows) = &self.state else { return };
         if rows.is_empty() {
             return;
         }
-        // Up/Down walk is skipped this slice: no selection state to move.
-        if event.keystroke.key == "enter" {
-            if let Some(&at) = self.expanded.last() {
-                self.toggle_row(at, cx);
+        match event.keystroke.key.as_str() {
+            "down" => {
+                let at = self.selected.map_or(0, |at| (at + 1).min(rows.len() - 1));
+                self.select_row(at, cx);
+                cx.stop_propagation();
             }
-            cx.stop_propagation();
+            "up" => {
+                let at = self.selected.map_or(0, |at| at.saturating_sub(1));
+                self.select_row(at, cx);
+                cx.stop_propagation();
+            }
+            "enter" => {
+                if let Some(at) = self.selected {
+                    self.toggle_row(at, cx);
+                }
+                cx.stop_propagation();
+            }
+            "escape" if self.dialog.is_some() => {
+                self.cancel_dialog(cx);
+                cx.stop_propagation();
+            }
+            _ => {}
         }
     }
 
@@ -457,6 +999,9 @@ impl HistoryToolWindow {
                     .flex()
                     .flex_col()
                     .children(rows.iter().enumerate().map(|(idx, row)| {
+                        // Selection highlight: bg-tree-selected (the tree's
+                        // selected row token).
+                        let selected = self.selected == Some(idx);
                         let commit_row = div()
                             .id(("history-row", idx))
                             .h(px(COMMIT_ROW_HEIGHT))
@@ -466,10 +1011,15 @@ impl HistoryToolWindow {
                             .items_center()
                             .gap(px(spacing.one))
                             .overflow_hidden()
+                            .when(selected, |s| s.bg(theme.palette.bg_tree_selected))
                             .hover(|s| s.bg(theme.palette.bg_tree_hover))
                             .on_click(cx.listener(move |history, _: &ClickEvent, _, cx| {
                                 history.toggle_row(idx, cx);
                             }))
+                            .context_menu({
+                                let weak = cx.entity().downgrade();
+                                move |menu, _window, cx| Self::build_row_menu(weak.clone(), menu, cx)
+                            })
                             .child(
                                 Label::new(row.short_id.clone())
                                     .id(("history-hash", idx))
@@ -482,7 +1032,7 @@ impl HistoryToolWindow {
                                     .id(("history-summary", idx))
                                     .font_family(typography.font_ui)
                                     .text_size(px(typography.fs_small))
-                                    .text_color(theme.ink()),
+                                    .text_color(if selected { theme.ink() } else { theme.ink_secondary() }),
                             )
                             .child(div().id(("history-tail", idx)).flex_1())
                             .child(
@@ -565,7 +1115,7 @@ impl HistoryToolWindow {
                                         ),
                                 );
                             } else {
-                                col = col.child(div().id(("history-files", idx)).flex().flex_col().children(files));
+                                col = col.child(div().id(("history-files", idx)).flex().flex_col().children(files))
                             }
                         }
                         col
@@ -639,6 +1189,245 @@ impl HistoryToolWindow {
             }
         }
     }
+
+    /// The filter bar (FilterBar.tsx): text ("Text or hash") and author
+    /// ("User") fields; the Change subscriptions in `new` debounce and
+    /// commit them (no per-frame work).
+    fn filter_bar(&self, _cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        div()
+            .id("history-filter-bar")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .h(px(BUTTON_HEIGHT))
+            .border_b_1()
+            .border_color(theme.hairline())
+            .child(Input::new(&self.filter_input).id("history-filter-text"))
+            .child(Input::new(&self.author_input).id("history-filter-author"))
+    }
+
+    /// The details pane of the selected commit (CommitDetails.tsx's
+    /// message/branches/refs slice): under the list.
+    fn details_pane(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let Some(details) = &self.details else {
+            return div().id("history-details-empty").flex_none();
+        };
+        let t = i18n::text_catalogs(cx);
+        let branches = if details.branches.is_empty() { String::new() } else { details.branches.join(", ") };
+        div()
+            .id("history-details")
+            .flex_none()
+            .max_h(px(160.0))
+            .overflow_hidden()
+            .border_t_1()
+            .border_color(theme.hairline())
+            .p(px(spacing.two))
+            .flex()
+            .flex_col()
+            .gap(px(spacing.one))
+            .child(
+                Label::new(details.message.clone())
+                    .id("history-details-message")
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink()),
+            )
+            .when(!branches.is_empty(), |el| {
+                el.child(
+                    Label::new(t.tx("Containing branches: {branches}", &[("branches", branches.as_str())]).clone())
+                        .id("history-details-branches")
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                )
+            })
+            .when(!details.refs.is_empty(), |el| {
+                el.child(
+                    Label::new(details.refs.clone())
+                        .id("history-details-refs")
+                        .font_family(typography.font_mono)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint()),
+                )
+            })
+    }
+
+    /// The pending dialog, stashes.rs's centered overlay shape.
+    fn dialog_overlay(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let Some(dialog) = &self.dialog else { return div().id("history-dialog-empty").flex_none() };
+        let t = i18n::text_catalogs(cx);
+        let (title, body, ok_label, danger): (String, Option<String>, String, bool) = match dialog {
+            HistoryDialog::Reset { short, .. } => (
+                t.tx("Reset Current Branch to Here", &[]).clone(),
+                Some(t.tx("Reset {ref} to {commit}?", &[("ref", "HEAD"), ("commit", short.as_str())]).clone()),
+                t.tx("Reset", &[]).clone(),
+                true,
+            ),
+            HistoryDialog::UndoConfirm { warnings, .. } => {
+                (t.tx("Undo Commit", &[]).clone(), Some(warnings.clone()), t.tx("Undo Commit", &[]).clone(), true)
+            }
+            HistoryDialog::Reword { short, .. } => (
+                t.tx("Edit Commit Message", &[]).clone(),
+                Some(t.tx("Edit message for commit {hash}", &[("hash", short.as_str())]).clone()),
+                t.tx("Save", &[]).clone(),
+                false,
+            ),
+            HistoryDialog::DropConfirm { short, summary, .. } => (
+                t.tx("Drop Commit", &[]).clone(),
+                Some(
+                    t.tx(
+                        "Drop commit {id} “{summary}” from the current branch? Its changes are removed.",
+                        &[("id", short.as_str()), ("summary", summary.as_str())],
+                    )
+                    .clone(),
+                ),
+                t.tx("Drop", &[]).clone(),
+                true,
+            ),
+            HistoryDialog::PushUpTo { short, .. } => (
+                t.tx("Push All up to Here", &[]).clone(),
+                Some(t.tx("Push all commits up to {commit}?", &[("commit", short.as_str())]).clone()),
+                t.tx("Push", &[]).clone(),
+                false,
+            ),
+        };
+        let mut overlay = div()
+            .id("history-dialog")
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(spacing.island_gap))
+            .child(
+                div()
+                    .id("history-dialog-card")
+                    .w(px(420.0))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .bg(theme.palette.bg_popup)
+                    .border_1()
+                    .border_color(theme.hairline())
+                    .p(px(spacing.three))
+                    .flex()
+                    .flex_col()
+                    .gap(px(spacing.two))
+                    .child(
+                        Label::new(title)
+                            .id("history-dialog-title")
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink()),
+                    ),
+            );
+        if let Some(body) = body {
+            overlay = overlay.child(
+                div().id("history-dialog-body").child(
+                    Label::new(body)
+                        .id("history-dialog-body-label")
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                ),
+            );
+        }
+        // The message field for the message-editing dialogs.
+        if matches!(dialog, HistoryDialog::Reword { .. }) {
+            overlay = overlay.child(Textarea::new(&self.message_input).h(px(72.0)));
+        }
+        // The reset mode chooser, RESET_MODES as row buttons.
+        if matches!(dialog, HistoryDialog::Reset { .. }) {
+            let mut modes = div().id("history-dialog-modes").flex().flex_col().gap(px(spacing.one));
+            for (label, mode) in actions::RESET_MODES {
+                let active = self.reset_mode == mode;
+                modes = modes.child(
+                    div()
+                        .id(SharedString::from(format!("history-dialog-mode-{label}")))
+                        .h(px(BUTTON_HEIGHT))
+                        .px(px(spacing.two))
+                        .flex()
+                        .items_center()
+                        .rounded(px(IslandsTheme::RADIUS.small))
+                        .when(active, |s| s.bg(theme.palette.bg_tab_selected))
+                        .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                        .role(Role::Button)
+                        .on_click(cx.listener(move |history, _: &ClickEvent, _, cx| {
+                            history.reset_mode = mode;
+                            cx.notify();
+                        }))
+                        .child(
+                            Label::new(t.tx(label, &[]).clone())
+                                .id(SharedString::from(format!("history-dialog-mode-label-{label}")))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink()),
+                        ),
+                );
+            }
+            overlay = overlay.child(modes);
+        }
+        overlay = overlay.child(
+            div()
+                .id("history-dialog-buttons")
+                .flex()
+                .justify_end()
+                .gap(px(spacing.one))
+                .child(
+                    div()
+                        .id("history-dialog-cancel")
+                        .h(px(BUTTON_HEIGHT))
+                        .px(px(spacing.two))
+                        .flex()
+                        .items_center()
+                        .rounded(px(IslandsTheme::RADIUS.control))
+                        .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                        .role(Role::Button)
+                        .on_click(cx.listener(|history, _: &ClickEvent, _, cx| {
+                            history.cancel_dialog(cx);
+                        }))
+                        .child(
+                            Label::new(t.tx("Cancel", &[]).clone())
+                                .id("history-dialog-cancel-label")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_secondary()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("history-dialog-ok")
+                        .h(px(BUTTON_HEIGHT))
+                        .px(px(spacing.two))
+                        .flex()
+                        .items_center()
+                        .rounded(px(IslandsTheme::RADIUS.control))
+                        .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                        .role(Role::Button)
+                        .on_click(cx.listener(move |history, _: &ClickEvent, _, cx| {
+                            history.submit_dialog(cx);
+                        }))
+                        .child(
+                            Label::new(ok_label)
+                                .id("history-dialog-ok-label")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(if danger { theme.danger() } else { theme.ink() }),
+                        ),
+                ),
+        );
+        overlay
+    }
 }
 
 impl Render for HistoryToolWindow {
@@ -693,8 +1482,35 @@ impl Render for HistoryToolWindow {
                             ),
                     ),
             )
+            .child(self.filter_bar(cx))
             .child(self.body(cx))
+            .child(self.details_pane(cx))
+            .child(self.dialog_overlay(cx))
     }
+}
+
+/// Spawns `vcs_log` on the host runtime, the vcs/mod.rs spawn pattern: the op
+/// takes no RequestId, staleness is dropped by a generation counter at fold.
+pub async fn load_log(host: &Arc<ide_host::Host>, query: LogQuery) -> ide_core::IdeResult<Vec<Commit>> {
+    // vcs_log hits tokio spawn_blocking inside the op, so it must run inside
+    // the host runtime, never a bare GPUI executor thread.
+    let inner = host.clone();
+    host.runtime
+        .spawn(async move { ide_host::ops::vcs::vcs_log(&inner, WindowRegistry::MAIN, None, query).await })
+        .await
+        .map_err(|e| ide_core::error::IdeError::internal(e.to_string()))?
+}
+
+/// Spawns `vcs_commit_files` for one commit's expand.
+pub async fn load_commit_files(
+    host: &Arc<ide_host::Host>,
+    commit: String,
+) -> ide_core::IdeResult<Vec<ide_vcs::ChangedFile>> {
+    let inner = host.clone();
+    host.runtime
+        .spawn(async move { ide_host::ops::vcs::vcs_commit_files(&inner, WindowRegistry::MAIN, None, commit).await })
+        .await
+        .map_err(|e| ide_core::error::IdeError::internal(e.to_string()))?
 }
 
 #[cfg(test)]
@@ -809,17 +1625,20 @@ mod tests {
                 assert_eq!(path, PathBuf::from("src/a.rs"));
                 assert_eq!(kind, ide_vcs::ChangeKind::Modified);
             }
+            _ => panic!("expected a file diff event"),
         }
         let added = ChangedFileRow { path: "src/new.rs".into(), old_path: None, kind: ide_vcs::ChangeKind::Added };
         match file_diff_event(row, &added).unwrap() {
             HistoryToolWindowEvent::OpenCommitFileDiff { parent, .. } => {
                 assert_eq!(parent, None, "added file: left side is absent");
             }
+            _ => panic!("expected a file diff event"),
         }
         // Root commit (no parents) with a modified file: also an absent left side.
         let root_rows = fold_commits(&[commit("0000000000", "root", "Ada", 1.0)]);
         match file_diff_event(&root_rows[0], &modified).unwrap() {
             HistoryToolWindowEvent::OpenCommitFileDiff { parent, .. } => assert_eq!(parent, None),
+            _ => panic!("expected a file diff event"),
         }
     }
 
@@ -839,5 +1658,77 @@ mod tests {
         assert_eq!(kind_key(ChangeKind::Added), "Added");
         assert_eq!(kind_key(ChangeKind::Untracked), "Added", "CommitDetails.tsx aliases untracked to added");
         assert_eq!(kind_key(ChangeKind::Conflicted), "Merge conflict");
+    }
+
+    #[test]
+    fn page_query_maps_filters_to_log_query_fields() {
+        // Empty filters: the plain page query, no needles.
+        let q = page_query(&LogFilters::default(), 0);
+        assert_eq!(q.skip, 0);
+        assert_eq!(q.limit, PAGE_LIMIT);
+        assert!(q.author.is_none() && q.text.is_none());
+        // Both set: trimmed needles.
+        let q = page_query(&LogFilters { text: " fix ".into(), author: " Ada ".into() }, 40);
+        assert_eq!(q.skip, 40);
+        assert_eq!(q.author.as_deref(), Some("Ada"));
+        assert_eq!(q.text.as_deref(), Some("fix"));
+    }
+
+    #[test]
+    fn fold_details_joins_message_branches_and_refs() {
+        let details = ide_vcs::LogDetails {
+            message: "subject\n\nbody".into(),
+            containing_branches: vec!["main".into(), "feature".into()],
+            signature: "N".into(),
+            signer: String::new(),
+            key: String::new(),
+            fingerprint: String::new(),
+        };
+        let folded = fold_details(&details, Some(&"HEAD -> main".to_string()));
+        assert_eq!(folded.message, "subject\n\nbody");
+        assert_eq!(folded.branches, vec!["main", "feature"]);
+        assert_eq!(folded.refs, "HEAD -> main");
+        // No refs row: empty, not invented.
+        let bare = fold_details(&details, None);
+        assert_eq!(bare.refs, "");
+    }
+
+    #[test]
+    fn action_ids_and_titles_match_the_ts_literals() {
+        use actions::LogRowAction::*;
+        assert_eq!(actions::action_id(CherryPick), "vcs.log.cherryPick");
+        assert_eq!(actions::action_id(Revert), "vcs.log.revert");
+        assert_eq!(actions::action_id(ResetToHere), "vcs.log.resetToHere");
+        assert_eq!(actions::action_id(UndoCommit), "vcs.log.undoCommit");
+        assert_eq!(actions::action_id(EditMessage), "vcs.log.editMessage");
+        assert_eq!(actions::action_id(DropCommit), "vcs.log.dropCommit");
+        assert_eq!(actions::action_id(SquashCommits), "vcs.log.squashCommits");
+        assert_eq!(actions::action_id(Fixup), "vcs.log.fixup");
+        assert_eq!(actions::action_id(SquashInto), "vcs.log.squashInto");
+        assert_eq!(actions::action_id(PushUpToHere), "vcs.log.pushUpToHere");
+        assert_eq!(actions::action_id(RebaseOntoCommit), "vcs.log.rebaseOntoCommit");
+        assert_eq!(actions::action_id(GoToChild), "vcs.log.goToChild");
+        assert_eq!(actions::action_id(GoToParent), "vcs.log.goToParent");
+        assert_eq!(actions::action_id(CopyRevision), "vcs.log.copyRevision");
+        assert_eq!(actions::action_id(CopyCommitSubject), "vcs.log.copyCommitSubject");
+    }
+
+    #[test]
+    fn fold_rewrite_range_flips_to_oldest_first_and_refuses_empty() {
+        // log returns newest-first; the range is oldest-first, HEAD last.
+        let range = actions::fold_rewrite_range(Some("base".into()), vec!["head".into(), "mid".into()]);
+        assert_eq!(range.unwrap().commits, vec!["mid", "head"]);
+        assert!(actions::fold_rewrite_range(None, Vec::new()).is_none(), "empty range refuses");
+    }
+
+    #[test]
+    fn drop_plan_marks_only_the_dropped_commit() {
+        let range = actions::fold_rewrite_range(None, vec!["c3".into(), "c2".into(), "c1".into()]).unwrap();
+        let plan = actions::drop_plan(&range, "c2");
+        let actions_of: Vec<_> = plan.iter().map(|e| e.action).collect();
+        assert_eq!(
+            actions_of,
+            vec![ide_vcs::RebaseAction::Pick, ide_vcs::RebaseAction::Drop, ide_vcs::RebaseAction::Pick]
+        );
     }
 }

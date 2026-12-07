@@ -618,23 +618,32 @@ impl Shell {
         let history: Entity<HistoryToolWindow> = cx.new(|cx| HistoryToolWindow::new(window, cx));
         let history_host = ide_gpui::platform::ipc::host(cx);
         cx.subscribe_in(&history, window, move |shell, _, event, window, cx| {
-            let HistoryToolWindowEvent::OpenCommitFileDiff { commit_id, short_id, parent, path, old_path, kind } =
-                event;
-            let root =
-                history_host.project(WindowRegistry::MAIN).map(|project| project.root.clone()).unwrap_or_default();
-            let joined = root.join(path);
-            let before_path = old_path.as_ref().map(|old| root.join(old)).unwrap_or_else(|| joined.clone());
-            shell.open_commit_file_diff(
-                history_host.clone(),
-                commit_id.clone(),
-                short_id.clone(),
-                parent.clone(),
-                joined,
-                before_path,
-                (*kind).into(),
-                window,
-                cx,
-            );
+            match event {
+                HistoryToolWindowEvent::OpenCommitFileDiff { commit_id, short_id, parent, path, old_path, kind } => {
+                    let root = history_host
+                        .project(WindowRegistry::MAIN)
+                        .map(|project| project.root.clone())
+                        .unwrap_or_default();
+                    let joined = root.join(path);
+                    let before_path = old_path.as_ref().map(|old| root.join(old)).unwrap_or_else(|| joined.clone());
+                    shell.open_commit_file_diff(
+                        history_host.clone(),
+                        commit_id.clone(),
+                        short_id.clone(),
+                        parent.clone(),
+                        joined,
+                        before_path,
+                        (*kind).into(),
+                        window,
+                        cx,
+                    );
+                }
+                HistoryToolWindowEvent::PrepareCommitMessage { message } => {
+                    // prepareFixup (rebase.tsx:536): preset the Commit
+                    // window's message and activate it.
+                    shell.apply_commit_message(message.clone(), window, cx);
+                }
+            }
         })
         .detach();
         let structure: Entity<StructureToolWindow> = cx.new(|cx| StructureToolWindow::new(window, cx));
@@ -1661,6 +1670,16 @@ impl Shell {
     /// backend's VcsChanged emission stays the fallback refresh path.
     fn open_branches_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_branches_popup_inner(false, window, cx);
+    }
+
+    /// prepareFixup's shell side (rebase.tsx:536): set the Commit window's
+    /// message field to `message` and activate the window (openCommit).
+    fn apply_commit_message(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let ShellState::Ready { vcs, .. } = &self.state {
+            let vcs = vcs.clone();
+            self.activate_left_window(LeftWindow::Commit, window, cx);
+            vcs.update(cx, |vcs, cx| vcs.set_commit_message(message, window, cx));
+        }
     }
 
     /// vcs.stash (Stash Changes…, actions.tsx:1548) and vcs.unstash
@@ -4165,6 +4184,41 @@ impl Shell {
                 overlay.update(cx, |overlay, cx| overlay.uitest_open_unstash(window, cx));
                 Ok(())
             }
+            Action::LogSelect(at) => {
+                let ShellState::Ready { history, .. } = &self.state else {
+                    return Err("log_select: the shell is not ready".into());
+                };
+                let history = history.clone();
+                history.update(cx, |history, cx| history.uitest_select(*at, cx));
+                Ok(())
+            }
+            Action::LogRun(name) => {
+                let ShellState::Ready { history, .. } = &self.state else {
+                    return Err("log_run: the shell is not ready".into());
+                };
+                let action = uitest::log_action(name).ok_or_else(|| format!("log_run: unknown action '{name}'"))?;
+                let history = history.clone();
+                history.update(cx, |history, cx| history.run_row_action(action, window, cx));
+                Ok(())
+            }
+            Action::LogFilter(text) => {
+                let ShellState::Ready { history, .. } = &self.state else {
+                    return Err("log_filter: the shell is not ready".into());
+                };
+                let history = history.clone();
+                history.update(cx, |history, cx| history.uitest_set_filters(text.clone(), String::new(), window, cx));
+                Ok(())
+            }
+            Action::LogExpectDialog(kind) => {
+                let ShellState::Ready { history, .. } = &self.state else {
+                    return Err("log_expect_dialog: the shell is not ready".into());
+                };
+                let actual = history.read(cx).dialog_kind();
+                if actual != *kind {
+                    return Err(format!("log_expect_dialog: expected kind {kind}, got {actual}"));
+                }
+                Ok(())
+            }
             Action::StashSelectEntry(index) => {
                 let Some(overlay) = self.stashes_overlay.clone() else {
                     return Err("stash_select_entry: the Stashes overlay is not open".into());
@@ -5594,6 +5648,12 @@ impl Shell {
                     }
                 })
                 .detach();
+            }
+            A::HistoryRowAction(action) => {
+                if let ShellState::Ready { history, .. } = &self.state {
+                    let history = history.clone();
+                    history.update(cx, |history, cx| history.run_row_action(action, window, cx));
+                }
             }
             A::ActivateGit => self.activate_bottom_window(BottomWindow::Git, window, cx),
             A::ActivateTerminal => self.activate_bottom_window(BottomWindow::Terminal, window, cx),

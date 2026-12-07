@@ -116,6 +116,10 @@ pub enum ShellAction {
     /// vcs.ignoreBlameRevision (Ignore Revision, annotateRevision.ts):
     /// add the caret line's commit to the blame ignore file.
     IgnoreBlameRevision,
+    /// vcs.log.* row-action family (slice 3): run one action over the
+    /// history pane's selected commit. The variant carries the log
+    /// action; the ids map one-to-one in install_vcs.
+    HistoryRowAction(crate::history::actions::LogRowAction),
     RepeatDocSearch(bool),
     OpenDocSearch(bool),
     ShowHoverAtCaret,
@@ -759,6 +763,33 @@ fn install_vcs(cx: &App) {
         cx,
         spec("vcs.ignoreBlameRevision", "Ignore Revision", Some(EDITOR_WHEN), None, ShellAction::IgnoreBlameRevision),
     );
+    // vcs.log.* row-action family (slice 3, historyActions.tsx:384-700):
+    // palette/menu entries over the history pane's selected commit; the
+    // TS ships no preset bindings. `vcsAvailable && historySelection`
+    // would be the honest when, but the port has no historySelection
+    // context key yet, so the run_row_action no-selection path notifies
+    // (the reference's palette guard).
+    use crate::history::actions::LogRowAction as L;
+    let log_specs = [
+        ("vcs.log.cherryPick", "Cherry-Pick", L::CherryPick),
+        ("vcs.log.revert", "Revert Commit", L::Revert),
+        ("vcs.log.resetToHere", "Reset Current Branch to Here…", L::ResetToHere),
+        ("vcs.log.undoCommit", "Undo Commit…", L::UndoCommit),
+        ("vcs.log.editMessage", "Edit Commit Message…", L::EditMessage),
+        ("vcs.log.dropCommit", "Drop Commit", L::DropCommit),
+        ("vcs.log.squashCommits", "Squash Commits…", L::SquashCommits),
+        ("vcs.log.fixup", "Fixup…", L::Fixup),
+        ("vcs.log.squashInto", "Squash Into…", L::SquashInto),
+        ("vcs.log.pushUpToHere", "Push All up to Here…", L::PushUpToHere),
+        ("vcs.log.rebaseOntoCommit", "Rebase Current Branch onto Selected Commit", L::RebaseOntoCommit),
+        ("vcs.log.goToChild", "Go to Child Commit", L::GoToChild),
+        ("vcs.log.goToParent", "Go to Parent Commit", L::GoToParent),
+        ("vcs.log.copyRevision", "Copy Revision Number", L::CopyRevision),
+        ("vcs.log.copyCommitSubject", "Copy Commit Subject", L::CopyCommitSubject),
+    ];
+    for (id, title, action) in log_specs {
+        register(cx, spec(id, title, Some("vcsAvailable"), None, ShellAction::HistoryRowAction(action)));
+    }
     // run.rerun's old run.is_focused gate is replaced by when; the Meta+R
     // collision with find.replaceInFile resolves by these clauses.
     register(
