@@ -974,6 +974,11 @@ impl ProjectTree {
             .gap(px(spacing.one))
             .overflow_hidden()
             .when_some(self.row_bg(&row, focused), |el, bg| el.bg(bg))
+            // The reference roves rows inside a tabIndex-0 container
+            // (ui/Tree.tsx:860); the port keeps focus on the container, so
+            // the keyboard-focused selection carries the focus ring the way
+            // the settings page list does (settings/mod.rs).
+            .when(focused && selected, |el| el.border_1().border_color(self.theme.palette.focus_ring))
             .hover(|s| if selected { s } else { s.bg(theme.palette.bg_tree_hover) })
             .on_click(cx.listener(move |tree, _: &ClickEvent, _, cx| {
                 tree.activate_row(&row.path.clone(), cx);

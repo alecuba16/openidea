@@ -9481,6 +9481,7 @@
   "Open {path} in a new window": "在新窗口中打开 {path}",
   "Unload All": "全部卸载",
   "MCP Server Settings…": "MCP 服务器设置…",
+  "MCP Server": "MCP 服务器",
   "The MCP server is off": "MCP 服务器已关闭",
   "Archived ({count})": "归档({count})",
   "Insert": "插入",

@@ -1071,13 +1071,16 @@ impl AutomationsPane {
         let tx = i18n::text_catalogs(cx);
         // The status text, RunStatusGlyph's aria labels
         // (AutomationsEditor.tsx:903-910).
-        let status = match run.status {
-            AutomationRunStatus::Running => "Running",
-            AutomationRunStatus::NeedsInput => "Needs approval",
-            AutomationRunStatus::Completed => "Completed",
-            AutomationRunStatus::Failed => "Failed",
-            AutomationRunStatus::Cancelled => "Cancelled",
-        };
+        let status = tx.tx(
+            match run.status {
+                AutomationRunStatus::Running => "Running",
+                AutomationRunStatus::NeedsInput => "Needs approval",
+                AutomationRunStatus::Completed => "Completed",
+                AutomationRunStatus::Failed => "Failed",
+                AutomationRunStatus::Cancelled => "Cancelled",
+            },
+            &[],
+        );
         let task = run.task_id.clone();
         let run_read_id = run.id.clone();
         // Manual run / Scheduled run, AutomationsEditor.tsx:757.

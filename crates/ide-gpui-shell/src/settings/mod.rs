@@ -338,7 +338,10 @@ impl Render for SettingsWindow {
         let tx = i18n::text_catalogs(cx);
         let error_banner = self.error.as_ref().map(|(_, message)| {
             div().id("settings-error").px(px(spacing.two)).py(px(spacing.one)).child(
-                Label::new(message)
+                // Backend errors arrive as English text, not catalog keys; tx
+                // passes unknown text through unchanged, so localized
+                // validation messages stay intact.
+                Label::new(tx.tx(message, &[]))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))
                     .text_color(theme.danger()),
@@ -495,7 +498,7 @@ impl Render for SettingsWindow {
                                     .flex_col()
                                     .gap(px(spacing.one))
                                     .child(
-                                        Label::new(self.page.title())
+                                        Label::new(tx.tx(self.page.title(), &[]))
                                             .font_family(typography.font_ui)
                                             .text_size(px(typography.fs_ui))
                                             .text_color(theme.ink()),

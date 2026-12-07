@@ -3878,6 +3878,7 @@ impl Shell {
         for (idx, entry) in tabs.entries().iter().enumerate() {
             let path = entry.path.clone();
             let close_path = entry.path.clone();
+            let close_key_path = entry.path.clone();
             // The strip's label, tab_label (tabs.rs): the file name for
             // files, the kind's own title for kind tabs (agents/index.ts:195
             // "Agent", github/index.ts:349 "Timeline"), stripped of the
@@ -3991,9 +3992,19 @@ impl Shell {
             // the glyph, hidden until the row hovers or the tab is the
             // selected one; the click closes this tab whatever its state.
             if !entry.pinned && close_x_visible(entry.active, self.hovered_tab == Some(idx)) {
+                // The close affordance is a real button (Tabs.tsx:577
+                // IconButton): role, tab stop, aria label, Enter/Space
+                // activation and a visible focus ring, the notification
+                // buttons' pattern (notifications/mod.rs).
+                let close_focus = cx.focus_handle().tab_stop(true).tab_index(0);
+                let close_aria = i18n::text_catalogs(cx).tx("Close Tab", &[]);
                 tab = tab.child(
                     div()
                         .id(("tab-close", idx))
+                        .role(gpui_kit::gpui::accesskit::Role::Button)
+                        .aria_label(close_aria)
+                        .track_focus(&close_focus)
+                        .tab_index(0)
                         .flex()
                         .flex_none()
                         .items_center()
@@ -4004,11 +4015,20 @@ impl Shell {
                         // .close:hover grows the affordance; the row wash token
                         // keeps the hover baseline butterfly set.
                         .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                        .focus_visible(|s| {
+                            s.border_1().border_color(theme.focus_ring()).bg(theme.palette.bg_toolbar_hover)
+                        })
                         .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
                             // Claim the click so the tab row's own activate
                             // handler never runs and reopens the closed file.
                             cx.stop_propagation();
                             shell.close_tab_at(&close_path.clone(), window, cx);
+                        }))
+                        .on_key_down(cx.listener(move |shell, event: &gpui_kit::KeyDownEvent, window, cx| {
+                            if matches!(event.keystroke.key.as_ref(), "enter" | "space") {
+                                cx.stop_propagation();
+                                shell.close_tab_at(&close_key_path.clone(), window, cx);
+                            }
                         }))
                         .child(
                             Label::new("\u{2715}")
