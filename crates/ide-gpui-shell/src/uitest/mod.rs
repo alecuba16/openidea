@@ -254,6 +254,11 @@ pub enum Action {
     LogFilter(String),
     /// Assert the history pane's pending dialog kind (log_expect_dialog).
     LogExpectDialog(u8),
+    /// The unavailable-repos banner's root count (0 = absent), from the
+    /// commit tool window's last refresh.
+    ExpectUnavailableBanner(usize),
+    /// The banner's Retry on the commit tool window.
+    UnavailableRetry,
     /// The list's selected row change.
     StashSelectRow(usize),
     /// The list's pending confirm select: 0 = the danger confirm's ok,
@@ -810,6 +815,8 @@ impl Action {
             Action::StashSetBranch(_) => "stash_set_branch",
             Action::StashSubmitUnstash => "stash_submit_unstash",
             Action::LogSelect(_) => "log_select",
+            Action::ExpectUnavailableBanner(_) => "expect_unavailable_banner",
+            Action::UnavailableRetry => "unavailable_retry",
             Action::LogRun(_) => "log_run",
             Action::LogFilter(_) => "log_filter",
             Action::LogExpectDialog(_) => "log_expect_dialog",
@@ -1330,6 +1337,12 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                     .parse()
                     .map_err(|_| format!("line {}: log_expect_dialog needs a kind 0-5, got '{}'", idx + 1, rest))?,
             ),
+            "expect_unavailable_banner" => {
+                Action::ExpectUnavailableBanner(arg(verb, rest, idx)?.parse().map_err(|_| {
+                    format!("line {}: expect_unavailable_banner needs a count, got '{}'", idx + 1, rest)
+                })?)
+            }
+            "unavailable_retry" => Action::UnavailableRetry,
             "stash_toggle_keep" => Action::StashToggleKeep,
             "stash_toggle_untracked" => Action::StashToggleUntracked,
             "stash_submit_create" => Action::StashSubmitCreate,

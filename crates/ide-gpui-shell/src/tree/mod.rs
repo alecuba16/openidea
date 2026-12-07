@@ -428,6 +428,15 @@ impl ProjectTree {
         &self.snapshot.name
     }
 
+    /// project.refresh ("Reload Project Tree from Disk",
+    /// project-tree/actions.ts:739): refetch the root listing. The banner's
+    /// Retry rides this as its project-side half; the unavailable-repo
+    /// case clears on the next listing fold.
+    pub fn rescan_root(&mut self, cx: &mut Context<Self>) {
+        let root = self.model.root().to_path_buf();
+        self.fetch(root, cx);
+    }
+
     /// The tree's model root (the project root), for the shell's scope math.
     pub fn model_root(&self) -> &Path {
         self.model.root()

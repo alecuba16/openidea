@@ -20,8 +20,8 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
@@ -83,6 +83,12 @@ pub enum HistoryToolWindowEvent {
     /// commit's page on the web UI of the current branch's remote — the
     /// shell builds the URL and opens it.
     OpenCommitInBrowser { commit_id: String },
+    /// UnavailableReposBanner.tsx's Retry: the pane reloads its first page;
+    /// the shell routes the project side.
+    BannerRetry,
+    /// UnavailableReposBanner.tsx's Directory Mappings…: the shell opens
+    /// Settings on the Version Control page.
+    BannerMappings,
 }
 
 impl EventEmitter<HistoryToolWindowEvent> for HistoryToolWindow {}
@@ -336,6 +342,9 @@ pub struct HistoryToolWindow {
     /// The undo precheck's branch-info load (run_undo_commit), the
     /// `_nav_load` pattern.
     _precheck: Option<Task<()>>,
+    /// The mapped repositories that are unreachable (store.ts:376-384):
+    /// the banner's data, loaded in the same refresh cycle as the log.
+    unavailable_roots: Vec<PathBuf>,
 }
 
 impl HistoryToolWindow {
@@ -383,6 +392,7 @@ impl HistoryToolWindow {
             _filter_debounce: None,
             _op: None,
             _precheck: None,
+            unavailable_roots: Vec::new(),
         };
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|window, cx| {
@@ -420,6 +430,36 @@ impl HistoryToolWindow {
     pub fn uitest_row_commit(&self, at: u32) -> Option<String> {
         let HistoryState::Loaded(rows) = &self.state else { return None };
         rows.get(at as usize).map(|row| row.id.clone())
+    }
+
+    /// The unreachable mapped repositories (the uitest assert's data).
+    pub fn unavailable_roots(&self) -> &[PathBuf] {
+        &self.unavailable_roots
+    }
+
+    /// The unavailable-repositories banner (UnavailableReposBanner.tsx,
+    /// GitLog.tsx:353 mount): above the toolbar whenever any mapped
+    /// repository is unreachable. Retry reloads the page; the events carry
+    /// the shell's halves (project refresh, settings page).
+    fn unavailable_banner(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.unavailable_roots.is_empty() {
+            return div().id("unavailable-repos-banner-absent").into_any_element();
+        }
+        let loading = matches!(self.state, HistoryState::Loading);
+        let roots = self.unavailable_roots.clone();
+        crate::vcs::unavailable::banner_view(
+            &roots,
+            loading,
+            cx,
+            cx.listener(|this, _: &gpui_kit::gpui::ClickEvent, _, cx| {
+                // The pane's own half of Retry: reload the first page.
+                this.refresh(cx);
+                cx.emit(HistoryToolWindowEvent::BannerRetry);
+            }),
+            cx.listener(|_, _: &gpui_kit::gpui::ClickEvent, _, cx| {
+                cx.emit(HistoryToolWindowEvent::BannerMappings);
+            }),
+        )
     }
 
     /// The pending dialog kind for asserts: 0 none, 1 reset, 2 reword,
@@ -481,12 +521,14 @@ impl HistoryToolWindow {
         let generation = self.generation;
         let query = page_query(&self.filters, 0);
         let load = cx.spawn(async move |this, cx| {
-            let result = load_log(&host, query).await;
+            let (result, unavailable) =
+                tokio::join!(load_log(&host, query), crate::vcs::unavailable::load_unavailable_roots(&host));
             let _ = this.update(cx, move |history: &mut Self, cx| {
                 // A newer refresh ran: this fold is stale, drop it.
                 if history.generation != generation {
                     return;
                 }
+                history.unavailable_roots = unavailable;
                 history.state = match result {
                     Ok(commits) => HistoryState::Loaded(fold_commits(&commits)),
                     Err(e) => HistoryState::Failed(e.to_string()),
@@ -1465,6 +1507,7 @@ impl Render for HistoryToolWindow {
             .flex_col()
             .relative()
             .when(matches!(self.state, HistoryState::Loading), |el| el)
+            .child(self.unavailable_banner(cx))
             .child(
                 div()
                     .id("history-toolbar")
