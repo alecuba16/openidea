@@ -93,6 +93,17 @@
 //! no_review_toolbar           assert it does not
 //! ```
 //!
+//! remote verbs (A5-5, the remote overlay — vcs.fetch / vcs.push / vcs.pull):
+//! remote_open <fetch|push|pull>  open the overlay on the fetch op (it
+//!                               starts at once) or the Push / Pull dialog
+//! remote_set_remote <name>      set the Push dialog's Remote field
+//! remote_set_target <branch>    set the Push dialog's Target branch field
+//! remote_toggle_force          toggle the Push dialog's Force push
+//! remote_toggle_upstream       toggle the Push dialog's Set upstream
+//! remote_toggle_rebase         toggle the Pull dialog's Rebase
+//! remote_submit                submit the open dialog (Push / Pull)
+//! remote_cancel                cancel the running op (Esc's seam)
+//!
 //! stash verbs (A6-1, the Stashes overlay — vcs.stash / vcs.unstash):
 //! stash_open <create|list>  open the Stashes overlay on the Stash
 //!                            Changes dialog (create) or the list (list)
@@ -202,6 +213,20 @@ pub enum Action {
     StashClear,
     /// The Stashes overlay rows assert (A6-1).
     ExpectStashRows(usize),
+    /// The remote overlay open (A5-5): on the fetch op, the Push dialog
+    /// or the Pull dialog.
+    RemoteOpen(u8),
+    /// The remote overlay's push dialog fields (A5-5).
+    RemoteSetRemote(String),
+    RemoteSetTarget(String),
+    /// The push dialog's Force push / Set upstream toggles (A5-5).
+    RemoteToggleForce,
+    RemoteToggleUpstream,
+    /// The pull dialog's Rebase toggle (A5-5).
+    RemoteToggleRebase,
+    /// The open dialog's submit / the running op's cancel (A5-5).
+    RemoteSubmit,
+    RemoteCancel,
     /// The Stashes overlay view assert: 1 list, 2 create, 3 unstash.
     ExpectStashView(u8),
     /// The Stashes overlay confirm assert: 0 none, 1 drop, 2 clear,
@@ -415,6 +440,14 @@ impl Action {
             Action::ExpectBranchUndo(_) => "expect_branch_undo",
             Action::ExpectBranchForm(_) => "expect_branch_form",
             Action::StashOpen(_) => "stash_open",
+            Action::RemoteOpen(_) => "remote_open",
+            Action::RemoteSetRemote(_) => "remote_set_remote",
+            Action::RemoteSetTarget(_) => "remote_set_target",
+            Action::RemoteToggleForce => "remote_toggle_force",
+            Action::RemoteToggleUpstream => "remote_toggle_upstream",
+            Action::RemoteToggleRebase => "remote_toggle_rebase",
+            Action::RemoteSubmit => "remote_submit",
+            Action::RemoteCancel => "remote_cancel",
             Action::StashSetMessage(_) => "stash_set_message",
             Action::StashToggleKeep => "stash_toggle_keep",
             Action::StashToggleUntracked => "stash_toggle_untracked",
@@ -760,6 +793,22 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                     _ => return Err(format!("line {}: stash_open needs create|list, got '{}'", idx + 1, which)),
                 }
             }
+            "remote_open" => {
+                let which = arg(verb, rest, idx)?;
+                match which.as_str() {
+                    "fetch" => Action::RemoteOpen(1),
+                    "push" => Action::RemoteOpen(2),
+                    "pull" => Action::RemoteOpen(3),
+                    _ => return Err(format!("line {}: remote_open needs fetch|push|pull, got '{}'", idx + 1, which)),
+                }
+            }
+            "remote_set_remote" => Action::RemoteSetRemote(arg(verb, rest, idx)?.to_string()),
+            "remote_set_target" => Action::RemoteSetTarget(arg(verb, rest, idx)?.to_string()),
+            "remote_toggle_force" => Action::RemoteToggleForce,
+            "remote_toggle_upstream" => Action::RemoteToggleUpstream,
+            "remote_toggle_rebase" => Action::RemoteToggleRebase,
+            "remote_submit" => Action::RemoteSubmit,
+            "remote_cancel" => Action::RemoteCancel,
             "stash_set_message" => Action::StashSetMessage(arg(verb, rest, idx)?.to_string()),
             "stash_toggle_keep" => Action::StashToggleKeep,
             "stash_toggle_untracked" => Action::StashToggleUntracked,

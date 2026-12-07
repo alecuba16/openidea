@@ -188,6 +188,9 @@ struct Shell {
     /// The open Stashes overlay (vcs.stash / vcs.unstash, A6-1): the stash
     /// list, Stash Changes dialog, Unstash dialog and the typed confirms.
     stashes_overlay: Option<Entity<ide_gpui_shell::vcs::stashes::StashesOverlay>>,
+    /// The Fetch/Pull/Push overlay (A5-5): `vcs.fetch` opens it on a
+    /// fetch, `vcs.push` / `vcs.pull` on their dialogs.
+    remote_overlay: Option<Entity<ide_gpui_shell::vcs::remote::RemoteOverlay>>,
     /// The Notifications tool window (right slot, activate.ts:98's
     /// "notifications"); mounted once, shown/hidden by right_window.
     notifications: Option<Entity<NotificationsToolWindow>>,
@@ -1737,6 +1740,65 @@ impl Shell {
             }
         });
         self.stashes_overlay = Some(overlay);
+        cx.notify();
+    }
+
+    /// vcs.fetch / vcs.push / vcs.pull (actions.tsx:574/599/685, A5-5):
+    /// mount the remote overlay. `fetch` starts the fetch op at once
+    /// (FetchButton's vcs.fetch); `push` / `pull` land on their dialogs
+    /// (PushDialog / PullDialog over `vcs_push_target_choices`).
+    fn open_remote(
+        &mut self,
+        action: ide_gpui_shell::vcs::remote::RemoteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        if let Some(overlay) = self.remote_overlay.clone() {
+            // Already up: run the action on it (the busy gate rejects a
+            // second op while one runs, runRemote's one-at-a-time rule).
+            overlay.update(cx, |overlay, cx| overlay.run_action(action, window, cx));
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let overlay = cx.new(|cx| ide_gpui_shell::vcs::remote::RemoteOverlay::new(host, window, cx));
+        cx.subscribe_in(&overlay, window, |shell, _, event: &ide_gpui_shell::vcs::remote::RemoteEvent, window, cx| {
+            use ide_gpui_shell::vcs::remote::RemoteEvent;
+            match event {
+                RemoteEvent::Done { title, lines, .. } => {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Info,
+                        title,
+                        (!lines.is_empty()).then(|| lines.join("\n")),
+                    );
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                RemoteEvent::Failed { message } => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                RemoteEvent::PushRejected { message } => {
+                    // The rejected-push recovery rounds stay a declared
+                    // non-goal; the shell names the failure (ops.ts
+                    // isPushRejected).
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                RemoteEvent::Closed => {
+                    shell.remote_overlay = None;
+                    shell.focus_editor_after_overlay(window, cx);
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        overlay.update(cx, |overlay, cx| overlay.run_action(action, window, cx));
+        self.remote_overlay = Some(overlay);
         cx.notify();
     }
 
@@ -3904,6 +3966,72 @@ impl Shell {
                 self.open_stashes(*on_create, window, cx);
                 Ok(())
             }
+            Action::RemoteOpen(which) => {
+                use ide_gpui_shell::vcs::remote::RemoteAction;
+                let action = match which {
+                    1 => RemoteAction::Fetch,
+                    2 => RemoteAction::OpenPush,
+                    _ => RemoteAction::OpenPull,
+                };
+                self.open_remote(action, window, cx);
+                Ok(())
+            }
+            Action::RemoteSetRemote(value) => {
+                let Some(overlay) = self.remote_overlay.clone() else {
+                    return Err("remote_set_remote: the remote overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_remote(value, window, cx));
+                Ok(())
+            }
+            Action::RemoteSetTarget(value) => {
+                let Some(overlay) = self.remote_overlay.clone() else {
+                    return Err("remote_set_target: the remote overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_target(value, window, cx));
+                Ok(())
+            }
+            Action::RemoteToggleForce => {
+                let Some(overlay) = self.remote_overlay.clone() else {
+                    return Err("remote_toggle_force: the remote overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_toggle_force(cx));
+                Ok(())
+            }
+            Action::RemoteToggleUpstream => {
+                let Some(overlay) = self.remote_overlay.clone() else {
+                    return Err("remote_toggle_upstream: the remote overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_toggle_setup_upstream(cx));
+                Ok(())
+            }
+            Action::RemoteToggleRebase => {
+                let Some(overlay) = self.remote_overlay.clone() else {
+                    return Err("remote_toggle_rebase: the remote overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_toggle_rebase(cx));
+                Ok(())
+            }
+            Action::RemoteSubmit => {
+                let Some(overlay) = self.remote_overlay.clone() else {
+                    return Err("remote_submit: the remote overlay is not open".into());
+                };
+                let view = overlay.read(cx).view_kind();
+                overlay.update(cx, |overlay, cx| {
+                    if view == 4 {
+                        overlay.uitest_submit_pull(cx);
+                    } else {
+                        overlay.uitest_submit_push(cx);
+                    }
+                });
+                Ok(())
+            }
+            Action::RemoteCancel => {
+                let Some(overlay) = self.remote_overlay.clone() else {
+                    return Err("remote_cancel: the remote overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_cancel(cx));
+                Ok(())
+            }
             Action::StashSetMessage(value) => {
                 let Some(overlay) = self.stashes_overlay.clone() else {
                     return Err("stash_set_message: the Stashes overlay is not open".into());
@@ -4831,6 +4959,8 @@ impl Shell {
             "projectTrustDialog" => self.trust_overlay.is_some(),
             "scratchChooser" => self.scratch_chooser.is_some(),
             "branchesPopup" => self.branch_popup.is_some(),
+            "stashesOverlay" => self.stashes_overlay.is_some(),
+            "remoteOverlay" => self.remote_overlay.is_some(),
             "diff" => self.diff_view.is_some(),
             "quickDocumentation" => self
                 .uitest_editor()
@@ -5298,6 +5428,9 @@ impl Shell {
             A::OpenNewBranchForm => self.open_new_branch_form(window, cx),
             A::OpenStashCreate => self.open_stashes(true, window, cx),
             A::OpenStashList => self.open_stashes(false, window, cx),
+            A::OpenRemoteFetch => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::Fetch, window, cx),
+            A::OpenRemotePush => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::OpenPush, window, cx),
+            A::OpenRemotePull => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::OpenPull, window, cx),
             A::ActivateGit => self.activate_bottom_window(BottomWindow::Git, window, cx),
             A::ActivateTerminal => self.activate_bottom_window(BottomWindow::Terminal, window, cx),
             A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),
@@ -6539,6 +6672,9 @@ impl Render for Shell {
                     .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.remote_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.run_anything.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
@@ -7085,6 +7221,7 @@ fn main() {
                         branch_popup: None,
                         _branch_load: None,
                         stashes_overlay: None,
+                        remote_overlay: None,
                         notifications: None,
                         zoom: 100,
                         bookmarks: Arc::new(Mutex::new(Vec::new())),
@@ -7750,6 +7887,7 @@ mod tests {
             branch_popup: None,
             _branch_load: None,
             stashes_overlay: None,
+            remote_overlay: None,
             notifications: None,
             zoom: 100,
             bookmarks: Arc::new(Mutex::new(Vec::new())),

@@ -13009,5 +13009,11 @@
   "Branch name must not be empty": "分支名称不能为空",
   "Invalid branch name": "无效的分支名称",
   "Branch name contains invalid characters": "分支名称包含无效字符",
-  "Enter a new name": "请输入新的名称"
+  "Enter a new name": "请输入新的名称",
+  "Force push": "强制推送",
+  "Target branch:": "目标分支：",
+  "Git Remote Operations": "Git 远程操作",
+  "Incoming commits: {count}": "传入提交：{count}",
+  "Outgoing commits: {count}": "传出提交：{count}",
+  "{count} dropped": "已丢弃 {count} 行"
 }

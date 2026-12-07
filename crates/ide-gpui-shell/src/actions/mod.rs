@@ -82,6 +82,15 @@ pub enum ShellAction {
     /// vcs.unstash (Unstash Changes…, actions.tsx:1652, A6-1): open the
     /// Stashes overlay on the list (the Unstash dialog's entry point).
     OpenStashList,
+    /// vcs.fetch (Fetch, actions.tsx:685, A5-5): open the remote overlay
+    /// and start the fetch op at once (FetchButton's fetch).
+    OpenRemoteFetch,
+    /// vcs.push (Push…, actions.tsx:574, A5-5): open the remote overlay
+    /// on the Push dialog (PushDialog over vcs_push_target_choices).
+    OpenRemotePush,
+    /// vcs.pull (Pull…, actions.tsx:599, A5-5): open the remote overlay
+    /// on the Pull dialog (the upstream, with or without rebase).
+    OpenRemotePull,
     RepeatDocSearch(bool),
     OpenDocSearch(bool),
     ShowHoverAtCaret,
@@ -611,6 +620,12 @@ fn install_vcs(cx: &App) {
     // Unstash Changes on the list.
     register(cx, spec("vcs.stash", "Stash Changes…", Some("vcsAvailable"), None, ShellAction::OpenStashCreate));
     register(cx, spec("vcs.unstash", "Unstash Changes…", Some("vcsAvailable"), None, ShellAction::OpenStashList));
+    // vcs.fetch / vcs.push / vcs.pull (actions.tsx:685/574/599, when VCS):
+    // the remote overlay — Fetch runs at once, Push… / Pull… open their
+    // dialogs. The TS ships no preset bindings for the three.
+    register(cx, spec("vcs.fetch", "Fetch", Some("vcsAvailable"), None, ShellAction::OpenRemoteFetch));
+    register(cx, spec("vcs.push", "Push…", Some("vcsAvailable"), None, ShellAction::OpenRemotePush));
+    register(cx, spec("vcs.pull", "Pull…", Some("vcsAvailable"), None, ShellAction::OpenRemotePull));
     // run.rerun's old run.is_focused gate is replaced by when; the Meta+R
     // collision with find.replaceInFile resolves by these clauses.
     register(
