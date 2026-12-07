@@ -376,6 +376,13 @@ impl LiveContext {
         self.set("editorTextFocus", ContextValue::Bool(focus));
     }
 
+    /// The diff view's focus gate: the diff.* navigator family's `when`
+    /// clause (compare.tsx:173-334). DiffView publishes it on focus
+    /// transitions, the editorTextFocus shape (editor/mod.rs:3797-3812).
+    pub fn diff_editor_focus(&self, focus: bool) {
+        self.set("diffEditorFocus", ContextValue::Bool(focus));
+    }
+
     /// The project-open gate (`file.settings` and friends run on the welcome
     /// screen too, so `projectOpen` is what project-scoped actions test).
     pub fn project_open(&self, open: bool) {

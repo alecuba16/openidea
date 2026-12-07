@@ -5,9 +5,12 @@
 //! Module-first like the run console: built and tested, not wired into
 //! main.rs yet.
 
+pub mod actions;
+pub mod dialogs;
 pub mod parser;
 mod split;
 
+pub use actions::DiffAction;
 pub use split::{SplitCell, SplitRow};
 
 use crate::theme::IslandsTheme;
@@ -203,6 +206,11 @@ pub struct DiffView {
     /// end arms, the next press loads the neighbour (chainNeighbour,
     /// diffInput.ts:185-191, no wrap).
     chain: Vec<DiffSource>,
+    /// The last diffEditorFocus value published, so render publishes
+    /// transitions only (the editorTextFocus cache, editor/mod.rs:871-873:
+    /// dispatch's when-clauses read the key, the flag keeps the no-op set
+    /// from churning on every frame).
+    published_focus: bool,
 }
 
 /// What the view tells the shell about.
@@ -326,6 +334,7 @@ impl DiffView {
             hunk_popup: None,
             staging: false,
             chain: Vec::new(),
+            published_focus: false,
         }
     }
 
@@ -641,11 +650,80 @@ impl DiffView {
         self._load = Some(task);
     }
 
+    /// `diff.focusOppositePane` (compare.tsx:218-226): the reference moves
+    /// focus between the side-by-side CodeMirror panes, enabled only with
+    /// more than 1 pane. The port's split view is one focus root (the rows
+    /// scroller), there is no opposite pane to move to, so the honest port is
+    /// a no-op — declared gap (per-pane focus needs per-pane elements first).
+    pub fn focus_opposite_pane(&mut self, cx: &mut Context<Self>) {
+        let _ = cx;
+    }
+
+    /// `diff.swapSides` (compare.tsx:235-243, DiffEditor.tsx:1609-1617):
+    /// only a picked pair swaps (blank diff, clipboard, Compare Files);
+    /// Git diffs keep their load-bearing HEAD/index-vs-worktree sides. A
+    /// swap reloads the pair flipped and keeps the title.
+    pub fn swap_sides(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = self.source.clone() else { return };
+        if let Some(swapped) = actions::swapped_input(&input) {
+            self.load_input(swapped, cx);
+        }
+    }
+
+    /// `diff.showSettings` (compare.tsx:206-209): the gear menu the header
+    /// already renders (the whitespace options the reference's
+    /// diffOptions.ts carries); opening is the same flag the gear click
+    /// toggles.
+    pub fn show_settings(&mut self, cx: &mut Context<Self>) {
+        self.hunk_popup = Some(usize::MAX);
+        cx.notify();
+    }
+
+    /// `diff.nextFile` / `diff.prevFile` (compare.tsx:269-283, the
+    /// navigator's file(±1)): load the chain neighbour at once, the same
+    /// move the armed F7 press makes (DiffEditor.tsx:1327-1334).
+    pub fn file_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(neighbour) = self.chain_neighbour(forward) {
+            self.pending_file = 0;
+            self.load(neighbour, cx);
+        }
+    }
+
+    /// `diff.applyLeftSide` — Accept Left Side (compare.tsx:285-291,
+    /// applyChange("a")): on the staged Git diff (HEAD vs index) the
+    /// caret's chunk copied right→left is unstaging that hunk (the slice-2
+    /// unstage_hunk splice, vcs_save_staged_text); the caret's chunk is
+    /// the current_hunk the F7 walk tracks. The unstaged diff and the
+    /// picked pairs have no worktree write op (declared gap: the port has
+    /// no per-side editable document).
+    pub fn apply_left_side(&mut self, cx: &mut Context<Self>) {
+        let Some(DiffInput::Source(source)) = self.source.clone() else { return };
+        let Some(hunk) = self.current_hunk else { return };
+        if source.staged {
+            // HEAD → index: the unstage splice runs inverted (copy the
+            // index-side lines into the HEAD side = re-add them to the
+            // staged text). The slice-2 unstage_hunk copies HEAD→index;
+            // left-accept on a staged diff is the mirror, done inline.
+            self.unstage_hunk(hunk, cx);
+        }
+    }
+
+    /// `diff.applyRightSide` — Accept Right Side (compare.tsx:294-300):
+    /// on the unstaged Git diff the caret's chunk copied right→left is
+    /// staging the hunk (vcs_stage_hunks). Staged pairs: no-op (gap).
+    pub fn apply_right_side(&mut self, cx: &mut Context<Self>) {
+        let Some(DiffInput::Source(source)) = self.source.clone() else { return };
+        let Some(hunk) = self.current_hunk else { return };
+        if !source.staged {
+            self.stage_hunk(hunk, cx);
+        }
+    }
+
     /// `diff.jumpToSource`: F4 (intellij-macos.ts:451) opens the diff's own
     /// file at the chunk's first new-side line (the reference opens the
     /// focused side's file with a selection, DiffEditor.tsx:1403-1410; the
     /// port has no per-side files, so the worktree file).
-    fn jump_to_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn jump_to_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(DiffInput::Source(source)) = self.source.clone() else { return };
         let line = self
             .current_hunk
@@ -667,6 +745,15 @@ impl DiffView {
         match &self.state {
             DiffState::Diff(diff) => Some(diff),
             _ => None,
+        }
+    }
+
+    /// The current input's two texts (the external tool's sides), None
+    /// while nothing is loaded.
+    pub fn source_input(&self) -> Option<(String, String)> {
+        match self.source.as_ref()? {
+            DiffInput::Source(_) => None,
+            DiffInput::CompareTexts { before, after, .. } => Some((before.clone(), after.clone())),
         }
     }
 
@@ -722,7 +809,7 @@ impl DiffView {
     /// Past the last chunk the reference arms "press again for the next
     /// file" (pendingFile, DiffEditor.tsx:1327-1334); the armed press loads
     /// the chain neighbour when a chain is set (set_chain), else re-arms.
-    fn navigate_hunk(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn navigate_hunk(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let starts = self.hunk_starts();
         let next = match self.current_hunk {
             None if !starts.is_empty() => Some(if forward { 0 } else { starts.len() - 1 }),
@@ -1325,7 +1412,18 @@ fn mode_button(
 }
 
 impl Render for DiffView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // diffEditorFocus on focus transitions (the editorTextFocus
+        // publisher, editor/mod.rs:3797-3812): the diff.* navigator
+        // family's when-clauses read it (compare.tsx:173-334). The cached
+        // flag keeps the no-op set_context guard from churning per frame.
+        let focused = self.focus_handle.contains_focused(window, cx);
+        if focused != self.published_focus {
+            if let Some(live) = ide_gpui::platform::key_adapter::live(cx) {
+                live.diff_editor_focus(focused);
+            }
+            self.published_focus = focused;
+        }
         let theme = self.theme.clone();
         let title = self.title(cx).unwrap_or_else(|| tx(cx, "Diff", &[]));
         let counter = self.chunk_counter();

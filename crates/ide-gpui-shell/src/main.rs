@@ -24,7 +24,7 @@ use ide_gpui_shell::agents::stream::{SessionStream, canned_session_entries, sess
 use ide_gpui_shell::database::results::ResultsModel;
 use ide_gpui_shell::database::tree::{DatabaseTree, database_tree};
 use ide_gpui_shell::debugger;
-use ide_gpui_shell::diff::{DiffInput, DiffSource, DiffView, DiffViewEvent};
+use ide_gpui_shell::diff::{DiffAction, DiffInput, DiffSource, DiffView, DiffViewEvent};
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::highlighting_level::{HighlightingLevelMenu, HighlightingLevelMenuEvent};
@@ -180,6 +180,14 @@ struct Shell {
     /// The open nav picker (gotoClass/gotoSymbol/recentLocations/
     /// fileStructure), one at a time like search_everywhere.
     nav_picker: Option<Entity<NavPickerOverlay>>,
+    /// The open revision chooser (vcs.compareWithBranch's pick surface,
+    /// RevisionChooser.tsx): one at a time like the nav picker.
+    revision_chooser: Option<Entity<ide_gpui_shell::diff::dialogs::RevisionChooserOverlay>>,
+    /// The file the pending revision choice compares (the chooser's
+    /// pick loads its rev-vs-worktree diff).
+    revision_chooser_path: Option<std::path::PathBuf>,
+    /// The branch-list load while `vcs_branches` runs, so it is not dropped.
+    _revision_chooser_load: Option<gpui_kit::Task<()>>,
     /// The open Git Branches popup (vcs.branches, A5-1): branch rows over
     /// `vcs_branches` with checkout and the dirty-tree guard.
     branch_popup: Option<Entity<ide_gpui_shell::vcs::branches::BranchPopupOverlay>>,
@@ -3278,6 +3286,510 @@ impl Shell {
     /// (Tabs.module.css:44-46), so 28 inside the 40px strip.
     const TAB_PILL_HEIGHT: f32 = 28.0;
 
+    /// Runs one diff.* / vcs compare action (compare.tsx:163-428,
+    /// actions.tsx:990-1030). The navigator family targets the shell's
+    /// single diff view (focusedDiffNavigator's one window); the dialogs
+    /// read the tree selection / active editor; the OS pickers are a
+    /// declared gap (no in-app path picker exists in the shell yet).
+    fn run_diff_action(&mut self, action: DiffAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            DiffAction::NextDifference | DiffAction::PrevDifference => {
+                if let Some(view) = self.diff_view.clone() {
+                    view.update(cx, |view, cx| view.navigate_hunk(action == DiffAction::NextDifference, window, cx));
+                }
+            }
+            DiffAction::NextFile | DiffAction::PrevFile => {
+                if let Some(view) = self.diff_view.clone() {
+                    view.update(cx, |view, cx| view.file_step(action == DiffAction::NextFile, cx));
+                }
+            }
+            DiffAction::FocusOppositePane => {
+                if let Some(view) = self.diff_view.clone() {
+                    view.update(cx, |view, cx| view.focus_opposite_pane(cx));
+                }
+            }
+            DiffAction::CloseEditor => {
+                // Esc the diff tab (compare.tsx:228-234, the root's Escape
+                // handler shape): close, back to the editor area.
+                if self.diff_view.is_some() {
+                    self.diff_view = None;
+                    self.review_hook = None;
+                    if let ShellState::Ready { editor: Some(pane), .. } = &self.state {
+                        pane.update(cx, |pane, cx| pane.focus(window, cx));
+                    }
+                    cx.notify();
+                }
+            }
+            DiffAction::ShowSettings => {
+                if let Some(view) = self.diff_view.clone() {
+                    view.update(cx, |view, cx| view.show_settings(cx));
+                }
+            }
+            DiffAction::JumpToSource => {
+                if let Some(view) = self.diff_view.clone() {
+                    view.update(cx, |view, cx| view.jump_to_source(window, cx));
+                }
+            }
+            DiffAction::SwapSides => {
+                if let Some(view) = self.diff_view.clone() {
+                    view.update(cx, |view, cx| view.swap_sides(cx));
+                }
+            }
+            DiffAction::ApplyLeftSide => {
+                if let Some(view) = self.diff_view.clone() {
+                    view.update(cx, |view, cx| view.apply_left_side(cx));
+                }
+            }
+            DiffAction::ApplyRightSide => {
+                if let Some(view) = self.diff_view.clone() {
+                    view.update(cx, |view, cx| view.apply_right_side(cx));
+                }
+            }
+            DiffAction::ShowInExternalTool => self.show_diff_in_external_tool(cx),
+            DiffAction::OpenBlankDiff => {
+                // compare.tsx:256-268: the right side seeds with the active
+                // selection, else both sides open empty.
+                let selection = self.active_editor_selection_text(cx);
+                let input = DiffInput::compare_texts_titled(
+                    String::new(),
+                    selection.unwrap_or_default(),
+                    None,
+                    "Blank Diff".to_string(),
+                );
+                self.open_diff_input(input, window, cx);
+            }
+            DiffAction::CompareWithClipboard => self.compare_with_clipboard(window, cx),
+            DiffAction::CompareTexts => {
+                // Parameterised hidden action (compare.tsx:424-428): the
+                // Replace preview's pipe calls open_diff_input directly;
+                // from the palette there is no argument to resolve, so
+                // nothing honest runs here.
+            }
+            DiffAction::CompareWith => self.diff_compare_with(window, cx),
+            DiffAction::CompareDirectories => {
+                // The directory comparison window (DirectoryCompare.tsx) is
+                // its own surface, a later round; the arm notifies instead
+                // of a silent no-op (registered for id parity).
+                ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Info,
+                    "Directory comparison is not available in this build yet",
+                    None,
+                );
+                let _ = window;
+            }
+            DiffAction::CompareFiles => self.diff_compare_files(window, cx),
+            DiffAction::CompareFileWithEditor => self.diff_compare_file_with_editor(window, cx),
+            DiffAction::VcsCompareWithBranch => self.vcs_compare_with_branch(window, cx),
+            DiffAction::VcsCompareWithRevision => {
+                // FileRevisionChooser's flow (compareWithFileRevision) rides
+                // the same pick surface over the file's history; the shell
+                // has no per-file history list op wired yet — the branch
+                // chooser's scope covers the honest single-file path through
+                // the same revision side, kept as a later round.
+                ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Info,
+                    "Comparisons against a revision are not available in this build yet",
+                    None,
+                );
+                let _ = window;
+            }
+            DiffAction::VcsDiffWithWorkingTree => {
+                // Hidden parameterised action (actions.tsx:1011-1020, its
+                // { rev, label } resolves at the drain); the shell's drain
+                // has no argument surface, nothing honest runs here.
+            }
+        }
+    }
+
+    /// Compare With… (compare.tsx:311-343): the tree selection's file (a
+    /// directory selection is the directory-compare flow, its window a
+    /// later round — notified there) against a picked file; equal paths
+    /// refused like TS. Both texts read through `fs_read_text`, the pair
+    /// opened as a titled compare (swappable by construction).
+    fn diff_compare_with(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let ShellState::Ready { tree, .. } = &self.state else { return };
+        let Some(path) = tree.read(cx).selected().map(|p| p.to_path_buf()) else {
+            ide_gpui_shell::notifications::notify(
+                ide_gpui_shell::notifications::NotificationLevel::Info,
+                "Open or select a file to compare",
+                None,
+            );
+            return;
+        };
+        let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let Some(other) = paths.into_iter().next() else { return };
+            if other == path {
+                return;
+            }
+            let left = ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, path.clone()).await;
+            let right = ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, other.clone()).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match (left, right) {
+                (Ok(before), Ok(after)) => {
+                    let title = format!(
+                        "{} <-> {}",
+                        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                        other.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    );
+                    shell.open_diff_input(DiffInput::compare_texts_titled(before, after, None, title), window, cx);
+                }
+                (Err(e), _) | (_, Err(e)) => ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Error,
+                    &e.to_string(),
+                    None,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    /// Compare Files (compare.tsx:358-368): exactly two picked files,
+    /// their texts as a titled compare pair.
+    fn diff_compare_files(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            if paths.len() != 2 {
+                ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Info,
+                    "Select two files to compare",
+                    None,
+                );
+                return;
+            }
+            let [a, b] = [paths[0].clone(), paths[1].clone()];
+            let left = ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, a.clone()).await;
+            let right = ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, b.clone()).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match (left, right) {
+                (Ok(before), Ok(after)) => {
+                    let title = format!(
+                        "{} <-> {}",
+                        a.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                        b.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    );
+                    shell.open_diff_input(DiffInput::compare_texts_titled(before, after, None, title), window, cx);
+                }
+                (Err(e), _) | (_, Err(e)) => ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Error,
+                    &e.to_string(),
+                    None,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    /// Compare File with Editor (compare.tsx:371-401): the tree-selected
+    /// file against the active editor's file, at its caret. The selected
+    /// file's text is the left side, the editor's the right one, the
+    /// initial line the caret's (compareFilesData's line).
+    fn diff_compare_file_with_editor(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let ShellState::Ready { tree, .. } = &self.state else { return };
+        let selected = tree.read(cx).selected().map(|p| p.to_path_buf());
+        let Some(path) = selected else {
+            ide_gpui_shell::notifications::notify(
+                ide_gpui_shell::notifications::NotificationLevel::Info,
+                "Select a file in the Project view to compare with the editor",
+                None,
+            );
+            return;
+        };
+        let Some(pane) = self.ready_editor() else {
+            ide_gpui_shell::notifications::notify(
+                ide_gpui_shell::notifications::NotificationLevel::Info,
+                "Open a file in the editor to compare with",
+                None,
+            );
+            return;
+        };
+        let editor_path = pane.read(cx).path().to_path_buf();
+        if editor_path == path {
+            ide_gpui_shell::notifications::notify(
+                ide_gpui_shell::notifications::NotificationLevel::Info,
+                "The selected file is the one open in the editor",
+                None,
+            );
+            return;
+        }
+        let caret_line = pane.read(cx).cursor_position_for_dialog(cx).map(|(l, _)| l as u32);
+        let host = ide_gpui::platform::ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let left = ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, path.clone()).await;
+            let right = ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, editor_path.clone()).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match (left, right) {
+                (Ok(before), Ok(after)) => {
+                    let title = format!(
+                        "{} <-> {}",
+                        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                        editor_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    );
+                    shell.open_diff_input(
+                        DiffInput::compare_texts_titled(before, after, caret_line, title),
+                        window,
+                        cx,
+                    );
+                }
+                (Err(e), _) | (_, Err(e)) => ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Error,
+                    &e.to_string(),
+                    None,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    /// vcs.compareWithBranch (actions.tsx:990-1001, comparePaths.ts:11-39):
+    /// the tree selection's scope via `vcs_compare_scope`; no repos -> the
+    /// TS info; a single file opens the revision chooser (branches first),
+    /// the pick loads the file's rev-vs-worktree diff as a titled compare
+    /// (vcs_file_at vs the working text). The multi-path comparison tool
+    /// window (compareTool.tsx) is a later round.
+    fn vcs_compare_with_branch(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let ShellState::Ready { tree, .. } = &self.state else { return };
+        let Some(path) = tree.read(cx).selected().map(|p| p.to_path_buf()) else {
+            ide_gpui_shell::notifications::notify(
+                ide_gpui_shell::notifications::NotificationLevel::Info,
+                "Open or select a file or folder to compare",
+                None,
+            );
+            return;
+        };
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let scope = ide_host::ops::vcs::vcs_compare_scope(&host, WindowRegistry::MAIN, vec![path.clone()]).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                let Ok(scope) = scope else {
+                    ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Error,
+                        "Cannot compare with a revision",
+                        None,
+                    );
+                    return;
+                };
+                if scope.repositories.is_empty() {
+                    ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Info,
+                        "Selection is outside Git repositories",
+                        None,
+                    );
+                    return;
+                }
+                if !scope.single_file {
+                    // The comparison tab (compareTool.tsx) is a later round.
+                    ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Info,
+                        "Comparisons against a revision are not available in this build yet",
+                        None,
+                    );
+                    return;
+                }
+                shell.revision_chooser_path = Some(path.clone());
+                let load_host = ipc::host(cx);
+                let load = cx.spawn(async move |this, cx| {
+                    let branches = ide_host::ops::vcs::vcs_branches(&load_host, WindowRegistry::MAIN, None)
+                        .await
+                        .unwrap_or_default();
+                    let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                        shell.open_revision_chooser(branches, window, cx);
+                    });
+                });
+                shell._revision_chooser_load = Some(load);
+            });
+        })
+        .detach();
+    }
+
+    /// The chooser over `vcs_branches` (RevisionChooser.tsx): one popup,
+    /// the pick loads the file's rev-vs-worktree diff.
+    fn open_revision_chooser(&mut self, branches: Vec<ide_vcs::Branch>, window: &mut Window, cx: &mut Context<Self>) {
+        self.revision_chooser = None;
+        let overlay = cx.new(|cx| ide_gpui_shell::diff::dialogs::RevisionChooserOverlay::new(branches, window, cx));
+        cx.subscribe_in(
+            &overlay,
+            window,
+            |shell, _, event: &ide_gpui_shell::diff::dialogs::RevisionChooserEvent, window, cx| {
+                use ide_gpui_shell::diff::dialogs::RevisionChooserEvent;
+                match event {
+                    RevisionChooserEvent::Accepted { revision } => {
+                        let path = shell.revision_chooser_path.take();
+                        shell.revision_chooser = None;
+                        shell._revision_chooser_load = None;
+                        if let Some(path) = path {
+                            shell.open_rev_worktree_diff(path, revision.clone(), window, cx);
+                        }
+                        cx.notify();
+                    }
+                    RevisionChooserEvent::Closed => {
+                        shell.revision_chooser = None;
+                        shell._revision_chooser_load = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+        overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
+        self.revision_chooser = Some(overlay);
+        cx.notify();
+    }
+
+    /// The picked revision's file diff (comparePaths.ts:26-30, the
+    /// single-file openVcsDiff with rev vs worktree sides): `vcs_file_at`
+    /// reads the rev side, `fs_read_text` the working one, the titled
+    /// compare pair opens in the diff view (the honest equivalent of the
+    /// reference's rev-sided diff editor).
+    fn open_rev_worktree_diff(
+        &mut self,
+        path: std::path::PathBuf,
+        revision: String,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ipc::host(cx);
+        let title = format!(
+            "{} ({revision} <-> Local)",
+            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        );
+        cx.spawn(async move |this, cx| {
+            let rev = ide_host::ops::vcs::vcs_file_at(&host, WindowRegistry::MAIN, path.clone(), Some(revision)).await;
+            let worktree = ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, path.clone()).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match (rev, worktree) {
+                (Ok(Some(before)), Ok(after)) => {
+                    let input = DiffInput::compare_texts_titled(before, after, None, title);
+                    shell.open_diff_input(input, window, cx);
+                }
+                (Ok(None), _) => ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Info,
+                    "The file does not exist at that revision",
+                    None,
+                ),
+                (Err(e), _) | (_, Err(e)) => ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Error,
+                    &e.to_string(),
+                    None,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    /// The active editor's selection text (openBlankDiff's seed,
+    /// compare.tsx:260-263), None when no editor or empty selection.
+    fn active_editor_selection_text(&self, cx: &App) -> Option<String> {
+        let pane = self.ready_editor()?;
+        let state = pane.read(cx);
+        let editor = state.kit_editor()?.read(cx);
+        let text = editor.selected_text().to_string();
+        if text.is_empty() {
+            return None;
+        }
+        Some(text)
+    }
+
+    /// Compare with Clipboard (compare.tsx:402-422): the tree selection's
+    /// file against the clipboard text; the selection inside the file wins
+    /// when the file is the open editor (clipboardDiffData).
+    fn compare_with_clipboard(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let ShellState::Ready { tree, .. } = &self.state else { return };
+        let path = tree.read(cx).selected().map(|p| p.to_path_buf());
+        let Some(path) = path else {
+            ide_gpui_shell::notifications::notify(
+                ide_gpui_shell::notifications::NotificationLevel::Info,
+                "Open or select a file to compare with the clipboard",
+                None,
+            );
+            return;
+        };
+        let Some(clipboard) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            ide_gpui_shell::notifications::notify(
+                ide_gpui_shell::notifications::NotificationLevel::Info,
+                "The clipboard could not be read",
+                None,
+            );
+            return;
+        };
+        let host = ide_gpui::platform::ipc::host(cx);
+        let selection = self.active_editor_selection_text(cx);
+        let path_for_title = path.clone();
+        cx.spawn(async move |this, cx| {
+            let file =
+                ide_host::ops::fs::fs_read_text(&host, ide_gpui::platform::window::WindowRegistry::MAIN, path.clone())
+                    .await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                match file {
+                    Ok(text) => {
+                        // clipboardDiffData (compareData.ts): left the
+                        // clipboard, right the file; the editor selection
+                        // replaces the file side when it belongs to the
+                        // same path.
+                        let right = selection.unwrap_or(text);
+                        let title = path_for_title
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "Clipboard".into());
+                        let input = DiffInput::compare_texts_titled(clipboard, right, None, title);
+                        shell.open_diff_input(input, window, cx);
+                    }
+                    Err(e) => ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Error,
+                        &e.to_string(),
+                        None,
+                    ),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Show Diff in External Tool (compare.tsx:244-255, DiffEditor.tsx:1579-1602):
+    /// gated on the global externalDiff settings (enabled && path), the
+    /// tool starts with the two sides as text (the port's sides have no
+    /// per-pane files). Runs the launcher on the host runtime, the desktop
+    /// command's shape (commands/vcs.rs:15-25). Fire-and-forget: a failed
+    /// launch notifies, nothing in the shell state depends on it.
+    fn show_diff_in_external_tool(&mut self, cx: &mut Context<Self>) {
+        let settings = settings_get_global(&ide_gpui::platform::ipc::host(cx)).external_diff;
+        if !settings.enabled || settings.path.is_empty() {
+            // The enabled gate (compare.tsx:248-251): silent when off — the
+            // reference never offers the row with the tool unconfigured.
+            return;
+        }
+        let Some(view) = self.diff_view.clone() else { return };
+        let Some((before, after)) = view.read(cx).source_input() else { return };
+        let title = view.read(cx).title(cx).unwrap_or_else(|| "Diff".into());
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let left = ide_vcs::ExternalDiffSide { path: None, text: Some(before), name: "left".into() };
+        let right = ide_vcs::ExternalDiffSide { path: None, text: Some(after), name: "right".into() };
+        cx.spawn(async move |_this, _cx| {
+            let result =
+                runtime.spawn(async move { ide_vcs::launch_external_diff(&settings, &left, &right, &title) }).await;
+            if let Err(e) = result {
+                ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Error,
+                    &e.to_string(),
+                    None,
+                );
+            }
+        })
+        .detach();
+    }
+
     /// Shows `source`'s diff in the editor slot (openVcsDiff → openDiff's
     /// editor-tab surface, diffInput.ts:203-207): one view, lazily created,
     /// a new load replaces its content. Escape closes it back to whatever
@@ -6291,6 +6803,7 @@ impl Shell {
             "projectTrustDialog" => self.trust_overlay.is_some(),
             "scratchChooser" => self.scratch_chooser.is_some(),
             "branchesPopup" => self.branch_popup.is_some(),
+            "revisionChooser" => self.revision_chooser.is_some(),
             "stashesOverlay" => self.stashes_overlay.is_some(),
             "shelfOverlay" => self.shelf_overlay.is_some(),
             "changelistsOverlay" => self.changelists_overlay.is_some(),
@@ -6977,6 +7490,7 @@ impl Shell {
                     history.update(cx, |history, cx| history.run_row_action(action, window, cx));
                 }
             }
+            A::DiffAction(action) => self.run_diff_action(action, window, cx),
             A::ActivateGit => self.activate_bottom_window(BottomWindow::Git, window, cx),
             A::ActivateTerminal => self.activate_bottom_window(BottomWindow::Terminal, window, cx),
             A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),
@@ -8240,6 +8754,11 @@ impl Render for Shell {
                 self.nav_picker.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.revision_chooser
+                    .clone()
+                    .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.branch_popup.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
@@ -8824,6 +9343,9 @@ fn main() {
                         debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
                         nav_history: ide_gpui_shell::navigation::NavHistory::default(),
                         nav_picker: None,
+                        revision_chooser: None,
+                        revision_chooser_path: None,
+                        _revision_chooser_load: None,
                         branch_popup: None,
                         _branch_load: None,
                         stashes_overlay: None,
@@ -9613,6 +10135,9 @@ mod tests {
             debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
             nav_history: ide_gpui_shell::navigation::NavHistory::default(),
             nav_picker: None,
+            revision_chooser: None,
+            revision_chooser_path: None,
+            _revision_chooser_load: None,
             branch_popup: None,
             _branch_load: None,
             stashes_overlay: None,
