@@ -102,9 +102,27 @@ review caught 1 defect: hardcoded English blame-age unit words vs TS
 Intl.RelativeTimeFormat — fixed blame_age(count,unit)+catalog keys,
 en +5 ago family / zh +5; frog session stopped, worktree kept for
 review trail).
-ROUND-1 RUNNING: goat = panel row ops + commit completion
-(../gpui-vcs-panel), hare = log depth + vcs.log.* family
-(../gpui-vcs-log); briefs at gpui-evidence/vcs-slices/{panel,log}/brief.md.
+ROUND-1 LANDED: slice 2 panel row ops + commit completion 8509b1a6e
+(goat/snake; coordinator review caught 2 critical defects, both fixed
+by snake and verified at source: commit_with checks-pass re-entry loop
+(split into commit_after_checks) and toggle_history awaiting the
+never-resolving commit-messages watch (now fire-and-forget + queue
+drain + cancel_request, commitStore.ts:662-679 shape); Enter-to-pick
+added; coordinator inline fix: selected history row tint opacity on
+the accent colour, not the element. Row actions stage/unstage/rollback
+dialog (rollback_plan w/ rename both-sides + keep-added-unless-asked),
+backend commit checks crlf/large-files folded over disk fallback
+(autocrlf pinned off in the host test), unstage-hunk in diff viewer
+(staged-text rebuild w/ version guard), commit-and-push, message
+history picker w/ session list, stash show-changes stretch view. en
++12 / zh +1 (all 12 resolve 1/1 both catalogs, 11 pre-existed zh).
+Gate on integrated tree: fmt PASS, clippy 0, nextest 1361/1361,
+locale 81+known pre-existing. Goat/snake idle.
+ROUND-1 RUNNING: hare = log depth + vcs.log.* family (../gpui-vcs-log),
+fix lane with spider after coordinator review found 5 defects (dead
+let _task spawns, run_rewrite reads taken dialog, invented Squash
+flow host-rejected, undo guards half-ported, reset title hardcoded
+HEAD); fix brief vcs-slices/log/fix-brief.md.
 ROUND-2 SPAWNED: squid on shelf/changelists/patches
 (../gpui-vcs-shelf, brief vcs-slices/shelf/brief.md, 33 ids).
 ROUND-2 BRIEFS READY (spawn as workers free): tags/worktrees/clone/
