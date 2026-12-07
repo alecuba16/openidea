@@ -12985,5 +12985,9 @@
   "Share the language server between builds": "在构建之间共享语言服务器",
   "Node executable": "Node 可执行文件",
   "GOROOT": "GOROOT",
-  "GOPATH": "GOPATH"
+  "GOPATH": "GOPATH",
+  "No configuration selected": "未选择配置",
+  "This field is required": "此字段为必填项",
+  "Invalid environment variable name": "无效的环境变量名称",
+  "Create Folder": "新建文件夹"
 }

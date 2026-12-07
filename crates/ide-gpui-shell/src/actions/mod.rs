@@ -58,6 +58,7 @@ pub enum ShellAction {
     ActivateTerminal,
     ActivateNotifications,
     ChooseRunConfig,
+    RunEditConfigs,
     Rerun,
     CloseTab,
     NextTab,
@@ -319,6 +320,10 @@ fn install_toolwindows(cx: &App) {
             None,
             ShellAction::ChooseRunConfig,
         ),
+    );
+    register(
+        cx,
+        spec("run.editConfigs", "Edit Configurations…", Some("projectOpen"), None, ShellAction::RunEditConfigs),
     );
     register(cx, spec("toolwindow.problems", "Problems", None, None, ShellAction::ActivateProblems));
     register(cx, spec("toolwindow.todo", "TODO", None, None, ShellAction::ActivateTodo));

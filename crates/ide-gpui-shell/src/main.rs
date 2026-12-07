@@ -91,6 +91,10 @@ struct Shell {
     /// Run Anything overlay (RunAnything.tsx), opened with ⌃⌃
     /// (runAnything.show) like the reference's "Ctrl Ctrl" binding.
     run_anything: Option<Entity<RunAnythingOverlay>>,
+    /// The Run/Debug Configurations editor (run.editConfigs,
+    /// EditConfigsDialog.tsx), opened over the workbench like
+    /// settings_window.
+    edit_configs: Option<Entity<ide_gpui_shell::run::edit_dialog_ui::EditConfigsDialog>>,
     /// The trust dialog (project-trust/index.tsx TrustDialog), shown over
     /// the workbench when the boot project is undecided.
     trust_overlay: Option<Entity<TrustOverlay>>,
@@ -1760,6 +1764,90 @@ impl Shell {
         overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
         self.run_anything = Some(overlay);
         cx.notify();
+    }
+
+    /// Opens the Run/Debug Configurations editor (run.editConfigs,
+    /// EditConfigsDialog.tsx): the draft starts from the run pane's list
+    /// with the pane's current pick as the edit target; OK/Apply saves
+    /// through `run_save_configs` (the user-only projection — store.ts:699's
+    /// trap: detected configs never persist), Cancel writes nothing.
+    fn open_edit_configs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit_configs.is_some() {
+            return;
+        }
+        let (configs, target) = if let ShellState::Ready { run, .. } = &self.state {
+            let target = run.read(cx).selected_config_id();
+            (run.read(cx).config_list(), target)
+        } else {
+            (Vec::new(), None)
+        };
+        let dialog = cx.new(|cx| {
+            ide_gpui_shell::run::edit_dialog_ui::EditConfigsDialog::new(configs, target.as_deref(), window, cx)
+        });
+        let host = ipc::host(cx);
+        cx.subscribe_in(
+            &dialog,
+            window,
+            move |shell, _, event: &ide_gpui_shell::run::edit_dialog_ui::EditConfigsEvent, window, cx| {
+                use ide_gpui_shell::run::edit_dialog_ui::EditConfigsEvent;
+                match event {
+                    EditConfigsEvent::Save { configs, removed_detected_ids } => {
+                        let host = host.clone();
+                        let configs = configs.clone();
+                        let removed = removed_detected_ids.clone();
+                        cx.spawn(async move |this, cx| {
+                            let inner = host.clone();
+                            let saved = host
+                                .blocking(move || {
+                                    ide_host::ops::run::save_configs(&inner, WindowRegistry::MAIN, &configs, &removed)
+                                })
+                                .await
+                                .is_ok();
+                            let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                                if saved {
+                                    shell.reload_run_configs(cx);
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                    EditConfigsEvent::Done => {
+                        shell.edit_configs = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                    }
+                    EditConfigsEvent::Cancelled => {
+                        shell.edit_configs = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+        self.edit_configs = Some(dialog);
+        cx.notify();
+    }
+
+    /// Reloads the merged config list into the run and debug panes after a
+    /// save (the reference's `loadConfigs` + `selectConfig`).
+    fn reload_run_configs(&mut self, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let run = if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None };
+        let debug = if let ShellState::Ready { debug, .. } = &self.state { Some(debug.clone()) } else { None };
+        if run.is_none() && debug.is_none() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let inner = host.clone();
+            let configs = host.blocking(move || ide_host::ops::run::configs(&inner, WindowRegistry::MAIN)).await.ok();
+            let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
+                if let Some(run) = &run {
+                    run.update(cx, |pane, cx| pane.replace_configs(configs.unwrap_or_default(), cx));
+                }
+            });
+        })
+        .detach();
     }
 
     /// The trust dialog's decision (project-trust/index.tsx project.trust /
@@ -3798,6 +3886,82 @@ impl Shell {
             // The Pull Requests verbs (B9): github.pullRequests opens the
             // left slot's window, the gate's arm and the filter's row count
             // are the asserts.
+            Action::EditDialogOpen => {
+                self.open_edit_configs(window, cx);
+                Ok(())
+            }
+            Action::EditDialogCancel => {
+                let dialog = self.edit_configs.clone();
+                match dialog {
+                    Some(dialog) => {
+                        self.edit_configs = None;
+                        self.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                        let _ = dialog;
+                        Ok(())
+                    }
+                    None => Err("edit_dialog_cancel: the editor is not open".into()),
+                }
+            }
+            Action::EditDialogSelect(label) => {
+                let Some(dialog) = self.edit_configs.clone() else {
+                    return Err("edit_dialog_select: the editor is not open".into());
+                };
+                let key = dialog.read(cx).uitest_row_key(label);
+                match key {
+                    Some(key) => {
+                        dialog.update(cx, |dialog, cx| dialog.uitest_select_row(&key, window, cx));
+                        Ok(())
+                    }
+                    None => Err(format!("edit_dialog_select: no row named '{label}'")),
+                }
+            }
+            Action::EditDialogAdd(kind) => {
+                let Some(dialog) = self.edit_configs.clone() else {
+                    return Err("edit_dialog_add: the editor is not open".into());
+                };
+                dialog.update(cx, |dialog, cx| dialog.add_config_of_kind(kind, window, cx));
+                Ok(())
+            }
+            Action::EditDialogSet(key, value) => {
+                let Some(dialog) = self.edit_configs.clone() else {
+                    return Err("edit_dialog_set: the editor is not open".into());
+                };
+                dialog.update(cx, |dialog, cx| dialog.uitest_set_field(key, value, window, cx));
+                Ok(())
+            }
+            Action::EditDialogSave => {
+                let Some(dialog) = self.edit_configs.clone() else {
+                    return Err("edit_dialog_save: the editor is not open".into());
+                };
+                if !dialog.read(cx).can_save() {
+                    return Err("edit_dialog_save: the draft has errors, OK is disabled".into());
+                }
+                dialog.update(cx, |dialog, cx| dialog.apply_and_close(cx));
+                Ok(())
+            }
+            Action::ExpectEditDialogRows(want) => {
+                let Some(dialog) = self.edit_configs.as_ref() else {
+                    return Err("expect_edit_dialog_rows: the editor is not open".into());
+                };
+                let got = dialog.read(cx).uitest_row_count();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_edit_dialog_rows: expected {want} rows, tree shows {got}"))
+                }
+            }
+            Action::ExpectEditDialogErrors(want) => {
+                let Some(dialog) = self.edit_configs.as_ref() else {
+                    return Err("expect_edit_dialog_errors: the editor is not open".into());
+                };
+                let got = dialog.read(cx).uitest_errors(cx);
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_edit_dialog_errors: expected {want} errors, the form shows {got}"))
+                }
+            }
             Action::GithubOpenWindow => {
                 self.activate_left_window(LeftWindow::Github, window, cx);
                 Ok(())
@@ -4401,6 +4565,7 @@ impl Shell {
                 self.show_bottom_window(BottomWindow::Run, window, cx);
                 run.update(cx, |pane, cx| pane.choose_config(window, cx));
             }
+            A::RunEditConfigs => self.open_edit_configs(window, cx),
             A::Rerun => {
                 if let ShellState::Ready { run, .. } = &self.state {
                     run.update(cx, |run, cx| run.rerun(window, cx));
@@ -5624,6 +5789,9 @@ impl Render for Shell {
                 self.run_anything.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.edit_configs.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
                 self.trust_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
@@ -6139,6 +6307,7 @@ fn main() {
                         settings_window: None,
                         search_everywhere: None,
                         run_anything: None,
+                        edit_configs: None,
                         scratch_chooser: None,
                         recent_projects_popup: None,
                         scratch_recent: Vec::new(),
@@ -6799,6 +6968,7 @@ mod tests {
             settings_window: None,
             search_everywhere: None,
             run_anything: None,
+            edit_configs: None,
             trust_overlay: None,
             welcome_remove_dialog: None,
             welcome_trust_path: None,

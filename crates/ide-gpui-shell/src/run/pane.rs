@@ -273,6 +273,21 @@ impl RunPane {
         self.configs.clone()
     }
 
+    /// The selected config's id, the edit dialog's edit target
+    /// (store.ts `editTarget ?? selectedId`).
+    pub fn selected_config_id(&self) -> Option<String> {
+        self.configs.get(self.selected).map(|c| c.id.clone())
+    }
+
+    /// Replaces the whole config list after a save (loadConfigs + the
+    /// default pick). The pane's own list is private state; the shell hands
+    /// the merged snapshot over the same seam open used.
+    pub fn replace_configs(&mut self, configs: Vec<ide_run::RunConfig>, cx: &mut Context<Self>) {
+        self.configs = configs;
+        self.selected = 0;
+        cx.notify();
+    }
+
     /// `run.runConfig`'s port for Run Anything: start the configuration
     /// `id` (the TS action's config.id path, runAnything.ts `item.run`).
     /// The pane holds the project's configs; an unknown id is a no-op,

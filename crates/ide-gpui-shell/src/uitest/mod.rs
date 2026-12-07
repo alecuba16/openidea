@@ -255,6 +255,25 @@ pub enum Action {
     /// and asserts the pane emitted OpenUrl (intercepted at the event, the
     /// OS browser never launches in a uitest run).
     TerminalClickLink(u32, u32, String),
+    /// Opens the Run/Debug Configurations editor (the run.editConfigs
+    /// action's route through the shell's drain).
+    EditDialogOpen,
+    /// Closes the editor the way Cancel does (no save).
+    EditDialogCancel,
+    /// Selects the sidebar row whose label matches (config, group or
+    /// folder name).
+    EditDialogSelect(String),
+    /// Adds a configuration of the kind (the Add popup's row click).
+    EditDialogAdd(String),
+    /// Sets a form field of the selected config (name, folder, or a param
+    /// key), then re-derives the command line.
+    EditDialogSet(String, String),
+    /// Saves through OK (the host save + close path).
+    EditDialogSave,
+    /// The visible sidebar row count assert.
+    ExpectEditDialogRows(usize),
+    /// The selected config's error count assert.
+    ExpectEditDialogErrors(usize),
 }
 
 impl Action {
@@ -321,6 +340,14 @@ impl Action {
             Action::TerminalFeedRaw(_) => "terminal_feed_raw",
             Action::ExpectTerminalCellLink(_, _, _) => "expect_terminal_cell_link",
             Action::TerminalClickLink(_, _, _) => "terminal_click_link",
+            Action::EditDialogOpen => "edit_dialog_open",
+            Action::EditDialogCancel => "edit_dialog_cancel",
+            Action::EditDialogSelect(_) => "edit_dialog_select",
+            Action::EditDialogAdd(_) => "edit_dialog_add",
+            Action::EditDialogSet(_, _) => "edit_dialog_set",
+            Action::EditDialogSave => "edit_dialog_save",
+            Action::ExpectEditDialogRows(_) => "expect_edit_dialog_rows",
+            Action::ExpectEditDialogErrors(_) => "expect_edit_dialog_errors",
         }
     }
 }
@@ -717,6 +744,45 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                             "line {}: terminal_click_link needs numeric <row> <col>, got '{row} {col}'",
                             idx + 1
                         ));
+                    }
+                }
+            }
+            "edit_dialog_open" => {
+                no_arg(verb, rest, idx)?;
+                Action::EditDialogOpen
+            }
+            "edit_dialog_cancel" => {
+                no_arg(verb, rest, idx)?;
+                Action::EditDialogCancel
+            }
+            "edit_dialog_select" => Action::EditDialogSelect(arg(verb, rest, idx)?),
+            "edit_dialog_add" => Action::EditDialogAdd(arg(verb, rest, idx)?),
+            "edit_dialog_set" => {
+                let rest = arg(verb, rest, idx)?;
+                match rest.split_once(' ') {
+                    Some((key, value)) => Action::EditDialogSet(key.to_string(), value.to_string()),
+                    None => return Err(format!("line {}: edit_dialog_set needs <field> <value>", idx + 1)),
+                }
+            }
+            "edit_dialog_save" => {
+                no_arg(verb, rest, idx)?;
+                Action::EditDialogSave
+            }
+            "expect_edit_dialog_rows" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectEditDialogRows(n),
+                    Err(_) => {
+                        return Err(format!("line {}: expect_edit_dialog_rows needs a count, got '{}'", idx + 1, n));
+                    }
+                }
+            }
+            "expect_edit_dialog_errors" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectEditDialogErrors(n),
+                    Err(_) => {
+                        return Err(format!("line {}: expect_edit_dialog_errors needs a count, got '{}'", idx + 1, n));
                     }
                 }
             }

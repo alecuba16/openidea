@@ -2,7 +2,10 @@
 //! shell's bottom dock (main.rs). React reference: src/features/run/
 //! (ConsoleView.tsx, RunView.tsx, store.ts, console.ts).
 
+pub mod config_types;
 pub mod console;
+pub mod edit_dialog;
+pub mod edit_dialog_ui;
 pub mod pane;
 pub mod session;
 
