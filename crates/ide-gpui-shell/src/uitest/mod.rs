@@ -51,6 +51,8 @@
 //! expect_signature_help <0|1> assert the parameter-info popup is open (1)
 //!                             or closed (0); polls up to ~2s (the answer
 //!                             arrives after a host round-trip)
+//! expect_inline_completion <0|1> assert a ghost-text suggestion shows (1)
+//!                             or not (0); polls up to ~2s
 //! press_modifier <name>        synthesize a modifiers-changed transition for
 //!                             shift|ctrl|alt|cmd, the only route a bare
 //!                             modifier can take (no key-down exists for it);
@@ -268,6 +270,9 @@ pub enum Action {
     /// A u8 gate, not the usize min-count shape the gutter/semantic/merge
     /// verbs use — only 0 and 1 are meaningful for a presence assert.
     ExpectSignatureHelp(u8),
+    /// The ghost-text assert: 1 = a suggestion shows, 0 = none
+    /// (S7's inline completion surface).
+    ExpectInlineCompletion(u8),
     PressModifier(String),
     ReleaseModifier(String),
     PresetSwitch(String),
@@ -495,6 +500,7 @@ impl Action {
             Action::ExpectSemanticTokens(_) => "expect_semantic_tokens",
             Action::ExpectMergePending(_) => "expect_merge_pending",
             Action::ExpectSignatureHelp(_) => "expect_signature_help",
+            Action::ExpectInlineCompletion(_) => "expect_inline_completion",
             Action::PressModifier(_) => "press_modifier",
             Action::ReleaseModifier(_) => "release_modifier",
             Action::PresetSwitch(_) => "preset_switch",
@@ -717,6 +723,17 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                     Ok(n) if n <= 1 => Action::ExpectSignatureHelp(n),
                     _ => {
                         return Err(format!("line {}: expect_signature_help needs 0 or 1, got '{}'", idx + 1, n));
+                    }
+                }
+            }
+            "expect_inline_completion" => {
+                // Same presence class as expect_signature_help: 0 = none,
+                // 1 = a ghost shows.
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 1 => Action::ExpectInlineCompletion(n),
+                    _ => {
+                        return Err(format!("line {}: expect_inline_completion needs 0 or 1, got '{}'", idx + 1, n));
                     }
                 }
             }

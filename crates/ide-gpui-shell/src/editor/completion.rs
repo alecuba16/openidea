@@ -25,11 +25,15 @@ use gpui_kit::component::input::{CompletionProvider, EditorState, Rope, RopeExt}
 use gpui_kit::gpui::{App, Task, Window};
 use ide_core::{DocId, Pos, RequestId};
 use ide_gpui::platform::window::WindowRegistry;
-use ide_host::ops::lsp::lsp_completion;
-use ide_lsp::types::{CompletionItem as HostItem, CompletionKind, CompletionList, Markup};
+use ide_host::ops::lsp::{lsp_completion, lsp_inline_completion};
+use ide_host::ops::project::cancel_request;
+use ide_lsp::types::{
+    CompletionItem as HostItem, CompletionKind, CompletionList, InlineCompletionItem as HostInlineItem, Markup,
+};
 use lsp_types::{
     Command as LspCommand, CompletionContext, CompletionItem, CompletionItemKind, CompletionItemLabelDetails,
-    CompletionResponse, CompletionTextEdit, Documentation, TextEdit as LspTextEdit,
+    CompletionResponse, CompletionTextEdit, Documentation, InlineCompletionContext, InlineCompletionResponse,
+    TextEdit as LspTextEdit,
 };
 
 /// Debounce for typed-trigger requests. completion.ts leans on CodeMirror's
@@ -72,6 +76,28 @@ impl HostCompletionProvider {
     }
 }
 
+/// Host inline items -> lsp_types response the kit paints as ghost text.
+/// An empty list stays empty: no server advertising `inlineCompletionProvider`
+/// means no ghost (inlineCompletion.ts requestInline's empty dispatch).
+fn to_inline_response(items: Vec<HostInlineItem>) -> InlineCompletionResponse {
+    InlineCompletionResponse::Array(
+        items
+            .into_iter()
+            .map(|item| lsp_types::InlineCompletionItem {
+                insert_text: item.insert_text,
+                range: item.range.map(lsp_range),
+                command: item.command.map(|cmd| LspCommand {
+                    title: cmd.title,
+                    command: cmd.command,
+                    arguments: Some(cmd.arguments),
+                }),
+                filter_text: item.filter_text,
+                insert_text_format: None,
+            })
+            .collect(),
+    )
+}
+
 impl CompletionProvider for HostCompletionProvider {
     fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
         is_identifier_tail_trigger(new_text)
@@ -106,6 +132,45 @@ impl CompletionProvider for HostCompletionProvider {
 
     fn inline_completion_debounce(&self) -> Duration {
         DEBOUNCE
+    }
+
+    /// Ghost text (inlineCompletion.ts requestInline :159): the host's
+    /// `lsp_inline_completion` with a cancellable RequestId. The kit schedules
+    /// this after its debounce (completions.rs:461-532), paints the first item
+    /// as ghost text, and clears it on caret/text/blur; Tab (IndentInline)
+    /// accepts, Esc dismisses. The automatic flag matches the kit's trigger
+    /// (InlineCompletionTriggerKind::Automatic, the typed pause).
+    fn inline_completion(
+        &self,
+        text: &Rope,
+        offset: usize,
+        trigger: InlineCompletionContext,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<InlineCompletionResponse>> {
+        let host = self.host.clone();
+        let doc = self.doc;
+        let pos = Self::pos(text, offset);
+        let request = RequestId::next();
+        let runtime = self.runtime.clone();
+        let cancel_host = self.host.clone();
+        // The kit's schedule restarts its own task on the next edit; the host
+        // cancels the previous request server-side through the same id
+        // lifecycle as lsp_completion.
+        let automatic = matches!(trigger.trigger_kind, lsp_types::InlineCompletionTriggerKind::Automatic);
+        cx.spawn(async move |_| {
+            let items =
+                runtime
+                    .spawn(async move {
+                        lsp_inline_completion(&host, WindowRegistry::MAIN, request, doc, pos, automatic).await
+                    })
+                    .await
+                    .map_err(anyhow::Error::new)??;
+            // The request is done; end it so a late keystroke's cancel of the
+            // same id is a no-op (host.end_request, the op's own tail).
+            cancel_request(&cancel_host, request);
+            Ok(to_inline_response(items))
+        })
     }
 }
 
@@ -253,6 +318,52 @@ pub fn install(editor: &mut EditorState, provider: Rc<HostCompletionProvider>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_items_translate_to_lsp_ghost_items() {
+        // inlineCompletion.ts toSuggestions :134-142: range present replaces,
+        // None inserts at the caret; the command rides along for accept.
+        let items = vec![HostInlineItem {
+            insert_text: "world()".into(),
+            range: Some(ide_core::Range::new(Pos::new(0, 4), Pos::new(0, 9))),
+            filter_text: Some("wor".into()),
+            command: Some(ide_lsp::types::Command {
+                title: "organize".into(),
+                command: "java.organize".into(),
+                arguments: vec!["a".into()],
+            }),
+            server: ide_core::ServerId(1),
+        }];
+        let InlineCompletionResponse::Array(list) = to_inline_response(items) else { panic!("array response") };
+        assert_eq!(list.len(), 1);
+        let item = &list[0];
+        assert_eq!(item.insert_text, "world()");
+        assert!(item.range.is_some());
+        assert_eq!(item.filter_text.as_deref(), Some("wor"));
+        assert_eq!(item.command.as_ref().unwrap().command, "java.organize");
+    }
+
+    #[test]
+    fn empty_inline_list_stays_an_empty_ghost() {
+        // No server advertising inlineCompletionProvider: the op answers
+        // Ok(empty) and no ghost shows (requestInline's empty dispatch).
+        let InlineCompletionResponse::Array(list) = to_inline_response(Vec::new()) else { panic!("array response") };
+        assert!(list.is_empty());
+    }
+
+    #[test]
+    fn caret_only_inline_items_have_no_range() {
+        // TS: no range inserts at the caret (from: caret, to: caret).
+        let items = vec![HostInlineItem {
+            insert_text: "rest".into(),
+            range: None,
+            filter_text: None,
+            command: None,
+            server: ide_core::ServerId(1),
+        }];
+        let InlineCompletionResponse::Array(list) = to_inline_response(items) else { panic!("array response") };
+        assert!(list[0].range.is_none());
+    }
 
     #[test]
     fn accept_command_maps_the_hints_command_and_drops_everything_else() {

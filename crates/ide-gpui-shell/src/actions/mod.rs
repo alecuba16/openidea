@@ -101,6 +101,9 @@ pub enum ShellAction {
     OpenDocSearch(bool),
     ShowHoverAtCaret,
     ShowCompletions,
+    TriggerInlineCompletion,
+    AcceptInlineCompletion,
+    DismissInlineCompletion,
     ShowIntentions,
     ShowSignatureAtCaret,
     SaveActiveDoc,
@@ -514,6 +517,73 @@ fn install_editor_keys(cx: &App) {
     // The kit owns the completion popup: the drain reaches the pane's
     // EditorState.show_completions directly, no shell method (B2).
     register(cx, spec("code.completion", "Code Completion", Some(EDITOR_WHEN), None, ShellAction::ShowCompletions));
+    // inlineCompletion.ts :317-368: the six editor.inlineCompletion.* ids.
+    // The preset bindings (presets.json: intellij-macos Alt+\\ / Tab /
+    // Meta+Right / Escape / Alt+] / Alt+[) ride the registered ids. Trigger
+    // re-asks at the caret (the kit's schedule owns debounced typing);
+    // accept/dismiss route to the kit's ghost state. acceptWord / next /
+    // previous have no kit equivalent yet (declared later slice) — their
+    // ids register so the bindings resolve and the keymap page lists them.
+    register(
+        cx,
+        spec(
+            "editor.inlineCompletion.trigger",
+            "Call Inline Completion",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::TriggerInlineCompletion,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.inlineCompletion.accept",
+            "Insert Inline Proposal",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::AcceptInlineCompletion,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.inlineCompletion.acceptWord",
+            "Insert Inline Proposal: Next Word",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::AcceptInlineCompletion,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.inlineCompletion.dismiss",
+            "Hide Inline Proposal",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::DismissInlineCompletion,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.inlineCompletion.next",
+            "Show Next Inline Proposal",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::DismissInlineCompletion,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.inlineCompletion.previous",
+            "Show Previous Inline Proposal",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::DismissInlineCompletion,
+        ),
+    );
     // intentions.ts ⌥↵: the kit owns the popup (ToggleCodeActions fires
     // handle_code_action_trigger); the drain only routes the keystroke to
     // the focused editor's kit action.

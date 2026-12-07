@@ -4305,6 +4305,12 @@ impl Shell {
                 // round-trip, the runner polls signature_popup_open.
                 Err(format!("{}: polled by the runner, not run in-shell", action.name()))
             }
+            Action::ExpectInlineCompletion(_) => {
+                // Ghost text (S7), same polled class: the suggestion
+                // arrives after the host round-trip, the runner polls
+                // showing_inline_completion.
+                Err(format!("{}: polled by the runner, not run in-shell", action.name()))
+            }
             Action::PressModifier(_) | Action::ReleaseModifier(_) => {
                 Err(format!("{}: dispatched by the runner (shell update for the detector feed)", action.name()))
             }
@@ -5604,6 +5610,36 @@ impl Shell {
                     let kit = pane.read(cx).kit_editor().cloned();
                     if let Some(kit) = kit {
                         kit.update(cx, |state, cx| state.show_completions(window, cx));
+                    }
+                }
+            }
+            // editor.inlineCompletion.* (inlineCompletion.ts:317-368): the
+            // kit owns the ghost — trigger runs its debounced schedule at
+            // the caret, accept/dismiss reach the shell wrappers (vendored
+            // hook). acceptWord/next/previous map to the nearest honest
+            // behavior for now: acceptWord accepts the whole proposal, the
+            // cycles dismiss (one-item ghost, nothing to cycle).
+            A::TriggerInlineCompletion => {
+                if let Some(pane) = self.ready_editor() {
+                    let kit = pane.read(cx).kit_editor().cloned();
+                    if let Some(kit) = kit {
+                        kit.update(cx, |state, cx| state.request_inline_completion(window, cx));
+                    }
+                }
+            }
+            A::AcceptInlineCompletion => {
+                if let Some(pane) = self.ready_editor() {
+                    let kit = pane.read(cx).kit_editor().cloned();
+                    if let Some(kit) = kit {
+                        kit.update(cx, |state, cx| state.accept_shown_inline_completion(window, cx));
+                    }
+                }
+            }
+            A::DismissInlineCompletion => {
+                if let Some(pane) = self.ready_editor() {
+                    let kit = pane.read(cx).kit_editor().cloned();
+                    if let Some(kit) = kit {
+                        kit.update(cx, |state, cx| state.dismiss_inline_completion(cx));
                     }
                 }
             }
@@ -7682,6 +7718,38 @@ fn main() {
                             };
                             if !found {
                                 eprintln!("uitest: expect_signature_help: wanted {want} (1 = open, 0 = closed) within 2s");
+                                std::process::exit(1);
+                            }
+                            continue;
+                        }
+                        if let Action::ExpectInlineCompletion(want) = &action {
+                            let want = *want;
+                            // The ghost-text assert (S7): the kit shows at most
+                            // one suggestion, so 0/1 is the whole surface.
+                            // Polled like expect_signature_help: the answer
+                            // rides a host round-trip after the debounce.
+                            let mut waited = 0u32;
+                            let found = loop {
+                                let showing = shell
+                                    .update_in(cx, |shell, _window, cx| {
+                                        shell.uitest_editor().is_some_and(|pane| {
+                                            pane.read(cx)
+                                                .kit_editor()
+                                                .is_some_and(|kit| kit.read(cx).showing_inline_completion())
+                                        })
+                                    })
+                                    .unwrap_or(false);
+                                if showing as u8 == want {
+                                    break true;
+                                }
+                                waited += 1;
+                                if waited > 40 {
+                                    break false;
+                                }
+                                _ = cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                            };
+                            if !found {
+                                eprintln!("uitest: expect_inline_completion: wanted {want} (1 = showing, 0 = none) within 2s");
                                 std::process::exit(1);
                             }
                             continue;

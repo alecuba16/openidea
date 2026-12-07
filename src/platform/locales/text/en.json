@@ -6819,5 +6819,11 @@
   "Revert aborted": "Revert aborted",
   "Revert continued": "Revert continued",
   "Patch application aborted": "Patch application aborted",
-  "Patch application continued": "Patch application continued"
+  "Patch application continued": "Patch application continued",
+  "Call Inline Completion": "Call Inline Completion",
+  "Insert Inline Proposal": "Insert Inline Proposal",
+  "Insert Inline Proposal: Next Word": "Insert Inline Proposal: Next Word",
+  "Hide Inline Proposal": "Hide Inline Proposal",
+  "Show Next Inline Proposal": "Show Next Inline Proposal",
+  "Show Previous Inline Proposal": "Show Previous Inline Proposal"
 }
