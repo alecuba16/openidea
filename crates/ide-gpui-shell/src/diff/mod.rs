@@ -190,6 +190,10 @@ pub struct DiffView {
     /// unstaged variant has hunks to stage (staged shows index-vs-HEAD,
     /// there is nothing to move into the index).
     stageable: bool,
+    /// Whether unstaging actions run: the Git staged variant's hunks move
+    /// back out of the index (HunkPopup.tsx's minus button,
+    /// vcs.unstageGutterChange).
+    unstageable: bool,
     /// Row index under an open hunk popup, None when closed.
     hunk_popup: Option<usize>,
     /// A staging action is in flight (the popup's buttons disable).
@@ -318,6 +322,7 @@ impl DiffView {
             whitespace: whitespace_from_setting(&stored.ignore_whitespace),
             mode: mode_from_setting(&stored.viewer_mode),
             stageable: false,
+            unstageable: false,
             hunk_popup: None,
             staging: false,
             chain: Vec::new(),
@@ -347,6 +352,12 @@ impl DiffView {
         self.state = DiffState::Loading;
         self.current_hunk = None;
         self.pending_file = 0;
+        // The hunk actions the source allows (HunkPopup.tsx: stage on the
+        // unstaged side, unstage on the staged one).
+        (self.stageable, self.unstageable) = match &input {
+            DiffInput::Source(source) => (!source.staged, source.staged),
+            _ => (false, false),
+        };
         cx.notify();
         let host = ipc::host(cx);
         let policy = self.whitespace;
@@ -516,6 +527,100 @@ impl DiffView {
         let task = cx.spawn(async move |this, cx| {
             let result =
                 ide_host::ops::vcs::vcs_stage_hunks(&host, WindowRegistry::MAIN, path.clone(), vec![hunk as u32]).await;
+            let _ = this.update(cx, |view, cx| {
+                view.staging = false;
+                match result {
+                    Ok(()) => {
+                        let input = view.source.clone();
+                        if let Some(input) = input {
+                            view.load_input(input, cx);
+                        }
+                    }
+                    Err(e) => {
+                        view.state = DiffState::Failed(e.to_string());
+                        cx.emit(DiffViewEvent::Loaded);
+                        cx.notify();
+                    }
+                }
+            });
+        });
+        self._load = Some(task);
+    }
+
+    /// The staged counterpart (HunkPopup.tsx's minus button,
+    /// vcs.unstageGutterChange -> updateStagedLines "unstage", gutter.ts:253
+    /// -306): read the index text, replace the hunk's index-side lines with
+    /// its HEAD-side lines (rollbackEdit's inverse fold), save the result
+    /// back through `vcs_save_staged_text`'s version guard. On success the
+    /// diff reloads: the unstaged hunk left the index-vs-HEAD diff.
+    fn unstage_hunk(&mut self, hunk: usize, cx: &mut Context<Self>) {
+        let Some(DiffInput::Source(source)) = self.source.clone() else { return };
+        if self.staging || !source.staged {
+            return;
+        }
+        let Some(rows) = self.state.rows() else { return };
+        let starts = self.hunk_starts();
+        let Some(&start) = starts.get(hunk) else { return };
+        let Some(head) = rows.get(start) else { return };
+        let Some(new_start) = head.new_line else { return };
+        let end = starts.get(hunk + 1).copied().unwrap_or(rows.len());
+        // The hunk's two sides in file order: the HEAD lines (old side) and
+        // the index lines (new side). Removals belong to HEAD only,
+        // additions to the index only, context to both.
+        let mut old_lines: Vec<String> = Vec::new();
+        let mut new_lines: Vec<String> = Vec::new();
+        for row in &rows[start + 1..end] {
+            match row.kind {
+                RowKind::Context => {
+                    old_lines.push(row.text.clone());
+                    new_lines.push(row.text.clone());
+                }
+                RowKind::Removed => old_lines.push(row.text.clone()),
+                RowKind::Added => new_lines.push(row.text.clone()),
+                _ => {}
+            }
+        }
+        self.staging = true;
+        self.hunk_popup = None;
+        cx.notify();
+        let host = ipc::host(cx);
+        let path = source.path.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let staged = ide_host::ops::vcs::vcs_staged_text(&host, WindowRegistry::MAIN, path.clone()).await;
+            let result = match staged {
+                Ok(Some(staged)) => {
+                    // 1-based new-side start of the hunk against the index
+                    // text's own line numbering (the parser's numbers are
+                    // the diff's, which is this text). Lines before the hunk
+                    // stay, the hunk's new-side lines are replaced by its
+                    // HEAD-side ones, the tail after the hunk stays.
+                    let hunk_end = new_start + new_lines.len() as u32;
+                    let mut rebuilt = String::new();
+                    for (at, line) in (1u32..).zip(staged.text.split_inclusive('\n')) {
+                        if at < new_start || at > hunk_end {
+                            rebuilt.push_str(line);
+                        } else if at == new_start {
+                            for old in &old_lines {
+                                rebuilt.push_str(old);
+                                if !old.ends_with('\n') {
+                                    rebuilt.push('\n');
+                                }
+                            }
+                        }
+                    }
+                    let version = staged.version.clone();
+                    ide_host::ops::vcs::vcs_save_staged_text(
+                        &host,
+                        WindowRegistry::MAIN,
+                        path.clone(),
+                        version,
+                        rebuilt,
+                    )
+                    .await
+                    .map(|_new_version| ())
+                }
+                _ => Err(ide_core::IdeError::internal("staged text unavailable")),
+            };
             let _ = this.update(cx, |view, cx| {
                 view.staging = false;
                 match result {
@@ -738,8 +843,7 @@ impl DiffView {
 
     /// The stage button of one row's hunk, the reference's hunk gutter
     /// action (HunkPopup.tsx "Stage hunk", stagingRange.ts), one click one
-    /// hunk via vcs_stage_hunks; no unstage counterpart in the host ops
-    /// (only whole-file vcs_unstage), so the popup offers staging only.
+    /// hunk via vcs_stage_hunks.
     fn stage_button(&self, hunk: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -766,6 +870,46 @@ impl DiffView {
                     .text_size(px(typography.fs_tiny))
                     .text_color(theme.ink_muted()),
             )
+    }
+
+    /// The staged side's counterpart (HunkPopup.tsx's minus button,
+    /// "Unstage hunk" title): one click one hunk via unstage_hunk.
+    fn unstage_button(&self, hunk: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let disabled = self.staging;
+        div()
+            .id(SharedString::from(format!("unstage-hunk-{hunk}")))
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.one))
+            .px(px(IslandsTheme::SPACING.one))
+            .py(px(IslandsTheme::SPACING.half))
+            .rounded_md()
+            .when(disabled, |s| s.opacity(0.5))
+            .when(!disabled, |s| {
+                s.cursor_pointer().hover(|s| s.bg(theme.palette.bg_toolbar_hover)).on_click(cx.listener(
+                    move |view, _event, _window, cx| {
+                        view.unstage_hunk(hunk, cx);
+                    },
+                ))
+            })
+            .child(
+                Label::new(tx(cx, "Unstage hunk", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_tiny))
+                    .text_color(theme.ink_muted()),
+            )
+    }
+
+    /// The hunk popup's action for the source's side: stage on the unstaged
+    /// diff, unstage on the staged one (HunkPopup.tsx's plus/minus pair).
+    fn hunk_action_button(&self, hunk: usize, cx: &mut Context<Self>) -> AnyElement {
+        if self.unstageable {
+            self.unstage_button(hunk, cx).into_any_element()
+        } else {
+            self.stage_button(hunk, cx).into_any_element()
+        }
     }
 
     /// One row's render: gutter numbers both sides (the unified gutters'
@@ -904,10 +1048,12 @@ impl DiffView {
                             .into_any_element();
                         // The stage action rides the header band like the
                         // unified mode's hunk row (HunkPopup.tsx anchor).
-                        if stageable && let Some(hunk) = self.hunk_of_row(index) {
+                        if (stageable || self.unstageable)
+                            && let Some(hunk) = self.hunk_of_row(index)
+                        {
                             element = div()
                                 .id(SharedString::from(format!("split-hunk-row-{i}")))
-                                .when(popup == Some(index), |s| s.child(self.stage_button(hunk, cx)))
+                                .when(popup == Some(index), |s| s.child(self.hunk_action_button(hunk, cx)))
                                 .child(element)
                                 .on_click(cx.listener(move |view, _event, _window, cx| {
                                     view.hunk_popup = if view.hunk_popup == Some(index) { None } else { Some(index) };
@@ -952,12 +1098,12 @@ impl DiffView {
                     // The stage action rides the hunk header row, like the
                     // reference's hunk gutter popup on the first row of a
                     // change (HunkPopup.tsx on the chunk's start line).
-                    if stageable && row.kind == RowKind::HunkHeader {
+                    if (stageable || self.unstageable) && row.kind == RowKind::HunkHeader {
                         let hunk = self.hunk_of_row(i);
                         if let Some(hunk) = hunk {
                             element = div()
                                 .id(SharedString::from(format!("hunk-row-{i}")))
-                                .when(popup == Some(i), |s| s.child(self.stage_button(hunk, cx)))
+                                .when(popup == Some(i), |s| s.child(self.hunk_action_button(hunk, cx)))
                                 .child(element)
                                 .on_click(cx.listener(move |view, _event, _window, cx| {
                                     view.hunk_popup = if view.hunk_popup == Some(i) { None } else { Some(i) };

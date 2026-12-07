@@ -8,6 +8,7 @@
 //! (amendTarget, AmendTargetMenu.tsx) are non-goals this round.
 
 use super::{ChangeKind, FileRow};
+use ide_core::RequestId;
 use ide_core::ipc_path::IpcPath;
 use ide_gpui::platform::window::WindowRegistry;
 use std::collections::HashMap;
@@ -281,7 +282,7 @@ pub struct CheckDefaults {
 }
 
 impl CheckDefaults {
-    fn large_file_limit(self) -> u64 {
+    pub fn large_file_limit(self) -> u64 {
         self.large_file_mb.saturating_mul(1024 * 1024)
     }
 }
@@ -439,6 +440,100 @@ pub fn checks_block(problems: &[CommitProblem]) -> bool {
     problems.iter().any(|p| p.severity == CheckSeverity::Error)
 }
 
+/// Paths to unstage and to discard for Rollback (rollbackPlan, changeOps.tsx
+/// :547-563): a staged rename rolls back both sides, added files become
+/// unversioned after unstaging and are only deleted when asked. Pure data
+/// over the panel's rows, unit-testable.
+pub fn rollback_plan(files: &[FileRow], delete_added: bool) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut unstage: Vec<PathBuf> = Vec::new();
+    let mut discard: Vec<PathBuf> = Vec::new();
+    for row in files {
+        if row.staged.is_some() {
+            unstage.push(row.path.clone());
+            if row.staged == Some(ChangeKind::Renamed)
+                && let Some(from) = renamed_from_path(row).map(PathBuf::from)
+            {
+                unstage.push(from.clone());
+                discard.push(row.path.clone());
+                discard.push(from);
+                continue;
+            }
+        }
+        match row.effective_kind() {
+            Some(ChangeKind::Added) if !delete_added => {
+                // Added without an index entry to take it out of stays on disk
+                // as unversioned (rollbackPlan's else-branch).
+                if row.staged.is_none() {
+                    unstage.push(row.path.clone());
+                }
+            }
+            _ => discard.push(row.path.clone()),
+        }
+    }
+    (unstage, discard)
+}
+
+/// The backend's CRLF and large-file answers for the plan's included rows
+/// (commitChecks.tsx :561-604: vcsCommitLargeFiles / vcsCommitCrlfPaths over
+/// commitRepoFiles). Runs on the host like every VCS op; per-repo failures
+/// degrade to the reference's `.catch(() => [])`, an empty answer. The
+/// staged side of a partially staged row is the file the commit would carry
+/// (commit_file_sources), so rel paths of fully-included rows suffice.
+pub async fn run_backend_commit_checks(
+    host: &Arc<ide_host::Host>,
+    repo: Option<PathBuf>,
+    paths: Vec<PathBuf>,
+    options: &ide_vcs::CommitOptions,
+    large_file_limit: u64,
+) -> (Vec<String>, Vec<(String, u64)>) {
+    let repo = repo.unwrap_or_default();
+    let crlf = ide_host::ops::vcs::vcs_commit_crlf_paths(
+        host,
+        WindowRegistry::MAIN,
+        repo.clone(),
+        paths.clone(),
+        options.clone(),
+        RequestId::next(),
+    )
+    .await
+    .unwrap_or_default();
+    let large = ide_host::ops::vcs::vcs_commit_large_files(
+        host,
+        WindowRegistry::MAIN,
+        repo.clone(),
+        paths,
+        options.clone(),
+        large_file_limit,
+        RequestId::next(),
+    )
+    .await
+    .unwrap_or_default();
+    // The ops answer with absolute paths; the check rows are keyed by repo
+    // rel path, so fold both to rel.
+    let rel = |p: &ide_core::IpcPath| {
+        let raw = p.to_string_lossy();
+        raw.strip_prefix(repo.to_string_lossy().as_ref()).unwrap_or(raw.as_ref()).trim_start_matches('/').to_string()
+    };
+    (crlf.iter().map(&rel).collect(), large.iter().map(|f| (rel(&f.path), f.size)).collect())
+}
+
+/// Folds the backend's answers into the check inputs the client-side rules
+/// consume (commitChecks.tsx :572-604): CRLF flags the listed paths, large
+/// files carry their sizes. Disk sizes and a local CRLF scan remain the
+/// fallback for rows the backend did not answer (out-of-repo paths).
+pub fn fold_backend_check_answers(files: &mut [CheckFile], crlf: &[String], large: &[(String, u64)]) {
+    let crlf_paths: std::collections::HashSet<&str> = crlf.iter().map(String::as_str).collect();
+    let large_sizes: HashMap<&str, u64> = large.iter().map(|(path, size)| (path.as_str(), *size)).collect();
+    for file in files.iter_mut() {
+        if crlf_paths.contains(file.rel_path.as_str()) {
+            file.crlf = true;
+        }
+        if let Some(size) = large_sizes.get(file.rel_path.as_str()) {
+            file.size = *size;
+        }
+    }
+}
+
 /// One commit's honest result for the panel to show (runOp, ops.ts: the error
 /// notification body, the success note with the file count).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -447,6 +542,34 @@ pub enum CommitResult {
     Committed { head: String, files: usize },
     /// The backend's message, shown as-is; nothing was committed.
     Failed(String),
+}
+
+/// The CommitOptions a plan + settings pair carries (changeOps.tsx:250-262,
+/// the same fold run_commit sends).
+pub fn commit_options(plan: &CommitPlan, settings: &CommitSettings) -> ide_vcs::CommitOptions {
+    let author = &settings.author;
+    ide_vcs::CommitOptions {
+        stage: plan.stage.iter().map(|p| IpcPath::from(p.as_str())).collect(),
+        exclude: plan.exclude.iter().map(|p| IpcPath::from(p.as_str())).collect(),
+        amend: settings.amend,
+        sign_off: settings.sign_off,
+        run_hooks: settings.run_hooks,
+        author: author.is_set().then(|| author.author.clone()).filter(|a| !a.trim().is_empty()),
+        author_date: author.author_date.clone().filter(|d| !d.trim().is_empty()),
+        ..Default::default()
+    }
+}
+
+/// The primary repository's root (the port opens one project), read off
+/// the host thread like run_commit does.
+pub async fn primary_repo(host: &Arc<ide_host::Host>) -> Option<PathBuf> {
+    let captured = host.clone();
+    host.blocking(move || {
+        let project = captured.project(WindowRegistry::MAIN)?;
+        Ok(project.repos().primary().map(|r| r.root().to_path_buf()))
+    })
+    .await
+    .unwrap_or(None)
 }
 
 /// Runs the commit on the host runtime like the other VCS ops: `vcs_commit`
@@ -468,27 +591,8 @@ pub async fn run_commit(
     if message.is_empty() && !settings.amend {
         return Err(ide_core::IdeError::invalid("commit message is empty"));
     }
-    // The repo root the commit goes to, read off the host thread like
-    // load_changes does: the primary repository of the open project.
-    let captured = host.clone();
-    let repo: Option<PathBuf> = host
-        .blocking(move || {
-            let project = captured.project(WindowRegistry::MAIN)?;
-            Ok(project.repos().primary().map(|r| r.root().to_path_buf()))
-        })
-        .await
-        .unwrap_or(None);
-    let author = &settings.author;
-    let options = ide_vcs::CommitOptions {
-        stage: plan.stage.iter().map(|p| IpcPath::from(p.as_str())).collect(),
-        exclude: plan.exclude.iter().map(|p| IpcPath::from(p.as_str())).collect(),
-        amend: settings.amend,
-        sign_off: settings.sign_off,
-        run_hooks: settings.run_hooks,
-        author: author.is_set().then(|| author.author.clone()).filter(|a| !a.trim().is_empty()),
-        author_date: author.author_date.clone().filter(|d| !d.trim().is_empty()),
-        ..Default::default()
-    };
+    let repo = primary_repo(host).await;
+    let options = commit_options(plan, settings);
     let files = plan.included;
     match ide_host::ops::vcs::vcs_commit(host, WindowRegistry::MAIN, repo, message, options).await {
         Ok(head) => Ok(CommitResult::Committed { head, files }),
@@ -727,5 +831,84 @@ mod tests {
         assert!(
             host.runtime().block_on(run_commit(host.host(), "   ".into(), &plan, &CommitSettings::default())).is_err()
         );
+    }
+
+    #[test]
+    fn rollback_plan_splits_unstage_and_discard_like_the_reference() {
+        // A staged modified file: unstaged, then discarded.
+        let (unstage, discard) = rollback_plan(&[row("a", Some(ChangeKind::Modified), None)], false);
+        assert_eq!(unstage, [PathBuf::from("/p").join("a")]);
+        assert_eq!(discard, [PathBuf::from("/p").join("a")]);
+        // An unstaged-only modified file: discarded only.
+        let (unstage, discard) = rollback_plan(&[row("b", None, Some(ChangeKind::Modified))], false);
+        assert!(unstage.is_empty());
+        assert_eq!(discard, [PathBuf::from("/p").join("b")]);
+        // An added staged file without delete-added: unstaged only.
+        let (unstage, discard) = rollback_plan(&[row("c", Some(ChangeKind::Added), None)], false);
+        assert_eq!(unstage, [PathBuf::from("/p").join("c")]);
+        assert!(discard.is_empty());
+        // With delete-added it is discarded too.
+        let (unstage, discard) = rollback_plan(&[row("c", Some(ChangeKind::Added), None)], true);
+        assert_eq!(unstage, [PathBuf::from("/p").join("c")]);
+        assert_eq!(discard, [PathBuf::from("/p").join("c")]);
+    }
+
+    #[test]
+    fn rollback_plan_covers_both_sides_of_a_staged_rename() {
+        let mut renamed = row("to.rs", Some(ChangeKind::Renamed), None);
+        renamed.renamed_from = Some("from.rs".into());
+        let (unstage, discard) = rollback_plan(&[renamed], false);
+        assert_eq!(unstage, [PathBuf::from("/p").join("to.rs"), PathBuf::from("/p").join("from.rs")]);
+        assert_eq!(discard, [PathBuf::from("/p").join("to.rs"), PathBuf::from("/p").join("from.rs")]);
+    }
+
+    #[test]
+    fn backend_answers_flag_crlf_and_resize_large_files() {
+        let mut files = vec![
+            check_file("crlf.txt", 10, ChangeKind::Modified, false),
+            check_file("big.bin", 10, ChangeKind::Modified, false),
+            check_file("plain.rs", 10, ChangeKind::Modified, false),
+        ];
+        let crlf = vec!["crlf.txt".to_string()];
+        let large = vec![("big.bin".to_string(), 60_000_000u64)];
+        fold_backend_check_answers(&mut files, &crlf, &large);
+        assert!(files[0].crlf, "the backend's CRLF answer wins over the disk scan");
+        assert_eq!(files[1].size, 60_000_000, "the backend's size wins");
+        assert!(!files[2].crlf);
+        assert_eq!(files[2].size, 10, "unanswered rows keep the disk read");
+    }
+
+    #[test]
+    fn the_backend_crlf_check_finds_windows_line_endings_in_a_real_repo() {
+        let (_base, root) = super::super::tests::temp_repo();
+        // The check honours core.autocrlf (a converting config silences the
+        // warning); pin it off so the machine's global setting cannot mask
+        // the CRLF the file really carries.
+        let ok = std::process::Command::new("git")
+            .args(["config", "core.autocrlf", "false"])
+            .current_dir(&root)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git config core.autocrlf false failed");
+        let host = super::super::tests::open_host(&root);
+        std::fs::write(root.join("win.txt"), "one\r\ntwo\r\n").unwrap();
+        let plan = CommitPlan {
+            included: 1,
+            stage: vec![root.join("win.txt").to_string_lossy().to_string()],
+            ..Default::default()
+        };
+        let repo = host.runtime().block_on(primary_repo(host.host())).unwrap();
+        let options = commit_options(&plan, &CommitSettings::default());
+        let (crlf, large) = host.runtime().block_on(run_backend_commit_checks(
+            host.host(),
+            Some(repo),
+            vec![root.join("win.txt")],
+            &options,
+            DEFAULTS.large_file_limit(),
+        ));
+        assert_eq!(crlf, vec!["win.txt".to_string()], "the answer is the repo-relative path");
+        assert!(large.is_empty());
     }
 }

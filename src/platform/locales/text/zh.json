@@ -12234,6 +12234,7 @@
   "Diff could not be read: {message}": "无法读取差异：{message}",
   "{name} (staged)": "{name}（暂存）",
   "Stage hunk": "暂存此代码块",
+  "Unstage hunk": "取消暂存此代码块",
   "New Session": "新建会话",
   "Kill Session": "终止会话",
   "Kill": "终止",

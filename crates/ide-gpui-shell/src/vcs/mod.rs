@@ -12,6 +12,7 @@ pub mod merge;
 pub mod remote;
 pub mod stashes;
 
+use crate::actions;
 use crate::diff::DiffSource;
 use crate::tabbable;
 use crate::theme::IslandsTheme;
@@ -26,7 +27,7 @@ use gpui_kit::{
     App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use ide_core::IdeEvent;
+use ide_core::{IdeEvent, RequestId};
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
@@ -40,6 +41,14 @@ use crate::workbench::statusbar::{BranchState, collect_branch};
 
 /// Result row height, --h-row (tokens.css:354, common.module.css:194 commitRow).
 pub const ROW_HEIGHT: f32 = 24.0;
+
+/// Which side of a row a row action targets (stage acts on the unstaged
+/// side, unstage on the staged one).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChangeSide {
+    Staged,
+    Unstaged,
+}
 
 /// The change kinds the changes list shows, mirroring ide-vcs::ChangeKind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,6 +375,50 @@ pub async fn load_changes(host: &Arc<ide_host::Host>) -> ide_core::IdeResult<Vcs
 /// VCS Changes tool window: branch header + refresh, grouped change rows with
 /// inclusion checkboxes, commit message and Commit button, loading/empty/error
 /// states, rows that open their file.
+/// The rollback confirm's state (RollbackDialog, changeOps.tsx:565-740):
+/// the candidate rows with per-row inclusion, the added-files delete
+/// toggle, and the op's scope. Pure data, unit-testable.
+#[derive(Clone, Debug, PartialEq)]
+struct RollbackDialog {
+    /// The files the dialog offers (rollbackCandidates), with the
+    /// FileChecklist's per-row check.
+    rows: Vec<(FileRow, bool)>,
+    /// "Delete local copies of added files" (the reference's checkbox).
+    delete_added: bool,
+}
+
+impl RollbackDialog {
+    fn new(rows: Vec<FileRow>) -> Self {
+        Self { rows: rows.into_iter().map(|row| (row, true)).collect(), delete_added: false }
+    }
+
+    /// The chosen rows, the dialog's `selected` set (all on by default).
+    fn chosen(&self) -> Vec<FileRow> {
+        self.rows.iter().filter(|(_, on)| *on).map(|(row, _)| row.clone()).collect()
+    }
+
+    /// The summary counts (RollbackDialog's added/modified/deleted spans).
+    fn counts(&self) -> (usize, usize, usize) {
+        let mut counts = (0, 0, 0);
+        for (row, on) in &self.rows {
+            if !on {
+                continue;
+            }
+            match row.effective_kind() {
+                Some(ChangeKind::Added) => counts.0 += 1,
+                Some(ChangeKind::Deleted) => counts.2 += 1,
+                _ => counts.1 += 1,
+            }
+        }
+        counts
+    }
+
+    /// Whether any chosen row is added (the delete-added checkbox's gate).
+    fn has_added(&self) -> bool {
+        self.chosen().iter().any(|row| row.effective_kind() == Some(ChangeKind::Added))
+    }
+}
+
 pub struct VcsToolWindow {
     theme: IslandsTheme,
     state: VcsState,
@@ -427,6 +480,31 @@ pub struct VcsToolWindow {
     /// True after the user pressed Commit through errors once (Commit Anyway).
     committed_anyway: bool,
     _amend_load: Option<Task<()>>,
+    /// The history rows of committed messages (messageHistory, commitStore.ts
+    /// :272-280, localStorage in the reference): most recent first, capped at
+    /// the reference's 20. In-memory this round like the reference's session
+    /// list; remember_message feeds it after every commit.
+    message_history: Vec<String>,
+    /// The recent-messages picker over the message box (CommitMessageField's
+    /// history Popup, CommitView.tsx:1662-1710): index of the open row, or
+    /// the picker's closed flag per render.
+    history_open: bool,
+    history_selected: usize,
+    /// The vcs_watch_commit_messages watch while the picker is open: the
+    /// request id to cancel on close (commitStore.ts:679 stopMessages), the
+    /// spawned call kept alive until it ends.
+    history_watch: Option<RequestId>,
+    _history_load: Option<Task<()>>,
+    /// The row-action task while stage/unstage/discard runs, so it is not
+    /// dropped (runOp's one-at-a-time busy gate).
+    _row_action: Option<Task<()>>,
+    /// The last row action's result note: the op name on success, the error
+    /// text on failure (runOp's notification folded into the panel).
+    row_note: Option<String>,
+    row_failed: bool,
+    /// The rollback confirm's rows (showRollbackDialog's file checklist,
+    /// RollbackDialog, changeOps.tsx:565+): staged rows of files to roll back.
+    rollback: Option<RollbackDialog>,
 }
 
 /// The reference's post-commit note (changeOps.tsx:462-469): one key per
@@ -507,6 +585,15 @@ impl VcsToolWindow {
             checks_result: None,
             committed_anyway: false,
             _amend_load: None,
+            message_history: Vec::new(),
+            history_open: false,
+            history_watch: None,
+            history_selected: 0,
+            _history_load: None,
+            _row_action: None,
+            row_note: None,
+            row_failed: false,
+            rollback: None,
         };
         // The VcsChanged event's `event.type` tag (event_tag, ipc.ts
         // dispatch): the handler queues a refresh, the drain task runs it on
@@ -690,8 +777,20 @@ impl VcsToolWindow {
     /// "N files committed"). First press runs the before-commit checks
     /// (runCommitChecks, commitChecks.tsx) and errors hold the commit back
     /// (checkResult); the next press commits anyway like the reference
-    /// (changeOps.tsx:318 `!previous?.blocked`).
+    /// (changeOps.tsx:318 `!previous?.blocked`). `push` set adds the push of
+    /// the branch's upstream after the commit (vcs.commitAndPush, actions.tsx
+    /// :496 -> pushAfterCommit, commitUi.ts:97).
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_with(false, window, cx);
+    }
+
+    /// Commit and Push (CommitView.tsx:1593-1600 `runner.run(true)`): the
+    /// same pipeline, the push follows a successful commit.
+    fn commit_and_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_with(true, window, cx);
+    }
+
+    fn commit_with(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
         let plan = self.commit_plan();
         let message = self.message.read(cx).value().to_string();
         let busy = self._commit.is_some();
@@ -700,11 +799,12 @@ impl VcsToolWindow {
         }
         // The before-commit checks on the included rows (runCommitChecks over
         // plan.included, changeOps.tsx:338-345). Detached/rebase state comes
-        // from the loaded branch label; file sizes and CRLF flags are read
-        // from disk here, standing in for the reference's backend ops until
-        // the panel calls them directly.
+        // from the loaded branch label; CRLF and large files come from the
+        // host's own checks (vcsCommitCrlfPaths / vcsCommitLargeFiles,
+        // commitChecks.tsx:561-604), disk reads stand in only for rows the
+        // backend did not answer.
         if !self.committed_anyway {
-            let repo = commit::CheckRepo {
+            let check_repo = commit::CheckRepo {
                 head_branch: match self.branch {
                     Some(BranchState::On(ref name)) => Some(name.clone()),
                     Some(BranchState::Detached) => None,
@@ -712,7 +812,10 @@ impl VcsToolWindow {
                 },
                 operation: None,
             };
-            let files: Vec<commit::CheckFile> = self
+            let root_label = self.project_root_label();
+            // The inputs the client-side rules consume; disk reads are the
+            // fallback layer, the backend answers fold in on top.
+            let mut files: Vec<commit::CheckFile> = self
                 .rows()
                 .into_iter()
                 .filter(|row| self.check_of(row).is_on() && row.group().is_some())
@@ -728,21 +831,50 @@ impl VcsToolWindow {
                     }
                 })
                 .collect();
-            let root_label = self.project_root_label();
-            let problems = commit::run_commit_checks(&files, &root_label, &repo, commit::DEFAULTS);
-            if commit::checks_block(&problems) {
-                self.checks_result = Some(problems);
-                // The next press is the reference's Commit Anyway (changeOps.tsx
-                // :318-320: blocked checks show, the following run skips them).
-                self.committed_anyway = true;
-                cx.notify();
-                return;
-            }
-            self.checks_result = if problems.is_empty() { None } else { Some(problems) };
+            let host = ipc::host(cx);
+            let options = commit::commit_options(&plan, &self.settings);
+            let paths: Vec<std::path::PathBuf> =
+                plan.stage.iter().map(|p| std::path::PathBuf::from(p.as_str())).collect();
+            let limit = commit::DEFAULTS.large_file_limit();
+            let check_task = cx.spawn_in(window, async move |this, cx| {
+                let repo = commit::primary_repo(&host).await;
+                let (crlf, large) = commit::run_backend_commit_checks(&host, repo, paths, &options, limit).await;
+                let _ = this.update_in(cx, |vcs: &mut VcsToolWindow, _window, cx| {
+                    commit::fold_backend_check_answers(&mut files, &crlf, &large);
+                    let problems = commit::run_commit_checks(&files, &root_label, &check_repo, commit::DEFAULTS);
+                    if commit::checks_block(&problems) {
+                        vcs.checks_result = Some(problems);
+                        // The next press is the reference's Commit Anyway
+                        // (changeOps.tsx:318-320).
+                        vcs.committed_anyway = true;
+                        vcs._commit = None;
+                    } else {
+                        vcs.checks_result = if problems.is_empty() { None } else { Some(problems) };
+                        // The checks half is done: clear the busy slot and
+                        // run the commit half directly (the checks do not
+                        // run twice — re-entering commit_with would loop).
+                        vcs._commit = None;
+                        vcs.commit_after_checks(push, _window, cx);
+                    }
+                    cx.notify();
+                });
+            });
+            self._commit = Some(check_task);
+            return;
         } else {
             self.committed_anyway = false;
             self.checks_result = None;
         }
+        self.commit_after_checks(push, window, cx);
+    }
+
+    /// The commit half after the checks gate passed (or Commit Anyway):
+    /// the plan folded into `vcs_commit` with the panel's options, then a
+    /// refresh and the honest result note. `push` set adds the push of the
+    /// branch's upstream after the commit.
+    fn commit_after_checks(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let plan = self.commit_plan();
+        let message = self.message.read(cx).value().to_string();
         self.commit_note = None;
         cx.notify();
         let settings = self.settings.clone();
@@ -756,22 +888,31 @@ impl VcsToolWindow {
             ..settings
         };
         let host = ipc::host(cx);
+        let remembered = message.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = commit::run_commit(&host, message, &plan, &settings).await;
             let _ = this.update_in(cx, |vcs, _window, cx| {
                 match result {
-                    Ok(CommitResult::Committed { files, .. }) => {
+                    Ok(CommitResult::Committed { files, head }) => {
                         // finishCommitDraft: the message clears, the committed
                         // rows' overrides reset with the refresh.
                         vcs.message.update(cx, |state, cx| {
                             state.set_value("", _window, cx);
                         });
+                        // rememberMessage (commitStore.ts:282-289): the
+                        // committed message goes to the history picker's list.
+                        vcs.remember_message(&remembered);
                         let (key, params) = commit_success_parts(files);
                         vcs.commit_note = Some(tx(cx, key, &params));
                         vcs.commit_failed = false;
                         vcs.checks_result = None;
                         vcs.committed_anyway = false;
                         vcs.refresh(cx);
+                        // pushAfterCommit (commitUi.ts:97): the push of the
+                        // just-made commit follows a Commit and Push.
+                        if push {
+                            vcs.push_after_commit(head.clone(), _window, cx);
+                        }
                     }
                     Ok(CommitResult::Failed(message)) => {
                         vcs.commit_note = Some(message);
@@ -860,7 +1001,280 @@ impl VcsToolWindow {
         self._amend_load = Some(load);
     }
 
-    fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, _cx: &mut Context<Self>) {
+    /// rememberMessage (commitStore.ts:282-289): the committed message goes
+    /// to the front of the history list, deduplicated, capped at 20 like the
+    /// reference.
+    fn remember_message(&mut self, head: &str) {
+        if let Some(first_line) = head.lines().next() {
+            let m = first_line.trim();
+            if !m.is_empty() {
+                self.message_history.retain(|h| h != m);
+                self.message_history.insert(0, m.to_string());
+                self.message_history.truncate(20);
+            }
+        }
+    }
+
+    /// pushAfterCommit (commitUi.ts:97): after a Commit and Push the push
+    /// goes to the remote overlay. The reference opens the Push dialog
+    /// unless the quiet push path verifies (fetch/inspect/ready); the port's
+    /// first Commit and Push round routes through the dialog, matching
+    /// showPushDialog's default.
+    fn push_after_commit(&mut self, _head: String, _window: &mut Window, _cx: &mut Context<Self>) {
+        actions::push(crate::actions::ShellAction::OpenRemotePush);
+    }
+
+    /// The message history picker's toggle (CommitView.tsx:1611-1615, the
+    /// history button): opens on the session list right away
+    /// (commitStore.ts:662-679 fires the watch and lets the channel
+    /// callback deliver — awaiting the op would block, it loops until
+    /// cancelled); closing cancels the request (`cancelRequest`).
+    fn toggle_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_open {
+            self.close_history(cx);
+            self._history_load = None;
+            cx.notify();
+            return;
+        }
+        if self.history_watch.is_some() {
+            return;
+        }
+        // TS opens on click; the prepared/template message folds in when
+        // the watch's first delivery arrives.
+        self.history_open = true;
+        self.history_selected = 0;
+        let request = ipc::next_request_id();
+        self.history_watch = Some(request);
+        let host = ipc::host(cx);
+        // The watch runs on the host runtime (agents/list.rs subscribe:
+        // the channel queues, the spawn drains) — awaiting it here would
+        // wedge the toggle, it loops until cancelled.
+        let queue = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let push = queue.clone();
+        let channel = ide_host::ops::Channel::new(move |messages: ide_vcs::CommitMessages| {
+            push.lock().unwrap().push(messages);
+        });
+        let watch_host = host.clone();
+        host.runtime.spawn(async move {
+            let repo = commit::primary_repo(&watch_host).await;
+            let _ = ide_host::ops::vcs::vcs_watch_commit_messages(
+                &watch_host,
+                WindowRegistry::MAIN,
+                repo,
+                request,
+                channel,
+            )
+            .await;
+        });
+        // The drain loop (agents/list.rs `_drain`): fold every delivery
+        // into the picker's list until the watch is cancelled/closed.
+        let load = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                let Ok(open) = this.update(cx, |vcs: &mut VcsToolWindow, _cx| {
+                    let still = vcs.history_watch == Some(request);
+                    if still {
+                        let messages = queue.lock().unwrap().drain(..).collect::<Vec<_>>();
+                        for message in messages {
+                            vcs.fold_history_messages(message);
+                        }
+                    }
+                    still
+                }) else {
+                    break;
+                };
+                if !open {
+                    break;
+                }
+            }
+            let _ = this.update_in(cx, |vcs: &mut VcsToolWindow, _window, cx| {
+                if vcs.history_watch == Some(request) {
+                    vcs.history_watch = None;
+                }
+                vcs._history_load = None;
+                cx.notify();
+            });
+        });
+        self._history_load = Some(load);
+        cx.notify();
+    }
+
+    /// vcsWatchCommitMessages' answer folded into the picker's list
+    /// (CommitMessages {template, prepared}): prepared wins over template,
+    /// the session list stays in front (commitUi.ts history merge).
+    fn fold_history_messages(&mut self, messages: ide_vcs::CommitMessages) {
+        if let Some(prepared) = messages.prepared.filter(|m| !m.trim().is_empty()) {
+            let m = prepared.trim().to_string();
+            self.message_history.retain(|h| *h != m);
+            self.message_history.insert(0, m);
+            self.message_history.truncate(20);
+        }
+        self.history_open = true;
+        self.history_selected = 0;
+    }
+
+    /// Choosing a history row (CommitView.tsx:1643-1652): the message goes
+    /// into the editor, the picker closes.
+    fn pick_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(m) = self.message_history.get(self.history_selected).cloned() {
+            self.message.update(cx, |state, cx| {
+                state.set_value(m, window, cx);
+            });
+        }
+        self.close_history(cx);
+    }
+
+    /// Closes the picker and stops the watch (stopMessages, commitStore.ts
+    /// :679): the request is cancelled, the spawn's end clears the rest.
+    fn close_history(&mut self, cx: &mut Context<Self>) {
+        self.history_open = false;
+        if let Some(request) = self.history_watch.take() {
+            ipc::host(cx).cancel_request(request);
+        }
+        cx.notify();
+    }
+
+    /// The paths a row action applies to: the reference's selected rows
+    /// reduced to the honest minimum — the panel's single activated row —
+    /// filtered by side (staged rows for Unstage, unstaged ones for Stage).
+    fn selected_paths(&self, side: ChangeSide) -> Vec<PathBuf> {
+        self.selected_row
+            .as_ref()
+            .filter(|row| match side {
+                ChangeSide::Staged => row.staged.is_some(),
+                ChangeSide::Unstaged => row.unstaged.is_some(),
+            })
+            .map(|row| vec![row.path.clone()])
+            .unwrap_or_default()
+    }
+
+    /// Stage (vcs.stage, actions.tsx:459 on the selected changes rows): the
+    /// selected unstaged paths staged in one op, then a refresh.
+    fn stage_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.selected_paths(ChangeSide::Unstaged);
+        if paths.is_empty() || self._row_action.is_some() {
+            return;
+        }
+        let host = ipc::host(cx);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = ide_host::ops::vcs::vcs_stage(&host, WindowRegistry::MAIN, paths).await;
+            let _ = this.update_in(cx, |vcs: &mut VcsToolWindow, _window, cx| {
+                vcs.finish_row_action(result.map_err(|e| e.to_string()), cx);
+            });
+        });
+        self._row_action = Some(task);
+        cx.notify();
+    }
+
+    /// Unstage (vcs.unstage, actions.tsx:466): the selected staged paths
+    /// unstaged in one op, then a refresh.
+    fn unstage_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.selected_paths(ChangeSide::Staged);
+        if paths.is_empty() || self._row_action.is_some() {
+            return;
+        }
+        let host = ipc::host(cx);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = ide_host::ops::vcs::vcs_unstage(&host, WindowRegistry::MAIN, paths).await;
+            let _ = this.update_in(cx, |vcs: &mut VcsToolWindow, _window, cx| {
+                vcs.finish_row_action(result.map_err(|e| e.to_string()), cx);
+            });
+        });
+        self._row_action = Some(task);
+        cx.notify();
+    }
+
+    /// Rollback… (vcs.rollback, actions.tsx:557): open the confirm dialog on
+    /// the selected rows (RollbackChangesDialog.tsx). Selection here is the
+    /// panel's single activated row.
+    fn open_rollback(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.rollback.is_some() {
+            return;
+        }
+        let rows: Vec<FileRow> = self.selected_row.iter().cloned().collect();
+        if rows.is_empty() {
+            return;
+        }
+        self.rollback = Some(RollbackDialog::new(rows));
+        cx.notify();
+    }
+
+    /// The rollback dialog's confirm (RollbackChangesDialog.tsx:127-136):
+    /// the plan from rollback_plan runs as one unstage plus one discard op.
+    fn confirm_rollback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.rollback.take() else {
+            return;
+        };
+        if self._row_action.is_some() {
+            self.rollback = Some(dialog);
+            return;
+        }
+        let delete_added = dialog.delete_added;
+        let (unstage, discard) = commit::rollback_plan(&dialog.chosen(), delete_added);
+        if unstage.is_empty() && discard.is_empty() {
+            cx.notify();
+            return;
+        }
+        let host = ipc::host(cx);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let mut result: Result<(), String> = Ok(());
+            if !unstage.is_empty() {
+                result = ide_host::ops::vcs::vcs_unstage(&host, WindowRegistry::MAIN, unstage)
+                    .await
+                    .map_err(|e| e.to_string());
+            }
+            if result.is_ok() && !discard.is_empty() {
+                result = ide_host::ops::vcs::vcs_restore_unstaged(&host, WindowRegistry::MAIN, discard)
+                    .await
+                    .map_err(|e| e.to_string());
+            }
+            let _ = this.update_in(cx, |vcs: &mut VcsToolWindow, _window, cx| {
+                vcs.finish_row_action(result, cx);
+            });
+        });
+        self._row_action = Some(task);
+        cx.notify();
+    }
+
+    /// The shared row-action landing: the honest note, the refresh, the slot
+    /// freed.
+    fn finish_row_action(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+        self._row_action = None;
+        self.row_note = result.err();
+        self.row_failed = self.row_note.is_some();
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_open {
+            match event.keystroke.key.as_ref() {
+                "escape" => {
+                    self.close_history(cx);
+                    self._history_load = None;
+                    cx.stop_propagation();
+                }
+                "enter" => {
+                    // The selected row into the box (CommitView.tsx
+                    // :1643-1652), then the watch stops like escape.
+                    self.pick_history(window, cx);
+                    self._history_load = None;
+                    cx.stop_propagation();
+                }
+                "up" => {
+                    self.history_selected = self.history_selected.saturating_sub(1);
+                    cx.stop_propagation();
+                }
+                "down" => {
+                    self.history_selected =
+                        (self.history_selected + 1).min(self.message_history.len().saturating_sub(1));
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
         if event.keystroke.key == "escape" {
             window.prevent_default();
         }
@@ -1302,6 +1716,101 @@ impl VcsToolWindow {
                         .text_color(note_color),
                 )
             })
+            // The row-action result note (runOp's inline result, the same
+            // strip the commit note uses).
+            .when_some(self.row_note.clone(), |this, note| {
+                this.child(
+                    Label::new(note)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_tiny))
+                        .text_color(if self.row_failed { theme.danger() } else { theme.ink_muted() }),
+                )
+            })
+            // The row-action bar over the activated row (CommitView.tsx:1005-1012
+            // toolbar: Stage / Unstage / Rollback, vcs.stage / vcs.unstage /
+            // vcs.rollback).
+            .when(self.selected_row.is_some(), |this| {
+                let can_stage = self.selected_row.as_ref().is_some_and(|row| row.unstaged.is_some());
+                let can_unstage = self.selected_row.as_ref().is_some_and(|row| row.staged.is_some());
+                this.child(
+                    div()
+                        .id("vcs-row-actions")
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(spacing.one))
+                        .when(can_stage, |s| {
+                            s.child(
+                                div()
+                                    .id("vcs-stage-button")
+                                    .role(Role::Button)
+                                    .aria_label(tx(cx, "Stage", &[]))
+                                    .h(px(SUMMARY_HEIGHT))
+                                    .px(px(spacing.two))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(radius))
+                                    .border_1()
+                                    .border_color(theme.hairline())
+                                    .text_color(theme.ink_secondary())
+                                    .when(self._row_action.is_some(), |s| s.opacity(0.5))
+                                    .on_click(
+                                        cx.listener(|vcs, _: &ClickEvent, window, cx| vcs.stage_selected(window, cx)),
+                                    )
+                                    .child(
+                                        Label::new(tx(cx, "Stage", &[]))
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_small)),
+                                    ),
+                            )
+                        })
+                        .when(can_unstage, |s| {
+                            s.child(
+                                div()
+                                    .id("vcs-unstage-button")
+                                    .role(Role::Button)
+                                    .aria_label(tx(cx, "Unstage", &[]))
+                                    .h(px(SUMMARY_HEIGHT))
+                                    .px(px(spacing.two))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(radius))
+                                    .border_1()
+                                    .border_color(theme.hairline())
+                                    .text_color(theme.ink_secondary())
+                                    .when(self._row_action.is_some(), |s| s.opacity(0.5))
+                                    .on_click(
+                                        cx.listener(|vcs, _: &ClickEvent, window, cx| vcs.unstage_selected(window, cx)),
+                                    )
+                                    .child(
+                                        Label::new(tx(cx, "Unstage", &[]))
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_small)),
+                                    ),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("vcs-rollback-button")
+                                .role(Role::Button)
+                                .aria_label(tx(cx, "Rollback…", &[]))
+                                .h(px(SUMMARY_HEIGHT))
+                                .px(px(spacing.two))
+                                .flex()
+                                .items_center()
+                                .rounded(px(radius))
+                                .border_1()
+                                .border_color(theme.hairline())
+                                .text_color(theme.ink_secondary())
+                                .on_click(cx.listener(|vcs, _: &ClickEvent, window, cx| vcs.open_rollback(window, cx)))
+                                .child(
+                                    Label::new(tx(cx, "Rollback…", &[]))
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_small)),
+                                ),
+                        ),
+                )
+            })
             .child(
                 div()
                     .id("vcs-commit-button")
@@ -1342,6 +1851,303 @@ impl VcsToolWindow {
                         .text_size(px(typography.fs_small)),
                     ),
             )
+            // The button row's second half (CommitView.tsx:1789-1800): Commit
+            // and Push… and the history button.
+            .child(
+                div()
+                    .id("vcs-commit-aux-actions")
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.one))
+                    .child(
+                        div()
+                            .id("vcs-commit-push-button")
+                            .role(Role::Button)
+                            .aria_label(tx(cx, "Commit and Push…", &[]))
+                            .h(px(SUMMARY_HEIGHT))
+                            .px(px(spacing.two))
+                            .flex()
+                            .items_center()
+                            .rounded(px(radius))
+                            .border_1()
+                            .border_color(theme.hairline())
+                            .text_color(if enabled { theme.ink_secondary() } else { theme.ink_faint() })
+                            .when(!enabled, |s| s.opacity(0.5))
+                            .on_click(cx.listener(|vcs, _: &ClickEvent, window, cx| vcs.commit_and_push(window, cx)))
+                            .child(
+                                Label::new(tx(cx, "Commit and Push…", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("vcs-history-button")
+                            .role(Role::Button)
+                            .aria_label(tx(cx, "Show Commit Message History", &[]))
+                            .h(px(SUMMARY_HEIGHT))
+                            .px(px(spacing.one))
+                            .flex()
+                            .items_center()
+                            .rounded(px(radius))
+                            .border_1()
+                            .border_color(theme.hairline())
+                            .text_color(theme.ink_secondary())
+                            .on_click(cx.listener(|vcs, _: &ClickEvent, window, cx| vcs.toggle_history(window, cx)))
+                            .child(
+                                Label::new(tx(cx, "History", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small)),
+                            ),
+                    ),
+            )
+            // The recent-messages picker (CommitMessageField's history Popup,
+            // CommitView.tsx:1662-1710): one row per remembered message, the
+            // selected row accent-tinted; Enter picks, Escape closes
+            // (handle_key).
+            .when(self.history_open, |this| {
+                this.child(
+                    div()
+                        .id("vcs-history-picker")
+                        .flex()
+                        .flex_col()
+                        .gap(px(spacing.half))
+                        .max_h(px(160.0))
+                        .overflow_y_scroll()
+                        .border_1()
+                        .border_color(theme.hairline())
+                        .rounded(px(radius))
+                        .p(px(spacing.one))
+                        .children(self.message_history.iter().enumerate().map(|(i, m)| {
+                            let selected = i == self.history_selected;
+                            div()
+                                .id(SharedString::from(format!("vcs-history-row-{i}")))
+                                .role(Role::Button)
+                                .aria_label(m.clone())
+                                .flex()
+                                .items_center()
+                                .rounded(px(radius))
+                                .px(px(spacing.one))
+                                .h(px(ROW_HEIGHT))
+                                .when(selected, |s| s.bg(theme.accent().opacity(0.15)))
+                                .on_click(cx.listener(move |vcs, _: &ClickEvent, window, cx| {
+                                    vcs.history_selected = i;
+                                    vcs.pick_history(window, cx);
+                                }))
+                                .child(
+                                    Label::new(m.clone())
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_tiny))
+                                        .text_color(theme.ink_secondary()),
+                                )
+                        })),
+                )
+            })
+            // The rollback confirm dialog (RollbackChangesDialog.tsx): the
+            // rows checklist, the delete-added toggle and Rollback/Cancel.
+            .when_some(self.rollback.clone(), |this, dialog| {
+                let (added, modified, deleted) = dialog.counts();
+                this.child(
+                    div()
+                        .id("vcs-rollback-dialog")
+                        .role(Role::Dialog)
+                        .aria_label(tx(cx, "Rollback Changes", &[]))
+                        .flex()
+                        .flex_col()
+                        .gap(px(spacing.one))
+                        .border_1()
+                        .border_color(theme.hairline())
+                        .rounded(px(IslandsTheme::RADIUS.dialog))
+                        .p(px(spacing.two))
+                        .bg(theme.palette.bg_island)
+                        .child(
+                            Label::new(tx(cx, "Rollback Changes", &[]))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink()),
+                        )
+                        // FileChecklist's label (changeOps.tsx:700).
+                        .child(
+                            Label::new(tx(cx, "Files to roll back", &[]))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_tiny))
+                                .text_color(theme.ink_secondary()),
+                        )
+                        // The summary spans (changeOps.tsx:701-705): one
+                        // per kind, No files selected when the checks clear.
+                        .child(
+                            div()
+                                .id("vcs-rollback-summary")
+                                .role(Role::Status)
+                                .flex()
+                                .items_center()
+                                .gap(px(spacing.one))
+                                .when(added + modified + deleted == 0, |s| {
+                                    s.child(
+                                        Label::new(tx(cx, "No files selected", &[]))
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_tiny))
+                                            .text_color(theme.ink_secondary()),
+                                    )
+                                })
+                                .when(added > 0, |s| {
+                                    s.child(
+                                        Label::new(tx(cx, "{added} added", &[("added", added.to_string())]))
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_tiny))
+                                            .text_color(theme.ink_secondary()),
+                                    )
+                                })
+                                .when(modified > 0, |s| {
+                                    s.child(
+                                        Label::new(tx(
+                                            cx,
+                                            "{modified} modified",
+                                            &[("modified", modified.to_string())],
+                                        ))
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_tiny))
+                                        .text_color(theme.ink_secondary()),
+                                    )
+                                })
+                                .when(deleted > 0, |s| {
+                                    s.child(
+                                        Label::new(tx(cx, "{deleted} deleted", &[("deleted", deleted.to_string())]))
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_tiny))
+                                            .text_color(theme.ink_secondary()),
+                                    )
+                                }),
+                        )
+                        // The warning line (changeOps.tsx:723-727).
+                        .child(
+                            Label::new(tx(cx, "Rollback discards uncommitted changes in the selected files.", &[]))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_tiny))
+                                .text_color(theme.ink_secondary()),
+                        )
+                        .children(dialog.rows.iter().enumerate().map(|(i, (row, on))| {
+                            let path = row.rel_path.clone();
+                            div()
+                                .id(SharedString::from(format!("vcs-rollback-row-{i}")))
+                                .flex()
+                                .items_center()
+                                .gap(px(spacing.one))
+                                .on_click(cx.listener(move |vcs, _: &ClickEvent, _window, cx| {
+                                    if let Some(dialog) = vcs.rollback.as_mut()
+                                        && let Some((_, check)) = dialog.rows.get_mut(i)
+                                    {
+                                        *check = !*check;
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    Checkbox::new(SharedString::from(format!("vcs-rollback-check-{i}")))
+                                        .checked(*on)
+                                        .accessibility_label(path.clone())
+                                        .with_size(px(14.))
+                                        .on_click(cx.listener(move |vcs, _: &bool, _window, cx| {
+                                            if let Some(dialog) = vcs.rollback.as_mut()
+                                                && let Some((_, check)) = dialog.rows.get_mut(i)
+                                            {
+                                                *check = !*check;
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Label::new(path)
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_tiny))
+                                        .text_color(theme.ink_secondary()),
+                                )
+                        }))
+                        .when(dialog.has_added(), |s| {
+                            s.child(
+                                div()
+                                    .id("vcs-rollback-delete-added")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(spacing.one))
+                                    .on_click(cx.listener(|vcs, _: &ClickEvent, _window, cx| {
+                                        if let Some(dialog) = vcs.rollback.as_mut() {
+                                            dialog.delete_added = !dialog.delete_added;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        Checkbox::new(SharedString::from("vcs-rollback-delete-added-check"))
+                                            .checked(dialog.delete_added)
+                                            .accessibility_label(tx(cx, "Delete local copies of added files", &[]))
+                                            .with_size(px(14.))
+                                            .on_click(cx.listener(|vcs, on: &bool, _window, cx| {
+                                                if let Some(dialog) = vcs.rollback.as_mut() {
+                                                    dialog.delete_added = *on;
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Label::new(tx(cx, "Delete local copies of added files", &[]))
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_tiny))
+                                            .text_color(theme.ink_secondary()),
+                                    ),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("vcs-rollback-dialog-actions")
+                                .flex()
+                                .items_center()
+                                .gap(px(spacing.one))
+                                .child(
+                                    div()
+                                        .id("vcs-rollback-confirm")
+                                        .role(Role::Button)
+                                        .aria_label(tx(cx, "Rollback", &[]))
+                                        .h(px(SUMMARY_HEIGHT))
+                                        .px(px(spacing.two))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(radius))
+                                        .bg(theme.danger())
+                                        .text_color(theme.palette.fg_on_accent)
+                                        .on_click(cx.listener(|vcs, _: &ClickEvent, window, cx| {
+                                            vcs.confirm_rollback(window, cx)
+                                        }))
+                                        .child(
+                                            Label::new(tx(cx, "Rollback", &[]))
+                                                .font_family(typography.font_ui)
+                                                .text_size(px(typography.fs_small)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("vcs-rollback-cancel")
+                                        .role(Role::Button)
+                                        .aria_label(tx(cx, "Cancel", &[]))
+                                        .h(px(SUMMARY_HEIGHT))
+                                        .px(px(spacing.two))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(radius))
+                                        .border_1()
+                                        .border_color(theme.hairline())
+                                        .text_color(theme.ink_secondary())
+                                        .on_click(cx.listener(|vcs, _: &ClickEvent, _window, cx| {
+                                            vcs.rollback = None;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            Label::new(tx(cx, "Cancel", &[]))
+                                                .font_family(typography.font_ui)
+                                                .text_size(px(typography.fs_small)),
+                                        ),
+                                ),
+                        ),
+                )
+            })
     }
 }
 

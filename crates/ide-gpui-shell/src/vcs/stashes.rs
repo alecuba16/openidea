@@ -42,6 +42,45 @@ pub enum StashView {
     Create,
     /// The Unstash Changes dialog (UnstashDialog).
     Unstash,
+    /// The paths a stash affects (StashChanges.tsx): the tracked changes
+    /// of the stash commit plus its untracked snapshot, over
+    /// `vcs_commit_files`.
+    ShowChanges,
+}
+
+/// One path in the Show Changes view (StashChanges.tsx's rows): the
+/// change kind label and the file's repo-relative path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StashPathRow {
+    pub kind: ide_vcs::ChangeKind,
+    pub path: String,
+    /// The row sits under the "Untracked Files" group.
+    pub untracked: bool,
+}
+
+/// The Show Changes rows from a stash's two `vcs_commit_files` answers
+/// (StashChanges.tsx's stashFiles): the tracked changes first, then the
+/// untracked snapshot flagged for its "Untracked Files" group.
+pub fn stash_paths(tracked: &[ide_vcs::ChangedFile], untracked: &[ide_vcs::ChangedFile]) -> Vec<StashPathRow> {
+    tracked
+        .iter()
+        .map(|f| StashPathRow { kind: f.kind, path: f.path.clone(), untracked: false })
+        .chain(untracked.iter().map(|f| StashPathRow { kind: f.kind, path: f.path.clone(), untracked: true }))
+        .collect()
+}
+
+/// The row's kind label (model.ts KIND_COLOR's names).
+pub fn stash_path_kind_label(cx: &App, kind: ide_vcs::ChangeKind) -> String {
+    match kind {
+        ide_vcs::ChangeKind::Added => i18n::text_catalogs(cx).tx("Added", &[]),
+        ide_vcs::ChangeKind::Modified => i18n::text_catalogs(cx).tx("Modified", &[]),
+        ide_vcs::ChangeKind::Deleted => i18n::text_catalogs(cx).tx("Deleted", &[]),
+        ide_vcs::ChangeKind::Renamed => i18n::text_catalogs(cx).tx("Renamed", &[]),
+        ide_vcs::ChangeKind::Untracked | ide_vcs::ChangeKind::Ignored => {
+            i18n::text_catalogs(cx).tx("Untracked Files", &[])
+        }
+        ide_vcs::ChangeKind::Conflicted => i18n::text_catalogs(cx).tx("Conflict", &[]),
+    }
 }
 
 /// A typed danger confirm (the confirmDialog of dropStash/clearStashes,
@@ -231,6 +270,9 @@ pub struct StashesOverlay {
     unstash_reinstate_index: bool,
     /// The Unstash dialog's As new branch field (UnstashDialog's Input).
     unstash_branch_input: gpui_kit::gpui::Entity<InputState>,
+    /// The stash whose paths the Show Changes view lists, and those
+    /// paths once loaded (the empty state while the load runs).
+    show_changes: Option<(ide_vcs::Stash, Vec<StashPathRow>)>,
     /// The host task while any stash op runs, so it is not dropped.
     _op: Option<gpui_kit::Task<()>>,
     /// The list load task.
@@ -260,6 +302,7 @@ impl StashesOverlay {
             unstash_pop: false,
             unstash_reinstate_index: false,
             unstash_branch_input,
+            show_changes: None,
             _op: None,
             _load: None,
             focus_handle,
@@ -304,6 +347,33 @@ impl StashesOverlay {
         self.unstash_pop = false;
         self.unstash_reinstate_index = false;
         self.unstash_branch_input.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        cx.notify();
+    }
+
+    /// The paths a stash affects (showStashChanges, StashChanges.tsx):
+    /// the stash commit's tracked changes (`vcs_commit_files` on its id)
+    /// plus the untracked snapshot (the same call on the third parent).
+    pub fn open_show_changes(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(stash) = self.rows.get(self.selected).map(|row| row.stash.clone()) else { return };
+        self.view = StashView::ShowChanges;
+        self.show_changes = Some((stash.clone(), Vec::new()));
+        let host = self.host.clone();
+        self._load = Some(cx.spawn(async move |this, cx| {
+            let tracked =
+                ide_host::ops::vcs::vcs_commit_files(&host, WindowRegistry::MAIN, None, stash.id.clone()).await;
+            let untracked_id = stash.untracked.clone();
+            let untracked = match untracked_id {
+                Some(id) => ide_host::ops::vcs::vcs_commit_files(&host, WindowRegistry::MAIN, None, id).await,
+                None => Ok(Vec::new()),
+            };
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                let rows = stash_paths(&tracked.unwrap_or_default(), &untracked.unwrap_or_default());
+                if let Some((_, paths)) = this.show_changes.as_mut() {
+                    *paths = rows;
+                }
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -469,6 +539,7 @@ impl StashesOverlay {
                 self.cancel_question(cx);
             } else if self.view != StashView::List {
                 self.view = StashView::List;
+                self.show_changes = None;
                 cx.notify();
             } else {
                 cx.emit(StashEvent::Closed);
@@ -492,6 +563,11 @@ impl StashesOverlay {
                         StashView::List => self.activate_row(window, cx),
                         StashView::Create => self.submit_create(window, cx),
                         StashView::Unstash => self.submit_unstash(cx),
+                        StashView::ShowChanges => {
+                            self.view = StashView::List;
+                            self.show_changes = None;
+                            cx.notify();
+                        }
                     }
                 }
             }
@@ -520,11 +596,10 @@ impl StashesOverlay {
         self.start_apply(self.unstash_pop, self.unstash_reinstate_index, Some(branch), cx);
     }
 
-    /// A list row's activation: Enter opens the unstash on that entry
-    /// (the tree's onActivate runs nothing in the reference; the honest
-    /// minimum is selecting and staying).
-    fn activate_row(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let _ = cx;
+    /// A list row's activation: Enter opens the Show Changes view for
+    /// the selected stash (the reference's showStashChanges).
+    fn activate_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_show_changes(window, cx);
     }
 
     // ---- uitest seams ----
@@ -544,12 +619,13 @@ impl StashesOverlay {
         }
     }
 
-    /// The open view: 1 list, 2 create, 3 unstash.
+    /// The open view: 1 list, 2 create, 3 unstash, 4 show changes.
     pub fn view_kind(&self) -> u8 {
         match self.view {
             StashView::List => 1,
             StashView::Create => 2,
             StashView::Unstash => 3,
+            StashView::ShowChanges => 4,
         }
     }
 
@@ -1124,6 +1200,11 @@ impl StashesOverlay {
                         )
                     })
                     .child(toolbar_button("stash-toolbar-create", tx.tx("Stash Changes…", &[]), false))
+                    .child(toolbar_button("stash-toolbar-show", tx.tx("Show Changes", &[]), !has_rows).on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_show_changes(window, cx);
+                        }),
+                    ))
                     .child(toolbar_button("stash-toolbar-unstash", tx.tx("Unstash Changes…", &[]), !has_rows).on_click(
                         cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.open_unstash(window, cx);
@@ -1188,6 +1269,128 @@ impl StashesOverlay {
                     ),
             )
     }
+
+    /// The paths a stash affects (StashChanges.tsx): the kind-labelled
+    /// rows, the "Untracked Files" group header before its rows, and a
+    /// Close button (the dialog's single cancel button).
+    fn show_changes_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let rows: Vec<_> = self.show_changes.as_ref().map(|(_, paths)| paths.as_slice()).unwrap_or(&[]).to_vec();
+        let mut rendered = Vec::with_capacity(rows.len() + 1);
+        let mut untracked_header_done = false;
+        for (i, row) in rows.iter().enumerate() {
+            if row.untracked && !untracked_header_done {
+                untracked_header_done = true;
+                rendered.push(
+                    div()
+                        .id("stash-show-untracked-header")
+                        .mt(px(spacing.one))
+                        .px(px(spacing.two))
+                        .child(
+                            Label::new(i18n::text_catalogs(cx).tx("Untracked Files", &[]))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .font_weight(gpui_kit::gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.ink_secondary()),
+                        )
+                        .into_any_element(),
+                );
+            }
+            let kind = stash_path_kind_label(cx, row.kind);
+            let path = row.path.clone();
+            rendered.push(
+                div()
+                    .id(SharedString::from(format!("stash-show-row-{i}")))
+                    .role(Role::ListItem)
+                    .aria_label(path.clone())
+                    .h(px(ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.two))
+                    .px(px(spacing.two))
+                    .rounded(px(IslandsTheme::RADIUS.small))
+                    .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                    .child(
+                        Label::new(kind)
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint()),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().overflow_hidden().child(
+                            Label::new(path)
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_secondary()),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        div()
+            .id("stash-show-changes")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .p(px(spacing.one_half))
+            .gap(px(spacing.one))
+            .child(
+                div()
+                    .id("stash-show-rows")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .flex()
+                    .flex_col()
+                    .gap(px(spacing.half))
+                    .children(rendered)
+                    .child(
+                        div().id("stash-show-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                            gpui_kit::component::scroll::Scrollbar::vertical(&self.scroll_handle)
+                                .id("stash-show-scrollbar-thumb")
+                                .styles(|styles| {
+                                    styles
+                                        .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                        .thumb(|thumb| {
+                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb)
+                                        })
+                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                })
+                                .viewport_from_layout(),
+                        ),
+                    ),
+            )
+            .child(
+                div().id("stash-show-footer").flex().flex_none().justify_end().p(px(spacing.one_half)).child(
+                    div()
+                        .id("stash-show-close")
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .aria_label(i18n::text_catalogs(cx).tx("Close", &[]))
+                        .h(px(ROW_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .px(px(spacing.one))
+                        .rounded(px(IslandsTheme::RADIUS.small))
+                        .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.view = StashView::List;
+                            this.show_changes = None;
+                            cx.notify();
+                        }))
+                        .child(
+                            Label::new(i18n::text_catalogs(cx).tx("Close", &[]))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_secondary()),
+                        ),
+                ),
+            )
+    }
 }
 
 impl Render for StashesOverlay {
@@ -1208,6 +1411,7 @@ impl Render for StashesOverlay {
                 StashView::List => list_h,
                 StashView::Create => 260.0,
                 StashView::Unstash => 380.0,
+                StashView::ShowChanges => PANEL_MAX_HEIGHT,
             }
         };
         let body = if question {
@@ -1217,6 +1421,7 @@ impl Render for StashesOverlay {
                 StashView::List => self.list_view(cx).into_any_element(),
                 StashView::Create => self.create_view(cx).into_any_element(),
                 StashView::Unstash => self.unstash_view(cx).into_any_element(),
+                StashView::ShowChanges => self.show_changes_view(cx).into_any_element(),
             }
         };
         let tx = i18n::text_catalogs(cx);
@@ -1227,6 +1432,10 @@ impl Render for StashesOverlay {
                 StashView::List => tx.tx("Stashes", &[]),
                 StashView::Create => tx.tx("Stash Changes…", &[]),
                 StashView::Unstash => tx.tx("Unstash Changes…", &[]),
+                StashView::ShowChanges => {
+                    let reference = self.show_changes.as_ref().map(|(stash, _)| stash_ref(stash)).unwrap_or_default();
+                    tx.tx("Paths Affected by {ref}", &[("ref", &reference)])
+                }
             }
         };
         div()
@@ -1335,6 +1544,25 @@ mod tests {
         assert_eq!(rows[1].text, "note");
         assert_eq!(rows[1].branch, None);
         assert_eq!(rows[1].key(), format!("1:id1:note:{}", now));
+    }
+
+    #[test]
+    fn stash_paths_orders_tracked_then_untracked_group() {
+        let file = |path: &str, kind: ide_vcs::ChangeKind| ide_vcs::ChangedFile {
+            path: path.to_string(),
+            kind,
+            old_path: None,
+            link: None,
+        };
+        let tracked =
+            vec![file("src/a.rs", ide_vcs::ChangeKind::Modified), file("old.txt", ide_vcs::ChangeKind::Deleted)];
+        let untracked = vec![file("new.txt", ide_vcs::ChangeKind::Added)];
+        let rows = stash_paths(&tracked, &untracked);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].path, "src/a.rs");
+        assert!(!rows[0].untracked);
+        assert_eq!(rows[2].path, "new.txt");
+        assert!(rows[2].untracked);
     }
 
     /// The full stash cycle through the real host (vcs_stash_push →
