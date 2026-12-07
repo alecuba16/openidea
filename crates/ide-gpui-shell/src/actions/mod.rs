@@ -120,6 +120,10 @@ pub enum ShellAction {
     /// history pane's selected commit. The variant carries the log
     /// action; the ids map one-to-one in install_vcs.
     HistoryRowAction(crate::history::actions::LogRowAction),
+    /// diff.* navigator + dialog family and the vcs compare trio (slice
+    /// 4): the variant carries the diff action; the ids map one-to-one in
+    /// install_diff.
+    DiffAction(crate::diff::actions::DiffAction),
     RepeatDocSearch(bool),
     OpenDocSearch(bool),
     ShowHoverAtCaret,
@@ -351,6 +355,7 @@ pub fn install(cx: &mut App) {
     install_navigate(cx);
     install_editor_keys(cx);
     install_vcs(cx);
+    install_diff(cx);
     install_file(cx);
     install_debug(cx);
     install_notebook(cx);
@@ -692,11 +697,12 @@ fn install_editor_keys(cx: &App) {
 }
 
 fn install_vcs(cx: &App) {
-    // keyWhen trimmed from the TS clause to !editorTextFocus: the port has
-    // no diffEditorFocus/vcsLog* publishers (they evaluate false, so the
-    // full clause is also safe today; trim chosen with a ledger note —
-    // diff-plan B3). The old hand-rolled vcs.is_focused gate is replaced
-    // by this keyWhen (criterion 5).
+    // keyWhen trimmed from the TS clause to !editorTextFocus (diff-plan B3
+    // ledger note): the port now publishes diffEditorFocus (DiffView render,
+    // this slice) but vcsLog* still has no publisher, so the full TS clause
+    // stays trimmed — the editor-off half is what the showDiff gate needs.
+    // The old hand-rolled vcs.is_focused gate is replaced by this keyWhen
+    // (criterion 5).
     register(
         cx,
         spec("vcs.showDiff", "Show Diff", Some("vcsAvailable"), Some("!editorTextFocus"), ShellAction::RequestShowDiff),
@@ -843,6 +849,84 @@ fn install_vcs(cx: &App) {
             None,
             ShellAction::MergeStep(false),
         ),
+    );
+}
+
+/// The diff.* navigator + dialog family (compare.tsx:163-428) and the vcs
+/// compare trio (actions.tsx:990-1030). The navigator rows run on the
+/// focused diff view (`diffEditorFocus`, the publisher DiffView render
+/// carries); the dialogs run on `projectOpen`; the vcs trio on `vcsAvailable`
+/// (TS VCS macro). `enabled` gates that need live state (external tool's
+/// settings, focusOppositePane's pane count) resolve at the dispatch arm —
+/// the spec's `enabled` would need a Shell read this registry has no seam
+/// for, so the honest port is the arm's early return.
+fn install_diff(cx: &App) {
+    use crate::diff::actions::{DiffAction, action_id, action_title};
+    let navigator = [
+        DiffAction::NextDifference,
+        DiffAction::PrevDifference,
+        DiffAction::NextFile,
+        DiffAction::PrevFile,
+        DiffAction::FocusOppositePane,
+        DiffAction::CloseEditor,
+        DiffAction::ShowSettings,
+        DiffAction::SwapSides,
+        DiffAction::ApplyLeftSide,
+        DiffAction::ApplyRightSide,
+        DiffAction::ShowInExternalTool,
+        DiffAction::JumpToSource,
+    ];
+    for action in navigator {
+        let title = action_title(cx, action);
+        register(cx, spec(action_id(action), &title, Some("diffEditorFocus"), None, ShellAction::DiffAction(action)));
+    }
+    let dialogs = [
+        DiffAction::CompareWith,
+        DiffAction::CompareDirectories,
+        DiffAction::CompareFiles,
+        DiffAction::CompareFileWithEditor,
+        DiffAction::CompareWithClipboard,
+        DiffAction::OpenBlankDiff,
+    ];
+    for action in dialogs {
+        let title = action_title(cx, action);
+        register(cx, spec(action_id(action), &title, Some("projectOpen"), None, ShellAction::DiffAction(action)));
+    }
+    // diff.compareTexts (compare.tsx:424-428): parameterised hidden action,
+    // { path, title?, left, right, line? } — the drain reads the argument
+    // through the Replace-preview pipe, so it stays registered-inert here
+    // like TS's hidden row without a palette surface.
+    register(
+        cx,
+        ActionSpec {
+            id: action_id(DiffAction::CompareTexts).into(),
+            title: action_title(cx, DiffAction::CompareTexts),
+            category: Some("Diff".into()),
+            hidden: true,
+            run: Some(Box::new(move |_| push(ShellAction::DiffAction(DiffAction::CompareTexts)))),
+            ..Default::default()
+        },
+    );
+    let vcs_compare = [
+        DiffAction::VcsCompareWithBranch,
+        DiffAction::VcsCompareWithRevision,
+        // vcs.diffWithWorkingTree (actions.tsx:1011-1020): hidden, its
+        // argument ({ rev, label }) resolves at the drain.
+    ];
+    for action in vcs_compare {
+        let title = action_title(cx, action);
+        register(cx, spec(action_id(action), &title, Some("vcsAvailable"), None, ShellAction::DiffAction(action)));
+    }
+    register(
+        cx,
+        ActionSpec {
+            id: action_id(DiffAction::VcsDiffWithWorkingTree).into(),
+            title: action_title(cx, DiffAction::VcsDiffWithWorkingTree),
+            category: Some("Git".into()),
+            hidden: true,
+            run: Some(Box::new(move |_| push(ShellAction::DiffAction(DiffAction::VcsDiffWithWorkingTree)))),
+            ..Default::default()
+        },
     );
 }
 

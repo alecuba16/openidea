@@ -1705,9 +1705,9 @@
   "Compare": "对比",
   "Compare Files": "比较文件",
   "Compare File with Editor": "将文件与编辑器比较",
-  "Select a file in the Project view to compare with the editor": "在项目视图中选择一个要与编辑器比较的文件",
-  "Open a file in the editor to compare with": "在编辑器中打开一个要比较的文件",
-  "The selected file is the one open in the editor": "所选文件就是编辑器中打开的文件",
+  "Select a file in the Project view to compare with the editor": "在项目视图中选择一个文件与编辑器比较",
+  "Open a file in the editor to compare with": "在编辑器中打开一个文件进行比较",
+  "The selected file is the one open in the editor": "所选文件正是编辑器中打开的文件",
   "Compare Texts": "比较文本",
   "Compare With": "比较对象",
   "Compare With…": "比较对象…",
@@ -13041,5 +13041,12 @@
   "The initial commit cannot be undone on a detached HEAD": "在分离 HEAD 状态下无法撤销初始提交",
   "The commit is already pushed to {upstream}. {what} rewrites published history; pushing afterwards needs a force push.": "该提交已推送到 {upstream}。{what}会改写已发布的历史记录；之后推送需要强制推送。",
   "Dropped commit {id}": "已丢弃提交 {id}",
-  "Undo commit {id}": "撤销提交 {id}"
+  "Undo commit {id}": "撤销提交 {id}",
+  "Open or select a file to compare with the clipboard": "打开或选择一个文件与剪贴板比较",
+  "Comparisons against a revision are not available in this build yet": "此版本暂不支持与修订版本比较",
+  "Select two files to compare": "选择两个要比较的文件",
+  "Directory comparison is not available in this build yet": "此版本暂不支持目录比较",
+  "Select a branch or revision": "选择一个分支或修订版本",
+  "Cannot compare with a revision": "无法与修订版本比较",
+  "The file does not exist at that revision": "该文件在此修订版本中不存在"
 }
