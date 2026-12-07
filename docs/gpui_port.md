@@ -139,14 +139,18 @@ menu_model ruling, keymap list row kind (risk 13).
 
 ## Todo (next actions)
 
-1. **VCS branch ops** — BranchWidget + branch create/checkout/stash/push/pull
-   via `vcs/` ops. TS branchOps.ts 1941 LOC as reference. Survey brief done:
-   `~/.jcode/scratch/gpui-evidence/vcs-branch-survey/brief.md`
-   (ide-host already exposes every op — zero backend work; `vcs_remote` :2026
-   is the one generic push/pull/fetch op with streaming Channel; status-bar
-   branch label exists but the popup doesn't; slice order popup+checkout →
-   create/rename → delete+undo → stash → fetch/pull/push → merge/rebase;
-   favorites persistence needs a decision).
+1. **VCS branch ops** — A5, 6 slices per the fresh survey brief:
+   `~/.jcode/scratch/gpui-evidence/vcs-survey/brief.md` (verified: zero
+   backend gaps, all cuts are frontend-depth). Slice 1 (branch popup +
+   checkout, S) IN PROGRESS; then create/rename (S-M) → delete+undo (S) →
+   stash (M) → fetch/pull/push (M, first streaming seam outside run) →
+   merge/rebase plain (M). Shares: A5-1/2/3 one BranchWidget popup, A5-5/6
+   the vcs_operation streaming seam. CUT rows on record: SVN browser,
+   merge editor family, interactive rebase plan UI, worktrees/tags/remotes.
+   Deferred-flagged: log+graph (own lane), blame, shelf/patches, DiffEditor
+   depth. Favorites persistence needs a decision. Shell already has:
+   commit tool window, diff editor, linear history window, gutter markers
+   are diagnostics-only.
 2. **Terminal link detection** — DONE: 83f38c281 + b52642004 (see wave table).
    Follow-up lane on record: file links (path:line:col → editor open,
    openFileLink machinery), pathLinks modifier-hover, OSC 7 cwd resolution.
