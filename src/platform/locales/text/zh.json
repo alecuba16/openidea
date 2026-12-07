@@ -12989,5 +12989,7 @@
   "No configuration selected": "未选择配置",
   "This field is required": "此字段为必填项",
   "Invalid environment variable name": "无效的环境变量名称",
-  "Create Folder": "新建文件夹"
+  "Create Folder": "新建文件夹",
+  "JRE": "JRE",
+  "Maven project": "Maven 项目"
 }

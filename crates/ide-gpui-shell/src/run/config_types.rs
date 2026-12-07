@@ -1,9 +1,11 @@
-//! Run configuration type table (slice 1 of the config editor,
+//! Run configuration type table (slices 1-2 of the config editor,
 //! EditConfigsDialog port): the declarative per-type form fields and the
 //! `command_line` derivation, ported from `BUILTIN_TYPES`
-//! (src/features/run/types.ts:606) — this slice ships the types the GPUI
-//! fixtures exercise (shell, program, npm, node, bun, compound); the
-//! remaining kinds stay on the board for slice 2.
+//! (src/features/run/types.ts:606) and the per-language *Types.ts files.
+//! Slice 2 adds the remaining builtin kinds; the declared gaps (needing
+//! data the shell does not have, or custom forms) are junit (cross-config
+//! test bases, context.ts), dotnet-test (MTP/VSTest argument placement),
+//! tomcat (custom form) and the plugin/docker types (services/runTypes.ts).
 //!
 //! `params` (ide-run `RunExtras.params`) hold the type's own field values
 //! and `command`/`args` derive from them (`withParams`, types.ts:702); the
@@ -19,6 +21,7 @@ pub enum FieldControl {
     Textarea,
     Arguments,
     Select,
+    Checkbox,
 }
 
 /// One declarative field of a type's form.
@@ -36,6 +39,14 @@ pub struct TypeField {
     /// `visible(params)`: the param key this field's visibility depends on
     /// and the value it must hold, or `None` for always visible.
     pub visible_when: Option<(&'static str, &'static str)>,
+    /// Visible when the param key does NOT hold this value (celery's beat,
+    /// go's non-test fields).
+    pub visible_not: Option<(&'static str, &'static str)>,
+    /// Visible when any of these (key, value) pairs matches (junit's
+    /// class/method kinds share one key).
+    /// A dynamic visibility check the static pairs can't express
+    /// (gradle/maven vm options depend on the task list).
+    pub visible_fn: Option<VisibilityFn>,
     /// An extra visibility guard: the field also needs this param key
     /// non-empty (shell's interpreter options, types.ts:73 `!!p.interpreter`).
     pub visible_non_empty: &'static str,
@@ -54,6 +65,8 @@ impl TypeField {
             hint: "",
             required: false,
             visible_when: None,
+            visible_not: None,
+            visible_fn: None,
             visible_non_empty: "",
         }
     }
@@ -73,8 +86,39 @@ impl TypeField {
         self
     }
 
+    const fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = hint;
+        self
+    }
+
     const fn visible(mut self, key: &'static str, value: &'static str) -> Self {
         self.visible_when = Some((key, value));
+        self
+    }
+
+    const fn visible_not(mut self, key: &'static str, value: &'static str) -> Self {
+        self.visible_not = Some((key, value));
+        self
+    }
+
+    const fn visible_fn(mut self, f: fn(&BTreeMap<String, String>) -> bool) -> Self {
+        self.visible_fn = Some(f);
+        self
+    }
+
+    const fn checkbox(mut self) -> Self {
+        self.control = FieldControl::Checkbox;
+        self
+    }
+
+    const fn select(mut self, options: &'static [(&'static str, &'static str)]) -> Self {
+        self.control = FieldControl::Select;
+        self.options = options;
+        self
+    }
+
+    const fn textarea(mut self) -> Self {
+        self.control = FieldControl::Textarea;
         self
     }
 
@@ -85,10 +129,17 @@ impl TypeField {
         {
             return false;
         }
-        match self.visible_when {
-            Some((key, value)) => params.get(key).map(String::as_str) == Some(value),
-            None => true,
+        if let Some((key, value)) = self.visible_not
+            && params.get(key).map(String::as_str) == Some(value)
+        {
+            return false;
         }
+        if let Some((key, value)) = self.visible_when
+            && params.get(key).map(String::as_str) != Some(value)
+        {
+            return false;
+        }
+        self.visible_fn.map(|f| f(params)).unwrap_or(true)
     }
 
     const fn visible_non_empty(mut self, key: &'static str) -> Self {
@@ -105,13 +156,19 @@ pub struct CommandLine {
     pub command: String,
     pub args: Vec<String>,
     pub cwd: Option<String>,
+    /// `setEnv` (types.ts flask): environment the line carries; merged into
+    /// the config's env by `with_params`.
+    pub set_env: Vec<(String, String)>,
 }
 
 impl CommandLine {
     fn new(command: impl Into<String>, args: Vec<String>) -> Self {
-        Self { command: command.into(), args, cwd: None }
+        Self { command: command.into(), args, cwd: None, set_env: Vec::new() }
     }
 }
+
+/// A param-visibility predicate (`visibleWhen` functions in types.ts).
+pub type VisibilityFn = fn(&BTreeMap<String, String>) -> bool;
 
 /// A built-in configuration type (`RunConfigTypeContribution`, types.ts).
 #[derive(Clone)]
@@ -152,7 +209,7 @@ impl ConfigType {
     }
 
     /// The command line `params` produce; `None` when the type defines
-    /// none (compound — `commandLine: () => null`, types.ts:538).
+    /// none (compound, unity — `commandLine: () => null`, types.ts:538).
     pub fn command_line(&self, params: &BTreeMap<String, String>) -> Option<CommandLine> {
         if !self.has_command_line {
             return None;
@@ -228,6 +285,382 @@ impl ConfigType {
                 line.cwd = non_empty(trimmed("packageDir"));
                 Some(line)
             }
+            // cypress (cypressType.ts:126): `npx cypress run --[component] --browser b --spec s …`.
+            "cypress" => {
+                let mut a = vec!["cypress".to_owned(), "run".to_owned()];
+                if p("testingType") == "component" {
+                    a.push("--component".to_owned());
+                }
+                if !trimmed("browser").is_empty() {
+                    a.push("--browser".to_owned());
+                    a.push(trimmed("browser").to_owned());
+                }
+                if !trimmed("spec").is_empty() {
+                    a.push("--spec".to_owned());
+                    a.push(trimmed("spec").to_owned());
+                }
+                a.extend(args("options"));
+                let mut line = CommandLine::new("npx", a);
+                line.cwd = non_empty(trimmed("packageDir"));
+                Some(line)
+            }
+            // gradle/maven (types.ts buildToolType:446): [tasks] [arguments] + the
+            // forked-JVM -D flags the goals/tasks opt into (jvmTypes.ts:256/:286).
+            "gradle" | "maven" => {
+                let maven = self.id == "maven";
+                let (wrapper_unix, plain) = if maven { ("mvnw", "mvn") } else { ("gradlew", "gradle") };
+                let uses_wrapper = p("wrapper") == "true";
+                let plain_name = if uses_wrapper { wrapper_unix } else { plain };
+                let command = {
+                    let e = p("executable");
+                    if !e.is_empty() && command_name(e) == plain_name { e.to_owned() } else { plain_name.to_owned() }
+                };
+                let mut a = args("tasks");
+                a.extend(args("arguments"));
+                a.extend(build_tool_jvm_args(self.id, params));
+                let mut line = CommandLine::new(command, a);
+                line.cwd = non_empty(trimmed("projectDir"));
+                Some(line)
+            }
+            // godot (types.ts:161): `godot --path . [scene] …` in the project dir.
+            "godot" => {
+                let mut a = vec!["--path".to_owned(), ".".to_owned()];
+                if !trimmed("scene").is_empty() {
+                    a.push(trimmed("scene").to_owned());
+                }
+                a.extend(args("arguments"));
+                let command = {
+                    let e = p("executable");
+                    if e.is_empty() { "godot".to_owned() } else { e.to_owned() }
+                };
+                let mut line = CommandLine::new(command, a);
+                line.cwd = non_empty(trimmed("projectDir"));
+                Some(line)
+            }
+            // flutter (flutterType.ts:310): `flutter run -t entry [-d device] [--mode] [--flavor=f] …`.
+            "flutter" => {
+                let mut a = vec!["run".to_owned(), "-t".to_owned()];
+                a.push(if trimmed("entry").is_empty() {
+                    "lib/main.dart".to_owned()
+                } else {
+                    trimmed("entry").to_owned()
+                });
+                if !trimmed("device").is_empty() {
+                    a.push("-d".to_owned());
+                    a.push(trimmed("device").to_owned());
+                }
+                if p("mode") == "profile" || p("mode") == "release" {
+                    a.push(format!("--{}", p("mode")));
+                }
+                if !trimmed("flavor").is_empty() {
+                    a.push(format!("--flavor={}", trimmed("flavor")));
+                }
+                a.extend(args("arguments"));
+                let command = {
+                    let e = p("executable");
+                    if e.is_empty() { "flutter".to_owned() } else { e.to_owned() }
+                };
+                Some(CommandLine::new(command, a))
+            }
+            // xcode (xcodeType.ts:391): `xcodebuild -project|-workspace c -scheme s
+            // [-configuration cfg]`; null without container+scheme.
+            "xcode" => {
+                let container = trimmed("container");
+                let scheme = trimmed("scheme");
+                if container.is_empty() || scheme.is_empty() {
+                    return None;
+                }
+                let flag = if container.ends_with(".xcworkspace") { "-workspace" } else { "-project" };
+                let mut a = vec![flag.to_owned(), container.to_owned(), "-scheme".to_owned(), scheme.to_owned()];
+                let configuration = trimmed("configuration");
+                if !configuration.is_empty() {
+                    a.push("-configuration".to_owned());
+                    a.push(configuration.to_owned());
+                }
+                Some(CommandLine::new("xcodebuild", a))
+            }
+            // unreal (types.ts:221): `<editor> <project>.uproject [args]`.
+            "unreal" => {
+                let command = {
+                    let e = p("executable");
+                    if e.is_empty() { "UnrealEditor.exe".to_owned() } else { e.to_owned() }
+                };
+                let mut a = vec![p("project").to_owned()];
+                a.extend(args("arguments"));
+                Some(CommandLine::new(command, a))
+            }
+            // pytest (types.ts:543): command + runner args + target + options.
+            "pytest" => {
+                let mut a = args("runnerArgs");
+                a.extend(parse_args(p("target").trim()));
+                a.extend(args("options"));
+                let command = {
+                    let c = trimmed("command");
+                    if c.is_empty() { "pytest".to_owned() } else { c.to_owned() }
+                };
+                Some(CommandLine::new(command, a))
+            }
+            "python" | "unittest" | "doctest" => {
+                let mut a = args("runnerArgs");
+                match self.id {
+                    "python" => {
+                        let module = p("mode") == "module";
+                        let target = if module { trimmed("module") } else { trimmed("script") };
+                        if !target.is_empty() {
+                            if module {
+                                a.push("-m".to_owned());
+                            }
+                            a.push(target.to_owned());
+                        }
+                        a.extend(args("args"));
+                    }
+                    "unittest" => {
+                        a.push("-m".to_owned());
+                        a.push("unittest".to_owned());
+                        a.extend(parse_args(p("target").trim()));
+                        a.extend(args("options"));
+                    }
+                    _ => {
+                        a.push("-m".to_owned());
+                        a.push("doctest".to_owned());
+                        a.extend(args("options"));
+                        a.extend(parse_args(p("target").trim()));
+                    }
+                }
+                let command = {
+                    let c = trimmed("command");
+                    if c.is_empty() { "python3".to_owned() } else { c.to_owned() }
+                };
+                Some(CommandLine::new(command, a))
+            }
+            // django-test (djangoTypes.ts:634): `python manage.py test [target] [--settings s] …`.
+            "django-test" => {
+                let mut a = args("runnerArgs");
+                a.push("manage.py".to_owned());
+                a.push("test".to_owned());
+                a.extend(parse_args(p("target").trim()));
+                if !trimmed("settings").is_empty() {
+                    a.push("--settings".to_owned());
+                    a.push(trimmed("settings").to_owned());
+                }
+                a.extend(args("options"));
+                let command = {
+                    let c = trimmed("command");
+                    if c.is_empty() { "python3".to_owned() } else { c.to_owned() }
+                };
+                Some(CommandLine::new(command, a))
+            }
+            // flask (pythonWebTypes.ts:105): `python -m flask run …` + FLASK_* env.
+            "flask" => {
+                let mut a = args("runnerArgs");
+                a.push("-m".to_owned());
+                a.push("flask".to_owned());
+                a.push("run".to_owned());
+                let option = |a: &mut Vec<String>, key: &str, name: &str| {
+                    let v = p(key).trim().to_owned();
+                    if !v.is_empty() {
+                        a.push(name.to_owned());
+                        a.push(v);
+                    }
+                };
+                option(&mut a, "host", "--host");
+                option(&mut a, "port", "--port");
+                a.extend(args("options"));
+                let command = {
+                    let c = trimmed("command");
+                    if c.is_empty() { "python3".to_owned() } else { c.to_owned() }
+                };
+                let mut line = CommandLine::new(command, a);
+                let app = trimmed("app");
+                if !app.is_empty() {
+                    line.set_env.push(("FLASK_APP".to_owned(), app.to_owned()));
+                }
+                if p("debug") == "true" {
+                    line.set_env.push(("FLASK_DEBUG".to_owned(), "1".to_owned()));
+                }
+                Some(line)
+            }
+            // fastapi (pythonWebTypes.ts:143): `python -m uvicorn app [--reload] …`.
+            "fastapi" => {
+                let mut a = args("runnerArgs");
+                a.push("-m".to_owned());
+                a.push("uvicorn".to_owned());
+                if !trimmed("app").is_empty() {
+                    a.push(trimmed("app").to_owned());
+                }
+                if p("reload") == "true" {
+                    a.push("--reload".to_owned());
+                }
+                let option = |a: &mut Vec<String>, key: &str, name: &str| {
+                    let v = p(key).trim().to_owned();
+                    if !v.is_empty() {
+                        a.push(name.to_owned());
+                        a.push(v);
+                    }
+                };
+                option(&mut a, "host", "--host");
+                option(&mut a, "port", "--port");
+                a.extend(args("options"));
+                let command = {
+                    let c = trimmed("command");
+                    if c.is_empty() { "python3".to_owned() } else { c.to_owned() }
+                };
+                Some(CommandLine::new(command, a))
+            }
+            // celery (celeryTypes.ts:251): `python -m celery -A app worker [-B]` or
+            // `-A app call module.task --args j --kwargs j`.
+            "celery" => {
+                let mut a = args("runnerArgs");
+                a.push("-m".to_owned());
+                a.push("celery".to_owned());
+                if p("mode") == "call" {
+                    let module = trimmed("module");
+                    let task = trimmed("task");
+                    let app = {
+                        let x = trimmed("app").to_owned();
+                        if x.is_empty() { module.to_owned() } else { x }
+                    };
+                    if !app.is_empty() {
+                        a.push("-A".to_owned());
+                        a.push(app);
+                    }
+                    a.push("call".to_owned());
+                    let joined = if module.is_empty() { task.to_owned() } else { format!("{module}.{task}") };
+                    a.push(joined);
+                    if !trimmed("taskArgs").is_empty() {
+                        a.push("--args".to_owned());
+                        a.push(trimmed("taskArgs").to_owned());
+                    }
+                    if !trimmed("taskKwargs").is_empty() {
+                        a.push("--kwargs".to_owned());
+                        a.push(trimmed("taskKwargs").to_owned());
+                    }
+                } else {
+                    if !trimmed("app").is_empty() {
+                        a.push("-A".to_owned());
+                        a.push(trimmed("app").to_owned());
+                    }
+                    a.push("worker".to_owned());
+                    if p("beat") == "true" {
+                        a.push("-B".to_owned());
+                    }
+                }
+                a.extend(args("options"));
+                let command = {
+                    let c = trimmed("command");
+                    if c.is_empty() { "python3".to_owned() } else { c.to_owned() }
+                };
+                Some(CommandLine::new(command, a))
+            }
+            // ruby (rubyTypes.ts:438): `ruby [args] script [scriptArgs]`, or
+            // `bundle exec ruby …` with the bundler flag.
+            "ruby" => {
+                let t = ruby_tool(params, "ruby");
+                let mut a = t.1;
+                a.extend(args("rubyArgs"));
+                a.extend(parse_args(trimmed("script")));
+                a.extend(args("scriptArgs"));
+                Some(CommandLine::new(t.0, a))
+            }
+            // rake/rspec (rubyTypes.ts:492/:524): `rake [options] task` / `rspec [options] target`.
+            "rake" | "rspec" => {
+                let t = ruby_tool(params, self.id);
+                let mut a = t.1;
+                a.extend(args("options"));
+                a.extend(parse_args(if self.id == "rake" { p("task") } else { p("target") }));
+                Some(CommandLine::new(t.0, a))
+            }
+            // phpunit (phpunitTypes.ts:449): `phpunit [--configuration c] [--filter f] [options] [target]`.
+            "phpunit" => {
+                let mut a = Vec::new();
+                if !trimmed("configuration").is_empty() {
+                    a.push("--configuration".to_owned());
+                    a.push(trimmed("configuration").to_owned());
+                }
+                if !trimmed("filter").is_empty() {
+                    a.push("--filter".to_owned());
+                    a.push(trimmed("filter").to_owned());
+                }
+                a.extend(args("options"));
+                if !trimmed("target").is_empty() {
+                    a.extend(parse_args(trimmed("target")));
+                }
+                let command = {
+                    let c = trimmed("command");
+                    if c.is_empty() { "vendor/bin/phpunit".to_owned() } else { c.to_owned() }
+                };
+                Some(CommandLine::new(command, a))
+            }
+            // dotnet (dotnetTypes.ts:19): `dotnet [watch --non-interactive] run
+            // --project p [--framework f] [--configuration c] [--launch-profile l|--no-launch-profile] [-- args]`.
+            "dotnet" => {
+                let test = false;
+                Some(dotnet_command(params, test))
+            }
+            // go / go-test (goTypes.ts:658): `go test [tool] [-run pattern] targets
+            // [-args programArgs]` or `go build [tool] targets`.
+            "go" | "go-test" => {
+                let test = self.id == "go-test" || p("goKind") == "test";
+                let mut a = Vec::new();
+                let tool = args("toolArgs");
+                if test {
+                    a.push("test".to_owned());
+                    a.extend(tool);
+                    if !trimmed("pattern").is_empty() {
+                        a.push("-run".to_owned());
+                        a.push(trimmed("pattern").to_owned());
+                    }
+                    a.extend(go_targets(params));
+                    if !trimmed("programArgs").is_empty() {
+                        a.push("-args".to_owned());
+                        a.extend(args("programArgs"));
+                    }
+                } else {
+                    a.push("build".to_owned());
+                    a.extend(tool);
+                    a.extend(go_targets(params));
+                }
+                let command = {
+                    let e = p("executable");
+                    if e.is_empty() { "go".to_owned() } else { e.to_owned() }
+                };
+                Some(CommandLine::new(command, a))
+            }
+            // application / spring-boot (jvmTypes.ts:146): `java [vm] -cp ${classpath}
+            // Main [--spring.profiles.active=p] [args]`.
+            "application" | "spring-boot" => {
+                let spring = self.id == "spring-boot";
+                let main = trimmed("mainClass");
+                let mut a = args("vmOptions");
+                a.push("-cp".to_owned());
+                a.push({
+                    let c = p("classpath");
+                    if c.is_empty() { "${classpath}".to_owned() } else { c.to_owned() }
+                });
+                if !main.is_empty() {
+                    a.push(main.to_owned());
+                }
+                if spring {
+                    let profiles = trimmed("activeProfiles");
+                    if !profiles.is_empty() {
+                        a.push(format!("--spring.profiles.active={profiles}"));
+                    }
+                }
+                a.extend(args("programArgs"));
+                let command = jre_command(params);
+                Some(CommandLine::new(command, a))
+            }
+            // jar-application (jvmTypes.ts:206): `java [vm] -jar path [args]`.
+            "jar-application" => {
+                let mut a = args("vmOptions");
+                a.push("-jar".to_owned());
+                a.push(trimmed("jarPath").to_owned());
+                a.extend(args("programArgs"));
+                let command = jre_command(params);
+                Some(CommandLine::new(command, a))
+            }
+            // unity (types.ts:607): debug-only, no command line.
+            "unity" => None,
             _ => None,
         }
     }
@@ -254,6 +687,215 @@ fn command_name(command: &str) -> String {
 
 fn non_empty(s: &str) -> Option<String> {
     if s.is_empty() { None } else { Some(s.to_owned()) }
+}
+
+/// `wrapperCommand` (types.ts:441): the wrapper's unix spelling; Windows
+/// variants are a launch-time concern (host OS), the editor stores the unix
+/// name like the TS does off-Windows.
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_owned).collect()
+}
+
+/// `isSpringBootRun` + `isMavenTestGoal` (jvmTypes.ts:240-246): whether the
+/// Maven goals pass the forked JVM's options/profiles through a -D property.
+fn maven_forks(tasks: &[String]) -> bool {
+    tasks.iter().any(|t| {
+        t == "spring-boot:run"
+            || t.ends_with(":spring-boot-maven-plugin:run")
+            || matches!(
+                t.as_str(),
+                "test" | "verify" | "integration-test" | "surefire:test" | "failsafe:integration-test"
+            )
+    })
+}
+
+/// `joinPropertyArgs` (jvmTypes.ts:229): quote each arg only when needed.
+fn join_property_args(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            if !a.is_empty() && !a.contains([' ', '"', '\'']) {
+                a.clone()
+            } else if a.contains('"') {
+                format!("'{a}'")
+            } else {
+                format!("\"{a}\"")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The forked-JVM -D flags a Gradle/Maven command line gains (jvmTypes.ts
+/// mavenForkedJvm.args / gradleJvmArgs): the plain command line carries
+/// them; Gradle's init-script injection happens at launch (prepareLaunch).
+fn build_tool_jvm_args(kind: &str, params: &BTreeMap<String, String>) -> Vec<String> {
+    let p = |key: &str| params.get(key).map(String::as_str).unwrap_or_default();
+    let tasks = words(p("tasks"));
+    let vm = parse_args(p("vmOptions"));
+    let profiles = p("activeProfiles").trim();
+    let mut out = Vec::new();
+    if kind == "maven" {
+        let spring_run = tasks.iter().any(|t| t == "spring-boot:run" || t.ends_with(":spring-boot-maven-plugin:run"));
+        if spring_run {
+            if !vm.is_empty() {
+                out.push(format!("-Dspring-boot.run.jvmArguments={}", join_property_args(&vm)));
+            }
+            if !profiles.is_empty() {
+                out.push(format!("-Dspring-boot.run.profiles={profiles}"));
+            }
+        } else if !vm.is_empty() && maven_forks(&tasks) {
+            out.push(format!("-DargLine={}", join_property_args(&vm)));
+        }
+    } else {
+        // Gradle has no command-line switch for them (an init script injects
+        // them at launch); the saved line keeps them visible like the TS does.
+        let jvm_task = tasks.iter().any(|t| {
+            t.starts_with("test")
+                || t.ends_with("Test")
+                || t.ends_with(":bootRun")
+                || t.ends_with(":run")
+                || t.ends_with(":integrationTest")
+                || t.ends_with(":check")
+        });
+        if jvm_task {
+            out.extend(vm);
+            if !profiles.is_empty() && tasks.iter().any(|t| t.ends_with("bootRun")) {
+                out.push(format!("-Dspring.profiles.active={profiles}"));
+            }
+        }
+    }
+    out
+}
+
+/// `tool()` (rubyTypes.ts:339): `bundle exec <tool>` or the tool itself,
+/// through `params.command` when it names one.
+fn ruby_tool(params: &BTreeMap<String, String>, name: &str) -> (String, Vec<String>) {
+    let p = |key: &str| params.get(key).map(String::as_str).unwrap_or_default();
+    let bundler = p("bundler") == "true";
+    let given = p("command").trim();
+    let launcher = |want: &str| -> String {
+        if given.is_empty() {
+            return want.to_owned();
+        }
+        let current = command_name(given);
+        if current == want || !matches!(current.as_str(), "ruby" | "bundle" | "rake" | "rspec") {
+            return given.to_owned();
+        }
+        let dir = given.rsplit_once(['/', '\\']).map(|(d, _)| format!("{d}/")).unwrap_or_default();
+        let exe = if given.to_lowercase().ends_with(".exe") { ".exe" } else { "" };
+        format!("{dir}{want}{exe}")
+    };
+    if bundler { (launcher("bundle"), vec!["exec".to_owned(), name.to_owned()]) } else { (launcher(name), Vec::new()) }
+}
+
+/// `dotnetCommand` (dotnetTypes.ts:19).
+fn dotnet_command(params: &BTreeMap<String, String>, test: bool) -> CommandLine {
+    let p = |key: &str| params.get(key).map(String::as_str).unwrap_or_default();
+    let command = {
+        let e = p("executable");
+        if e.is_empty() { "dotnet".to_owned() } else { e.to_owned() }
+    };
+    let mut a = Vec::new();
+    if !test && p("watch") == "true" {
+        a.push("watch".to_owned());
+        a.push("--non-interactive".to_owned());
+    }
+    if test {
+        a.push("test".to_owned());
+        a.push(p("project").to_owned());
+    } else {
+        a.push("run".to_owned());
+        a.push("--project".to_owned());
+        a.push(p("project").to_owned());
+    }
+    let push_pair = |a: &mut Vec<String>, key: &str, flag: &str| {
+        let v = p(key).trim();
+        if !v.is_empty() {
+            a.push(flag.to_owned());
+            a.push(v.to_owned());
+        }
+    };
+    push_pair(&mut a, "framework", "--framework");
+    push_pair(&mut a, "configuration", "--configuration");
+    if !test {
+        let profile = p("launchProfile").trim();
+        if profile.is_empty() {
+            a.push("--no-launch-profile".to_owned());
+        } else {
+            a.push("--launch-profile".to_owned());
+            a.push(profile.to_owned());
+        }
+    }
+    if !p("programArgs").trim().is_empty() {
+        a.push("--".to_owned());
+        a.extend(parse_args(p("programArgs")));
+    }
+    CommandLine::new(command, a)
+}
+
+/// `goTargets` (goTypes.ts:662): the scope's targets; `file` splits on `|`.
+fn go_targets(params: &BTreeMap<String, String>) -> Vec<String> {
+    let p = |key: &str| params.get(key).map(String::as_str).unwrap_or_default();
+    let target = {
+        let t = p("target").trim();
+        if t.is_empty() { ".".to_owned() } else { t.to_owned() }
+    };
+    if p("scope") == "file" {
+        target.split('|').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
+    } else {
+        vec![target]
+    }
+}
+
+/// `jreJava` (jvmTypes.ts:63): a JDK home's `bin/java`, the home itself when
+/// it already names it.
+fn jre_command(params: &BTreeMap<String, String>) -> String {
+    let p = |key: &str| params.get(key).map(String::as_str).unwrap_or_default();
+    let jre = p("jre").trim();
+    if jre.is_empty() {
+        let executable = p("executable");
+        return if executable.is_empty() { "java".to_owned() } else { executable.to_owned() };
+    }
+    let lower = jre.to_lowercase();
+    if lower.ends_with("bin/java") || lower.ends_with("bin/java.exe") {
+        jre.to_owned()
+    } else {
+        let trimmed = jre.trim_end_matches(['/', '\\']);
+        let exe = if lower.ends_with(".exe") || cfg!(windows) { "java.exe" } else { "java" };
+        format!("{trimmed}/bin/{exe}")
+    }
+}
+
+/// Gradle's forked-JVM visibility (jvmTypes.ts:288): a task that forks a JVM
+/// (`bootRun`, `run`, `test`, `integrationTest`, `check`) or a test task.
+fn gradle_jvm_visible(params: &BTreeMap<String, String>) -> bool {
+    let task_forks = |t: &str| {
+        t.starts_with("test")
+            || t.ends_with("Test")
+            || t.ends_with(":bootRun")
+            || t.ends_with(":run")
+            || t.ends_with(":integrationTest")
+            || t.ends_with(":check")
+    };
+    words(params.get("tasks").map(String::as_str).unwrap_or_default()).iter().any(|t| task_forks(t))
+}
+
+/// Maven's forked-JVM visibility (jvmTypes.ts:258): spring-boot:run or a
+/// test goal.
+fn maven_jvm_visible(params: &BTreeMap<String, String>) -> bool {
+    maven_forks(&words(params.get("tasks").map(String::as_str).unwrap_or_default()))
+}
+
+/// Gradle's Boot profiles visibility (jvmTypes.ts:291): a bootRun task.
+fn gradle_profiles_visible(params: &BTreeMap<String, String>) -> bool {
+    words(params.get("tasks").map(String::as_str).unwrap_or_default()).iter().any(|t| t.ends_with("bootRun"))
+}
+
+/// Maven's Boot profiles visibility (jvmTypes.ts:261): spring-boot:run.
+fn maven_profiles_visible(params: &BTreeMap<String, String>) -> bool {
+    words(params.get("tasks").map(String::as_str).unwrap_or_default())
+        .iter()
+        .any(|t| t == "spring-boot:run" || t.ends_with(":spring-boot-maven-plugin:run"))
 }
 
 /// `parseArgs` (commandLine.ts:35): splits argument text on whitespace,
@@ -448,11 +1090,403 @@ const BUN_FIELDS: &[TypeField] = &[
 
 const COMPOUND_FIELDS: &[TypeField] = &[];
 
-/// Slice 1's type table (`BUILTIN_TYPES`, types.ts:606): the kinds the
-/// GPUI fixtures exercise. Slice 2 ports the rest from their *Types.ts
-/// files; until then `type_for` falls back to the generic single-command
-/// kind (the "Command" field every unlisted kind shows, ConfigForm:770).
-pub const SLICE_ONE_TYPES: &[ConfigType] = &[
+const UNITY_FIELDS: &[TypeField] = &[];
+
+// cypress (cypressType.ts:83)
+const CYPRESS_TYPES: &[(&str, &str)] = &[("e2e", "End-to-end"), ("component", "Component")];
+const CYPRESS_FIELDS: &[TypeField] = &[
+    TypeField::text("packageDir", "Cypress project directory").mono().placeholder("Project root"),
+    TypeField::text("testingType", "Testing type").select(CYPRESS_TYPES),
+    TypeField::text("browser", "Browser").mono().placeholder("Electron"),
+    TypeField::text("spec", "Specs").mono().placeholder("e.g. cypress/e2e/**/*.cy.ts"),
+    TypeField::text("options", "Cypress options").mono().placeholder("e.g. --headed --config video=true"),
+];
+
+// gradle/maven (types.ts buildToolType:446)
+const GRADLE_FIELDS: &[TypeField] = &[
+    TypeField::text("projectDir", "Gradle project").mono().placeholder("Project root"),
+    TypeField::text("tasks", "Tasks").mono().required(),
+    TypeField::text("arguments", "Arguments").mono(),
+    TypeField::text("vmOptions", "VM options")
+        .textarea()
+        .mono()
+        .placeholder("e.g. -Xmx1g -Dkey=value --add-opens java.base/java.lang=ALL-UNNAMED")
+        .visible_fn(gradle_jvm_visible),
+    TypeField::text("activeProfiles", "Active profiles")
+        .mono()
+        .placeholder("e.g. dev,local")
+        .visible_fn(gradle_profiles_visible),
+    TypeField::text("wrapper", "Use the Gradle wrapper").checkbox(),
+];
+const MAVEN_FIELDS: &[TypeField] = &[
+    TypeField::text("projectDir", "Maven project").mono().placeholder("Project root"),
+    TypeField::text("tasks", "Goals").mono().required(),
+    TypeField::text("arguments", "Arguments").mono(),
+    TypeField::text("vmOptions", "VM options")
+        .textarea()
+        .mono()
+        .placeholder("e.g. -Xmx1g -Dkey=value --add-opens java.base/java.lang=ALL-UNNAMED")
+        .visible_fn(maven_jvm_visible),
+    TypeField::text("activeProfiles", "Active profiles")
+        .mono()
+        .placeholder("e.g. dev,local")
+        .visible_fn(maven_profiles_visible),
+    TypeField::text("wrapper", "Use the Maven wrapper").checkbox(),
+];
+
+// godot (types.ts:161)
+const GODOT_FIELDS: &[TypeField] = &[
+    TypeField::text("projectDir", "Project directory").mono().placeholder("Project root (holds project.godot)"),
+    TypeField::text("scene", "Scene").mono().placeholder("Main scene"),
+    TypeField::text("arguments", "Arguments").mono().placeholder("Godot command line options, e.g. --debug-collisions"),
+];
+
+// flutter (flutterType.ts:268)
+const FLUTTER_MODES: &[(&str, &str)] = &[("", "Debug"), ("profile", "Profile"), ("release", "Release")];
+const FLUTTER_FIELDS: &[TypeField] = &[
+    TypeField::text("entry", "Dart entrypoint").mono().placeholder("lib/main.dart"),
+    TypeField::text("device", "Device").mono().placeholder("The device selected in the toolbar"),
+    TypeField::text("mode", "Build mode").select(FLUTTER_MODES),
+    TypeField::text("flavor", "Build flavor").mono().placeholder("e.g. dev"),
+    TypeField::text("arguments", "Additional run args").mono().placeholder("e.g. --dart-define=KEY=value"),
+    TypeField::text("attachArgs", "Additional attach args").mono(),
+];
+
+// xcode (xcodeType.ts:359)
+const XCODE_FIELDS: &[TypeField] = &[
+    TypeField::text("container", "Project or workspace").mono().required().placeholder("App.xcodeproj"),
+    TypeField::text("scheme", "Scheme").required(),
+    TypeField::text("configuration", "Build configuration").placeholder("The scheme's"),
+    TypeField::text("simulator", "Simulator or device")
+        .mono()
+        .placeholder("A booted simulator, else the newest iPhone"),
+    TypeField::text("arguments", "Launch arguments").mono(),
+];
+
+// unreal (types.ts:221)
+const UNREAL_FIELDS: &[TypeField] = &[
+    TypeField::text("project", "Project").mono().required().placeholder("…/Game.uproject"),
+    TypeField::text("arguments", "Arguments").mono().placeholder("e.g. -game"),
+];
+
+// The python interpreter trio (pythonTypes.ts interpreterField + command +
+// runnerArgs, shared by python/pytest/unittest/doctest/django/flask/fastapi/celery).
+const INTERPRETER_OPTIONS: &[(&str, &str)] = &[("", "Project default"), ("custom", "Custom command")];
+// pytest (types.ts:543)
+const PYTEST_FIELDS: &[TypeField] = &[
+    TypeField::text("command", "Command")
+        .mono()
+        .required()
+        .placeholder("pytest")
+        .hint("e.g. pytest, uv, poetry, .venv/bin/pytest, python"),
+    TypeField::text("runnerArgs", "Runner arguments")
+        .mono()
+        .placeholder("run pytest")
+        .hint("e.g. `run pytest` for uv/poetry, `-m pytest` for python; empty calls the command itself"),
+    TypeField::text("target", "Target")
+        .mono()
+        .placeholder("tests")
+        .hint("Directory, file or test id; empty runs the whole suite"),
+    TypeField::text("options", "pytest options").mono().placeholder("e.g. -x -q --tb=short"),
+];
+
+// python (pythonTypes.ts:394)
+const PY_MODES: &[(&str, &str)] = &[("script", "Script file"), ("module", "Module")];
+const PYTHON_FIELDS: &[TypeField] = &[
+    TypeField::text("mode", "Execute").select(PY_MODES),
+    TypeField::text("script", "Script path").mono().required().placeholder("main.py").visible("mode", "script"),
+    TypeField::text("module", "Module").mono().required().placeholder("uvicorn").visible("mode", "module"),
+    TypeField::text("args", "Arguments").mono().placeholder("Space separated; quote with ' or \""),
+    TypeField::text("interpreter", "Interpreter").select(INTERPRETER_OPTIONS),
+    TypeField::text("command", "Command")
+        .mono()
+        .required()
+        .placeholder("python3")
+        .hint("e.g. python3, .venv/bin/python, uv, poetry")
+        .visible("interpreter", "custom"),
+    TypeField::text("runnerArgs", "Runner arguments")
+        .mono()
+        .placeholder("run python")
+        .hint("e.g. `run python` for uv/poetry; empty calls the interpreter itself"),
+];
+
+// unittest (pythonTypes.ts:488)
+const UNITTEST_FIELDS: &[TypeField] = &[
+    TypeField::text("target", "Target")
+        .mono()
+        .placeholder("tests.test_models")
+        .hint("Modules, classes or tests (tests.test_models.ModelTests.test_save), a file, or discover -s <folder>; empty discovers every test"),
+    TypeField::text("options", "Options").mono().placeholder("e.g. -f --locals"),
+    TypeField::text("command", "Command").mono().required().placeholder("python3").hint("e.g. python3, .venv/bin/python, uv, poetry"),
+    TypeField::text("runnerArgs", "Runner arguments")
+        .mono()
+        .placeholder("run python")
+        .hint("e.g. `run python` for uv/poetry; empty calls the interpreter itself"),
+];
+
+// doctest (pythonTypes.ts:555)
+const DOCTEST_FIELDS: &[TypeField] = &[
+    TypeField::text("target", "Target")
+        .mono()
+        .required()
+        .placeholder("calc.py")
+        .hint("Files, or a class or function in one: calc.py::Stock.take"),
+    TypeField::text("options", "Options").mono().placeholder("e.g. -o ELLIPSIS -o NORMALIZE_WHITESPACE"),
+    TypeField::text("command", "Command")
+        .mono()
+        .required()
+        .placeholder("python3")
+        .hint("e.g. python3, .venv/bin/python, uv, poetry"),
+    TypeField::text("runnerArgs", "Runner arguments")
+        .mono()
+        .placeholder("run python")
+        .hint("e.g. `run python` for uv/poetry; empty calls the interpreter itself"),
+];
+
+// django-test (djangoTypes.ts:593)
+const DJANGO_FIELDS: &[TypeField] = &[
+    TypeField::text("interpreter", "Interpreter").select(INTERPRETER_OPTIONS),
+    TypeField::text("command", "Command")
+        .mono()
+        .required()
+        .placeholder("python3")
+        .hint("e.g. python3, .venv/bin/python, uv, poetry")
+        .visible("interpreter", "custom"),
+    TypeField::text("runnerArgs", "Runner arguments")
+        .mono()
+        .placeholder("run python")
+        .hint("e.g. `run python` for uv/poetry; empty calls the interpreter itself"),
+    TypeField::text("target", "Target")
+        .mono()
+        .placeholder("polls.tests")
+        .hint("App labels, modules or dotted test paths; empty runs every test"),
+    TypeField::text("settings", "Settings module")
+        .mono()
+        .placeholder("mysite.settings_test")
+        .hint("Passed as --settings; empty keeps DJANGO_SETTINGS_MODULE or the default in manage.py"),
+    TypeField::text("options", "Options").mono().placeholder("e.g. --keepdb --parallel"),
+];
+
+// flask (pythonWebTypes.ts:76)
+const FLASK_FIELDS: &[TypeField] = &[
+    TypeField::text("interpreter", "Interpreter").select(INTERPRETER_OPTIONS),
+    TypeField::text("command", "Command")
+        .mono()
+        .required()
+        .placeholder("python3")
+        .hint("e.g. python3, .venv/bin/python, uv, poetry")
+        .visible("interpreter", "custom"),
+    TypeField::text("runnerArgs", "Runner arguments")
+        .mono()
+        .placeholder("run python")
+        .hint("e.g. `run python` for uv/poetry; empty calls the interpreter itself"),
+    TypeField::text("app", "Application")
+        .mono()
+        .placeholder("app")
+        .hint("Set as FLASK_APP: a module or file, optionally with the app or factory (hello:create_app()); empty finds app.py or wsgi.py"),
+    TypeField::text("debug", "Debug mode")
+        .checkbox()
+        .hint("FLASK_DEBUG=1: reload on code changes and show the interactive debugger in the browser"),
+    TypeField::text("host", "Host").mono().placeholder("127.0.0.1"),
+    TypeField::text("port", "Port").mono().placeholder("5000"),
+    TypeField::text("options", "Additional options").mono().placeholder("e.g. --cert adhoc --extra-files config.toml"),
+];
+
+// fastapi (pythonWebTypes.ts:111)
+const FASTAPI_FIELDS: &[TypeField] = &[
+    TypeField::text("interpreter", "Interpreter").select(INTERPRETER_OPTIONS),
+    TypeField::text("command", "Command")
+        .mono()
+        .required()
+        .placeholder("python3")
+        .hint("e.g. python3, .venv/bin/python, uv, poetry")
+        .visible("interpreter", "custom"),
+    TypeField::text("runnerArgs", "Runner arguments")
+        .mono()
+        .placeholder("run python")
+        .hint("e.g. `run python` for uv/poetry; empty calls the interpreter itself"),
+    TypeField::text("app", "Application")
+        .mono()
+        .required()
+        .placeholder("main:app")
+        .hint("The module and the FastAPI instance in it, module:attribute"),
+    TypeField::text("reload", "Reload on code changes").checkbox(),
+    TypeField::text("host", "Host").mono().placeholder("127.0.0.1"),
+    TypeField::text("port", "Port").mono().placeholder("8000"),
+    TypeField::text("options", "Additional options").mono().placeholder("e.g. --reload-dir app --log-level debug"),
+];
+
+// celery (celeryTypes.ts:179)
+const CELERY_MODES: &[(&str, &str)] = &[("worker", "Worker"), ("call", "Enqueue task")];
+const CELERY_FIELDS: &[TypeField] = &[
+    TypeField::text("mode", "Run").select(CELERY_MODES),
+    TypeField::text("app", "Celery app").mono().placeholder("proj").hint(
+        "Module of the Celery app (proj, proj.celery:app), passed as -A; to send a task, empty uses the task's module",
+    ),
+    TypeField::text("beat", "Run Beat scheduler").checkbox().visible_not("mode", "call"),
+    TypeField::text("module", "Module").mono().placeholder("proj.tasks").visible("mode", "call"),
+    TypeField::text("task", "Task").mono().required().placeholder("add").visible("mode", "call"),
+    TypeField::text("taskArgs", "Task args").mono().placeholder("[2, 3]").visible("mode", "call"),
+    TypeField::text("taskKwargs", "Task kwargs").mono().placeholder("{\"x\": 1}").visible("mode", "call"),
+    TypeField::text("options", "Parameters").mono().placeholder("e.g. --loglevel INFO"),
+    TypeField::text("interpreter", "Interpreter").select(INTERPRETER_OPTIONS),
+    TypeField::text("command", "Command")
+        .mono()
+        .required()
+        .placeholder("python3")
+        .hint("e.g. python3, .venv/bin/python, uv, poetry")
+        .visible("interpreter", "custom"),
+    TypeField::text("runnerArgs", "Runner arguments")
+        .mono()
+        .placeholder("run python")
+        .hint("e.g. `run python` for uv/poetry; empty calls the interpreter itself"),
+];
+
+// ruby/rake/rspec (rubyTypes.ts)
+const RUBY_FIELDS: &[TypeField] = &[
+    TypeField::text("script", "Ruby script").mono().required().placeholder("e.g. bin/rails or lib/app.rb"),
+    TypeField::text("scriptArgs", "Script arguments").mono().placeholder("e.g. server -p 3000"),
+    TypeField::text("rubyArgs", "Ruby arguments").mono().placeholder("e.g. -Ilib -w"),
+    TypeField::text("bundler", "Run with Bundler (bundle exec)").checkbox(),
+    TypeField::text("command", "Launcher")
+        .mono()
+        .placeholder("ruby")
+        .hint("Path of the tool (bundle when run with Bundler); empty uses the interpreter from Settings › Ruby"),
+];
+const RAKE_FIELDS: &[TypeField] = &[
+    TypeField::text("task", "Task")
+        .mono()
+        .placeholder("default")
+        .hint("Task name with arguments, e.g. db:migrate or test TEST=test/a_test.rb; empty runs the default task"),
+    TypeField::text("options", "Rake options").mono().placeholder("e.g. --trace"),
+    TypeField::text("bundler", "Run with Bundler (bundle exec)").checkbox(),
+    TypeField::text("command", "Launcher")
+        .mono()
+        .placeholder("rake")
+        .hint("Path of the tool (bundle when run with Bundler); empty uses the interpreter from Settings › Ruby"),
+];
+const RSPEC_FIELDS: &[TypeField] = &[
+    TypeField::text("target", "Target")
+        .mono()
+        .placeholder("e.g. spec")
+        .hint("Directory, file or file:line; empty runs the whole suite"),
+    TypeField::text("options", "RSpec options").mono().placeholder("e.g. --format documentation --fail-fast"),
+    TypeField::text("bundler", "Run with Bundler (bundle exec)").checkbox(),
+    TypeField::text("command", "Launcher")
+        .mono()
+        .placeholder("rspec")
+        .hint("Path of the tool (bundle when run with Bundler); empty uses the interpreter from Settings › Ruby"),
+];
+
+// phpunit (phpunitTypes.ts:410)
+const PHPUNIT_FIELDS: &[TypeField] = &[
+    TypeField::text("command", "Command")
+        .mono()
+        .required()
+        .placeholder("vendor/bin/phpunit")
+        .hint("e.g. vendor/bin/phpunit, phpunit, vendor/bin/pest"),
+    TypeField::text("target", "Target")
+        .mono()
+        .placeholder("tests/Unit")
+        .hint("Test file or directory; empty runs the suites of the configuration file"),
+    TypeField::text("configuration", "Configuration file")
+        .mono()
+        .placeholder("phpunit.xml")
+        .hint("Passed as --configuration; empty lets PHPUnit find phpunit.xml(.dist)"),
+    TypeField::text("filter", "Test filter")
+        .mono()
+        .placeholder("CalculatorTest::testAdd")
+        .hint("Passed as --filter: a test name or a regular expression"),
+    TypeField::text("options", "PHPUnit options").mono().placeholder("e.g. --stop-on-failure --testsuite unit"),
+];
+
+// dotnet (dotnetTypes.ts:102)
+const DOTNET_FIELDS: &[TypeField] = &[
+    TypeField::text("project", ".NET project").mono().required(),
+    TypeField::text("framework", "Target framework").mono(),
+    TypeField::text("launchProfile", "Launch profile").mono().hint("Empty disables launch profiles"),
+    TypeField::text("programArgs", "Program arguments").mono().hint("Empty uses the launch profile's arguments"),
+    TypeField::text("watch", "Run with dotnet watch")
+        .checkbox()
+        .hint("Applies saved changes with hot reload or restarts the app. Debug runs without it"),
+];
+
+// go / go-test (goTypes.ts:622)
+const GO_KINDS: &[(&str, &str)] = &[("build", "Go Build"), ("test", "Go Test")];
+const GO_SCOPES: &[(&str, &str)] = &[("directory", "Directory"), ("file", "File"), ("package", "Package")];
+const GO_FIELDS: &[TypeField] = &[
+    TypeField::text("goKind", "Go configuration").select(GO_KINDS),
+    TypeField::text("scope", "Run kind").select(GO_SCOPES),
+    TypeField::text("target", "Target").mono().required(),
+    TypeField::text("outputDir", "Output directory").mono().visible_not("goKind", "test"),
+    TypeField::text("runAfterBuild", "Run after build").checkbox().visible_not("goKind", "test"),
+    TypeField::text("pattern", "Pattern").mono().visible("goKind", "test"),
+    TypeField::text("toolArgs", "Go tool arguments").mono(),
+    TypeField::text("useTags", "Use all custom build tags").checkbox(),
+    TypeField::text("programArgs", "Program arguments").mono(),
+    TypeField::text("module", "Module").mono().placeholder("Project root"),
+];
+
+// application / spring-boot / jar-application (jvmTypes.ts)
+const JVM_CLASSPATHS: &[(&str, &str)] =
+    &[("${classpath}", "Runtime classpath of the module"), ("${testClasspath}", "Test classpath of the module")];
+const JRE_OPTIONS: &[(&str, &str)] = &[("", "Default (the module's JDK)")];
+const MODULE_OPTIONS: &[(&str, &str)] = &[("", "Find by main class")];
+const APPLICATION_FIELDS: &[TypeField] = &[
+    TypeField::text("mainClass", "Main class").mono().required().placeholder("e.g. com.example.Application"),
+    TypeField::text("vmOptions", "VM options")
+        .textarea()
+        .mono()
+        .placeholder("e.g. -Xmx1g -Dkey=value --add-opens java.base/java.lang=ALL-UNNAMED"),
+    TypeField::text("programArgs", "Program arguments").mono(),
+    TypeField::text("jre", "JRE").select(JRE_OPTIONS),
+    TypeField::text("enhancedClassRedefinition", "Enhanced class redefinition")
+        .checkbox()
+        .hint("When debugging on JetBrains Runtime, Reload Changed Classes can also add or remove methods and fields"),
+    TypeField::text("module", "Use classpath of module").select(MODULE_OPTIONS),
+    TypeField::text("classpath", "Classpath").select(JVM_CLASSPATHS),
+];
+const SPRING_FIELDS: &[TypeField] = &[
+    TypeField::text("mainClass", "Main class").mono().required().placeholder("e.g. com.example.Application"),
+    TypeField::text("vmOptions", "VM options")
+        .textarea()
+        .mono()
+        .placeholder("e.g. -Xmx1g -Dkey=value --add-opens java.base/java.lang=ALL-UNNAMED"),
+    TypeField::text("programArgs", "Program arguments").mono(),
+    TypeField::text("activeProfiles", "Active profiles")
+        .mono()
+        .placeholder("e.g. dev,local")
+        .hint("Comma separated; passed as --spring.profiles.active"),
+    TypeField::text("jre", "JRE").select(JRE_OPTIONS),
+    TypeField::text("enhancedClassRedefinition", "Enhanced class redefinition")
+        .checkbox()
+        .hint("When debugging on JetBrains Runtime, Reload Changed Classes can also add or remove methods and fields"),
+    TypeField::text("module", "Use classpath of module").select(MODULE_OPTIONS),
+    TypeField::text("classpath", "Classpath").select(JVM_CLASSPATHS),
+];
+const JAR_FIELDS: &[TypeField] = &[
+    TypeField::text("jarPath", "Path to JAR").mono().required(),
+    TypeField::text("vmOptions", "VM options")
+        .textarea()
+        .mono()
+        .placeholder("e.g. -Xmx1g -Dkey=value --add-opens java.base/java.lang=ALL-UNNAMED"),
+    TypeField::text("programArgs", "Program arguments").mono(),
+    TypeField::text("jre", "JRE").select(&[("", "Default (the project's JDK)")]),
+];
+
+/// `BUILTIN_TYPES` (types.ts:606) — all builtin kinds the shell's editor
+/// knows. Kinds without a row here fall back to the generic single-command
+/// form (the "Command" field every unlisted kind shows, ConfigForm:770);
+/// the declared slice-2 gaps (junit, dotnet-test, tomcat, plugin/docker
+/// kinds) are listed in the module doc.
+pub const TYPES: &[ConfigType] = &[
+    ConfigType {
+        id: "unity",
+        label: "Unity Editor",
+        fields: UNITY_FIELDS,
+        debug_only: true,
+        ..ConfigType::simple("unity", "Unity Editor", UNITY_FIELDS)
+    },
     ConfigType {
         id: "shell",
         label: "Shell Script",
@@ -479,6 +1513,154 @@ pub const SLICE_ONE_TYPES: &[ConfigType] = &[
         ..ConfigType::simple("bun", "Bun", BUN_FIELDS)
     },
     ConfigType {
+        id: "cypress",
+        label: "Cypress",
+        fields: CYPRESS_FIELDS,
+        defaults: &[("testingType", "e2e")],
+        owns_working_directory: true,
+        ..ConfigType::simple("cypress", "Cypress", CYPRESS_FIELDS)
+    },
+    ConfigType {
+        id: "gradle",
+        label: "Gradle",
+        fields: GRADLE_FIELDS,
+        defaults: &[("wrapper", "true")],
+        owns_working_directory: true,
+        ..ConfigType::simple("gradle", "Gradle", GRADLE_FIELDS)
+    },
+    ConfigType {
+        id: "maven",
+        label: "Maven",
+        fields: MAVEN_FIELDS,
+        defaults: &[],
+        owns_working_directory: true,
+        ..ConfigType::simple("maven", "Maven", MAVEN_FIELDS)
+    },
+    ConfigType {
+        id: "godot",
+        label: "Godot",
+        fields: GODOT_FIELDS,
+        owns_working_directory: true,
+        ..ConfigType::simple("godot", "Godot", GODOT_FIELDS)
+    },
+    ConfigType {
+        id: "flutter",
+        label: "Flutter",
+        fields: FLUTTER_FIELDS,
+        defaults: &[("entry", "lib/main.dart")],
+        ..ConfigType::simple("flutter", "Flutter", FLUTTER_FIELDS)
+    },
+    ConfigType::simple("xcode", "Xcode App", XCODE_FIELDS),
+    ConfigType::simple("unreal", "Unreal Engine", UNREAL_FIELDS),
+    ConfigType {
+        id: "python",
+        label: "Python",
+        fields: PYTHON_FIELDS,
+        defaults: &[("mode", "script"), ("command", "python3")],
+        ..ConfigType::simple("python", "Python", PYTHON_FIELDS)
+    },
+    ConfigType {
+        id: "pytest",
+        label: "pytest",
+        fields: PYTEST_FIELDS,
+        defaults: &[("command", "pytest")],
+        ..ConfigType::simple("pytest", "pytest", PYTEST_FIELDS)
+    },
+    ConfigType {
+        id: "unittest",
+        label: "Python unittest",
+        fields: UNITTEST_FIELDS,
+        defaults: &[("command", "python3")],
+        ..ConfigType::simple("unittest", "Python unittest", UNITTEST_FIELDS)
+    },
+    ConfigType {
+        id: "doctest",
+        label: "Python doctest",
+        fields: DOCTEST_FIELDS,
+        defaults: &[("command", "python3")],
+        ..ConfigType::simple("doctest", "Python doctest", DOCTEST_FIELDS)
+    },
+    ConfigType::simple("ruby", "Ruby", RUBY_FIELDS),
+    ConfigType {
+        id: "rake",
+        label: "Rake",
+        fields: RAKE_FIELDS,
+        defaults: &[("bundler", "true")],
+        ..ConfigType::simple("rake", "Rake", RAKE_FIELDS)
+    },
+    ConfigType {
+        id: "rspec",
+        label: "RSpec",
+        fields: RSPEC_FIELDS,
+        defaults: &[("bundler", "true")],
+        ..ConfigType::simple("rspec", "RSpec", RSPEC_FIELDS)
+    },
+    ConfigType {
+        id: "django-test",
+        label: "Django tests",
+        fields: DJANGO_FIELDS,
+        defaults: &[("command", "python3")],
+        ..ConfigType::simple("django-test", "Django tests", DJANGO_FIELDS)
+    },
+    ConfigType {
+        id: "flask",
+        label: "Flask server",
+        fields: FLASK_FIELDS,
+        defaults: &[("command", "python3"), ("debug", "true")],
+        ..ConfigType::simple("flask", "Flask server", FLASK_FIELDS)
+    },
+    ConfigType {
+        id: "fastapi",
+        label: "FastAPI",
+        fields: FASTAPI_FIELDS,
+        defaults: &[("command", "python3"), ("app", "main:app"), ("reload", "true")],
+        ..ConfigType::simple("fastapi", "FastAPI", FASTAPI_FIELDS)
+    },
+    ConfigType {
+        id: "celery",
+        label: "Celery",
+        fields: CELERY_FIELDS,
+        defaults: &[("mode", "worker"), ("command", "python3")],
+        ..ConfigType::simple("celery", "Celery", CELERY_FIELDS)
+    },
+    ConfigType::simple("phpunit", "PHPUnit", PHPUNIT_FIELDS),
+    ConfigType::simple("dotnet", ".NET Project", DOTNET_FIELDS),
+    ConfigType {
+        id: "go",
+        label: "Go Build",
+        fields: GO_FIELDS,
+        defaults: &[
+            ("goKind", "build"),
+            ("scope", "package"),
+            ("target", "."),
+            ("runAfterBuild", "true"),
+            ("useTags", "true"),
+        ],
+        ..ConfigType::simple("go", "Go Build", GO_FIELDS)
+    },
+    ConfigType {
+        id: "go-test",
+        label: "Go Test",
+        fields: GO_FIELDS,
+        defaults: &[("goKind", "test"), ("scope", "package"), ("target", "."), ("useTags", "true")],
+        ..ConfigType::simple("go-test", "Go Test", GO_FIELDS)
+    },
+    ConfigType {
+        id: "application",
+        label: "Application",
+        fields: APPLICATION_FIELDS,
+        defaults: &[("classpath", "${classpath}")],
+        ..ConfigType::simple("application", "Application", APPLICATION_FIELDS)
+    },
+    ConfigType {
+        id: "spring-boot",
+        label: "Spring Boot",
+        fields: SPRING_FIELDS,
+        defaults: &[("classpath", "${classpath}")],
+        ..ConfigType::simple("spring-boot", "Spring Boot", SPRING_FIELDS)
+    },
+    ConfigType::simple("jar-application", "JAR Application", JAR_FIELDS),
+    ConfigType {
         id: "compound",
         label: "Compound",
         fields: COMPOUND_FIELDS,
@@ -490,7 +1672,7 @@ pub const SLICE_ONE_TYPES: &[ConfigType] = &[
 
 /// `typeFor(kind)` (types.ts:655).
 pub fn type_for(kind: &str) -> Option<&'static ConfigType> {
-    SLICE_ONE_TYPES.iter().find(|t| t.id == kind)
+    TYPES.iter().find(|t| t.id == kind)
 }
 
 /// `kindLabel` (configs.ts:201): a registered type's label, else the kind
@@ -534,6 +1716,10 @@ pub fn with_params(config: &mut ide_run::RunConfig, params: BTreeMap<String, Str
         config.args = line.args;
         if t.owns_working_directory {
             config.cwd = line.cwd.map(ide_core::IpcPath::from);
+        }
+        // `setEnv` (types.ts flask): merged under the config's own env.
+        for (key, value) in line.set_env {
+            config.env.insert(key, value);
         }
     } else {
         config.command = String::new();
@@ -712,6 +1898,320 @@ mod tests {
         assert_eq!(kind_label("npm"), "npm");
         assert_eq!(kind_label("compound"), "Compound");
         assert_eq!(kind_label("cargo"), "Cargo");
-        assert_eq!(kind_label("go-test"), "Go-test");
+        assert_eq!(kind_label("go-test"), "Go Test");
+    }
+
+    #[test]
+    fn cypress_command_line_per_testing_type() {
+        let t = type_for("cypress").unwrap();
+        let line =
+            t.command_line(&params(&[("browser", "firefox"), ("spec", "a.ts"), ("options", "--headed")])).unwrap();
+        assert_eq!(line.command, "npx");
+        assert_eq!(line.args, ["cypress", "run", "--browser", "firefox", "--spec", "a.ts", "--headed"]);
+        let line = t.command_line(&params(&[("testingType", "component"), ("packageDir", "e2e")])).unwrap();
+        assert_eq!(line.args, ["cypress", "run", "--component"]);
+        assert_eq!(line.cwd.as_deref(), Some("e2e"));
+    }
+
+    #[test]
+    fn gradle_and_maven_command_lines() {
+        let gradle = type_for("gradle").unwrap();
+        // Wrapper default; tasks and arguments land after the command.
+        let mut with_defaults = gradle.default_params();
+        for (k, v) in [("tasks", "bootRun test"), ("arguments", "--info"), ("projectDir", "srv")] {
+            with_defaults.insert(k.to_owned(), v.to_owned());
+        }
+        let line = gradle.command_line(&with_defaults).unwrap();
+        assert_eq!(line.command, "gradlew");
+        assert_eq!(line.args, ["bootRun", "test", "--info"]);
+        assert_eq!(line.cwd.as_deref(), Some("srv"));
+        // No wrapper: the plain binary, and a same-name executable path wins.
+        let line = gradle.command_line(&params(&[("wrapper", "false")])).unwrap();
+        assert_eq!(line.command, "gradle");
+        let line = gradle.command_line(&params(&[("wrapper", "false"), ("executable", "/opt/bin/gradle")])).unwrap();
+        assert_eq!(line.command, "/opt/bin/gradle");
+        // A JVM-forking task carries the vmOptions inline (jvmTypes.ts:286).
+        let line = gradle
+            .command_line(&params(&[("tasks", "test"), ("vmOptions", "-Xmx1g"), ("activeProfiles", "dev")]))
+            .unwrap();
+        assert_eq!(line.args, ["test", "-Xmx1g"]);
+
+        let maven = type_for("maven").unwrap();
+        // spring-boot:run passes vmOptions/profiles as -D properties.
+        let line = maven
+            .command_line(&params(&[("tasks", "spring-boot:run"), ("vmOptions", "-Xmx2g"), ("activeProfiles", "prod")]))
+            .unwrap();
+        assert_eq!(line.command, "mvn");
+        assert_eq!(
+            line.args,
+            ["spring-boot:run", "-Dspring-boot.run.jvmArguments=-Xmx2g", "-Dspring-boot.run.profiles=prod"]
+        );
+        // A surefire test goal forks via -DargLine.
+        let line = maven.command_line(&params(&[("tasks", "test verify"), ("vmOptions", "-ea")])).unwrap();
+        assert_eq!(line.args, ["test", "verify", "-DargLine=-ea"]);
+        // A plain goal carries nothing.
+        let line = maven.command_line(&params(&[("tasks", "package"), ("vmOptions", "-Xmx1g")])).unwrap();
+        assert_eq!(line.args, ["package"]);
+    }
+
+    #[test]
+    fn gradle_maven_forked_jvm_field_visibility() {
+        let gradle = type_for("gradle").unwrap();
+        let visible = |p: &BTreeMap<String, String>| {
+            gradle.fields.iter().filter(|f| f.is_visible(p)).any(|f| f.key == "vmOptions")
+        };
+        assert!(!visible(&params(&[("tasks", "build")])));
+        assert!(visible(&params(&[("tasks", "build :app:integrationTest")])));
+        let maven = type_for("maven").unwrap();
+        let maven_visible = |p: &BTreeMap<String, String>| {
+            maven.fields.iter().filter(|f| f.is_visible(p)).any(|f| f.key == "vmOptions")
+        };
+        assert!(!maven_visible(&params(&[("tasks", "package")])));
+        assert!(maven_visible(&params(&[("tasks", "verify")])));
+    }
+
+    #[test]
+    fn godot_flutter_xcode_unreal_command_lines() {
+        let godot = type_for("godot").unwrap();
+        let line = godot
+            .command_line(&params(&[
+                ("scene", "res://main.tscn"),
+                ("arguments", "--fullscreen"),
+                ("projectDir", "game"),
+            ]))
+            .unwrap();
+        assert_eq!(line.command, "godot");
+        assert_eq!(line.args, ["--path", ".", "res://main.tscn", "--fullscreen"]);
+        assert_eq!(line.cwd.as_deref(), Some("game"));
+
+        let flutter = type_for("flutter").unwrap();
+        let line = flutter
+            .command_line(&params(&[
+                ("entry", "lib/main.dart"),
+                ("device", "chrome"),
+                ("mode", "release"),
+                ("flavor", "paid"),
+            ]))
+            .unwrap();
+        assert_eq!(line.command, "flutter");
+        assert_eq!(line.args, ["run", "-t", "lib/main.dart", "-d", "chrome", "--release", "--flavor=paid"]);
+
+        let xcode = type_for("xcode").unwrap();
+        // No container/scheme: no line at all.
+        assert!(xcode.command_line(&params(&[])).is_none());
+        let line = xcode
+            .command_line(&params(&[("container", "App.xcworkspace"), ("scheme", "App"), ("configuration", "Release")]))
+            .unwrap();
+        assert_eq!(line.command, "xcodebuild");
+        assert_eq!(line.args, ["-workspace", "App.xcworkspace", "-scheme", "App", "-configuration", "Release"]);
+
+        let unreal = type_for("unreal").unwrap();
+        let line = unreal.command_line(&params(&[("project", "Game.uproject"), ("arguments", "-game")])).unwrap();
+        assert_eq!(line.command, "UnrealEditor.exe");
+        assert_eq!(line.args, ["Game.uproject", "-game"]);
+    }
+
+    #[test]
+    fn python_family_command_lines() {
+        // python: script or -m module modes.
+        let python = type_for("python").unwrap();
+        let line =
+            python.command_line(&params(&[("mode", "script"), ("script", "main.py"), ("args", "--flag")])).unwrap();
+        assert_eq!(line.command, "python3");
+        assert_eq!(line.args, ["main.py", "--flag"]);
+        let line = python.command_line(&params(&[("mode", "module"), ("module", "http.server")])).unwrap();
+        assert_eq!(line.args, ["-m", "http.server"]);
+
+        let pytest = type_for("pytest").unwrap();
+        let line = pytest
+            .command_line(&params(&[
+                ("target", "tests/"),
+                ("options", "-k foo"),
+                ("runnerArgs", "-p no:cacheprovider"),
+            ]))
+            .unwrap();
+        assert_eq!(line.command, "pytest");
+        assert_eq!(line.args, ["-p", "no:cacheprovider", "tests/", "-k", "foo"]);
+
+        let unittest = type_for("unittest").unwrap();
+        let line = unittest.command_line(&params(&[("target", "tests.test_x"), ("options", "-v")])).unwrap();
+        assert_eq!(line.args, ["-m", "unittest", "tests.test_x", "-v"]);
+
+        let doctest = type_for("doctest").unwrap();
+        let line = doctest.command_line(&params(&[("target", "mod.py"), ("options", "-v")])).unwrap();
+        assert_eq!(line.args, ["-m", "doctest", "-v", "mod.py"]);
+    }
+
+    #[test]
+    fn python_family_field_visibility_and_missing() {
+        let python = type_for("python").unwrap();
+        // module mode hides script and shows module (types.ts:103).
+        let module = params(&[("mode", "module")]);
+        assert!(python.fields.iter().filter(|f| f.is_visible(&module)).any(|f| f.key == "module"));
+        assert!(!python.fields.iter().filter(|f| f.is_visible(&module)).any(|f| f.key == "script"));
+        // script mode requires script, module mode requires module instead.
+        let p = params(&[("mode", "script")]);
+        assert_eq!(missing_params("python", &p), ["script"]);
+        let p = params(&[("mode", "module")]);
+        assert_eq!(missing_params("python", &p), ["module"]);
+    }
+
+    #[test]
+    fn django_flask_fastapi_celery_command_lines() {
+        let django = type_for("django-test").unwrap();
+        let line = django
+            .command_line(&params(&[("target", "app"), ("settings", "conf.settings"), ("options", "--keepdb")]))
+            .unwrap();
+        assert_eq!(line.command, "python3");
+        assert_eq!(line.args, ["manage.py", "test", "app", "--settings", "conf.settings", "--keepdb"]);
+
+        let flask = type_for("flask").unwrap();
+        let mut with_defaults = flask.default_params();
+        for (k, v) in [("app", "app.py"), ("host", "0.0.0.0"), ("port", "5000")] {
+            with_defaults.insert(k.to_owned(), v.to_owned());
+        }
+        let line = flask.command_line(&with_defaults).unwrap();
+        assert_eq!(line.args, ["-m", "flask", "run", "--host", "0.0.0.0", "--port", "5000"]);
+        assert_eq!(
+            line.set_env,
+            [("FLASK_APP".to_owned(), "app.py".to_owned()), ("FLASK_DEBUG".to_owned(), "1".to_owned())]
+        );
+
+        let fastapi = type_for("fastapi").unwrap();
+        let line = fastapi.command_line(&params(&[("app", "main:app"), ("reload", "true")])).unwrap();
+        assert_eq!(line.args, ["-m", "uvicorn", "main:app", "--reload"]);
+
+        let celery = type_for("celery").unwrap();
+        let line = celery.command_line(&params(&[("mode", "worker"), ("app", "myapp"), ("beat", "true")])).unwrap();
+        assert_eq!(line.args, ["-m", "celery", "-A", "myapp", "worker", "-B"]);
+        let line = celery
+            .command_line(&params(&[
+                ("mode", "call"),
+                ("module", "tasks"),
+                ("task", "add"),
+                ("taskArgs", "[1,2]"),
+                ("taskKwargs", "{}"),
+            ]))
+            .unwrap();
+        assert_eq!(
+            line.args,
+            ["-m", "celery", "-A", "tasks", "call", "tasks.add", "--args", "[1,2]", "--kwargs", "{}"]
+        );
+    }
+
+    #[test]
+    fn ruby_family_command_lines() {
+        let ruby = type_for("ruby").unwrap();
+        let line =
+            ruby.command_line(&params(&[("script", "bin/tool"), ("rubyArgs", "-w"), ("scriptArgs", "x y")])).unwrap();
+        assert_eq!(line.command, "ruby");
+        assert_eq!(line.args, ["-w", "bin/tool", "x", "y"]);
+
+        let rspec = type_for("rspec").unwrap();
+        let mut with_defaults = rspec.default_params();
+        with_defaults.insert("target".to_owned(), "spec/".to_owned());
+        with_defaults.insert("options".to_owned(), "--format doc".to_owned());
+        let line = rspec.command_line(&with_defaults).unwrap();
+        assert_eq!(line.command, "bundle");
+        assert_eq!(line.args, ["exec", "rspec", "--format", "doc", "spec/"]);
+
+        let rake = type_for("rake").unwrap();
+        let line = rake.command_line(&params(&[("task", "db:migrate"), ("bundler", "false")])).unwrap();
+        assert_eq!(line.command, "rake");
+        assert_eq!(line.args, ["db:migrate"]);
+    }
+
+    #[test]
+    fn phpunit_dotnet_go_command_lines() {
+        let phpunit = type_for("phpunit").unwrap();
+        let line = phpunit
+            .command_line(&params(&[("configuration", "phpunit.xml"), ("filter", "Test"), ("target", "tests")]))
+            .unwrap();
+        assert_eq!(line.command, "vendor/bin/phpunit");
+        assert_eq!(line.args, ["--configuration", "phpunit.xml", "--filter", "Test", "tests"]);
+
+        let dotnet = type_for("dotnet").unwrap();
+        let line = dotnet
+            .command_line(&params(&[
+                ("project", "App"),
+                ("framework", "net9.0"),
+                ("launchProfile", "http"),
+                ("programArgs", "-v"),
+            ]))
+            .unwrap();
+        assert_eq!(line.command, "dotnet");
+        assert_eq!(
+            line.args,
+            ["run", "--project", "App", "--framework", "net9.0", "--launch-profile", "http", "--", "-v"]
+        );
+        let line = dotnet.command_line(&params(&[("watch", "true")])).unwrap();
+        assert_eq!(line.args, ["watch", "--non-interactive", "run", "--project", "", "--no-launch-profile"]);
+
+        let go = type_for("go").unwrap();
+        let line = go
+            .command_line(&params(&[("goKind", "build"), ("target", "./cmd/app"), ("toolArgs", "-tags foo")]))
+            .unwrap();
+        assert_eq!(line.command, "go");
+        assert_eq!(line.args, ["build", "-tags", "foo", "./cmd/app"]);
+
+        let gotest = type_for("go-test").unwrap();
+        let line = gotest
+            .command_line(&params(&[
+                ("scope", "file"),
+                ("target", "a_test.go|b_test.go"),
+                ("pattern", "TestX"),
+                ("programArgs", "-v"),
+            ]))
+            .unwrap();
+        assert_eq!(line.args, ["test", "-run", "TestX", "a_test.go", "b_test.go", "-args", "-v"]);
+    }
+
+    #[test]
+    fn jvm_application_spring_and_jar_command_lines() {
+        let app = type_for("application").unwrap();
+        let line = app
+            .command_line(&params(&[("mainClass", "com.acme.Main"), ("vmOptions", "-Xmx1g"), ("programArgs", "--x=1")]))
+            .unwrap();
+        assert_eq!(line.command, "java");
+        assert_eq!(line.args, ["-Xmx1g", "-cp", "${classpath}", "com.acme.Main", "--x=1"]);
+
+        let spring = type_for("spring-boot").unwrap();
+        let line = spring
+            .command_line(&params(&[("mainClass", "com.acme.App"), ("activeProfiles", "dev"), ("jre", "/opt/jdk21")]))
+            .unwrap();
+        assert_eq!(line.command, "/opt/jdk21/bin/java");
+        assert_eq!(line.args, ["-cp", "${classpath}", "com.acme.App", "--spring.profiles.active=dev"]);
+
+        let jar = type_for("jar-application").unwrap();
+        let line = jar.command_line(&params(&[("jarPath", "app.jar"), ("vmOptions", "-Xss2m")])).unwrap();
+        assert_eq!(line.args, ["-Xss2m", "-jar", "app.jar"]);
+    }
+
+    #[test]
+    fn with_params_merges_set_env_into_config_env() {
+        let mut config = ide_run::RunConfig {
+            id: "user:f".into(),
+            name: "f".into(),
+            kind: "flask".into(),
+            command: String::new(),
+            args: vec![],
+            cwd: None,
+            env: [("PATH".to_owned(), "/usr/bin".to_owned())].into_iter().collect(),
+            detected: false,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        let mut flask_params = type_for("flask").unwrap().default_params();
+        for (k, v) in [("command", "python"), ("app", "wsgi.py")] {
+            flask_params.insert(k.to_owned(), v.to_owned());
+        }
+        with_params(&mut config, flask_params, "flask");
+        assert_eq!(config.command, "python");
+        assert_eq!(config.args, ["-m", "flask", "run"]);
+        assert_eq!(config.env.get("FLASK_APP").map(String::as_str), Some("wsgi.py"));
+        assert_eq!(config.env.get("PATH").map(String::as_str), Some("/usr/bin"));
+        assert_eq!(config.env.get("FLASK_DEBUG").map(String::as_str), Some("1"));
     }
 }

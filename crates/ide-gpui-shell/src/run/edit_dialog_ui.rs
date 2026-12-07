@@ -64,6 +64,9 @@ pub struct EditConfigsDialog {
     /// The Add popup's filter (`AddConfigPopup`).
     add_open: bool,
     add_filter: Entity<InputState>,
+    /// The open select field's param key, if any (the form's select
+    /// popup, the add-popup precedent).
+    select_open: Option<&'static str>,
     /// Per-config form input entities, keyed by config id then param key
     /// (plus the fixed fields name/folder/command).
     inputs: BTreeMap<String, BTreeMap<String, Entity<InputState>>>,
@@ -91,6 +94,7 @@ impl EditConfigsDialog {
             folder_input: None,
             add_open: false,
             add_filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter".to_owned())),
+            select_open: None,
             inputs: BTreeMap::new(),
             focus_handle: cx.focus_handle(),
             sidebar_scroll: ScrollHandle::new(),
@@ -314,6 +318,142 @@ impl EditConfigsDialog {
         // config, so write the value back like select_row/save do.
         self.commit_selected_form(cx);
         cx.notify();
+    }
+
+    /// Toggles a checkbox param ("true" / ""), then commits so the
+    /// derived command line follows (`set`, ConfigForm's checkbox).
+    fn toggle_checkbox(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_form_inputs(window, cx);
+        if let Some(config) = self.selected_config() {
+            let id = config.id.clone();
+            let next =
+                self.inputs.get(&id).and_then(|m| m.get(key)).map(|s| s.read(cx).value() != "true").unwrap_or(true);
+            if let Some(state) = self.inputs.get(&id).and_then(|m| m.get(key)) {
+                let value = if next { "true".to_owned() } else { String::new() };
+                state.update(cx, |state, cx| state.set_value(value, window, cx));
+            }
+        }
+        self.commit_selected_form(cx);
+        cx.notify();
+    }
+
+    /// Picks a select option (`option` row click): sets the param and
+    /// closes the popup.
+    fn pick_option(&mut self, key: &'static str, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.uitest_set_field(key, value, window, cx);
+        self.select_open = None;
+        cx.notify();
+    }
+
+    /// The select control: a trigger row showing the chosen option's
+    /// label, opening an option popup (the add-popup's shape and ids).
+    fn select_field(
+        &mut self,
+        key: &'static str,
+        label: String,
+        options: &'static [(&'static str, &'static str)],
+        open: bool,
+        state: Option<Entity<InputState>>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = crate::theme::IslandsTheme::SPACING;
+        let typography = crate::theme::IslandsTheme::TYPOGRAPHY;
+        let current = state.as_ref().map(|s| s.read(cx).value().to_string()).unwrap_or_default();
+        let shown = options
+            .iter()
+            .find(|(value, _)| *value == current)
+            .map(|(_, text)| (*text).to_string())
+            .unwrap_or_else(|| current.clone());
+        let mut col = div()
+            .id(SharedString::from(format!("edit-dialog-field-{key}")))
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(spacing.half))
+            .child(
+                Label::new(label)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_secondary()),
+            );
+        let trigger = div()
+            .id(SharedString::from(format!("edit-dialog-select-{key}")))
+            .role(Role::Button)
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(28.0))
+            .w_full()
+            .px(px(spacing.one))
+            .border_1()
+            .border_color(if open { theme.accent() } else { theme.palette.border })
+            .rounded(px(crate::theme::IslandsTheme::RADIUS.control))
+            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+            .on_click(cx.listener(move |this, _e: &gpui_kit::ClickEvent, _window, cx| {
+                this.select_open = if this.select_open == Some(key) { None } else { Some(key) };
+                cx.notify();
+            }))
+            .child(
+                Label::new(shown)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_secondary())
+                    .truncate(),
+            )
+            .child(
+                Label::new(if open { "▾" } else { "▸" })
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_muted()),
+            );
+        col = col.child(trigger);
+        if open {
+            let mut list = div()
+                .id(SharedString::from(format!("edit-dialog-select-{key}-options")))
+                .absolute()
+                .top(px(28.0 + spacing.half))
+                .left(px(0.0))
+                .w_full()
+                .flex()
+                .flex_col()
+                .max_h(px(200.0))
+                .overflow_y_scroll()
+                .bg(theme.palette.bg_popup)
+                .border_1()
+                .border_color(theme.palette.border_popup)
+                .rounded(px(crate::theme::IslandsTheme::RADIUS.popup))
+                .shadow_lg();
+            for (value, text) in options {
+                let value = value.to_owned();
+                let selected = *value == current;
+                let text = text.to_owned();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("edit-dialog-select-{key}-option-{value}")))
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .flex()
+                        .items_center()
+                        .h(px(super::pane::ROW_HEIGHT))
+                        .px(px(spacing.one))
+                        .when(selected, |b| b.bg(theme.palette.bg_tree_hover))
+                        .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                        .on_click(cx.listener(move |this, _e: &gpui_kit::ClickEvent, window, cx| {
+                            this.pick_option(key, value, window, cx);
+                        }))
+                        .child(
+                            Label::new(text)
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_secondary()),
+                        ),
+                );
+            }
+            col = col.child(list);
+        }
+        col
     }
 
     /// The uitest surface: current error count of the selected config.
@@ -542,11 +682,8 @@ impl EditConfigsDialog {
         let theme = self.theme.clone();
         let typography = crate::theme::IslandsTheme::TYPOGRAPHY;
         let filter = self.add_filter.read(cx).value().to_lowercase();
-        let types: Vec<&'static str> = config_types::SLICE_ONE_TYPES
-            .iter()
-            .filter(|t| t.label.to_lowercase().contains(&filter))
-            .map(|t| t.id)
-            .collect();
+        let types: Vec<&'static str> =
+            config_types::TYPES.iter().filter(|t| t.label.to_lowercase().contains(&filter)).map(|t| t.id).collect();
         let mut list = div().id("edit-dialog-add-rows").flex().flex_col().max_h(px(240.0)).overflow_y_scroll();
         for kind in types {
             let label = config_types::kind_label(kind);
@@ -613,7 +750,8 @@ impl EditConfigsDialog {
         let errors = edit_dialog::validate_config(&config, &self.configs);
         let detected = config.detected;
         let entry = self.inputs.get(&id).cloned();
-        let field = |key: &str, label: String, state: Option<Entity<InputState>>, error: Option<&'static str>| {
+        let required_text = tx.tx("This field is required", &[]);
+        let field = |key: &str, label: String, state: Option<Entity<InputState>>, error: Option<String>| {
             let theme = theme.clone();
             let mut col = div()
                 .id(SharedString::from(format!("edit-dialog-field-{key}")))
@@ -631,7 +769,7 @@ impl EditConfigsDialog {
             }
             if let Some(error) = error {
                 col = col.child(
-                    Label::new(tx.tx(error, &[]))
+                    Label::new(error)
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_small))
                         .text_color(theme.danger()),
@@ -654,38 +792,101 @@ impl EditConfigsDialog {
             );
         }
         if let Some(entry) = entry {
-            form = form.child(field("name", tx.tx("Name", &[]), entry.get("name").cloned(), errors.name)).child(field(
-                "folder",
-                tx.tx("Folder", &[]),
-                entry.get("folder").cloned(),
-                None,
-            ));
+            // Resolve every label first: the select renderer needs `cx`
+            // mutably, and `tx` borrows it, so `tx` cannot outlive the loop.
+            let command_label = tx.tx("Command", &[]);
+            let arguments_label = tx.tx("Arguments", &[]);
+            let cwd_label = tx.tx("Working directory", &[]);
+            form = form
+                .child(field(
+                    "name",
+                    tx.tx("Name", &[]),
+                    entry.get("name").cloned(),
+                    errors.name.map(|e| tx.tx(e, &[])),
+                ))
+                .child(field("folder", tx.tx("Folder", &[]), entry.get("folder").cloned(), None));
             if let Some(t) = config_types::type_for(&config.kind) {
-                for f in t.fields {
-                    if !f.is_visible(&config.extras.params) {
-                        continue;
+                // Resolve every visible field's label first: the select
+                // renderer needs `cx` mutably, and `tx` borrows it.
+                let visible: Vec<(&config_types::TypeField, String, bool)> = t
+                    .fields
+                    .iter()
+                    .filter(|f| f.is_visible(&config.extras.params))
+                    .map(|f| {
+                        (
+                            f,
+                            if f.required { format!("{} *", tx.tx(f.label, &[])) } else { tx.tx(f.label, &[]) },
+                            errors.missing.contains(&f.key),
+                        )
+                    })
+                    .collect();
+                for (f, label, missing) in visible {
+                    match f.control {
+                        FieldControl::Select => {
+                            // The select control: a trigger row (add-popup
+                            // shape) opening an option popup, one row per
+                            // option; picking sets the param and closes.
+                            let key = f.key;
+                            let options = f.options;
+                            let open = self.select_open == Some(key);
+                            let state = entry.get(key).cloned();
+                            form = form.child(self.select_field(key, label, options, open, state, cx));
+                        }
+                        FieldControl::Checkbox => {
+                            // The checkbox control: a row whose value is
+                            // "true"; clicking toggles it (set + commit).
+                            let key = f.key;
+                            let checked = entry.get(key).map(|s| s.read(cx).value() == "true").unwrap_or(false);
+                            let theme = theme.clone();
+                            form = form.child(
+                                div()
+                                    .id(SharedString::from(format!("edit-dialog-field-{key}")))
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(spacing.one))
+                                    .h(px(28.0))
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .on_click(cx.listener(move |this, _e: &gpui_kit::ClickEvent, window, cx| {
+                                        this.toggle_checkbox(key, window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("edit-dialog-check-{key}")))
+                                            .size(px(14.0))
+                                            .rounded(px(3.0))
+                                            .border_1()
+                                            .border_color(if checked { theme.accent() } else { theme.palette.border })
+                                            .when(checked, |b| b.bg(theme.accent())),
+                                    )
+                                    .child(
+                                        Label::new(label)
+                                            .font_family(typography.font_ui)
+                                            .text_size(px(typography.fs_small))
+                                            .text_color(theme.ink_secondary()),
+                                    ),
+                            );
+                        }
+                        FieldControl::Textarea | FieldControl::Arguments | FieldControl::Text => {
+                            let control = entry.get(f.key).cloned();
+                            let error = missing.then(|| required_text.clone());
+                            form = form.child(field(f.key, label, control, error));
+                        }
                     }
-                    let label = if f.required { format!("{} *", tx.tx(f.label, &[])) } else { tx.tx(f.label, &[]) };
-                    let error = errors.missing.contains(&f.key).then_some("This field is required");
-                    let control = match f.control {
-                        FieldControl::Textarea
-                        | FieldControl::Arguments
-                        | FieldControl::Select
-                        | FieldControl::Text => entry.get(f.key).cloned(),
-                    };
-                    let _ = f.options; // select rendering: plain input this slice (declared gap)
-                    form = form.child(field(f.key, label, control, error));
-                }
-                if let Some(param) = t.fields.iter().find(|f| f.key == "arguments") {
-                    let _ = param;
                 }
             } else {
                 // Unlisted kinds keep their explicit command line.
                 form = form
-                    .child(field("command", tx.tx("Command", &[]), entry.get("command").cloned(), errors.command))
-                    .child(field("arguments", tx.tx("Arguments", &[]), entry.get("arguments").cloned(), None));
+                    .child(field(
+                        "command",
+                        command_label,
+                        entry.get("command").cloned(),
+                        errors.command.map(|e| tx.tx(e, &[])),
+                    ))
+                    .child(field("arguments", arguments_label, entry.get("arguments").cloned(), None));
             }
-            form = form.child(field("cwd", tx.tx("Working directory", &[]), entry.get("cwd").cloned(), None));
+            form = form.child(field("cwd", cwd_label, entry.get("cwd").cloned(), None));
         }
         div().id("edit-dialog-form-panel").flex_1().flex().flex_col().overflow_y_scroll().child(form)
     }
