@@ -13000,5 +13000,6 @@
   "Build Project": "构建项目",
   "Run Maven goal": "运行 Maven 目标",
   "Run Gradle task": "运行 Gradle 任务",
-  "Run external tool": "运行外部工具"
+  "Run external tool": "运行外部工具",
+  "The checkout would remove the untracked files:": "签出将移除这些未跟踪的文件："
 }

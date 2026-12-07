@@ -121,6 +121,15 @@ pub enum Action {
     ExpectStatusBarNot(String),
     ExpectOverlay(String),
     ExpectOverlayNot(String),
+    /// The branches-popup row count assert (A5-1): how many filtered rows
+    /// the popup shows right now.
+    ExpectBranchRows(usize),
+    /// The branches-popup row select (A5-1): index into the visible rows,
+    /// the same activation a click takes (checkout + guard question).
+    ClickBranchRow(usize),
+    /// The branches-popup guard assert (A5-1): 1 = the dirty-tree guard
+    /// question is up, 0 = it is not.
+    ExpectBranchGuard(u8),
     /// The gutter-marks count assert: how many diagnostic marks the pane
     /// paints right now (S4's highlighting-level gate surface).
     ExpectGutterMarks(usize),
@@ -317,6 +326,9 @@ impl Action {
             Action::ExpectStatusBarNot(_) => "expect_status_bar_not",
             Action::ExpectOverlay(_) => "expect_overlay",
             Action::ExpectOverlayNot(_) => "expect_overlay_not",
+            Action::ExpectBranchRows(_) => "expect_branch_rows",
+            Action::ClickBranchRow(_) => "click_branch_row",
+            Action::ExpectBranchGuard(_) => "expect_branch_guard",
             Action::ExpectGutterMarks(_) => "expect_gutter_marks",
             Action::ExpectBreakpointMarks(_) => "expect_breakpoint_marks",
             Action::ExpectSemanticTokens(_) => "expect_semantic_tokens",
@@ -551,7 +563,7 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 let name = arg(verb, rest, idx)?;
                 if !known_overlay(&name) {
                     return Err(format!(
-                        "line {}: expect_overlay needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup, got '{}'",
+                        "line {}: expect_overlay needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup|branchesPopup, got '{}'",
                         idx + 1,
                         name
                     ));
@@ -562,12 +574,33 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 let name = arg(verb, rest, idx)?;
                 if !known_overlay(&name) {
                     return Err(format!(
-                        "line {}: expect_overlay_not needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup, got '{}'",
+                        "line {}: expect_overlay_not needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup|branchesPopup, got '{}'",
                         idx + 1,
                         name
                     ));
                 }
                 Action::ExpectOverlayNot(name)
+            }
+            "expect_branch_rows" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ExpectBranchRows(n),
+                    Err(_) => return Err(format!("line {}: expect_branch_rows needs a count, got '{}'", idx + 1, n)),
+                }
+            }
+            "click_branch_row" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<usize>() {
+                    Ok(n) => Action::ClickBranchRow(n),
+                    Err(_) => return Err(format!("line {}: click_branch_row needs a row index, got '{}'", idx + 1, n)),
+                }
+            }
+            "expect_branch_guard" => {
+                let n = arg(verb, rest, idx)?;
+                match n.parse::<u8>() {
+                    Ok(n) if n <= 1 => Action::ExpectBranchGuard(n),
+                    _ => return Err(format!("line {}: expect_branch_guard needs 0|1, got '{}'", idx + 1, n)),
+                }
             }
             "press_modifier" => {
                 let name = arg(verb, rest, idx)?;
@@ -993,6 +1026,7 @@ pub fn known_overlay(name: &str) -> bool {
             | "breakpointDialog"
             | "attachPopup"
             | "breakpointsDialog"
+            | "branchesPopup"
     )
 }
 
@@ -1561,11 +1595,11 @@ expect_edit_dialog_templates 2
     fn expect_overlay_rejects_unknown_names() {
         assert_eq!(
             parse("expect_overlay hoverCard\n").unwrap_err(),
-            "line 1: expect_overlay needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup, got 'hoverCard'"
+            "line 1: expect_overlay needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup|branchesPopup, got 'hoverCard'"
         );
         assert_eq!(
             parse("expect_overlay_not menu\n").unwrap_err(),
-            "line 1: expect_overlay_not needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup, got 'menu'"
+            "line 1: expect_overlay_not needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup|branchesPopup, got 'menu'"
         );
     }
 

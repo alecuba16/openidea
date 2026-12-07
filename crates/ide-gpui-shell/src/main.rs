@@ -7,7 +7,7 @@ use gpui_kit::gpui::{
 };
 use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, WindowOptions, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Task, Window, WindowOptions, div, px,
 };
 use ide_core::event::DebugEvent;
 use ide_core::{DebugSessionId, IdeEvent};
@@ -180,6 +180,11 @@ struct Shell {
     /// The open nav picker (gotoClass/gotoSymbol/recentLocations/
     /// fileStructure), one at a time like search_everywhere.
     nav_picker: Option<Entity<NavPickerOverlay>>,
+    /// The open Git Branches popup (vcs.branches, A5-1): branch rows over
+    /// `vcs_branches` with checkout and the dirty-tree guard.
+    branch_popup: Option<Entity<ide_gpui_shell::vcs::branches::BranchPopupOverlay>>,
+    /// The branch-list load while `vcs_branches` runs, so it is not dropped.
+    _branch_load: Option<Task<()>>,
     /// The Notifications tool window (right slot, activate.ts:98's
     /// "notifications"); mounted once, shown/hidden by right_window.
     notifications: Option<Entity<NotificationsToolWindow>>,
@@ -1638,6 +1643,79 @@ impl Shell {
         overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
         self.nav_picker = Some(overlay);
         cx.notify();
+    }
+
+    /// vcs.branches (Branches…, actions.tsx:1151, A5-1): load `vcs_branches`
+    /// on the host runtime and open the Branches popup overlay. A checkout
+    /// the popup completes nudges the Changes window (`refresh_now`) and
+    /// refreshes the status bar's branch label (collect_branch); the
+    /// backend's VcsChanged emission stays the fallback refresh path.
+    fn open_branches_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let load = cx.spawn_in(window, async move |this, cx| {
+            let branches = ide_host::ops::vcs::vcs_branches(&host, WindowRegistry::MAIN, None).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                let branches = branches.unwrap_or_default();
+                shell.branch_popup = None;
+                let overlay =
+                    cx.new(|cx| ide_gpui_shell::vcs::branches::BranchPopupOverlay::new(host, branches, window, cx));
+                cx.subscribe_in(
+                    &overlay,
+                    window,
+                    |shell, _, event: &ide_gpui_shell::vcs::branches::BranchPopupEvent, window, cx| {
+                        match event {
+                            ide_gpui_shell::vcs::branches::BranchPopupEvent::CheckedOut { branch, warning } => {
+                                shell.branch_popup = None;
+                                if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                                    vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                                }
+                                // The status bar's branch label (main.rs's boot
+                                // collect): reload it through the same host read.
+                                let host = ide_gpui::platform::ipc::host(cx);
+                                let label_branch = branch.clone();
+                                let warn_files = warning.clone();
+                                cx.spawn_in(window, async move |this, cx| {
+                                    let branch = statusbar::collect_branch(&host).await;
+                                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                                        if let ShellState::Ready { name, status, .. } = &mut shell.state {
+                                            **status = StatusData::new(name.clone(), branch);
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                                if let Some(files) = warn_files {
+                                    let body = files.join("\n");
+                                    ide_gpui_shell::notifications::notify(
+                                        NotificationLevel::Warning,
+                                        &i18n::text_catalogs(cx)
+                                            .tx("Checked out {name}", &[("name", label_branch.as_str())]),
+                                        Some(body),
+                                    );
+                                    shell.refresh_notifications(cx);
+                                }
+                                // Keep focus sane when the overlay closes.
+                                shell.focus_editor_after_overlay(window, cx);
+                                cx.notify();
+                            }
+                            ide_gpui_shell::vcs::branches::BranchPopupEvent::Closed => {
+                                shell.branch_popup = None;
+                                shell.focus_editor_after_overlay(window, cx);
+                                cx.notify();
+                            }
+                        }
+                    },
+                )
+                .detach();
+                overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
+                shell.branch_popup = Some(overlay);
+                cx.notify();
+            });
+        });
+        self._branch_load = Some(load);
     }
 
     /// navigate.back: rewind the caret-jump ring and land there.
@@ -3530,6 +3608,35 @@ impl Shell {
                 Ok(())
             }
             Action::ClickVcs(name) => self.uitest_click_vcs(name, window, cx),
+            Action::ClickBranchRow(idx) => {
+                let Some(popup) = self.branch_popup.clone() else {
+                    return Err("click_branch_row: the branches popup is not open".into());
+                };
+                popup.update(cx, |popup, cx| popup.uitest_select(*idx, window, cx));
+                Ok(())
+            }
+            Action::ExpectBranchRows(want) => {
+                let Some(popup) = self.branch_popup.as_ref() else {
+                    return Err("expect_branch_rows: the branches popup is not open".into());
+                };
+                let got = popup.read(cx).visible_rows().len();
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expect_branch_rows: expected {want} rows, popup shows {got}"))
+                }
+            }
+            Action::ExpectBranchGuard(want) => {
+                let Some(popup) = self.branch_popup.as_ref() else {
+                    return Err("expect_branch_guard: the branches popup is not open".into());
+                };
+                let open = popup.read(cx).guard_pending().is_some();
+                if open == (*want == 1) {
+                    Ok(())
+                } else {
+                    Err(format!("expect_branch_guard: expected {}, guard is {}", want, u8::from(open)))
+                }
+            }
             Action::ExpandTree(name) => {
                 let row = self
                     .uitest_find_row(name, cx)
@@ -4329,6 +4436,7 @@ impl Shell {
             "runAnything" => self.run_anything.is_some(),
             "projectTrustDialog" => self.trust_overlay.is_some(),
             "scratchChooser" => self.scratch_chooser.is_some(),
+            "branchesPopup" => self.branch_popup.is_some(),
             "diff" => self.diff_view.is_some(),
             "quickDocumentation" => self
                 .uitest_editor()
@@ -4792,6 +4900,7 @@ impl Shell {
             A::ActivateTodo => self.activate_bottom_window(BottomWindow::Todo, window, cx),
             A::ActivateStructure => self.activate_structure(window, cx),
             A::ActivateCommit => self.activate_left_window(LeftWindow::Commit, window, cx),
+            A::OpenBranchesPopup => self.open_branches_popup(window, cx),
             A::ActivateGit => self.activate_bottom_window(BottomWindow::Git, window, cx),
             A::ActivateTerminal => self.activate_bottom_window(BottomWindow::Terminal, window, cx),
             A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),
@@ -6025,6 +6134,9 @@ impl Render for Shell {
                 self.nav_picker.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.branch_popup.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.run_anything.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
@@ -6568,6 +6680,8 @@ fn main() {
                         debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
                         nav_history: ide_gpui_shell::navigation::NavHistory::default(),
                         nav_picker: None,
+                        branch_popup: None,
+                        _branch_load: None,
                         notifications: None,
                         zoom: 100,
                         bookmarks: Arc::new(Mutex::new(Vec::new())),
@@ -7230,6 +7344,8 @@ mod tests {
             debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
             nav_history: ide_gpui_shell::navigation::NavHistory::default(),
             nav_picker: None,
+            branch_popup: None,
+            _branch_load: None,
             notifications: None,
             zoom: 100,
             bookmarks: Arc::new(Mutex::new(Vec::new())),

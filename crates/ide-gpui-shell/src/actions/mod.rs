@@ -68,6 +68,9 @@ pub enum ShellAction {
     RequestGotoLineDialog,
     RequestGotoDefinition,
     RequestShowDiff,
+    /// vcs.branches (Branches…, actions.tsx:1151): open the Git
+    /// Branches popup over `vcs_branches`.
+    OpenBranchesPopup,
     RepeatDocSearch(bool),
     OpenDocSearch(bool),
     ShowHoverAtCaret,
@@ -584,6 +587,9 @@ fn install_vcs(cx: &App) {
     // port's Commit window activator is the same arm toolwindow.commit
     // uses (Meta+0, main.rs ActivateCommit).
     register(cx, spec("vcs.commit", "Commit…", Some("vcsAvailable"), None, ShellAction::ActivateCommit));
+    // vcs.branches (actions.tsx:1151, title "Branches…", when VCS): opens
+    // the Git Branches popup (A5-1); the TS ships no preset binding.
+    register(cx, spec("vcs.branches", "Branches…", Some("vcsAvailable"), None, ShellAction::OpenBranchesPopup));
     // run.rerun's old run.is_focused gate is replaced by when; the Meta+R
     // collision with find.replaceInFile resolves by these clauses.
     register(

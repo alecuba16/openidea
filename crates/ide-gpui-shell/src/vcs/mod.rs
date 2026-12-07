@@ -5,6 +5,7 @@
 //! the Commit button (`vcs_commit`). Amend, staging actions, diffs and
 //! Commit and Push are non-goals.
 
+pub mod branches;
 pub mod commit;
 
 use crate::diff::DiffSource;
@@ -536,6 +537,13 @@ impl VcsToolWindow {
         .detach();
         this.refresh(cx);
         this
+    }
+
+    /// The shell's checkout-completion nudge (A5-1): the popup that
+    /// switched the branch calls this so the Changes list and the branch
+    /// header reload without waiting for the next file event.
+    pub fn refresh_now(&mut self, cx: &mut Context<Self>) {
+        self.refresh(cx);
     }
 
     /// Reloads the branch label and the status. Runs the host ops on the host
@@ -1360,7 +1368,7 @@ impl Render for VcsToolWindow {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{ChangeGroups, ChangeKind, FileRow, VcsState, diff_source_of, load_changes};
     use crate::test_host::TestHost;
     use crate::theme::IslandsTheme;

@@ -6737,5 +6737,10 @@
   "Run Maven goal": "Run Maven goal",
   "Run Gradle task": "Run Gradle task",
   "Run external tool": "Run external tool",
-  "Run shell command": "Run shell command"
+  "Run shell command": "Run shell command",
+  "Branches…": "Branches…",
+  "Checked out {name}": "Checked out {name}",
+  "Smart Checkout": "Smart Checkout",
+  "Don't Checkout": "Don't Checkout",
+  "The checkout would remove the untracked files:": "The checkout would remove the untracked files:"
 }
