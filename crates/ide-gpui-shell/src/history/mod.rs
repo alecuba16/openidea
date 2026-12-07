@@ -9,6 +9,8 @@
 
 pub mod actions;
 pub mod local;
+pub mod logdepth;
+pub mod logdepth_actions;
 pub mod ops;
 
 use crate::theme::IslandsTheme;
@@ -89,6 +91,65 @@ pub enum HistoryToolWindowEvent {
     /// UnavailableReposBanner.tsx's Directory Mappings…: the shell opens
     /// Settings on the Version Control page.
     BannerMappings,
+    /// vcs.log.goToRef (Go to Hash/Branch/Tag, historyActions.tsx:390):
+    /// open the revision chooser (chooseRevision) — the shell mounts it.
+    OpenGoToRef,
+    /// vcs.log.openExternal (Open External Git Log…, historyActions.tsx:384):
+    /// `vcs_open_external_log` on the project root (openExternalLog).
+    OpenExternalLog,
+    /// vcs.log.showBranches (Show Branches, logPaneActions.ts:147):
+    /// the toggles' Git tool-window nudge (toolWindowService().show).
+    ShowGitToolWindow,
+    /// vcs.log.maximizeCommitMessage (historyActions.tsx:439): the commit
+    /// message dialog (openCommitMessages) over the selected row.
+    MaximizeCommitMessage { message: String, summary: String },
+    /// vcs.log.checkoutBranch (historyActions.tsx:480): checkoutBranch —
+    /// the shell runs `vcs_checkout` (no create) for the branch.
+    CheckoutBranch { branch: String },
+    /// vcs.log.compareWithLocal (historyActions.tsx:493):
+    /// showCompareWithLocal — the commit's tree vs the working tree.
+    CompareWithLocal { commit_id: String, short_id: String },
+    /// vcs.log.compareVersions (historyActions.tsx:516):
+    /// showCompareVersions — two revisions' diff.
+    CompareVersions { older: String, newer: String, short: String },
+    /// vcs.log.newBranch (historyActions.tsx:638): newBranch — the
+    /// branches popup's create form seeded with the commit.
+    NewBranchFrom { start: String },
+    /// vcs.log.newTag (historyActions.tsx:667): newTagOn — the tags
+    /// overlay's create form preset with the commit.
+    NewTagOn { commit: String },
+    /// vcs.log.changes.compareWithLocal / compareBeforeWithLocal
+    /// (logPaneActions.ts:261/269): compareChangesWithLocal — the file at
+    /// `rev` vs its working copy.
+    CompareFileWithLocal { rev: String, path: String },
+    /// vcs.log.changes.jumpToSource (logPaneActions.ts:277):
+    /// openChangeSource — the working file opens in the editor.
+    JumpToSource { path: String },
+    /// vcs.log.changes.openRepositoryVersion (logPaneActions.ts:288) and
+    /// vcs.log.showFileAtRevision (historyActions.tsx:501):
+    /// openRevisionFile — the file as it exists at the commit.
+    OpenRepositoryVersion { commit_id: String, path: String },
+}
+
+impl HistoryToolWindowEvent {
+    /// The event's vcs.log id, for the uitest verb's routing table.
+    pub fn log_id(&self) -> Option<&'static str> {
+        match self {
+            Self::OpenGoToRef => Some("vcs.log.goToRef"),
+            Self::OpenExternalLog => Some("vcs.log.openExternal"),
+            Self::ShowGitToolWindow => Some("vcs.log.showBranches"),
+            Self::MaximizeCommitMessage { .. } => Some("vcs.log.maximizeCommitMessage"),
+            Self::CheckoutBranch { .. } => Some("vcs.log.checkoutBranch"),
+            Self::CompareWithLocal { .. } => Some("vcs.log.compareWithLocal"),
+            Self::CompareVersions { .. } => Some("vcs.log.compareVersions"),
+            Self::NewBranchFrom { .. } => Some("vcs.log.newBranch"),
+            Self::NewTagOn { .. } => Some("vcs.log.newTag"),
+            Self::CompareFileWithLocal { .. } => Some("vcs.log.changes.compareWithLocal"),
+            Self::JumpToSource { .. } => Some("vcs.log.changes.jumpToSource"),
+            Self::OpenRepositoryVersion { .. } => Some("vcs.log.changes.openRepositoryVersion"),
+            _ => None,
+        }
+    }
 }
 
 impl EventEmitter<HistoryToolWindowEvent> for HistoryToolWindow {}
@@ -345,6 +406,25 @@ pub struct HistoryToolWindow {
     /// The mapped repositories that are unreachable (store.ts:376-384):
     /// the banner's data, loaded in the same refresh cycle as the log.
     unavailable_roots: Vec<PathBuf>,
+    /// The pane's view options (logOptions.ts), the vcs.log toggles.
+    log_options: logdepth::LogOptions,
+    /// The pane's commit bookmarks (logStore.bookmarks' git-log entries,
+    /// logBookmarks.ts).
+    commit_bookmarks: Vec<logdepth::CommitBookmark>,
+    /// The Branches pane's rows (BranchesPanel.tsx over vcs_branches).
+    branch_pane_rows: Vec<logdepth::BranchPaneRow>,
+    /// The Branches pane's selected row (useBranchesPane.selected[0]).
+    branch_pane_selected: Option<usize>,
+    /// The selected row's selected changed file (the changes.* actions'
+    /// target); None = the first file.
+    selected_file: Option<usize>,
+    /// The Branches pane's load (showBranches on).
+    _depth_pane_load: Option<Task<()>>,
+    /// One running log-depth op (checkout/delete/patch/rewrite), never
+    /// overwritten while live.
+    _depth_op: Option<Task<()>>,
+    /// The branches.navigate seek.
+    _depth_nav: Option<Task<()>>,
 }
 
 impl HistoryToolWindow {
@@ -393,6 +473,14 @@ impl HistoryToolWindow {
             _op: None,
             _precheck: None,
             unavailable_roots: Vec::new(),
+            log_options: logdepth::LogOptions::default(),
+            commit_bookmarks: Vec::new(),
+            branch_pane_rows: Vec::new(),
+            branch_pane_selected: None,
+            selected_file: None,
+            _depth_pane_load: None,
+            _depth_op: None,
+            _depth_nav: None,
         };
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|window, cx| {
@@ -417,6 +505,19 @@ impl HistoryToolWindow {
     /// The uitest / action runner's selected row (log_select verb).
     pub fn selected_index(&self) -> Option<usize> {
         self.selected
+    }
+
+    /// go_to_revision's public wrapper for the pane's other modules
+    /// (logdepth_actions' reveal/navigate flows, the shell's goToRef
+    /// seek).
+    pub fn go_to_revision_public(&mut self, revision: String, cx: &mut Context<Self>) {
+        self.go_to_revision(revision, cx);
+    }
+
+    /// refresh's public wrapper for the shell's post-checkout reload
+    /// (slice 12).
+    pub fn refresh_public(&mut self, cx: &mut Context<Self>) {
+        self.refresh(cx);
     }
 
     /// The uitest select (log_select verb): selects a row without the
@@ -463,7 +564,9 @@ impl HistoryToolWindow {
     }
 
     /// The pending dialog kind for asserts: 0 none, 1 reset, 2 reword,
-    /// 3 drop, 4 push-up-to, 5 undo-confirm.
+    /// 3 drop, 4 push-up-to, 5 undo-confirm, 6 checkout-revision,
+    /// 7 delete-branch, 8 get-from-revision, 9 extract-changes,
+    /// 10 drop-changes.
     pub fn dialog_kind(&self) -> u8 {
         match &self.dialog {
             None => 0,
@@ -472,6 +575,11 @@ impl HistoryToolWindow {
             Some(HistoryDialog::DropConfirm { .. }) => 3,
             Some(HistoryDialog::PushUpTo { .. }) => 4,
             Some(HistoryDialog::UndoConfirm { .. }) => 5,
+            Some(HistoryDialog::CheckoutRevision { .. }) => 6,
+            Some(HistoryDialog::DeleteBranchConfirm { .. }) => 7,
+            Some(HistoryDialog::GetFromRevisionConfirm { .. }) => 8,
+            Some(HistoryDialog::ExtractChangesConfirm { .. }) => 9,
+            Some(HistoryDialog::DropChangesConfirm { .. }) => 10,
         }
     }
 
@@ -606,7 +714,7 @@ impl HistoryToolWindow {
     /// Go-to-parent / go-to-child target: seeks the row whose id matches
     /// (`seek` would jump the server-side window; the loaded rows cover the
     /// honest case, a missing target reloads with `seek`).
-    fn go_to_revision(&mut self, revision: String, cx: &mut Context<Self>) {
+    pub(in crate::history) fn go_to_revision(&mut self, revision: String, cx: &mut Context<Self>) {
         let found = match &self.state {
             HistoryState::Loaded(rows) => rows.iter().position(|r| r.id == revision),
             _ => None,
@@ -752,6 +860,14 @@ impl HistoryToolWindow {
                 }));
             }
             HistoryDialog::DropConfirm { commit, short, parent, .. } => self.run_rewrite(commit, short, parent, cx),
+            HistoryDialog::CheckoutRevision { revision, .. } => self.run_checkout_revision(revision, cx),
+            HistoryDialog::DeleteBranchConfirm { branch, .. } => self.run_delete_pane_branch(branch, cx),
+            HistoryDialog::GetFromRevisionConfirm { commit_id, path, deleted, .. } => {
+                self.run_get_from_revision(commit_id, path, deleted, cx)
+            }
+            HistoryDialog::ExtractChangesConfirm { .. } | HistoryDialog::DropChangesConfirm { .. } => {
+                self.run_rewrite_file_changes(dialog, cx)
+            }
             HistoryDialog::PushUpTo { commit, .. } => {
                 if self._op.is_some() {
                     return;
@@ -1358,6 +1474,69 @@ impl HistoryToolWindow {
                 t.tx("Push", &[]).clone(),
                 false,
             ),
+            HistoryDialog::CheckoutRevision { short, .. } => (
+                t.tx("Checkout Revision", &[]).clone(),
+                Some(
+                    t.tx(
+                        "Check out revision {commit}? This detaches HEAD at the commit.",
+                        &[("commit", short.as_str())],
+                    )
+                    .clone(),
+                ),
+                t.tx("Checkout", &[]).clone(),
+                false,
+            ),
+            HistoryDialog::DeleteBranchConfirm { branch, remote: _ } => (
+                t.tx("Delete Branch", &[]).clone(),
+                Some(t.tx("Delete branch {branch}?", &[("branch", branch.as_str())]).clone()),
+                t.tx("Delete", &[]).clone(),
+                true,
+            ),
+            HistoryDialog::GetFromRevisionConfirm { path, deleted, .. } => {
+                let file = path.rsplit('/').next().unwrap_or(path.as_str());
+                let body = if *deleted {
+                    t.tx("'{file}' is deleted in the revision. Delete the local copy?", &[("file", file)]).clone()
+                } else {
+                    t.tx(
+                        "Replace '{file}' with its content from the revision? Local changes to it are lost.",
+                        &[("file", file)],
+                    )
+                    .clone()
+                };
+                (t.tx("Get from Revision", &[]).clone(), Some(body), t.tx("Get", &[]).clone(), true)
+            }
+            HistoryDialog::ExtractChangesConfirm { commit_id, path, .. } => {
+                let short: String = commit_id.chars().take(8).collect();
+                let file = path.rsplit('/').next().unwrap_or(path.as_str());
+                (
+                    t.tx("Extract Selected Changes", &[]).clone(),
+                    Some(
+                        t.tx(
+                            "Extract the changes to '{file}' in commit {id} into a new commit?",
+                            &[("file", file), ("id", short.as_str())],
+                        )
+                        .clone(),
+                    ),
+                    t.tx("Extract", &[]).clone(),
+                    true,
+                )
+            }
+            HistoryDialog::DropChangesConfirm { commit_id, path, .. } => {
+                let short: String = commit_id.chars().take(8).collect();
+                let file = path.rsplit('/').next().unwrap_or(path.as_str());
+                (
+                    t.tx("Drop Selected Changes", &[]).clone(),
+                    Some(
+                        t.tx(
+                            "Drop the changes to '{file}' in commit {id}? This rewrites the commit.",
+                            &[("file", file), ("id", short.as_str())],
+                        )
+                        .clone(),
+                    ),
+                    t.tx("Drop", &[]).clone(),
+                    true,
+                )
+            }
         };
         let mut overlay = div()
             .id("history-dialog")

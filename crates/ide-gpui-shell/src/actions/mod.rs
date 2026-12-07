@@ -287,6 +287,9 @@ pub enum ShellAction {
     /// history pane's selected commit. The variant carries the log
     /// action; the ids map one-to-one in install_vcs.
     HistoryRowAction(crate::history::actions::LogRowAction),
+    /// One `vcs.log.*` depth id (slice 12): the pane's own run entry,
+    /// same selected-row contract as HistoryRowAction.
+    HistoryLogDepthAction(crate::history::logdepth::LogDepthAction),
     /// diff.* navigator + dialog family and the vcs compare trio (slice
     /// 4): the variant carries the diff action; the ids map one-to-one in
     /// install_diff.
@@ -1268,6 +1271,56 @@ fn install_vcs(cx: &App) {
     ];
     for (id, title, action) in log_specs {
         register(cx, spec(id, title, Some("vcsAvailable"), None, ShellAction::HistoryRowAction(action)));
+    }
+    // vcs.log.* depth family (slice 12, logPaneActions.ts +
+    // historyActions.tsx:298-700): the option toggles, toolbar, Branches
+    // pane and changed-file ids; commit-scope entries run on the history
+    // pane's selected commit (the standing registration ruling — the
+    // honest notice when none, the reference's palette guard).
+    // vcs.log.branches.update belongs to the branch-extras lane.
+    use crate::history::logdepth::LogDepthAction as D;
+    let depth_specs = [
+        (D::ShowBranches, "vcsAvailable"),
+        (D::CollapseLinear, "vcsAvailable"),
+        (D::ExpandLinear, "vcsAvailable"),
+        (D::HighlightNotCherryPicked, "vcsAvailable"),
+        (D::FocusTextFilter, "vcsAvailable"),
+        (D::GoToRef, "vcsAvailable"),
+        (D::OpenExternal, "vcsAvailable"),
+        (D::RevealBookmark, "vcsAvailable"),
+        (D::MaximizeCommitMessage, "vcsAvailable"),
+        (D::GroupByDirectory, "vcsAvailable"),
+        (D::ShowOnlyAffected, "vcsAvailable"),
+        (D::DiffPreview, "vcsAvailable"),
+        (D::CheckoutRevision, "vcsAvailable"),
+        (D::CheckoutBranch, "vcsAvailable"),
+        (D::CompareWithLocal, "vcsAvailable"),
+        (D::CompareVersions, "vcsAvailable"),
+        (D::ShowFileAtRevision, "vcsAvailable"),
+        (D::CreatePatch, "vcsAvailable"),
+        (D::NewBranch, "vcsAvailable"),
+        (D::NewTag, "vcsAvailable"),
+        (D::ToggleBookmark, "vcsAvailable"),
+        (D::ToggleBookmarkWithMnemonic, "vcsAvailable"),
+        (D::BranchesNew, "vcsAvailable"),
+        (D::BranchesDelete, "vcsAvailable"),
+        (D::BranchesNavigate, "vcsAvailable"),
+        (D::ChangesShowDiff, "vcsAvailable"),
+        (D::ChangesCompareWithLocal, "vcsAvailable"),
+        (D::ChangesCompareBeforeWithLocal, "vcsAvailable"),
+        (D::ChangesJumpToSource, "vcsAvailable"),
+        (D::ChangesOpenRepositoryVersion, "vcsAvailable"),
+        (D::ChangesCreatePatch, "vcsAvailable"),
+        (D::ChangesCopyPatch, "vcsAvailable"),
+        (D::ChangesGetFromRevision, "vcsAvailable"),
+        (D::ChangesApply, "vcsAvailable"),
+        (D::ChangesExtract, "vcsAvailable"),
+        (D::ChangesDrop, "vcsAvailable"),
+        (D::ChangesRevert, "vcsAvailable"),
+    ];
+    for (action, when) in depth_specs {
+        let title = action.title(cx);
+        register(cx, spec(action.id(), &title, Some(when), None, ShellAction::HistoryLogDepthAction(action)));
     }
     // run.rerun's old run.is_focused gate is replaced by when; the Meta+R
     // collision with find.replaceInFile resolves by these clauses.
