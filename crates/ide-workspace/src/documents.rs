@@ -6,6 +6,7 @@ use ide_text::{AppliedChange, ByteEdit, Document, LineEnding};
 use parking_lot::{Mutex, ReentrantMutex, RwLock};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -108,7 +109,8 @@ pub struct Documents {
     detect_language: Box<DetectLanguage>,
     detect_ui_mode: Box<DetectUiMode>,
     editorconfig: EditorConfig,
-    defaults: RwLock<FileDefaults>,
+    /// Shared so readers get a cheap snapshot; writers copy it only when a reader still holds it.
+    defaults: RwLock<Arc<FileDefaults>>,
 }
 
 /// Hook so other subsystems (LSP sync, local history) observe document life-cycle
@@ -343,13 +345,14 @@ impl Documents {
 
     /// Settings-derived defaults for new files, fallback decoding and EditorConfig support.
     pub fn set_file_defaults(&self, defaults: FileDefaults) {
-        *self.defaults.write() = defaults;
+        *self.defaults.write() = Arc::new(defaults);
     }
 
     /// The settings changed: `defaults` replace the current ones, except for what the build
     /// model contributed.
     pub fn set_settings_defaults(&self, defaults: FileDefaults) {
         let mut current = self.defaults.write();
+        let current = Arc::make_mut(&mut current);
         let pom_encodings = std::mem::take(&mut current.pom_encodings);
         *current = FileDefaults { pom_encodings, ..defaults };
     }
@@ -360,6 +363,7 @@ impl Documents {
     pub fn set_pom_encodings(&self, encodings: Vec<(PathBuf, String)>) {
         let changed: Vec<PathBuf> = {
             let mut defaults = self.defaults.write();
+            let defaults = Arc::make_mut(&mut defaults);
             let mut changed: Vec<PathBuf> = defaults
                 .pom_encodings
                 .iter()
@@ -543,7 +547,9 @@ impl Documents {
         Ok((loaded.with_code_insight_limit(defaults.max_code_insight_bytes), false))
     }
 
-    pub fn file_defaults(&self) -> FileDefaults {
+    /// The current defaults, as a cheap shared snapshot: later settings changes do not
+    /// alter it, and readers must not hold it to keep settings fresh.
+    pub fn file_defaults(&self) -> Arc<FileDefaults> {
         self.defaults.read().clone()
     }
 
@@ -956,7 +962,10 @@ impl Documents {
         if !st.observed {
             return;
         }
-        let full_text = || st.doc.text();
+        // Several observers (language servers, linters) may ask for the whole
+        // text of the same edit: convert the rope once and hand out copies.
+        let text = OnceCell::new();
+        let full_text = || text.get_or_init(|| st.doc.text()).clone();
         for o in self.observers() {
             o.changed(doc, &st.path, st.doc.version(), applied, &full_text);
             o.edited(doc, st.doc.version(), edits);
@@ -1387,6 +1396,16 @@ impl Documents {
     /// Current generation without copying the document text.
     pub fn version(&self, doc: DocId) -> IdeResult<u32> {
         self.with_doc(doc, |st| Ok(st.doc.version()))
+    }
+
+    /// Language of an open document, without copying its text.
+    pub fn language(&self, doc: DocId) -> IdeResult<LanguageId> {
+        self.with_doc(doc, |st| Ok(st.language.clone()))
+    }
+
+    /// One line of an open document, without copying its text.
+    pub fn line(&self, doc: DocId, line: u32) -> IdeResult<Option<String>> {
+        self.with_doc(doc, |st| Ok(st.doc.line(line)))
     }
 
     /// Ids of all open documents.
