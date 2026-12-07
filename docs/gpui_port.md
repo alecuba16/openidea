@@ -91,15 +91,33 @@ as slices are defined, never delete history — supersede instead.
 
 ## Resume state (updated every session end)
 
-Last session ended clean: tree clean at `0e600bb81` (A5-6
-merge/rebase plain landed, wave A5 CLOSED, 6/6 slices: A5-1
-`4b2dd7f69`, A5-2 `0185aa936`, A5-3 `56af713c2`, A5-4 `a4d5fd934`,
-A5-5 `9ec041c96`, A5-6 `0e600bb81`; gate 1339/1339 + locale 81 +
-known. User directive: 100% parity. Surveys landed at
-gpui-evidence/surveys/ (problems/history, github S7, debugger
-S7/S8) + action census (1,318 remaining action gap). Next: fold
-briefs into wave plan, inline-completion lane on frog. Swarm: frog
-on the inline-completion lane.
+PARITY CAMPAIGN (user hard directive: one area to quorum-verified
+100% at a time, quorum of reviewers establishes parity, swarm
+implements, parity comparison iterates). Area: VCS. Round-1 quorum
+DONE (3 independent maps at gpui-evidence/vcs-parity-quorum/{a,b,c}.md):
+sheep ~29% (12/42 PORTED), sloth ~27% (12/45), snail ~26% (10/38) —
+consensus ~27% parity; host backend nearly complete (~150 ops, ~33
+used by shell), gaps are almost all shell UI. Quorum members stopped
+after delivery; round-1 swarm spawned on disjoint files: frog =
+gutter change markers + blame (worktree ../gpui-vcs-blame), goat =
+panel row ops + commit completion (../gpui-vcs-panel), hare = log
+depth + vcs.log.* family (../gpui-vcs-log); briefs at
+gpui-evidence/vcs-slices/{blame,panel,log}/brief.md. Each lane: review
+at source, gate on integrated tree, commit, board. Round-2 queued:
+shelf/changelists/patch, tags/worktrees/clone/remotes-edit,
+interactive rebase (host rebase_editor.rs fully built, unused), diff
+dialog family, commit amend-target, branch extras (favorites,
+compare, rebase-onto), copy/open-on-remote helpers, unavailable-repos
+banner; SVN needs a scope ruling first (github-S7 pattern); local
+history needs a host store. Iterate until quorum-recheck = 100%, then
+next area (editor 262 ids, run 188, database 73, debugger 69).
+Inline-completion lane landed as c51bebb0f (ghost text via
+lsp_inline_completion, six editor.inlineCompletion.* actions, kit
+vendor wrappers pub(crate) workaround, en +6; zh restyle by the worker
+reverted by the coordinator — keys already existed with different
+wording). Gate at commit: fmt PASS, clippy 0, nextest 1342/1342,
+locale 81 passed + known pre-existing zh script failure only.
+
 Deferred keymap items on record:
 mouse shortcuts, IntelliJ XML import, JSON export, settings search
 dynamicLabels. Deferred UI findings live in perf/ui-foundations.md (spacing
