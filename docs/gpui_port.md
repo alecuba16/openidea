@@ -139,7 +139,7 @@ reassigned to the diff lane (vcs-slices/diff/brief.md, 22 ids,
 ROUND-2 LANDED: slice 4 shelf + changelists + patch create/apply
 88e627965 (squid; two review rounds. Round 1 found 5 defects: show_diff
 dropped all but the first pair, vcs.shelveSilently absent, vcs.
-changelist.commit absent, 9 vcs.patch.* mapping ids zero surface, 4 of
+changelist.commit absent, 9 vcs.patch.\* mapping ids zero surface, 4 of
 33 ids registered — all fixed round 2 and verified at source: multi-
 pair ShowDiff event, per-changelist shelve_silently w/ shelfName rule
 (default_shelf_name), commit_changelist sets checks All/None per
@@ -153,8 +153,30 @@ changelist_commit + expect_commit_checked. Lane gates: fmt PASS,
 clippy 0, nextest 1363/1363, locale known-failure only. Integrated
 tree: fmt PASS, clippy 0, nextest 1387/1387 (1366 + 21), locale 81
 passed + known pre-existing. Squid reassigned to SVN lane.
-ROUND-2 BRIEFS READY (spawn as workers free): tags/worktrees/clone/
-remotes (vcs-slices/tags/brief.md, 14 ids), interactive rebase
+ROUND-2 LANDED: slice 5 tags + worktrees + clone + remotes 385a5841e
+(snake, after a false lane-clear corrected by the coordinator: the todo
+lane auto-closed when the modules compiled, the wiring half of the brief
+was still open — DM'd the correction, snake finished without further
+review findings. 14/14 census ids: tags.rs (create/delete w/
+DeletedTag undo receipt via vcs_restore_tag, delete-on-remotes + push
+fire-and-forget vcs_remote stream, merge via refs/tags/{tag},
+validate_tag_name), worktrees.rs (rows, New form, Remove confirm +
+Force retry, Move via prompt, include note), clone.rs (streaming
+vcs_clone w/ Notify-driven drain queue + cancel_request, dir-name
+validation), remotes_edit.rs (add/edit/remove cycle, validate_remote_
+name). Dead-task scan clean (all spawns in field slots). en +42 /
+zh +13. Declared deviation: worktree.include-flow ids (addOpenIdea
+Settings, returnToDialog) register inert — the shell has no editor
+banner flow. Coordinator integration: 3-way patch, 5 files conflicted
+(actions/main/uitest/vcs mod/locale x2); first union attempt broke
+uitest parse (a SequenceMatcher union interleaved shelf/tag arms),
+redone per-seam with git merge-file --diff3 (7+2 real conflicts, all
+additive unions, one fmt-caught module-order nit). Integrated tree:
+fmt PASS, clippy 0, nextest 1401/1401 (1387 + 14), locale 81 passed +
+known pre-existing. Snake reassigned to the rebase lane
+(vcs-slices/rebase/brief.md, 9 ids, host rebase_editor built but
+unused).
+ROUND-2 BRIEFS READY (spawn as workers free): interactive rebase
 (vcs-slices/rebase/brief.md, 9 ids, host editor fully built), SVN
 (vcs-slices/svn/brief.md, all 18 svn.* ids, USER RULING: in scope),
 local history (vcs-slices/lhistory/brief.md, 4 ids, host store
