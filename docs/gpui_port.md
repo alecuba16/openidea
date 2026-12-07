@@ -65,6 +65,7 @@ as slices are defined, never delete history — supersede instead.
 | A3 remainder: File Types page + Local History + language pages                              | Done        | 60183fb28 (file_types_page.rs 701 LOC: fileTypes.ts diff port effective/add/remove/apply_pattern_edit/hashbangs + tidy, Recognized/Ignored tabs w/ filter + modified badge, settings_set Global commits + settings_updated refresh; localHistoryDays 1-365 / localHistoryMaxMb 16-16384 rows on Behavior; Python/Java/JavaScript Runtime/Go row-pages w/ enum validation + scope split, jdtls trio Global, runTarget+associatedApplications skipped on record; page list 8→13, uitest titles now derived; +29 tests, en +20 keys zh +7 additive)                                                                        |
 | A4 terminal links: OSC 8 + URL click                                                        | Done        | 83f38c281 (OSC 8 parse w/ rejoin, Cell.link ids + Grid.links table, links.rs URL detection + trim_url, TerminalPaneEvent::OpenUrl, hover underline + pointer, opener in main.rs w/ https? gate + Cannot open link notice, 3 uitest verbs click-intercepted) + b52642004 (fixes from review: find_url_spans_in_row cell-column spans CJK-safe, single detection pass per row, file:// deferred to file-links lane; 1255 tests)                                                                                                                                                                                           |
 | A4 run config editor slice 1: dialog + save + 6 types                                       | Done        | ea76ad8b1 (run/config_types.rs 717 LOC type table + command_line + parse/format args w/ 11 tests, run/edit_dialog.rs 458 LOC pure core tree/move/validate/user-projection w/ 10 tests, run/edit_dialog_ui.rs 895 LOC overlay sidebar+form+toolbar+footer, run.editConfigs action, user-only projection + removed_detected_ids through run_save_configs (store.ts:699 trap), reload_run_configs, 8 uitest verbs, e2e uitest on fixtures/rust-app caught a stale set_field bug fixed at source, en +26 keys zh +4 additive; 1276 tests)                                                                                   |
+| A4 run config slice 2: builtin types + select popups                                        | Done        | 6cc85f2ca (config_types.rs 6->30 builtin kinds ported from *Types.ts w/ Checkbox + VisibilityFn (gradle/maven forked-JVM fields) + set_env (flask), ~26 new command_line arms, select dropdowns real popups w/ focus-visible + commit-on-pick, 2 bug classes fixed while testing (value-as-key args drops across 8 arms, defaults merge point), 12 new tests, e2e python select->module->save uitest, en +52 keys zh +2 additive; 1287 tests)                                                                                                                                                                           |
 | github S7 (issues tool window + share/gist)                                                 | Not started | scope candidate, survey github.md S7                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Perf audit (busy loops, leaks, live CPU) + UI foundations audit (2026-12-07)                | Done        | verdicts: PASS on 800%-CPU (idle 0.1%, RSS flat ~200MB, 73 threads; perf/report.md); UI mostly well set (0 hardcoded colors, tx used, focus machinery tested; perf/ui-foundations.md). Fixes: 7565263f5 (agents drain drop-exit, Notify-wake terminal/run drains, NotificationStore cap 200) + c9cba8db3 (tab close real button, tx-wrap automations/settings, tree focus ring)                                                                                                                                                                                                                                         |
 | welcome 5-6                                                                                 | Done        | 1cd70f8a3                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -82,12 +83,11 @@ as slices are defined, never delete history — supersede instead.
 
 ## Resume state (updated every session end)
 
-Last session ended clean: tree clean at `ea76ad8b1` (A4 run config
-editor slice 1 landed: dialog + save + shell/program/npm/node/bun/compound
-types, user-projection trap handled; terminal links before it b52642004 +
-board e517f2139; A3 settings parity 60183fb28 before that), swarm empty. A4
-next: run config slices 2-3 (remaining ~28 types, templates, before-launch,
-import; brief run-config-survey). Deferred keymap items on record:
+Last session ended clean: tree clean at `6cc85f2ca` (A4 run config slices
+1-2 landed: ea76ad8b1 dialog + save + 6 types, 6cc85f2ca 30 builtin kinds +
+select popups; slice 3 remains: templates/import/before-launch/env editor,
+plus junit/dotnet-test/tomcat/plugin-docker gaps; terminal links b52642004
+before that), swarm empty. Deferred keymap items on record:
 mouse shortcuts, IntelliJ XML import, JSON export, settings search
 dynamicLabels. Deferred UI findings live in perf/ui-foundations.md (spacing
 sweep, div-button migration to a shared primitive, vcs palette). Deferred
@@ -148,14 +148,14 @@ menu_model ruling, keymap list row kind (risk 13).
 2. **Terminal link detection** — DONE: 83f38c281 + b52642004 (see wave table).
    Follow-up lane on record: file links (path:line:col → editor open,
    openFileLink machinery), pathLinks modifier-hover, OSC 7 cwd resolution.
-3. **Run config editor** — slice 1 DONE: ea76ad8b1 (see wave table). Slices
-   2-3 remain: remaining ~28 types (gradle/maven/python/pytest/go/jvm/tomcat
-   from their *Types.ts files), templates mode, import links, before-launch
-   list, env editor, drag-drop to folders, browse buttons, Run/Debug footer
-   buttons, Store-as-project-file, select dropdowns (data in the table,
-   wiring next), select controls currently plain inputs. Group-row divergence
-   on record: click selects first, second click collapses (TS is
-   chevron-only). Survey brief: run-config-survey/brief.md.
+3. **Run config editor** — slices 1-2 DONE: ea76ad8b1 + 6cc85f2ca (see wave
+   table). Slice 3 remains: templates mode, import links (vscode/jetbrains),
+   before-launch list, env editor, drag-drop to folders, browse buttons,
+   Run/Debug footer buttons, Store-as-project-file; declared type gaps: junit
+   (cross-config test bases), dotnet-test (arg placement), tomcat (custom
+   form), plugin/docker types (contribution-shaped), placeholders/hints/option
+   labels still raw. Group-row divergence on record: click selects first,
+   second click collapses (TS is chevron-only). Brief: run-config-survey/brief.md.
 4. **Github S6 editor-inlay follow-up** — review mode's editor contribution
    (inlays/gutters in text editors, reviewMode/editor.tsx) + arming
    `github.pullRequest.reviewMode.showDiff`; the diff-view half landed
