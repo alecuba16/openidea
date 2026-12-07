@@ -12,13 +12,16 @@ pub mod changelists;
 pub mod clone;
 pub mod commit;
 pub mod merge;
+pub mod operations;
 pub mod patch;
 pub mod rebase_editor;
 pub mod remote;
 pub mod remotes_edit;
+pub mod reset;
 pub mod shelf;
 pub mod stashes;
 pub mod svn;
+pub mod sync;
 pub mod tags;
 pub mod web_links;
 pub mod worktrees;
@@ -787,6 +790,12 @@ impl VcsToolWindow {
     /// ids' selection source): rows whose effective check is on.
     pub fn checked_paths(&self) -> Vec<PathBuf> {
         self.rows().into_iter().filter(|row| self.check_of(row).is_on()).map(|row| row.path).collect()
+    }
+
+    /// vcs.stageAll's paths (changeOps.tsx:802 bulkStagePaths with
+    /// includeUntracked): every row with an unstaged side.
+    pub fn unstaged_paths(&self) -> Vec<PathBuf> {
+        self.rows().into_iter().filter(|row| row.unstaged.is_some()).map(|row| row.path).collect()
     }
 
     /// The commit panel's checked change paths' repo-relative forms

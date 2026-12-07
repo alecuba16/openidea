@@ -97,6 +97,50 @@ pub enum ShellAction {
     /// vcs.unstash (Unstash Changes…, actions.tsx:1652, A6-1): open the
     /// Stashes overlay on the list (the Unstash dialog's entry point).
     OpenStashList,
+    /// vcs.stashSelected (Stash Selected Files…, actions.tsx:1573):
+    /// stash the commit panel's checked paths (`vcs_stash_push` paths).
+    StashSelected,
+    /// vcs.unstashAs (Unstash As…, actions.tsx:1640, hidden): the Stashes
+    /// overlay's Unstash dialog on the selected row, As new branch filled.
+    UnstashAs,
+    /// vcs.stash.showChanges / vcs.stash.showDiff / vcs.stash.compareWithLocal
+    /// (actions.tsx:1592/1602/1613, hidden): the selected stash row's views
+    /// (Show Changes list, stash-vs-parent diff, stash-vs-local diff).
+    StashShowChanges,
+    StashShowDiff,
+    StashCompareWithLocal,
+    /// vcs.clearStashes (Clear Stashes…, actions.tsx:1630, hidden): the
+    /// Stashes overlay's Clear danger confirm.
+    ClearStashes,
+    /// vcs.stageAll (Stage All, actions.tsx:798): stage every unstaged and
+    /// untracked row in one `vcs_stage` call.
+    StageAll,
+    /// vcs.update (Update Project…, actions.tsx:590): pull the current
+    /// branch's upstream (the shell's single-root shape).
+    UpdateProject,
+    /// vcs.toggleCommitAllWhenNothingStaged (actions.tsx:808): flip the
+    /// `vcs.commit.commitAllWhenNothingStaged` global setting.
+    ToggleCommitAllWhenNothingStaged,
+    /// vcs.operations (VCS Operations…, actions.tsx:467): the quick-list
+    /// popup over the shell's registered VCS actions.
+    VcsOperations,
+    /// vcs.resetHead (Reset HEAD…, historyActions.tsx:374): the Git Reset
+    /// dialog (target rev + mode) over `vcs_operation` Reset.
+    ResetHead,
+    /// vcs.ignoreShared / vcs.ignoreLocal (actions.tsx:1332): add the
+    /// focused paths to .gitignore / .git/info/exclude.
+    IgnoreShared,
+    IgnoreLocal,
+    /// vcs.annotateRevision (annotateRevisionProvider.ts:24): toggle the
+    /// blame annotations on the focused editor (the shell's editor-side
+    /// surface of the TS diff-provider id).
+    AnnotateRevision,
+    /// vcs.syncCommits (Show Incoming and Outgoing Commits, actions.tsx:1323):
+    /// the sync popup over the current branch's ahead/behind commits.
+    SyncCommits,
+    /// vcs.showStagedVersion (StagedEditor.tsx:282): open the staged
+    /// version of the focused file.
+    ShowStagedVersion,
     /// vcs.shelve (Shelve Changes…, actions.tsx:1548's shelf twin, b.md
     /// #28): open the Shelf overlay on the Shelve Changes dialog.
     OpenShelve,
@@ -941,6 +985,103 @@ fn install_vcs(cx: &App) {
     // Unstash Changes on the list.
     register(cx, spec("vcs.stash", "Stash Changes…", Some("vcsAvailable"), None, ShellAction::OpenStashCreate));
     register(cx, spec("vcs.unstash", "Unstash Changes…", Some("vcsAvailable"), None, ShellAction::OpenStashList));
+    // The stash family tail (actions.tsx:1573-1645, hidden in TS where the
+    // Stashes rows drive them; the standing ruling keeps them palette-
+    // operable on the overlay's selected row, honest notice when none).
+    register(
+        cx,
+        spec("vcs.stashSelected", "Stash Selected Files…", Some("vcsAvailable"), None, ShellAction::StashSelected),
+    );
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.unstashAs".into(),
+            title: "Unstash As…".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            run: Some(Box::new(move |_| push(ShellAction::UnstashAs))),
+            ..Default::default()
+        },
+    );
+    for (id, title, action) in [
+        ("vcs.stash.showChanges", "Show Changes", ShellAction::StashShowChanges),
+        ("vcs.stash.showDiff", "Show Diff", ShellAction::StashShowDiff),
+        ("vcs.stash.compareWithLocal", "Compare with Local", ShellAction::StashCompareWithLocal),
+    ] {
+        register(
+            cx,
+            ActionSpec {
+                id: id.into(),
+                title: title.into(),
+                category: Some("Git".into()),
+                hidden: true,
+                run: Some(Box::new(move |_| push(action.clone()))),
+                ..Default::default()
+            },
+        );
+    }
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.clearStashes".into(),
+            title: "Clear Stashes…".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            run: Some(Box::new(move |_| push(ShellAction::ClearStashes))),
+            ..Default::default()
+        },
+    );
+    // The panel family (actions.tsx:798/808/590/467 + historyActions.tsx:374).
+    register(cx, spec("vcs.stageAll", "Stage All", Some("vcsAvailable"), None, ShellAction::StageAll));
+    register(
+        cx,
+        spec(
+            "vcs.toggleCommitAllWhenNothingStaged",
+            "Commit All when Nothing Is Staged",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::ToggleCommitAllWhenNothingStaged,
+        ),
+    );
+    register(cx, spec("vcs.update", "Update Project…", Some("vcsAvailable"), None, ShellAction::UpdateProject));
+    register(cx, spec("vcs.operations", "VCS Operations…", Some("projectOpen"), None, ShellAction::VcsOperations));
+    register(cx, spec("vcs.resetHead", "Reset HEAD…", Some("vcsAvailable"), None, ShellAction::ResetHead));
+    // The misc singletons (actions.tsx:1332/1108 region, StagedEditor.tsx:282).
+    register(cx, spec("vcs.ignoreShared", "Add to .gitignore", Some("vcsAvailable"), None, ShellAction::IgnoreShared));
+    register(
+        cx,
+        spec("vcs.ignoreLocal", "Add to .git/info/exclude", Some("vcsAvailable"), None, ShellAction::IgnoreLocal),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.annotateRevision",
+            "Annotate with Git Blame",
+            Some("textEditorActive"),
+            None,
+            ShellAction::AnnotateRevision,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.syncCommits",
+            "Show Incoming and Outgoing Commits",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::SyncCommits,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.showStagedVersion",
+            "Show Staged Version",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::ShowStagedVersion,
+        ),
+    );
     // vcs.shelve / vcs.showShelf (b.md #28, the shelf actions): the Shelf
     // overlay — Shelve Changes opens on the Shelve dialog, Shelf on the
     // list.

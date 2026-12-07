@@ -2750,6 +2750,21 @@ impl EditorPane {
             return;
         }
         let Some(row) = hit.row else { return };
+        // vcs.gutter (index.ts:240's editorGutter menu group): a plain
+        // right-click on a repository file's gutter offers the annotate
+        // entry — the shell's surface is the blame popup itself (the
+        // group's one item runs vcs.annotate, which the popup opens).
+        // Modifier right-clicks keep their breakpoint meanings.
+        if button == GutterClickButton::Right
+            && !event.modifiers.platform
+            && !event.modifiers.shift
+            && !event.modifiers.alt
+            && self.blame_at_caret().is_some()
+        {
+            let _ = row;
+            self.open_blame_popup(cx);
+            return;
+        }
         // gutter.ts laneMouseDown (VCS slice 1): a plain left click on a
         // change-marker row opens the show-diff popup; modifier clicks keep
         // their existing meanings (⌘ bookmark below, the rest breakpoints).
