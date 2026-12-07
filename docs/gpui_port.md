@@ -63,6 +63,7 @@ as slices are defined, never delete history — supersede instead.
 | A2 remainder: bookmarks + tab depth + IDE zoom                                              | Done        | 54b682236 (bookmarks model+picker+tool window+gutter provider per store.ts, 0-based lines; PinTab/ReopenClosedTab ring 50/closeOthers/closeAll per tabs.ts, pinned exempt from close-others; ZOOM_STEPS+nextZoom verbatim, with_zoom scales theme fonts, ZoomChanged rides the settings commit flow; +19 shell tests, 11 en keys, zh already carried them)                                                                                                                                                                                                                                                              |
 | A3 keymap page (preset decision: 12)                                                        | Done        | 08b40d0a1 (visualstudio+resharper pairs into presets.json via the gen script, PRESET_ORDER 12, welcome titles, twelve_presets test) + c263bd8b4 (keymap_page.rs 2747 LOC: resolve/tree/conflicts/shortcut-query core, preset Select + gear menu Duplicate/Rename/Restore/Delete, search + by-shortcut toolbar, capture dialog w/ dispatcher suspend + 1200ms chord, live apply via BindingTable.with_overrides, keymapOverrides/customKeymaps persistence, 7 uitest verbs, format_binding + WhenExpr Display; +23 tests, 16 en keys zh all present; mouse shortcuts + XML import + JSON export deferred per brief gaps) |
 | A3 remainder: File Types page + Local History + language pages                              | Done        | 60183fb28 (file_types_page.rs 701 LOC: fileTypes.ts diff port effective/add/remove/apply_pattern_edit/hashbangs + tidy, Recognized/Ignored tabs w/ filter + modified badge, settings_set Global commits + settings_updated refresh; localHistoryDays 1-365 / localHistoryMaxMb 16-16384 rows on Behavior; Python/Java/JavaScript Runtime/Go row-pages w/ enum validation + scope split, jdtls trio Global, runTarget+associatedApplications skipped on record; page list 8→13, uitest titles now derived; +29 tests, en +20 keys zh +7 additive)                                                                        |
+| A4 terminal links: OSC 8 + URL click                                                        | Done        | 83f38c281 (OSC 8 parse w/ rejoin, Cell.link ids + Grid.links table, links.rs URL detection + trim_url, TerminalPaneEvent::OpenUrl, hover underline + pointer, opener in main.rs w/ https? gate + Cannot open link notice, 3 uitest verbs click-intercepted) + b52642004 (fixes from review: find_url_spans_in_row cell-column spans CJK-safe, single detection pass per row, file:// deferred to file-links lane; 1255 tests)                                                                                                                                                                                           |
 | github S7 (issues tool window + share/gist)                                                 | Not started | scope candidate, survey github.md S7                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Perf audit (busy loops, leaks, live CPU) + UI foundations audit (2026-12-07)                | Done        | verdicts: PASS on 800%-CPU (idle 0.1%, RSS flat ~200MB, 73 threads; perf/report.md); UI mostly well set (0 hardcoded colors, tx used, focus machinery tested; perf/ui-foundations.md). Fixes: 7565263f5 (agents drain drop-exit, Notify-wake terminal/run drains, NotificationStore cap 200) + c9cba8db3 (tab close real button, tx-wrap automations/settings, tree focus ring)                                                                                                                                                                                                                                         |
 | welcome 5-6                                                                                 | Done        | 1cd70f8a3                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -75,16 +76,15 @@ as slices are defined, never delete history — supersede instead.
 | run              | config editor (EditConfigsDialog/ConfigForm/ConfigChooser), runList/applySettings/attach/test reports, producers, services pane rows, Tomcat/JVM panels, test tree, console links/filters, remote run | Not started |
 | vcs              | branch ops (create/checkout/rebase/stash/shelf/push/pull), log+graph, blame, shelf/patches, SVN browser, BranchWidget, commit amend/recent messages/author override, DiffEditor depth                 | Not started |
 | settings         | keymap editor page, appearance/theme pages, per-language pages, fileTypes, list row kind (risk 13)                                                                                                    | Done (A3)   |
-| terminal         | link detection (OSC 8 + URL click), font zoom, find-in-terminal, scrollback setting, splits verify, shell-integration marks                                                                           | Not started |
+| terminal         | link detection (OSC 8 + URL click), font zoom, find-in-terminal, scrollback setting, splits verify, shell-integration marks                                                                           | In progress |
 | problems/history | not surveyed (small surfaces)                                                                                                                                                                         | Unverified  |
 
 ## Resume state (updated every session end)
 
-Last session ended clean: tree clean at `60183fb28` (A3 settings parity
-landed: 08b40d0a1 + c263bd8b4 keymap page, 7d2cd6c7f board, 60183fb28
-File Types page + Local History rows + Java/Node/Go/Python row-pages;
-A2 complete before it; perf+UI audit fix lanes before that), swarm
-empty. A3 done; next wave picks from the todo below. Deferred keymap items on record:
+Last session ended clean: tree clean at `b52642004` (A4 terminal links
+landed: 83f38c281 + fix commit b52642004; A3 settings parity before it
+60183fb28 + 20ab3105a board; A2/A1 waves before that), swarm empty. A4
+next: run config editor (brief done). Deferred keymap items on record:
 mouse shortcuts, IntelliJ XML import, JSON export, settings search
 dynamicLabels. Deferred UI findings live in perf/ui-foundations.md (spacing
 sweep, div-button migration to a shared primitive, vcs palette). Deferred
@@ -142,13 +142,9 @@ menu_model ruling, keymap list row kind (risk 13).
    branch label exists but the popup doesn't; slice order popup+checkout →
    create/rename → delete+undo → stash → fetch/pull/push → merge/rebase;
    favorites persistence needs a decision).
-2. **Terminal link detection** — OSC 8 + URL click in `terminal/grid.rs`.
-   Smallest terminal gap. Survey brief done:
-   `~/.jcode/scratch/gpui-evidence/terminal-links-survey/brief.md`
-   (two TS systems: OSC 8 + URL regex; plain left click opens, no modifier;
-   Cell gets `link: Option<u16>` + `Grid.links` table; OSC 8 ignored today at
-   grid.rs:817; no open-URL op in shell yet — OS opener in main.rs with
-   https? gate; path links are a follow-up lane).
+2. **Terminal link detection** — DONE: 83f38c281 + b52642004 (see wave table).
+   Follow-up lane on record: file links (path:line:col → editor open,
+   openFileLink machinery), pathLinks modifier-hover, OSC 7 cwd resolution.
 3. **Run config editor** — EditConfigsDialog port. Blocks debugger launch
    picker and the producers' full parity. Survey brief done:
    `~/.jcode/scratch/gpui-evidence/run-config-survey/brief.md`
