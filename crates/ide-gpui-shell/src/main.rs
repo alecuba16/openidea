@@ -6053,12 +6053,15 @@ mod tests {
         });
     }
 
-    /// The same runtime-thread host harness as settings/mod.rs' tests: the
-    /// settings commit hops to the host, so the App needs one installed.
-    fn spawn_host() -> Arc<ide_host::Host> {
+    // The bin's test build compiles against the non-test lib, so the
+    // crate-private #[cfg(test)] TestHost is not importable; this is the
+    // minimal runtime-thread host build instead. The runtime thread is
+    // deliberately parked for the process (the boot path's DECISION-1
+    // shape), and the owned TempDir removes the base dir on drop.
+    fn spawn_host() -> (Arc<ide_host::Host>, tempfile::TempDir) {
+        let base = tempfile::tempdir().expect("temp base dir");
         let (done_tx, done_rx) = std::sync::mpsc::channel::<ide_core::IdeResult<Arc<ide_host::Host>>>();
-        let base = std::env::temp_dir().join(format!("shell-locale-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+        let base_for_thread = base.path().to_path_buf();
         std::thread::Builder::new()
             .name("shell-locale-host".into())
             .spawn(move || {
@@ -6069,7 +6072,7 @@ mod tests {
                     .build()
                     .expect("tokio runtime");
                 runtime.block_on(async move {
-                    let (config_dir, data_dir) = (base.join("config"), base.join("data"));
+                    let (config_dir, data_dir) = (base_for_thread.join("config"), base_for_thread.join("data"));
                     for dir in [&config_dir, &data_dir] {
                         std::fs::create_dir_all(dir).unwrap();
                     }
@@ -6086,25 +6089,24 @@ mod tests {
                         runtime: tokio::runtime::Handle::current(),
                         project_environment: false,
                     }));
-                    let _ = done_tx.send(Ok(host.clone()));
+                    let _ = done_tx.send(Ok(host));
                     std::future::pending::<()>().await;
                 })
             })
             .unwrap();
-        done_rx.recv().unwrap().unwrap()
+        (done_rx.recv().unwrap().unwrap(), base)
     }
 
-    // The `LocaleChanged` arm: open_settings installs the subscription, the
-    // locale row's commit emits the event, and the shell's catalog must
-    // switch to the committed tag through apply_locale.
+    // A live host installed through ipc::set_host like boot does.
     #[gpui_kit::test]
     fn locale_changed_event_switches_the_shell_catalog(cx: &mut gpui_kit::TestAppContext) {
         let mut shell_entity: Option<gpui_kit::Entity<Shell>> = None;
         let mut window: Option<gpui_kit::AnyWindowHandle> = None;
+        // Owned here so the host outlives the update closures.
+        let (host, _base) = spawn_host();
         cx.update(|cx| {
             gpui_kit::init(cx);
             cx.background_executor().allow_parking();
-            let host = spawn_host();
             ide_gpui::platform::theme::init(
                 cx,
                 ide_gpui::platform::theme::Theme::new(ide_gpui::platform::theme::ThemeMode::Light),

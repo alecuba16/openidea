@@ -1451,7 +1451,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let host = TestHost::adopting_base(&root);
+        let host = TestHost::adopting_base(base, &root);
         let queue = Arc::new(OutputQueue::default());
         let runtime = host.runtime().clone();
         let host_inner = host.host().clone();
@@ -1470,7 +1470,6 @@ mod tests {
         }
         assert!(collected.contains("gpui_hi"), "echo output missing, got: {collected}");
         host.runtime().spawn_blocking(move || term_kill(&host_inner, spawned.id));
-        drop(base);
     }
 
     #[test]
@@ -1478,7 +1477,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let host = TestHost::adopting_base(&root);
+        let host = TestHost::adopting_base(base, &root);
         let queue = Arc::new(OutputQueue::default());
         let host_inner = host.host().clone();
         let mut session = spawn_in(&host, &root, queue.clone());
@@ -1493,7 +1492,6 @@ mod tests {
         );
         assert_eq!(session.grid.viewport_rows()[0].cells[3].fg, crate::terminal::Fg::Ink);
         host.runtime().spawn_blocking(move || term_kill(&host_inner, session.id));
-        drop(base);
     }
 
     #[test]
@@ -1541,7 +1539,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let host = TestHost::adopting_base(&root);
+        let host = TestHost::adopting_base(base, &root);
         let queue = Arc::new(OutputQueue::default());
         let runtime = host.runtime().clone();
         let host_inner = host.host().clone();
@@ -1572,7 +1570,6 @@ mod tests {
         }
         assert!(collected.contains("é"), "shell echoes the committed é, got: {collected}");
         host.runtime().spawn_blocking(move || term_kill(&host_inner, session.id));
-        drop(base);
     }
 
     #[test]
@@ -1620,7 +1617,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let host = TestHost::adopting_base(&root);
+        let host = TestHost::adopting_base(base, &root);
         let queue = Arc::new(OutputQueue::default());
         let host_inner = host.host().clone();
         let mut session = spawn_in(&host, &root, queue.clone());
@@ -1630,7 +1627,6 @@ mod tests {
         let lines = sel_text(&session.grid, SelRange { anchor: (1, 5), head: (0, 2) });
         assert_eq!(lines, Some("pha  beta\ngamma".to_string()));
         host.runtime().spawn_blocking(move || term_kill(&host_inner, session.id));
-        drop(base);
     }
 
     #[test]
@@ -1641,7 +1637,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let host = TestHost::adopting_base(&root);
+        let host = TestHost::adopting_base(base, &root);
         let queue = Arc::new(OutputQueue::default());
         let host_inner = host.host().clone();
         let mut session = spawn_in(&host, &root, queue.clone());
@@ -1663,7 +1659,6 @@ mod tests {
             "space click expands through the space run only"
         );
         host.runtime().spawn_blocking(move || term_kill(&host_inner, session.id));
-        drop(base);
     }
 
     #[test]
@@ -1683,7 +1678,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let host = TestHost::adopting_base(&root);
+        let host = TestHost::adopting_base(base, &root);
         let queue = Arc::new(OutputQueue::default());
         let host_inner = host.host().clone();
         let mut session = spawn_in(&host, &root, queue.clone());
@@ -1691,6 +1686,5 @@ mod tests {
         assert_eq!(sel_text(&session.grid, SelRange { anchor: (0, 0), head: (0, 0) }), None);
         assert_eq!(sel_text(&session.grid, SelRange { anchor: (0, 1), head: (0, 3) }), Some("ell".to_string()));
         host.runtime().spawn_blocking(move || term_kill(&host_inner, session.id));
-        drop(base);
     }
 }

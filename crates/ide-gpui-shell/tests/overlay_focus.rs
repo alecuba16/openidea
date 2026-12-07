@@ -19,6 +19,9 @@ use ide_language::LanguageRegistry;
 /// bin. Regression pins: after Escape the tree holds focus and a following
 /// down-arrow selects a row.
 struct Harness {
+    // Ownership only: dropping it removes the base dir after the test.
+    #[allow(dead_code)]
+    tmp: tempfile::TempDir,
     tree: Entity<ProjectTree>,
     overlay: Option<Entity<Overlay>>,
 }
@@ -104,9 +107,9 @@ fn open_harness(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<H
     // The integration test cannot import the crate-private #[cfg(test)]
     // TestHost, so this is the minimal runtime-thread host build (the
     // HostHandle::new thread body minus the events half). The runtime is
-    // deliberately leaked: the same DECISION-1 leak as the boot path, and
-    // the harness keeps its tempdir alive (`tmp.keep()` below), so no
-    // teardown is needed — TestAppContext dies with the process.
+    // deliberately leaked (the same DECISION-1 leak as the boot path) and
+    // dies with the process; the harness owns the tempdir, so Drop
+    // removes it (best-effort while the parked thread holds files open).
     let host = {
         let (done_tx, done_rx) = std::sync::mpsc::channel::<ide_core::IdeResult<Arc<Host>>>();
         let base_for_thread = base.clone();
@@ -178,14 +181,13 @@ fn open_harness(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<H
             |_window, cx| {
                 cx.new(|cx| {
                     let tree = cx.new(|cx| ProjectTree::new(snapshot, cx));
-                    Harness { tree, overlay: None }
+                    Harness { tmp, tree, overlay: None }
                 })
             },
         )
         .unwrap();
         (window, content)
     });
-    let _ = tmp.keep();
     (window, harness)
 }
 

@@ -1288,8 +1288,7 @@ mod tests {
             std::fs::create_dir_all(root.join(".openidea")).expect("dirs");
             let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rust-app");
             std::fs::copy(source.join("inventory.db"), root.join("inventory.db")).expect("db copy");
-            let host = TestHost::adopting_base(&root);
-            std::mem::forget(base); // adopting_base leaks its own; leak ours too
+            let host = TestHost::adopting_base(base, &root);
             host.runtime()
                 .block_on(db_save_sources(
                     &host,

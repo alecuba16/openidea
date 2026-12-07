@@ -1935,17 +1935,14 @@ mod tests {
         assert!(!may_match_line_break("\\d+", true));
     }
 
-    fn temp_project() -> std::path::PathBuf {
+    fn temp_project() -> (tempfile::TempDir, std::path::PathBuf) {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("project");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src").join("a.rs"), "fn alpha() {}\nfn beta() {}\nfn alpha() {}\n").unwrap();
         std::fs::write(root.join("b.txt"), "alpha beta\n").unwrap();
-        // The project tree must outlive the TempDir: the base dir the host
-        // adopts leaks it (the TestHost::adopting_base contract).
-        let root = root.clone();
-        std::mem::forget(base);
-        root
+        let path = root.clone();
+        (base, path)
     }
 
     /// Spawns `search_start` on the host's runtime, events collected through
@@ -2039,8 +2036,8 @@ mod tests {
 
     #[test]
     fn streaming_search_against_a_real_project_reports_matches_and_the_summary() {
-        let root = temp_project();
-        let host = crate::test_host::TestHost::adopting_base(&root);
+        let (base, root) = temp_project();
+        let host = crate::test_host::TestHost::adopting_base(base, &root);
         let query = build_query("alpha", false, false, false);
         let queue: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
         let request = RequestId::next();
@@ -2073,8 +2070,8 @@ mod tests {
 
     #[test]
     fn cancel_stops_a_running_search_and_the_stream_reports_cancelled() {
-        let root = temp_project();
-        let host = crate::test_host::TestHost::adopting_base(&root);
+        let (base, root) = temp_project();
+        let host = crate::test_host::TestHost::adopting_base(base, &root);
         let query = build_query("alpha", false, false, false);
         let queue: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
         let request = RequestId::next();
@@ -2101,8 +2098,8 @@ mod tests {
 
     #[test]
     fn an_empty_pattern_search_reports_no_matches_honestly() {
-        let root = temp_project();
-        let host = crate::test_host::TestHost::adopting_base(&root);
+        let (base, root) = temp_project();
+        let host = crate::test_host::TestHost::adopting_base(base, &root);
         let query = build_query("", false, false, false);
         let queue: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
         let request = RequestId::next();

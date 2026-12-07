@@ -568,61 +568,21 @@ mod tests {
         assert_eq!(clone, event);
     }
 
-    // The commit path itself: a SettingsWindow over a real host, the locale
-    // row's input set and Enter committed, must swap the setting and emit
-    // LocaleChanged with the tag the shell's `apply_locale` consumes. The
-    // harness mirrors tests/overlay_focus.rs: a leaked runtime-thread host
-    // (DECISION-1's shape) installed through ipc::set_host like boot does.
-    fn spawn_host() -> std::sync::Arc<ide_host::Host> {
-        let (done_tx, done_rx) = std::sync::mpsc::channel::<ide_core::IdeResult<std::sync::Arc<ide_host::Host>>>();
-        let base = std::env::temp_dir().join(format!("settings-locale-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::thread::Builder::new()
-            .name("settings-locale-host".into())
-            .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .max_blocking_threads(8)
-                    .enable_all()
-                    .build()
-                    .expect("tokio runtime");
-                runtime.block_on(async move {
-                    let (config_dir, data_dir) = (base.join("config"), base.join("data"));
-                    for dir in [&config_dir, &data_dir] {
-                        std::fs::create_dir_all(dir).unwrap();
-                    }
-                    let languages = std::sync::Arc::new(
-                        ide_language::LanguageRegistry::load(Some(&config_dir.join("languages"))).unwrap(),
-                    );
-                    let host = std::sync::Arc::new(ide_host::Host::new(ide_host::HostConfig {
-                        config_dir,
-                        local_data_dir: data_dir.clone(),
-                        data_dir,
-                        languages,
-                        syntax: std::sync::Arc::default(),
-                        sink_for: Box::new(|_| std::sync::Arc::new(ide_core::NullSink)),
-                        owner: |w| w,
-                        runtime: tokio::runtime::Handle::current(),
-                        project_environment: false,
-                    }));
-                    let _ = done_tx.send(Ok(host.clone()));
-                    std::future::pending::<()>().await;
-                })
-            })
-            .unwrap();
-        done_rx.recv().unwrap().unwrap()
-    }
-
+    // A live host for the settings commit, installed through ipc::set_host
+    // like boot does. TestHost joins its runtime thread on drop, so the
+    // parked-runtime leak of the old hand-rolled harness is gone.
     #[gpui_kit::test]
     fn committing_the_locale_row_swaps_the_setting_and_emits(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::{Bounds, WindowBounds, WindowOptions, px, size};
         let events: std::sync::Arc<std::sync::Mutex<Vec<SettingsWindowEvent>>> = Default::default();
         let mut opened: Option<(gpui_kit::AnyWindowHandle, gpui_kit::Entity<SettingsWindow>)> = None;
         let mut locale_idx = usize::MAX;
+        // Owned here so the host outlives the update closures: the second
+        // commit below hops to its runtime thread.
+        let host = crate::test_host::TestHost::with_temp_base().0;
         cx.update(|cx| {
             gpui_kit::init(cx);
             cx.background_executor().allow_parking();
-            let host = spawn_host();
             ide_gpui::platform::theme::init(
                 cx,
                 ide_gpui::platform::theme::Theme::new(ide_gpui::platform::theme::ThemeMode::Light),
@@ -633,7 +593,7 @@ mod tests {
                 None,
                 "en",
             );
-            ide_gpui::platform::ipc::set_host(cx, host.clone());
+            ide_gpui::platform::ipc::set_host(cx, host.host().clone());
             let bounds = Bounds { origin: Default::default(), size: size(px(900.), px(700.)) };
             let for_subscription = events.clone();
             let (window, settings) = gpui_kit::open_window(

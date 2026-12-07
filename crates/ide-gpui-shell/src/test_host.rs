@@ -70,16 +70,13 @@ impl TestHost {
     }
 
     /// A host over a caller-owned `root` (the caller built the project tree:
-    /// find's fixtures, vcs's `temp_repo`). The base dir is leaked to
-    /// outlive the host, matching the `open_host` helpers this replaces.
-    pub fn adopting_base(root: &Path) -> Self {
-        let base = tempfile::tempdir().expect("temp base dir");
-        // The host's config/data dirs live under the base: a TempDir
-        // dropping here would delete them mid-test.
+    /// find's fixtures, vcs's `temp_repo`). The host owns `base` — its
+    /// config/data dirs live there — and removes it after the runtime
+    /// thread is joined in `Drop`.
+    pub fn adopting_base(base: tempfile::TempDir, root: &Path) -> Self {
         let base_path = base.path().to_path_buf();
-        std::mem::forget(base);
         let (host, runtime, stop, thread) = Self::opening(&base_path, root).expect("host build");
-        Self { host, runtime, stop, thread: Some(thread), _base: None }
+        Self { host, runtime, stop, thread: Some(thread), _base: Some(base) }
     }
 
     /// Builds the host under `base` and opens `root` in the main window with

@@ -1518,7 +1518,10 @@ mod tests {
     }
 
     pub(super) fn open_host(root: &std::path::Path) -> TestHost {
-        TestHost::adopting_base(root)
+        // A separate host base keeps config/data out of the repo dir git
+        // status asserts over.
+        let host_base = tempfile::tempdir().unwrap();
+        TestHost::adopting_base(host_base, root)
     }
 
     #[test]
