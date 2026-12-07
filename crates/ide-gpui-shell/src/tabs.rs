@@ -18,6 +18,10 @@ pub enum TabKind {
     /// A Local History tab (`localHistory`, localHistoryKind.ts:11): the
     /// path whose history it shows is the tab's data.
     LocalHistory { path: PathBuf },
+    /// A branch comparison tab (`git-branch-comparison`, CompareBranches.tsx):
+    /// the two revs plus names, URL-encoded, are the tab's data
+    /// (`kind:JSON[rev,currentRev,repos]`, CompareBranches.tsx:52).
+    BranchComparison { branch_name: String, branch_rev: String, current_name: String, current_rev: String },
 }
 
 impl TabKind {
@@ -25,6 +29,7 @@ impl TabKind {
     pub const AGENTS_SCHEME: &'static str = "agents://session/";
     pub const GITHUB_SCHEME: &'static str = "github://timeline/";
     pub const LOCAL_HISTORY_SCHEME: &'static str = "localhistory://";
+    pub const BRANCH_COMPARISON_SCHEME: &'static str = "branchcomparison://";
 
     /// The kind a tab key encodes. `sessionKey` is `agent:{task}`
     /// (agents/model.ts:36) but that collides with the tab-key grammar
@@ -47,6 +52,11 @@ impl TabKind {
         {
             return Some(TabKind::LocalHistory { path: PathBuf::from(path) });
         }
+        if let Some(data) = s.strip_prefix(Self::BRANCH_COMPARISON_SCHEME)
+            && let Some(kind) = decode_branch_comparison(data)
+        {
+            return Some(kind);
+        }
         None
     }
 
@@ -60,8 +70,53 @@ impl TabKind {
             TabKind::LocalHistory { path } => {
                 Some(PathBuf::from(format!("{}{}", Self::LOCAL_HISTORY_SCHEME, path.display())))
             }
+            TabKind::BranchComparison { branch_name, branch_rev, current_name, current_rev } => {
+                Some(PathBuf::from(format!(
+                    "{}{}",
+                    Self::BRANCH_COMPARISON_SCHEME,
+                    encode_branch_comparison(branch_name, branch_rev, current_name, current_rev)
+                )))
+            }
         }
     }
+}
+
+/// The comparison tab's data grammar: the four fields joined with the
+/// unit separator, `%`-escaped per field so the separator cannot appear
+/// inside a field (a URL-style escape instead of the TS's JSON key).
+fn encode_branch_comparison(branch_name: &str, branch_rev: &str, current_name: &str, current_rev: &str) -> String {
+    [branch_name, branch_rev, current_name, current_rev]
+        .map(|field| field.replace('%', "%25").replace('\u{1f}', "%1F"))
+        .join("\u{1f}")
+}
+
+/// `encode_branch_comparison`'s inverse; None when the data does not carry
+/// all four fields.
+fn decode_branch_comparison(data: &str) -> Option<TabKind> {
+    let fields: Vec<Option<String>> = data.split('\u{1f}').map(unescape_field).collect();
+    let [branch_name, branch_rev, current_name, current_rev] = <[Option<String>; 4]>::try_from(fields).ok()?;
+    Some(TabKind::BranchComparison {
+        branch_name: branch_name?,
+        branch_rev: branch_rev?,
+        current_name: current_name?,
+        current_rev: current_rev?,
+    })
+}
+
+/// A field's `%25`/`%1F` unescape, one pass left-to-right.
+fn unescape_field(field: &str) -> Option<String> {
+    let mut out = String::with_capacity(field.len());
+    let mut rest = field;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + 1..];
+        let (stripped, unescaped) =
+            tail.strip_prefix("25").map(|s| (s, '%')).or_else(|| tail.strip_prefix("1F").map(|s| (s, '\u{1f}')))?;
+        out.push(unescaped);
+        rest = stripped;
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 /// The strip label of a tab. Files keep the reference's file-name rule
@@ -90,6 +145,19 @@ pub fn tab_label(entry: &TabEntry) -> String {
             "Local History: {}",
             std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
         );
+    }
+    if let Some(data) = s.strip_prefix(TabKind::BRANCH_COMPARISON_SCHEME)
+        && let Some(kind) = decode_branch_comparison(data)
+    {
+        // branchComparisonTitle (CompareBranches.tsx:31): "Compare
+        // {current} with {branch}". The strip has no catalog context here;
+        // the source shape is the label, same as the other kind arms.
+        return match kind {
+            TabKind::BranchComparison { current_name, branch_name, .. } => {
+                format!("Compare {} with {}", current_name, branch_name)
+            }
+            _ => entry.path.to_string_lossy().into_owned(),
+        };
     }
     entry
         .path

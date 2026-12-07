@@ -336,6 +336,9 @@ enum ShellState {
         /// The mounted `localHistory` kind tabs, keyed by the history's
         /// path (localHistoryKind.ts:11's localHistory:${path} key).
         local_histories: BTreeMap<PathBuf, Entity<ide_gpui_shell::history::local::LocalHistoryEditor>>,
+        /// Mounted branch comparison tabs (vcs.log.compareBranches), keyed
+        /// by the tab's synthetic path.
+        branch_comparisons: BTreeMap<PathBuf, Entity<ide_gpui_shell::vcs::branch_compare::BranchComparisonEditor>>,
         status: Box<StatusData>,
     },
     Failed(String),
@@ -853,6 +856,7 @@ impl Shell {
             sessions: BTreeMap::new(),
             timelines: BTreeMap::new(),
             local_histories: BTreeMap::new(),
+            branch_comparisons: BTreeMap::new(),
             status: Box::new(StatusData::default()),
         };
         // Boot focus lands on the tree, the reference's
@@ -2752,11 +2756,14 @@ impl Shell {
         let host = ide_gpui::platform::ipc::host(cx);
         let load = cx.spawn_in(window, async move |this, cx| {
             let branches = ide_host::ops::vcs::vcs_branches(&host, WindowRegistry::MAIN, None).await;
+            let favorites = ide_host::ops::vcs::vcs_favorite_branches_load(&host, WindowRegistry::MAIN).await;
             let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
                 let branches = branches.unwrap_or_default();
+                let favorites = favorites.unwrap_or_default();
                 shell.branch_popup = None;
-                let overlay =
-                    cx.new(|cx| ide_gpui_shell::vcs::branches::BranchPopupOverlay::new(host, branches, window, cx));
+                let overlay = cx.new(|cx| {
+                    ide_gpui_shell::vcs::branches::BranchPopupOverlay::new(host, branches, favorites, window, cx)
+                });
                 cx.subscribe_in(
                     &overlay,
                     window,
@@ -2894,6 +2901,27 @@ impl Shell {
                             ide_gpui_shell::vcs::branches::BranchPopupEvent::OperationFailed { message } => {
                                 ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
                                 shell.refresh_notifications(cx);
+                                cx.notify();
+                            }
+                            ide_gpui_shell::vcs::branches::BranchPopupEvent::Rebased { title } => {
+                                ide_gpui_shell::notifications::notify(NotificationLevel::Info, title, None);
+                                shell.refresh_notifications(cx);
+                                shell.branch_popup = None;
+                                shell.focus_editor_after_overlay(window, cx);
+                                cx.notify();
+                            }
+                            ide_gpui_shell::vcs::branches::BranchPopupEvent::CompareRequested { comparison } => {
+                                // showCompareBranches: the row's comparison
+                                // opens as a kind tab; the popup closes (the
+                                // reference's editor takes over).
+                                shell.branch_popup = None;
+                                let kind = TabKind::BranchComparison {
+                                    branch_name: comparison.branch_name.clone(),
+                                    branch_rev: comparison.branch_rev.clone(),
+                                    current_name: comparison.current_name.clone(),
+                                    current_rev: comparison.current_rev.clone(),
+                                };
+                                shell.open_kind_tab(kind, window, cx);
                                 cx.notify();
                             }
                             ide_gpui_shell::vcs::branches::BranchPopupEvent::Closed => {
@@ -5168,7 +5196,123 @@ impl Shell {
                 self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
             }
             TabKind::File => {}
+            TabKind::BranchComparison { .. } => {
+                let host = ipc::host(cx);
+                let mounted = if let ShellState::Ready { branch_comparisons, .. } = &self.state {
+                    branch_comparisons.get(&path).cloned()
+                } else {
+                    return;
+                };
+                let entity = match mounted {
+                    Some(entity) => entity,
+                    None => {
+                        let comparison = match &kind {
+                            TabKind::BranchComparison { branch_name, branch_rev, current_name, current_rev } => {
+                                ide_gpui_shell::vcs::branch_compare::BranchComparison {
+                                    branch_name: branch_name.clone(),
+                                    branch_rev: branch_rev.clone(),
+                                    current_name: current_name.clone(),
+                                    current_rev: current_rev.clone(),
+                                }
+                            }
+                            _ => return,
+                        };
+                        let entity = cx.new(|cx| {
+                            ide_gpui_shell::vcs::branch_compare::BranchComparisonEditor::new(
+                                host, comparison, window, cx,
+                            )
+                        });
+                        cx.subscribe_in(
+                            &entity,
+                            window,
+                            |shell,
+                             _,
+                             event: &ide_gpui_shell::vcs::branch_compare::BranchComparisonEvent,
+                             window,
+                             cx| {
+                                use ide_gpui_shell::vcs::branch_compare::BranchComparisonEvent;
+                                match event {
+                                    BranchComparisonEvent::Loaded => cx.notify(),
+                                    BranchComparisonEvent::FileDiff { path } => {
+                                        shell.open_branch_comparison_file_diff(path.clone(), window, cx);
+                                    }
+                                }
+                            },
+                        )
+                        .detach();
+                        if let ShellState::Ready { branch_comparisons, .. } = &mut self.state {
+                            branch_comparisons.insert(path.clone(), entity.clone());
+                        }
+                        entity
+                    }
+                };
+                if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.open(path);
+                }
+                self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
+            }
         }
+    }
+
+    /// A comparison file row's diff (compareBranchTrees →
+    /// showCompareRevisions): both sides read with `vcs_file_at` at the
+    /// branch and current revs, opened as a titled compare pair. The
+    /// compare tool-window tab has no shell surface yet; the per-file
+    /// diff pane is this port's deviation (declared in the lane report).
+    fn open_branch_comparison_file_diff(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let ShellState::Ready { tabs, branch_comparisons, .. } = &self.state else { return };
+        let active = tabs.entries().iter().find(|entry| entry.active);
+        let Some(entity) = active.and_then(|entry| branch_comparisons.get(&entry.path)) else { return };
+        let comparison = entity.read(cx).comparison();
+        let host = ipc::host(cx);
+        let path_for_load = path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let before = ide_host::ops::vcs::vcs_file_at(
+                host.as_ref(),
+                WindowRegistry::MAIN,
+                path_for_load.clone(),
+                Some(comparison.branch_rev.clone()),
+            )
+            .await;
+            let after = ide_host::ops::vcs::vcs_file_at(
+                host.as_ref(),
+                WindowRegistry::MAIN,
+                path_for_load.clone(),
+                Some(comparison.current_rev.clone()),
+            )
+            .await;
+            let _ = this.update_in(cx, move |shell: &mut Shell, window, cx| match (before, after) {
+                (Ok(before), Ok(after)) => {
+                    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let title_key = "{file_name} ({left} ↔ {right})";
+                    let borrowed: Vec<(&str, &str)> = vec![
+                        ("file_name", file_name.as_str()),
+                        ("left", comparison.branch_name.as_str()),
+                        ("right", comparison.current_name.as_str()),
+                    ];
+                    let title = i18n::text_catalogs(cx).tx(title_key, &borrowed);
+                    shell.open_diff_input(
+                        DiffInput::compare_texts_titled(
+                            before.unwrap_or_default(),
+                            after.unwrap_or_default(),
+                            None,
+                            title,
+                        ),
+                        window,
+                        cx,
+                    );
+                }
+                _ => {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Error,
+                        &i18n::text_catalogs(cx).tx("Cannot read the file for the diff", &[]),
+                        None,
+                    );
+                    shell.refresh_notifications(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// The kind mount's focus tail, `openTab`'s focus-editor hop
@@ -5288,7 +5432,10 @@ impl Shell {
     /// active — the editor pane renders — else the mounted session or
     /// timeline entity. The render's swap above reads this.
     fn active_kind_surface(&self) -> Option<AnyElement> {
-        let ShellState::Ready { tabs, sessions, timelines, local_histories, .. } = &self.state else { return None };
+        let ShellState::Ready { tabs, sessions, timelines, local_histories, branch_comparisons, .. } = &self.state
+        else {
+            return None;
+        };
         let active = tabs.entries().iter().find(|entry| entry.active)?;
         match TabKind::from_path(&active.path) {
             Some(TabKind::AgentSession { task }) => sessions.get(&task).map(|stream| stream.clone().into_any_element()),
@@ -5297,6 +5444,9 @@ impl Shell {
             }
             Some(TabKind::LocalHistory { path }) => {
                 local_histories.get(&path).map(|editor| editor.clone().into_any_element())
+            }
+            Some(TabKind::BranchComparison { .. }) => {
+                branch_comparisons.get(&active.path).map(|editor| editor.clone().into_any_element())
             }
             _ => None,
         }
@@ -5321,7 +5471,7 @@ impl Shell {
         } else {
             None
         };
-        if let Some(path) = closed_path {
+        if let Some(path) = closed_path.clone() {
             self.closed_tabs.record([path]);
         }
         let next = match &mut self.state {
@@ -5345,7 +5495,7 @@ impl Shell {
         // The closed tab's kind entity drops with it in every path —
         // the maps hold only tabs that are open.
         if let Some(kind) = closed_kind
-            && let ShellState::Ready { sessions, timelines, local_histories, .. } = &mut self.state
+            && let ShellState::Ready { sessions, timelines, local_histories, branch_comparisons, .. } = &mut self.state
         {
             match kind {
                 TabKind::AgentSession { task } => {
@@ -5356,6 +5506,11 @@ impl Shell {
                 }
                 TabKind::LocalHistory { path } => {
                     local_histories.remove(&path);
+                }
+                TabKind::BranchComparison { .. } => {
+                    if let Some(closed_path) = closed_path.as_ref() {
+                        branch_comparisons.remove(closed_path);
+                    }
                 }
                 TabKind::File => {}
             }
@@ -7876,6 +8031,80 @@ impl Shell {
             A::ActivateStructure => self.activate_structure(window, cx),
             A::ActivateCommit => self.activate_left_window(LeftWindow::Commit, window, cx),
             A::OpenBranchesPopup => self.open_branches_popup(window, cx),
+            A::ToggleBranchFavorite => {
+                // toggleFavorite's target is the popup's selected row
+                // (branchTargets falls back to the pane's selection, which
+                // the popup's selected row is the shell's form of).
+                if let Some(popup) = self.branch_popup.clone() {
+                    popup.update(cx, |popup, cx| {
+                        if let Some(row) = popup.visible_rows().get(popup.selected_row()).cloned() {
+                            popup.toggle_favorite(&row, cx);
+                        } else {
+                            ide_gpui_shell::notifications::notify(
+                                ide_gpui_shell::notifications::NotificationLevel::Info,
+                                &ide_gpui::platform::i18n::text_catalogs(cx).tx("Select a branch first", &[]),
+                                None,
+                            );
+                        }
+                    });
+                } else {
+                    ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Info,
+                        &ide_gpui::platform::i18n::text_catalogs(cx).tx("Select a branch first", &[]),
+                        None,
+                    );
+                }
+            }
+            A::CompareBranches => {
+                // Compare with Current: the popup's selected row opens the
+                // comparison tab (showCompareBranches).
+                let comparison = self.branch_popup.as_ref().and_then(|popup| popup.read(cx).selected_comparison());
+                if let Some(comparison) = comparison {
+                    let kind = TabKind::BranchComparison {
+                        branch_name: comparison.branch_name,
+                        branch_rev: comparison.branch_rev,
+                        current_name: comparison.current_name,
+                        current_rev: comparison.current_rev,
+                    };
+                    self.open_kind_tab(kind, window, cx);
+                }
+            }
+            A::RebaseOntoBranch => {
+                // Rebase Current Branch: the popup's selected row is the
+                // onto target (the menu item's action parity).
+                if let Some(popup) = self.branch_popup.clone() {
+                    popup.update(cx, |popup, cx| {
+                        if let Some(row) = popup.selected_branch_row() {
+                            popup.start_rebase_onto(&row, window, cx);
+                        }
+                    });
+                } else {
+                    self.open_branches_popup(window, cx);
+                }
+            }
+            A::CheckoutAndRebase => {
+                // Checkout and Rebase: the popup's selected row checks out
+                // and rebases onto the current branch (the menu item's
+                // action parity).
+                if let Some(popup) = self.branch_popup.clone() {
+                    popup.update(cx, |popup, cx| {
+                        if let Some(row) = popup.selected_branch_row() {
+                            popup.start_checkout_rebase(&row, window, cx);
+                        }
+                    });
+                } else {
+                    self.open_branches_popup(window, cx);
+                }
+            }
+            A::UpdateBranches => {
+                // Update Selected: the popup's non-current local branches
+                // with an upstream (updateBranches' targets).
+                if let Some(popup) = self.branch_popup.clone() {
+                    popup.update(cx, |popup, cx| popup.update_selected(window, cx));
+                } else {
+                    self.open_branches_popup(window, cx);
+                }
+            }
             A::OpenNewBranchForm => self.open_new_branch_form(window, cx),
             A::OpenStashCreate => self.open_stashes(true, window, cx),
             A::OpenStashList => self.open_stashes(false, window, cx),

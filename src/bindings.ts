@@ -2819,6 +2819,12 @@ export const commands = {
 	/**  Updates the selected repository's Git config. */
 	vcsEditSigning: (repo: string, edit: GitSigningEdit) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_edit_signing", { repo, edit })),
 	vcsExtractCommitChanges: (repo: string | null, commit: string, expectedHead: HistoryTip, paths: string[], message: string) => typedError<RewrittenCommit, IdeError>(__TAURI_INVOKE("vcs_extract_commit_changes", { repo, commit, expectedHead, paths, message })),
+	/**
+	 *  The branches pane's favorite branches, per repository (the localStorage
+	 *  list of branchOps.ts, moved onto the host so the shell shares it).
+	 */
+	vcsFavoriteBranchesLoad: () => typedError<FavoriteBranches, IdeError>(__TAURI_INVOKE("vcs_favorite_branches_load")),
+	vcsFavoriteBranchesSave: (favorites: FavoriteBranches) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_favorite_branches_save", { favorites })),
 	vcsFileAt: (path: string, rev: string | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("vcs_file_at", { path, rev })),
 	/**
 	 *  The file's git mode at `rev` (`100644`, `100755`, `120000`…), `"WT"` for the
@@ -10114,6 +10120,14 @@ export type FacetConfig = {
 	descriptor?: string,
 	/**  Web resource root directory for Web facets (e.g. `src/main/webapp`). */
 	webRoot?: string,
+};
+
+export type FavoriteBranches = {
+	/**
+	 *  One list per repository root (the worktree path), like IDEA's
+	 *  per-repository favorites. Missing = the defaults.
+	 */
+	repos?: { [key in string]: string[] },
 };
 
 export type FetchRemoteResult = {

@@ -937,6 +937,8 @@ vcs_discard                                  trusted            project_host bin
 vcs_edit_remote                              trusted            project_host bindings async
 vcs_edit_signing                             trusted            project_host bindings async
 vcs_extract_commit_changes                   trusted            project_host bindings async
+vcs_favorite_branches_load                   always             project_host bindings async
+vcs_favorite_branches_save                   trusted            project_host bindings sync
 vcs_file_at                                  always             project_host bindings async
 vcs_file_mode                                trusted            project_host bindings async
 vcs_finish_shelf_batch                       trusted            project_host bindings async

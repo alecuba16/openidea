@@ -3720,6 +3720,24 @@ pub fn vcs_changelists_save(host: &Host, window: &str, changelists: ChangelistSt
     ide_vcs::changelists::save(&ide_core::project_dir::path(&project.root, "changelists.json"), &changelists)
 }
 
+/// The branches pane's favorite branches, per repository (the localStorage
+/// list of branchOps.ts, moved onto the host so the shell shares it).
+#[command(trust = always)]
+pub async fn vcs_favorite_branches_load(host: &Host, window: &str) -> IdeResult<FavoriteBranches> {
+    let project = host.project(window)?;
+    blocking(move || {
+        Ok(ide_vcs::favorites::load(&ide_core::project_dir::path(&project.root, "favorite_branches.json")))
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub fn vcs_favorite_branches_save(host: &Host, window: &str, favorites: FavoriteBranches) -> IdeResult<()> {
+    let project = host.project(window)?;
+    keep_private(&project.root);
+    ide_vcs::favorites::save(&ide_core::project_dir::path(&project.root, "favorite_branches.json"), &favorites)
+}
+
 /// Create Patch › Save to file.
 #[command(trust = always)]
 pub async fn vcs_write_patch(
@@ -3794,6 +3812,8 @@ ide_command::domain!(
     vcs_backend_changelist_move,
     vcs_changelists_load,
     vcs_changelists_save,
+    vcs_favorite_branches_load,
+    vcs_favorite_branches_save,
     vcs_checkout,
     vcs_checkout_affected_files,
     vcs_clone,

@@ -6,6 +6,8 @@
 //! Commit and Push are non-goals.
 
 pub mod blame;
+pub mod branch_compare;
+pub mod branch_rebase;
 pub mod branches;
 pub mod changelists;
 pub mod clone;
