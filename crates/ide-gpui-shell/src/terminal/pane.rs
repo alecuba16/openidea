@@ -9,6 +9,7 @@
 //! right-click context menu stays xterm-only for now.
 
 use super::grid::{AnsiSlot, Attrs, Bg, Cell, Fg, Row};
+use super::links::find_url_spans;
 use super::session::{
     OutputQueue, TerminalSession, TerminalSessionState, kill_terminal, resize_terminal, spawn_terminal, write_terminal,
 };
@@ -46,10 +47,13 @@ const DRAIN_INTERVAL: Duration = Duration::from_millis(16);
 /// cells share all three, the terminal's own text-run unit.
 type RowRun = (usize, gpui_kit::Hsla, Option<gpui_kit::Hsla>, Attrs);
 
-/// What the pane tells the shell about; the session's exit, for tab titles.
+/// What the pane tells the shell about; the session's exit for tab titles,
+/// and a link click the shell routes to the OS browser.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalPaneEvent {
     Exited(TerminalId),
+    /// A clicked link's URI (OSC 8 target or regex-detected URL text).
+    OpenUrl(String),
 }
 
 impl EventEmitter<TerminalPaneEvent> for TerminalPane {}
@@ -102,6 +106,9 @@ pub struct TerminalPane {
     /// The last terminalFocus value published, so render publishes
     /// transitions only (see Render::render).
     published_focus: bool,
+    /// The cell currently hovered, when it holds a link (underline + pointer
+    /// cursor, xterm's hover state).
+    hovered_link: Option<(usize, usize)>,
 }
 
 /// Drag-select range in absolute grid coords: anchor where the button went
@@ -172,6 +179,7 @@ impl TerminalPane {
             new_focus_handle: tabbable(cx),
             kill_focus_handle: tabbable(cx),
             published_focus: false,
+            hovered_link: None,
         };
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|pane, cx| {
@@ -195,6 +203,38 @@ impl TerminalPane {
         self.focus_handle.contains_focused(window, cx)
             || self.new_focus_handle.contains_focused(window, cx)
             || self.kill_focus_handle.contains_focused(window, cx)
+    }
+
+    /// Uitest: feeds raw bytes into the session's grid, the same `feed` the
+    /// PTY drain path takes.
+    pub fn uitest_feed_raw(&mut self, text: &str, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.session {
+            session.grid.feed(text.as_bytes());
+            cx.notify();
+        }
+    }
+
+    /// Uitest: the link a cell holds, if any (OSC 8 or regex URL).
+    pub fn uitest_cell_link(&self, row: usize, col: usize) -> Option<String> {
+        let session = self.session.as_ref()?;
+        self.link_at(session, row, col)
+    }
+
+    /// Uitest: the plain-click fold on a cell, with the OpenUrl outcome
+    /// captured instead of emitted (a uitest run never launches a browser).
+    pub fn uitest_click_link(
+        &mut self,
+        row: usize,
+        col: usize,
+        opened: &mut dyn FnMut(String),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.session.as_ref()
+            && let Some(url) = self.link_at(session, row, col)
+        {
+            opened(url);
+        }
+        cx.notify();
     }
 
     fn runtime(&self, cx: &App) -> tokio::runtime::Handle {
@@ -439,12 +479,15 @@ impl TerminalPane {
     }
 
     /// One row as text plus its style runs: cells merge into a run while
-    /// fg/bg/attrs stay equal; spacer cells fold into their wide char.
+    /// fg/bg/attrs stay equal; spacer cells fold into their wide char. Link
+    /// cells (OSC 8 always, regex URLs when highlightHyperlinks is on, plus
+    /// the hovered cell) paint with the accent fg and underline.
     fn row_runs(
         &self,
         session: &TerminalSession,
         idx: usize,
         sel: Option<((usize, usize), (usize, usize))>,
+        highlight_hyperlinks: bool,
     ) -> (String, Vec<RowRun>) {
         let row: &Row = session.grid.row(idx).expect("row within total_rows");
         let mut text = String::new();
@@ -454,23 +497,33 @@ impl TerminalPane {
                 continue;
             }
             let cell = self.cursor_cell(session, idx, col, cell);
+            let hovered = self.hovered_link == Some((idx, col));
+            let is_url = !session.grid.in_alt_screen()
+                && highlight_hyperlinks
+                && cell.link.is_none()
+                && self.link_at(session, idx, col).is_some();
+            let mut attrs = cell.attrs;
+            let mut fg_kind = cell.fg;
+            if cell.link.is_some() || is_url || hovered {
+                attrs.underline = true;
+                fg_kind = Fg::Accent;
+            }
             let selected = sel.is_some_and(|((y0, x0), (y1, x1))| (idx, col) >= (y0, x0) && (idx, col) <= (y1, x1));
             let (fg, bg, attrs) = if selected {
                 // Selection highlight paints over the run's bg
                 // (Terminal.module.css --terminal-selection-background).
-                let fg = self.fg_color(cell.fg);
-                (fg, Some(self.theme.selection_wash()), cell.attrs)
-            } else if cell.attrs.reverse {
+                let fg = self.fg_color(fg_kind);
+                (fg, Some(self.theme.selection_wash()), attrs)
+            } else if attrs.reverse {
                 // Reverse video: the cell's bg drives the run's fg, the
                 // island surface pairs with it so the cursor is always a
                 // visible block.
                 let bg = self.bg_color(cell.bg).unwrap_or_else(|| self.theme.ink());
                 let fg = self.theme.island();
-                let mut attrs = cell.attrs;
                 attrs.underline = false;
                 (fg, Some(bg), attrs)
             } else {
-                (self.fg_color(cell.fg), self.bg_color(cell.bg), cell.attrs)
+                (self.fg_color(fg_kind), self.bg_color(cell.bg), attrs)
             };
             text.push(cell.ch);
             match runs.last_mut() {
@@ -588,12 +641,44 @@ impl TerminalPane {
         Some(SelRange { anchor: (row_idx, start), head: (row_idx, end) })
     }
 
+    /// The link a cell holds, if any: its OSC 8 id target, else the URL span
+    /// covering that column (links.ts detection, normal buffer only —
+    /// linkHighlights.ts:58; OSC 8 cells stay live in the alt screen).
+    fn link_at(&self, session: &TerminalSession, row_idx: usize, col: usize) -> Option<String> {
+        let row = session.grid.row(row_idx)?;
+        let cell = row.cells.get(col)?;
+        if cell.spacer {
+            return None;
+        }
+        if let Some(id) = cell.link {
+            return session.grid.link_uri(id).map(str::to_string);
+        }
+        if session.grid.in_alt_screen() {
+            return None;
+        }
+        let text = super::grid::row_text_public(row);
+        find_url_spans(&text).into_iter().find(|span| (span.start..span.end).contains(&col)).map(|span| span.url)
+    }
+
     /// Mouse-down fold: single click anchors a plain drag (SelectionService.ts:547),
     /// double-click grabs the word (ts:584), triple-click the line (ts:595).
     fn handle_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
         let Some(session) = self.session.as_ref() else { return };
         let Some(cell) = self.cell_at(session, event.position) else { return };
+        // A plain left click on a link opens it (xterm's activate: hover then
+        // single click, no modifier — session.ts:214-222); it never starts a
+        // selection drag.
+        if event.click_count == 1
+            && !event.modifiers.shift
+            && !event.modifiers.control
+            && !event.modifiers.alt
+            && !event.modifiers.platform
+            && let Some(url) = self.link_at(session, cell.0, cell.1)
+        {
+            cx.emit(TerminalPaneEvent::OpenUrl(url));
+            return;
+        }
         match event.click_count {
             2 => {
                 self.sel_mode = SelMode::Word;
@@ -622,6 +707,14 @@ impl TerminalPane {
     /// pane's edge the ramp starts (ts:654).
     fn handle_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.selecting {
+            // Hover tracking for links (underline + pointer, xterm's own).
+            let hovered = self.session.as_ref().and_then(|session| {
+                self.cell_at(session, event.position).filter(|&(row, col)| self.link_at(session, row, col).is_some())
+            });
+            if hovered != self.hovered_link {
+                self.hovered_link = hovered;
+                cx.notify();
+            }
             return;
         }
         self.drag_scroll = self.drag_scroll_amount(event.position);
@@ -840,11 +933,13 @@ impl TerminalPane {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let pane = cx.entity();
+        let pointer_cursor = self.hovered_link.is_some();
         div()
             .id("terminal-grid")
             .flex_1()
             .min_h_0()
             .overflow_hidden()
+            .when(pointer_cursor, |el| el.cursor(gpui_kit::gpui::CursorStyle::PointingHand))
             // --bg-console resolves to --bg-island (tokens.css).
             .bg(theme.island())
             .on_scroll(cx.listener(|pane, event: &ScrollEvent, _window, cx| pane.handle_scroll(event, cx)))
@@ -924,12 +1019,15 @@ impl TerminalPane {
         self.grid_bounds = Some(bounds);
         let Some(session) = &self.session else { return };
         let sel = self.sel_span();
+        // highlightHyperlinks gates the always-on URL styling (default true,
+        // workflowSettings.ts:232; linkHighlights.ts:2-9).
+        let highlight_hyperlinks = settings_get(&ipc::host(cx), WindowRegistry::MAIN).terminal.highlight_hyperlinks;
         let total = session.grid.total_rows();
         let end = total.saturating_sub(self.scroll.round() as usize);
         let start = end.saturating_sub(session.grid.rows());
         let fs_code = IslandsTheme::TYPOGRAPHY.fs_code;
         for (i, idx) in (start..end).enumerate() {
-            let (text, runs) = self.row_runs(session, idx, sel);
+            let (text, runs) = self.row_runs(session, idx, sel, highlight_hyperlinks);
             if text.is_empty() {
                 continue;
             }
@@ -1489,7 +1587,7 @@ mod tests {
         // The pane's run-building is plain data over the grid; drive it with
         // a pane constructed through the real path needs a window, so assert
         // on the grid state the runs derive from instead.
-        assert_eq!(crate::terminal::grid::row_text_public(&session.grid.viewport_rows()[0]), "red plain");
+        assert_eq!(crate::terminal::grid::row_text_public_test(&session.grid.viewport_rows()[0]), "red plain");
         assert_eq!(
             session.grid.viewport_rows()[0].cells[0].fg,
             crate::terminal::Fg::Ansi(crate::terminal::AnsiSlot::Red)

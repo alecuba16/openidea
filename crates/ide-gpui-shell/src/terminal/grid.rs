@@ -96,15 +96,21 @@ pub struct Cell {
     pub fg: Fg,
     pub bg: Bg,
     pub attrs: Attrs,
+    /// OSC 8 hyperlink id: index into `Grid::links`, the URI the cell opens.
+    pub link: Option<u16>,
 }
 
 impl Cell {
     pub fn blank() -> Self {
-        Self { ch: ' ', spacer: false, fg: Fg::Ink, bg: Bg::Transparent, attrs: Attrs::default() }
+        Self { ch: ' ', spacer: false, fg: Fg::Ink, bg: Bg::Transparent, attrs: Attrs::default(), link: None }
     }
 
     pub fn is_blank(&self) -> bool {
-        !self.spacer && self.ch == ' ' && self.bg == Bg::Transparent && self.attrs == Attrs::default()
+        !self.spacer
+            && self.ch == ' '
+            && self.bg == Bg::Transparent
+            && self.attrs == Attrs::default()
+            && self.link.is_none()
     }
 }
 
@@ -157,6 +163,11 @@ pub struct Grid {
     g1: Charset,
     shift_out: bool,
     osc7_cwd: Option<String>,
+    /// OSC 8 hyperlink URIs, id -> URI; cells carry the id (xterm stores the
+    /// URI per cell internally; the port keeps one table plus ids).
+    links: Vec<String>,
+    /// The OSC 8 link open right now; printed cells get stamped with it.
+    active_link: Option<u16>,
     /// OSC 52 text a program asked to put on the clipboard, writes only
     /// (osc52.ts); the pane drains it on the next output tick.
     osc52: Option<String>,
@@ -194,6 +205,8 @@ impl Grid {
             g1: Charset::Ascii,
             shift_out: false,
             osc7_cwd: None,
+            links: Vec::new(),
+            active_link: None,
             osc52: None,
             parser: vte::Parser::new(),
         }
@@ -225,6 +238,17 @@ impl Grid {
     /// DECCKM state, so the pane's key encoder can switch sequences.
     pub fn cursor_key_mode(&self) -> bool {
         self.cursor_key_mode
+    }
+
+    /// The OSC 8 URI a cell's link id resolves to, if the id is live.
+    pub fn link_uri(&self, id: u16) -> Option<&str> {
+        self.links.get(id as usize).map(String::as_str)
+    }
+
+    /// Whether the normal buffer is showing (regex link decorations are
+    /// normal-buffer only, linkHighlights.ts:58; OSC 8 stays live in alt).
+    pub fn in_alt_screen(&self) -> bool {
+        self.in_alt_screen
     }
 
     /// Feeds raw PTY bytes through the vte parser into the grid. The parser
@@ -540,9 +564,14 @@ fn row_text(row: &Row) -> String {
     text.trim_end().to_string()
 }
 
+/// Row text for link detection over cells (spacers collapse).
+pub fn row_text_public(row: &Row) -> String {
+    row_text(row)
+}
+
 /// Test-visible row text (the pane's run builder derives from the same cells).
 #[cfg(test)]
-pub fn row_text_public(row: &Row) -> String {
+pub fn row_text_public_test(row: &Row) -> String {
     row_text(row)
 }
 
@@ -632,7 +661,14 @@ impl vte::Perform for Performer<'_> {
             self.grid.carriage_return();
             self.grid.linefeed();
         }
-        let cell = Cell { ch: c, spacer: false, fg: self.grid.fg, bg: self.grid.bg, attrs: self.grid.attrs };
+        let cell = Cell {
+            ch: c,
+            spacer: false,
+            fg: self.grid.fg,
+            bg: self.grid.bg,
+            attrs: self.grid.attrs,
+            link: self.grid.active_link,
+        };
         let row = &mut self.grid.screen[self.grid.cursor_y];
         if self.grid.cursor_x < self.grid.cols {
             row.cells[self.grid.cursor_x] = cell;
@@ -820,8 +856,36 @@ impl vte::Perform for Performer<'_> {
                     self.grid.osc52 = Some(text);
                 }
             }
+            // OSC 8: hyperlink open/close. `8;params;URI` opens (id param
+            // not tracked, the URI is the identity), `8;` or `8;;` closes.
+            // vte splits the payload's own ';' into params; rejoin after the
+            // first two (the OSC 52 pattern below).
+            Some(osc) if *osc == b"8" => {
+                // params[1] holds the link params, the URI is params[2..]
+                // rejoined; only params[1] present means an empty close.
+                let uri = params.get(2..).map(|rest| {
+                    let mut joined = Vec::new();
+                    for (i, p) in rest.iter().enumerate() {
+                        if i > 0 {
+                            joined.push(b';');
+                        }
+                        joined.extend_from_slice(p);
+                    }
+                    joined
+                });
+                match uri {
+                    Some(bytes) if !bytes.is_empty() => {
+                        let text = String::from_utf8_lossy(&bytes).trim().to_string();
+                        if !text.is_empty() {
+                            self.grid.links.push(text);
+                            self.grid.active_link = Some((self.grid.links.len() - 1) as u16);
+                        }
+                    }
+                    _ => self.grid.active_link = None,
+                }
+            }
             // OSC 133: prompt marks (A/B/C/D command regions), OSC 0/2
-            // title, OSC 8 hyperlinks, Sixel images: ignored this round,
+            // title, Sixel images: ignored this round,
             // noted honestly in the module docs.
             _ => {}
         }
@@ -1233,6 +1297,46 @@ mod tests {
         assert!(grid.cursor_key_mode(), "less/vim set CSI ?1h");
         grid_feed(&mut grid, "\x1b[?1l");
         assert!(!grid.cursor_key_mode());
+    }
+
+    #[test]
+    fn osc8_stamps_cells_and_close_clears() {
+        let mut grid = Grid::new(40, 5);
+        // Open, print, close, print: only the wrapped text carries the id.
+        grid_feed(&mut grid, "\x1b]8;;https://example.com\x07Example\x1b]8;;\x07 plain");
+        let row = &grid.viewport_rows()[0];
+        for (i, cell) in row.cells.iter().enumerate().take(7) {
+            assert_eq!(cell.link, Some(0), "cell {i} inside the link span");
+            assert_eq!(grid.link_uri(0), Some("https://example.com"));
+        }
+        assert_eq!(row.cells[8].link, None, "after the close");
+    }
+
+    #[test]
+    fn osc8_empty_close_and_st_terminator() {
+        let mut grid = Grid::new(40, 5);
+        // `8;` (no URI field) closes; ST-terminated open parses the same.
+        grid_feed(&mut grid, "\x1b]8;;https://a.example\x1b\\A\x1b]8;\x07B");
+        let row = &grid.viewport_rows()[0];
+        assert_eq!(row.cells[0].link, Some(0));
+        assert_eq!(row.cells[1].link, None, "`8;` with no third field closes");
+    }
+
+    #[test]
+    fn osc8_survives_scrollback_and_alt_screen_stays_live() {
+        let mut grid = Grid::new(10, 2);
+        grid_feed(&mut grid, "\x1b]8;;https://scroll.example\x07link\x1b]8;;\x07\r\n");
+        for _ in 0..3 {
+            grid_feed(&mut grid, "filler\r\n");
+        }
+        let scrolled = grid.row(0).expect("row in scrollback");
+        assert_eq!(scrolled.cells[0].link, Some(0), "rows carry links wholesale into history");
+        assert_eq!(grid.link_uri(0), Some("https://scroll.example"));
+        // OSC 8 stays live in the alternate screen (xterm keeps it there).
+        grid_feed(&mut grid, "\x1b[?1049h");
+        grid_feed(&mut grid, "\x1b]8;;https://alt.example\x07alt\x1b]8;;\x07");
+        assert_eq!(grid.viewport_rows()[0].cells[0].link, Some(1));
+        assert_eq!(grid.link_uri(1), Some("https://alt.example"));
     }
 
     #[test]

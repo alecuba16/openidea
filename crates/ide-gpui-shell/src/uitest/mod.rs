@@ -244,6 +244,17 @@ pub enum Action {
     /// The review rail assert: the review hook renders with the diff (1)
     /// or not (0).
     ExpectReviewToolbar(bool),
+    /// Feeds raw bytes into the live terminal pane's grid (the pane's own
+    /// grid.feed, the PTY output path without a PTY) — the terminal link
+    /// verbs' seeding step.
+    TerminalFeedRaw(String),
+    /// Asserts the terminal cell at (row, col) holds a link whose URI
+    /// contains `substr` (OSC 8 target or regex URL).
+    ExpectTerminalCellLink(u32, u32, String),
+    /// Synthesizes a plain left click on the terminal cell at (row, col)
+    /// and asserts the pane emitted OpenUrl (intercepted at the event, the
+    /// OS browser never launches in a uitest run).
+    TerminalClickLink(u32, u32, String),
 }
 
 impl Action {
@@ -307,6 +318,9 @@ impl Action {
             Action::ExpectTimelineRows(_) => "expect_timeline_rows",
             Action::OpenPrDiff(_) => "open_pr_diff",
             Action::ExpectReviewToolbar(_) => "expect_review_toolbar",
+            Action::TerminalFeedRaw(_) => "terminal_feed_raw",
+            Action::ExpectTerminalCellLink(_, _, _) => "expect_terminal_cell_link",
+            Action::TerminalClickLink(_, _, _) => "terminal_click_link",
         }
     }
 }
@@ -670,6 +684,41 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
             "no_review_toolbar" => {
                 no_arg(verb, rest, idx)?;
                 Action::ExpectReviewToolbar(false)
+            }
+            // terminal_feed_raw takes the rest of the line verbatim (escape
+            // sequences included, the editor_type seam rule).
+            "terminal_feed_raw" => Action::TerminalFeedRaw(rest.to_string()),
+            "expect_terminal_cell_link" => {
+                let args: Vec<&str> = rest.splitn(3, ' ').filter(|s| !s.is_empty()).collect();
+                if args.len() != 3 {
+                    return Err(format!("line {}: expect_terminal_cell_link needs <row> <col> <uri-substr>", idx + 1));
+                }
+                let (row, col) = (args[0], args[1]);
+                match (row.parse::<u32>(), col.parse::<u32>()) {
+                    (Ok(row), Ok(col)) => Action::ExpectTerminalCellLink(row, col, args[2].to_string()),
+                    _ => {
+                        return Err(format!(
+                            "line {}: expect_terminal_cell_link needs numeric <row> <col>, got '{row} {col}'",
+                            idx + 1
+                        ));
+                    }
+                }
+            }
+            "terminal_click_link" => {
+                let args: Vec<&str> = rest.splitn(3, ' ').filter(|s| !s.is_empty()).collect();
+                if args.len() != 3 {
+                    return Err(format!("line {}: terminal_click_link needs <row> <col> <uri-substr>", idx + 1));
+                }
+                let (row, col) = (args[0], args[1]);
+                match (row.parse::<u32>(), col.parse::<u32>()) {
+                    (Ok(row), Ok(col)) => Action::TerminalClickLink(row, col, args[2].to_string()),
+                    _ => {
+                        return Err(format!(
+                            "line {}: terminal_click_link needs numeric <row> <col>, got '{row} {col}'",
+                            idx + 1
+                        ));
+                    }
+                }
             }
             "expect_agent_tasks" => {
                 let n = arg(verb, rest, idx)?;

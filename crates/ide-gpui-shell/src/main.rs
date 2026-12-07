@@ -45,7 +45,7 @@ use ide_gpui_shell::search_everywhere::{DoubleShift, SeCategory, SearchEverywher
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
 use ide_gpui_shell::structure::{StructureToolWindow, StructureToolWindowEvent};
 use ide_gpui_shell::tabs::{TabKind, TabsList, close_x_visible, tab_label};
-use ide_gpui_shell::terminal::TerminalPane;
+use ide_gpui_shell::terminal::{TerminalPane, TerminalPaneEvent};
 use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
 use ide_gpui_shell::todo::{TodoToolWindow, TodoToolWindowEvent};
 use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
@@ -626,6 +626,11 @@ impl Shell {
         })
         .detach();
         let terminal: Entity<TerminalPane> = cx.new(|cx| TerminalPane::new(window, cx));
+        cx.subscribe_in(&terminal, window, |shell, _, event, _window, cx| match event {
+            TerminalPaneEvent::Exited(_) => {}
+            TerminalPaneEvent::OpenUrl(url) => shell.open_external_url(url, cx),
+        })
+        .detach();
         let run: Entity<RunPane> = cx.new(|cx| RunPane::new(window, cx));
         let run_host = ide_gpui::platform::ipc::host(cx);
         let run_pane = run.clone();
@@ -3210,6 +3215,38 @@ impl Shell {
         cx.notify();
     }
 
+    /// Opens a terminal link's URL in the system browser (session.ts:200-222
+    /// openExternal: the https? gate, then the OS opener; failure surfaces
+    /// the reference's "Cannot open link" notification). The pane emits the
+    /// event, the shell owns the process spawn so no uitest run ever launches
+    /// a browser (the click is intercepted at this event arm).
+    fn open_external_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            let message = i18n::text_catalogs(cx).tx("Cannot open link", &[]);
+            ide_gpui_shell::notifications::notify(
+                ide_gpui_shell::notifications::NotificationLevel::Warning,
+                &message,
+                None,
+            );
+            return;
+        }
+        let opener = os_opener();
+        let spawned = std::process::Command::new(opener.0)
+            .arg(url)
+            .args(&opener.1)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        if spawned.is_err() {
+            let message = i18n::text_catalogs(cx).tx("Cannot open link", &[]);
+            ide_gpui_shell::notifications::notify(
+                ide_gpui_shell::notifications::NotificationLevel::Error,
+                &message,
+                None,
+            );
+        }
+    }
+
     /// R8-17: whether the workbench finished booting and the uitest queue can
     /// start dispatching. Opening/Failed states have nothing to drive.
     fn is_uitest_ready(&self) -> bool {
@@ -3703,6 +3740,59 @@ impl Shell {
                     Ok(())
                 } else {
                     Err(format!("expect_review_toolbar: review rail renders {got}, expected {want}"))
+                }
+            }
+            // The terminal link verbs: feed the pane's grid raw bytes (the
+            // PTY output path without a PTY), assert a cell holds a link,
+            // and click one — the click routes to the pane's own
+            // handle_mouse_down fold and asserts on the OpenUrl event the
+            // subscription intercepts (no OS browser in a uitest run).
+            Action::TerminalFeedRaw(text) => {
+                let terminal = if let ShellState::Ready { terminal, .. } = &self.state {
+                    terminal.clone()
+                } else {
+                    return Err("terminal_feed_raw: project not open".into());
+                };
+                terminal.update(cx, |pane, cx| pane.uitest_feed_raw(text, cx));
+                Ok(())
+            }
+            Action::ExpectTerminalCellLink(row, col, substr) => {
+                let terminal = if let ShellState::Ready { terminal, .. } = &self.state {
+                    terminal.clone()
+                } else {
+                    return Err("expect_terminal_cell_link: project not open".into());
+                };
+                match terminal.read(cx).uitest_cell_link(*row as usize, *col as usize) {
+                    Some(url) if url.contains(substr.as_str()) => Ok(()),
+                    Some(url) => {
+                        Err(format!("expect_terminal_cell_link: cell ({row},{col}) holds '{url}', expected '{substr}'"))
+                    }
+                    None => Err(format!("expect_terminal_cell_link: cell ({row},{col}) holds no link")),
+                }
+            }
+            Action::TerminalClickLink(row, col, substr) => {
+                let terminal = if let ShellState::Ready { terminal, .. } = &self.state {
+                    terminal.clone()
+                } else {
+                    return Err("terminal_click_link: project not open".into());
+                };
+                match terminal.read(cx).uitest_cell_link(*row as usize, *col as usize) {
+                    Some(url) if !url.contains(substr.as_str()) => {
+                        Err(format!("terminal_click_link: cell ({row},{col}) holds '{url}', expected '{substr}'"))
+                    }
+                    Some(expected) => {
+                        // The pane's own click fold, with the emitted event
+                        // captured instead of routed to the browser.
+                        let mut opened: Option<String> = None;
+                        terminal.update(cx, |pane, cx| {
+                            pane.uitest_click_link(*row as usize, *col as usize, &mut |url| opened = Some(url), cx)
+                        });
+                        match opened {
+                            Some(url) if url == expected => Ok(()),
+                            _ => Err(format!("terminal_click_link: cell ({row},{col}) click emitted no OpenUrl")),
+                        }
+                    }
+                    None => Err(format!("terminal_click_link: cell ({row},{col}) holds no link")),
                 }
             }
             // The Pull Requests verbs (B9): github.pullRequests opens the
@@ -5576,6 +5666,19 @@ impl Render for Shell {
                 .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             );
         root
+    }
+}
+
+/// The system URL opener command: `open` on macOS, `xdg-open` on Linux,
+/// `cmd /C start` on Windows (the shell has no tauri-plugin-opener; this is
+/// the standalone-binary route, session.ts:200's openExternal parity).
+fn os_opener() -> (&'static str, Vec<&'static str>) {
+    if cfg!(target_os = "macos") {
+        ("open", Vec::new())
+    } else if cfg!(target_os = "windows") {
+        ("cmd", vec!["/C", "start", ""])
+    } else {
+        ("xdg-open", Vec::new())
     }
 }
 
