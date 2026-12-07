@@ -251,22 +251,39 @@ _browser slots), dialogs_render, panels (working copies format check
   locale known-failure only. Integration: clean auto-merge (base only
   1 behind). Integrated: nextest 1430/1430 (1424 + 6), locale
   known-failure only.
-  ROUND-3 BRIEFS READY (surveyed by snake + spider, host ops
-  verified fn+line): commit amend-target (vcs-slices/commit-amend/
-  brief.md, 3 ids: toggleAmend checkbox-exists-unregistered,
-  selectAmendTarget + keepAmendCommit hidden; AmendTargetMenu, Amend
-  conflict recovery, owns commit.rs), unavailable-repos banner
-  (vcs-slices/unavailable-banner/brief.md, 0 ids, pure surface over
-  vcs_roots unavailable flag — shell never calls vcs_roots today),
-  branch extras (vcs-slices/branch-extras/brief.md, favorites+update
-- compareBranches/trees + rebaseOnto + checkoutAndRebase; favorites
-  needs host store pair, changelists precedent), copy/open-on-remote
-  (vcs-slices/copy-remote/brief.md, web_links.rs pure model port,
-  only vcs_remotes host op needed, no bindings regen). All four are
-  launchable lanes. On each report: review at source, gate on
-  integrated tree, commit, board, reassign. Iterate until quorum-
-  recheck = 100%, then next area (editor 262 ids, run 188, database
-  73, debugger 69).
+  ROUND-3 LANDED: slice 10 copy/open-on-remote ec39822c2 (snake;
+  5 ids: copyRepositoryPath, copyRemoteLink, openOnRemote,
+  copyBranchName newly registered, log.openInBrowser as
+  LogRowAction::OpenInBrowser "View in Browser" — the log-lane
+  overlap the brief flagged resolved as row action + log_specs
+  palette row. web_links.rs new (HostingKind GitHub/GitLab/
+  Bitbucket, remote_web_url scp/scheme forms, commit/file web urls
+  per hosting w/ #L fragments, repository_paths exact-match in the
+  right fn — brief's key bug avoided, 9 units). Tree menu items +
+  history row menu + OpenCommitInBrowser event. en +2, zh 0 needed.
+  Declared deviation: commit-in-browser uses primary repo
+  upstream/origin, no per-history-window repo (single repo
+  context). Lane gates: fmt, clippy 0 (explicit grep), nextest
+  1439/1439, locale known-failure only. Integration: fast-forward
+  (base = tip), gates re-run on the landed tree.
+  GATE FLAW FOUND + FIXED (coordinator defect, recorded): clippy
+  gates ran as `cargo clippy | tail -2 && nextest` — pipeline exit
+  code was tail's, so a red clippy printed CLIPPY-DONE and the
+  chain continued. The svn dialogs_render brace defect
+  (unused_braces, squid's lane content) was live at tip through 3
+  merges' "green" gates. Caught when snake's copy-remote report
+  flagged 2 "pre-existing" clippy hits its lane had to fix; stash-
+  test at clean base reproduced 3 errors. Fixed by slice 10.
+  RULE: never pipe a gate through tail into && — grep ^error
+  explicitly and let the pipeline fail; tail only for nextest.
+  ROUND-3 IN FLIGHT: commit amend-target (spider,
+  ../gpui-vcs-commitamend), branch extras (squid,
+  ../gpui-vcs-branchextras), unavailable-repos banner (snake,
+  ../gpui-vcs-banner, 0 ids, vcs_roots unavailable flag, real end-
+  to-end fabrication per brief). On each report: review at source,
+  gate on integrated tree (exit-code-safe clippy), commit, board,
+  reassign. Iterate until quorum-recheck = 100%, then next area
+  (editor 262 ids, run 188, database 73, debugger 69).
   KNOWN CATALOG DEBT (pre-existing at HEAD, verified by receiver sweep
   2026-12-07): 66 en / 5 zh tx-receivers missing catalog keys
   (stash/breakpoints/agents lanes — e.g. 'Pop Stash', 'View
