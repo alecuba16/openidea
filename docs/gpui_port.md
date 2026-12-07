@@ -70,6 +70,7 @@ as slices are defined, never delete history — supersede instead.
 | A5-1 branch popup + checkout                                                                | Done    | 4b2dd7f69 (vcs/branches.rs 825 LOC new: pure core popup_rows current-first + locals-before-remotes + byRank sort, filter_rows, next_step guard mapping; BranchPopupOverlay NavPickerOverlay-shape w/ filter + keyboard nav + pluggable BranchPopupRow + uitest_select for A5-2/3; checkout through the guard question Smart/Don't per reviewCheckout, warning close on Conflicts/RestoreFailed, current-branch no-op; main.rs refresh_now + status-bar label reload on checkout, warning notification on unclean landings, vcs.branches action, 3 uitest verbs + branchesPopup overlay name, en +5 keys zh +1 additive; 1301 tests)                                                                                                                                                                                                                                                                                                                       |
 | A5-2 create/rename branch + overwrite guard                                                 | Done    | 0185aa936 (branches.rs +1256/-94: validate_branch_name validateBranchName port w/ prefix-collision naming + NameError key+params, validate_rename, create_form/rename_form, GuardQuestion enum DirtyFiles/LocalBranchAhead/OverwriteBranch w/ diverged retry via CheckoutOptions.diverged; BranchForm create/rename modes w/ inline errors kept-open on host error, checkout + unset-upstream checkboxes; leading New Branch action row (RowAction::NewBranch) + vcs.newBranch action (intellij preset already binds it, keymap parity), row context menu New-from/Rename/Copy; overwrite plan via vcs_merge_base: equal-tip direct overwrite else danger confirm w/ Drop Local Commits, expected_tip through vcs_create_branch; 5 uitest verbs, en +13 zh +4 keys (one coordinator-added Enter a new name), 4 overwrite keys pre-existed; 1307 tests)                                                                                                    |
 | A5-3 branch delete + undo/restore                                                           | Done    | 56af713c2 (branches.rs +425: RowAction::Delete danger menu item, start_delete plain vcs_delete_branch w/ DeletedBranch payload carried, read-first finding: ide-vcs write.rs:1571-1581 already retries -D internally and flags unmerged/unmerged_base so the confirm is an after-the-fact typed guard UnmergedDeleted (Delete Unmerged Branch / Restore), no pre-check; restore via vcs_restore_branch at recorded tip + undo-create via vcs_undo_branch_creation w/ {created, previous_head} capture (previous only when checked out, TS before.headCommit guard); undo offer rides the popup leading row because shell notifications carry no actions (Notification struct title/body/read only, declared); CreationUndone reloads branch label; coordinator fix: temp_repo pins --initial-branch main (env-dependent test failure caught by coordinator gate run, vcs/mod.rs:1521); 3 uitest verbs, en +2 zh +2 new keys + 2 en backfills, 1310 tests) |
+| A5-4 stash (Stashes overlay)                                                                | Done    | a4d5fd934 (vcs/stashes.rs 1567 LOC new: StashesOverlay w/ stash_rows porting model.ts:173 stashLabel WIP-on/On split + relative times, Stash Changes dialog message/keep-index/include-untracked over vcs_stash_push, Unstash dialog entry radios/pop/reinstate-index/as-new-branch over vcs_stash_apply w/ conflict-keeps-entry semantics verified write.rs:1993-1994 (drop only on Done+pop/branch), declared deviation: hard would-be-overwritten abort surfaces Failed not Conflicts, StashQuestion Drop/Clear/Conflicted typed confirm family, vcs.stash+vcs.unstash actions, Changed event refreshes Changes window, 19 uitest verbs, en+zh +2 keys; 1317 tests)                                                                                                                                                                                                                                                                                    |
 
 | github S7 (issues tool window + share/gist) | Not started | scope candidate, survey github.md S7 |
 | Perf audit (busy loops, leaks, live CPU) + UI foundations audit (2026-12-07) | Done | verdicts: PASS on 800%-CPU (idle 0.1%, RSS flat ~200MB, 73 threads; perf/report.md); UI mostly well set (0 hardcoded colors, tx used, focus machinery tested; perf/ui-foundations.md). Fixes: 7565263f5 (agents drain drop-exit, Notify-wake terminal/run drains, NotificationStore cap 200) + c9cba8db3 (tab close real button, tx-wrap automations/settings, tree focus ring) |
@@ -88,12 +89,11 @@ as slices are defined, never delete history — supersede instead.
 
 ## Resume state (updated every session end)
 
-Last session ended clean: tree clean at `56af713c2` (A5-3 delete +
-undo/restore landed: after-the-fact UnmergedDeleted guard, restore +
-undo-create on the popup leading row, notifications-sans-actions declared.
-A5-2 0185aa936, A5-1 4b2dd7f69 before it. Gate 1310/1310 (temp_repo now
-pins --initial-branch main: coordinator caught the env-dependent failure).
-Next: A5-4 stash (M, todo item 1). Swarm: frog idle, reassign or stop.
+Last session ended clean: tree clean at `a4d5fd934` (A5-4 stash landed:
+Stashes overlay w/ create/unstash/drop/clear, conflict-keeps-entry
+verified. A5-3 56af713c2, A5-2 0185aa936, A5-1 4b2dd7f69 before it, gate
+1317/1310-line history. Next: A5-5 fetch/pull/push (M, first streaming
+seam outside run, todo item 1). Swarm: frog idle, reassign or stop.
 Deferred keymap items on record:
 mouse shortcuts, IntelliJ XML import, JSON export, settings search
 dynamicLabels. Deferred UI findings live in perf/ui-foundations.md (spacing
@@ -152,9 +152,9 @@ menu_model ruling, keymap list row kind (risk 13).
    gate 1301/1301). Create/rename DONE `0185aa936` (validate port,
    form modes, LocalBranchAhead fold, overwrite merge-base guard,
    undo-create, 1310/1310, coordinator temp_repo initial-branch fix).
-   Next: stash (M) → fetch/pull/push (M, first streaming seam outside
-   stash (M) → fetch/pull/push (M, first streaming seam outside run) →
-   merge/rebase plain (M). Shares: A5-1/2/3 one BranchWidget popup, A5-5/6
+   Stash DONE `a4d5fd934` (Stashes overlay, 1317/1317). Next: fetch/pull/push
+   (M, first streaming seam outside run) → merge/rebase plain (M).
+   Shares: A5-1/2/3 one BranchWidget popup, A5-5/6
    the vcs_operation streaming seam. CUT rows on record: SVN browser,
    merge editor family, interactive rebase plan UI, worktrees/tags/remotes.
    Deferred-flagged: log+graph (own lane), blame, shelf/patches, DiffEditor
