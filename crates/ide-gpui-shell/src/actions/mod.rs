@@ -470,6 +470,46 @@ pub enum ShellAction {
     CloseOtherTabs,
     /// editor.closeAllTabs (actions.ts:1834): close every unpinned tab.
     CloseAllTabs,
+    /// vcs.rollback (Rollback…, actions.tsx:852, residue A): the
+    /// commit panel's Rollback confirm on the checked paths (TS acts on
+    /// the arbitrary selection; the port's row scope is the standing
+    /// row-scope ruling, selection falls back to the checked rows).
+    OpenRollback,
+    /// vcs.revertResolved (Revert Resolved Changes, conflictsUi.tsx:140,
+    /// residue B): revert the fully-resolved conflict files of the
+    /// stopped merge/rebase/cherry-pick/revert.
+    RevertResolved,
+    /// vcs.mergeRebase (Merge/Rebase, MergeRebaseWidget.tsx, residue B):
+    /// open the stopped-operation banner's Resolve/Continue/Abort flow
+    /// (inert-open at the merge overlay like vcs.merge when no op is
+    /// stopped).
+    OpenMergeRebase,
+    /// vcs.branch (BranchWidget.tsx:203, residue B): the title-widget
+    /// quick-actions group's popup entry point — the Branches popup
+    /// (vcs.update/vcs.commit/... quick actions are the popup's rows).
+    OpenBranchQuickActions,
+    /// vcs.shelf.showDiffNewTab (historyActions.tsx:829, residue B): the
+    /// shelf row's Show Diff in the diff view as a new tab instead of
+    /// the in-place preview.
+    ShelfShowDiffNewTab,
+    /// vcs.worktree.openReview (actions.tsx, worktreeReviews.ts:5, residue
+    /// B): open the github pane's review tab for the current worktree.
+    OpenWorktreeReview,
+    /// vcs.refresh (Refresh VCS Status, actions.tsx:746, residue A): the
+    /// panel header refresh extended to a global VCS refresh.
+    RefreshVcsStatus,
+    /// vcs.showLocalVersion (Show Local Version, StagedEditor.tsx:293,
+    /// staged sibling): open the staged row's working file in the editor
+    /// (the TS staged-editor kind's local jump; parrot's showStagedVersion
+    /// lane owns the staged view itself).
+    ShowLocalVersion,
+    /// vcs.compareWithStagedVersion (Compare with Staged Version,
+    /// StagedEditor.tsx:304, staged sibling): the path's staged index text
+    /// vs the working text (stagingVersions' "local" mapping).
+    CompareWithStagedVersion,
+    /// vcs.showStashes (Show Stashes, actions.tsx:1623, residue A): the
+    /// Stashes overlay list (palette twin of vcs.unstash).
+    ShowStashes,
     /// view.zoomIn / view.zoomOut / view.resetZoom
     /// (appearanceRuntime.ts:162-192): step the persisted
     /// appearance.zoom along ZOOM_STEPS / reset to 100.
@@ -944,6 +984,9 @@ fn install_vcs(cx: &App) {
     // Unstash Changes on the list.
     register(cx, spec("vcs.stash", "Stash Changes…", Some("vcsAvailable"), None, ShellAction::OpenStashCreate));
     register(cx, spec("vcs.unstash", "Unstash Changes…", Some("vcsAvailable"), None, ShellAction::OpenStashList));
+    // vcs.showStashes (Show Stashes, actions.tsx:1623, residue A): the
+    // Stashes overlay list — palette twin of vcs.unstash, same arm.
+    register(cx, spec("vcs.showStashes", "Show Stashes", Some("vcsAvailable"), None, ShellAction::ShowStashes));
     // vcs.shelve / vcs.showShelf (b.md #28, the shelf actions): the Shelf
     // overlay — Shelve Changes opens on the Shelve dialog, Shelf on the
     // list.
@@ -976,6 +1019,19 @@ fn install_vcs(cx: &App) {
     register(
         cx,
         spec("vcs.unshelveSilently", "Unshelve Silently", Some("vcsAvailable"), None, ShellAction::UnshelveSilently),
+    );
+    // vcs.shelf.showDiffNewTab (historyActions.tsx:829, residue tail): the
+    // shelf row's Show Diff in a fresh diff view — the palette arm lands
+    // on the Shelf list, the selected row carries the diff.
+    register(
+        cx,
+        spec(
+            "vcs.shelf.showDiffNewTab",
+            "Show Shelved Diff in New Tab",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::ShelfShowDiffNewTab,
+        ),
     );
     register(
         cx,
@@ -1053,6 +1109,59 @@ fn install_vcs(cx: &App) {
         cx,
         spec("vcs.copyBranchName", "Copy Branch Name", Some("vcsAvailable"), None, ShellAction::CopyBranchName),
     );
+    // vcs.rollback / vcs.revertResolved (actions.tsx:852,
+    // conflictsUi.tsx:140, residue tail): the commit panel's Rollback
+    // confirm over the checked rows, and the conflicts surface's revert
+    // of the fully-resolved files.
+    register(cx, spec("vcs.rollback", "Rollback…", Some("vcsAvailable"), None, ShellAction::OpenRollback));
+    // vcs.showLocalVersion / vcs.compareWithStagedVersion
+    // (StagedEditor.tsx:293/304, staged siblings): the staged row's
+    // working file in the editor, and its staged index text vs the
+    // working text (stagingVersions' "local" mapping).
+    register(
+        cx,
+        spec("vcs.showLocalVersion", "Show Local Version", Some("vcsAvailable"), None, ShellAction::ShowLocalVersion),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.compareWithStagedVersion",
+            "Compare with Staged Version",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::CompareWithStagedVersion,
+        ),
+    );
+    register(
+        cx,
+        spec("vcs.revertResolved", "Revert Resolved Changes", Some("vcsAvailable"), None, ShellAction::RevertResolved),
+    );
+    // vcs.mergeRebase (MergeRebaseWidget.tsx, residue tail): the stopped
+    // operation's Resolve/Continue/Abort widget; the port's banner covers
+    // the stopped ops, the id opens the merge overlay's flow.
+    register(cx, spec("vcs.mergeRebase", "Merge/Rebase", Some("vcsAvailable"), None, ShellAction::OpenMergeRebase));
+    // vcs.branch (BranchWidget.tsx:203, residue tail): the title widget's
+    // quick-actions popup — the Branches popup carries the quick actions
+    // (vcs.update/vcs.commit/... are its rows).
+    register(
+        cx,
+        spec("vcs.branch", "Branch Quick Actions", Some("vcsAvailable"), None, ShellAction::OpenBranchQuickActions),
+    );
+    // vcs.marks (index.ts:239 region, residue tail): the TS gutter-marks
+    // scrollbar contribution; the gpui vendor has no scrollbar-marks API
+    // (declared deviation — registered inert, honest notice on the
+    // report).
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.marks".into(),
+            title: "VCS Marks".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
+    );
     // vcs.fetch / vcs.push / vcs.pull (actions.tsx:685/574/599, when VCS):
     // the remote overlay — Fetch runs at once, Push… / Pull… open their
     // dialogs. The TS ships no preset bindings for the three.
@@ -1064,6 +1173,10 @@ fn install_vcs(cx: &App) {
     // plus the stopped-operation banner. The TS ships no preset
     // bindings for the two.
     register(cx, spec("vcs.merge", "Merge…", Some("vcsAvailable"), None, ShellAction::OpenMerge));
+    // vcs.refresh (Refresh VCS Status, actions.tsx:746, residue tail): the
+    // commit panel header's refreshNow as a palette id — global VCS
+    // refresh (repo state + changes + banner).
+    register(cx, spec("vcs.refresh", "Refresh VCS Status", Some("vcsAvailable"), None, ShellAction::RefreshVcsStatus));
     register(cx, spec("vcs.rebase", "Rebase…", Some("vcsAvailable"), None, ShellAction::OpenRebase));
     // Round-2: interactive rebase (historyActions.tsx:314-335, 630).
     // vcs.log.interactiveRebase runs on the selected log row like the
@@ -1104,6 +1217,20 @@ fn install_vcs(cx: &App) {
     register(cx, spec("vcs.mergeTag", "Merge Tag", Some("vcsAvailable"), None, ShellAction::OpenTagList));
     register(cx, spec("vcs.newWorktree", "New Worktree…", Some("vcsAvailable"), None, ShellAction::OpenWorktreeCreate));
     register(cx, spec("vcs.worktrees", "Worktrees…", Some("vcsAvailable"), None, ShellAction::OpenWorktreeList));
+    // vcs.worktree.openReview (worktreeReviews.ts:5, residue tail): the
+    // current worktree's PR review — the review hook's PR timeline (the
+    // checkout/branch PR); hidden in TS (OPEN_WORKTREE_REVIEW).
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.worktree.openReview".into(),
+            title: "Open Worktree Review".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            run: Some(Box::new(move |_| push(ShellAction::OpenWorktreeReview))),
+            ..Default::default()
+        },
+    );
     register(
         cx,
         spec("vcs.worktree.include", "Edit Files to Copy", Some("vcsAvailable"), None, ShellAction::OpenWorktreeCreate),
@@ -1227,6 +1354,22 @@ fn install_vcs(cx: &App) {
     register(
         cx,
         spec("vcs.showDiffForLines", "Show Diff for Lines", Some(EDITOR_WHEN), None, ShellAction::ShowDiffForLines),
+    );
+    // vcs.gutter (index.ts:239, residue tail): the TS editor context-menu's
+    // Git group id — a pure group header over the gutter actions above
+    // (showDiffForLines / stage / unstage lines), not a runnable verb.
+    // The port has no editor context menu yet; the group registers hidden
+    // and inert so the id exists (the actions it groups are live).
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.gutter".into(),
+            title: "Git".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
     );
     // vcs.annotate (actions.tsx:1108) and the ignore-revision flow
     // (annotateRevision.ts): the blame popup at the caret; palette-only in

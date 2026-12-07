@@ -1587,6 +1587,25 @@ impl VcsToolWindow {
         cx.notify();
     }
 
+    /// The palette arm of vcs.rollback (actions.tsx:852, the residue
+    /// tail): the TS dialog acts on the arbitrary selection; under the
+    /// row-scope ruling the palette's selection source is the checked
+    /// rows (checked_paths, the same set vcs.changelist.* reads). True
+    /// when the dialog opened.
+    pub fn open_rollback_checked(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.rollback.is_some() {
+            return false;
+        }
+        let checked = self.checked_paths();
+        let rows: Vec<FileRow> = self.rows().into_iter().filter(|row| checked.contains(&row.path)).collect();
+        if rows.is_empty() {
+            return false;
+        }
+        self.rollback = Some(RollbackDialog::new(rows));
+        cx.notify();
+        true
+    }
+
     /// The rollback dialog's confirm (RollbackChangesDialog.tsx:127-136):
     /// the plan from rollback_plan runs as one unstage plus one discard op.
     fn confirm_rollback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
