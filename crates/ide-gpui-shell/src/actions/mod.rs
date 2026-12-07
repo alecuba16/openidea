@@ -263,6 +263,10 @@ pub enum ShellAction {
     /// 4): the variant carries the diff action; the ids map one-to-one in
     /// install_diff.
     DiffAction(crate::diff::actions::DiffAction),
+    /// localHistory.putLabel / localHistory.recentChanges / vcs.localHistory
+    /// (localHistoryActions.ts:32-52, actions.tsx:1136-1146): the local
+    /// history lane's rows; KEPT_WITHOUT_GIT, all projectOpen.
+    LocalHistoryAction(crate::history::local::LocalHistoryAction),
     RepeatDocSearch(bool),
     OpenDocSearch(bool),
     ShowHoverAtCaret,
@@ -495,6 +499,7 @@ pub fn install(cx: &mut App) {
     install_editor_keys(cx);
     install_vcs(cx);
     install_diff(cx);
+    install_local_history(cx);
     install_file(cx);
     install_debug(cx);
     install_notebook(cx);
@@ -1299,6 +1304,21 @@ fn install_diff(cx: &App) {
             ..Default::default()
         },
     );
+}
+
+/// The local history rows (localHistoryActions.ts:32-52, the vcs.localHistory
+/// entry actions.tsx:1136-1146): all projectOpen, none gate on repo presence
+/// (KEPT_WITHOUT_GIT, actions.tsx:462 — the store records every save, git or
+/// not).
+fn install_local_history(cx: &App) {
+    use crate::history::local::LocalHistoryAction;
+    for action in [LocalHistoryAction::PutLabel, LocalHistoryAction::RecentChanges, LocalHistoryAction::ShowHistory] {
+        let title = action.action_title(cx);
+        register(
+            cx,
+            spec(action.action_id(), &title, Some("projectOpen"), None, ShellAction::LocalHistoryAction(action)),
+        );
+    }
 }
 
 /// file.* rows beyond the editor's save (diff-plan §1a: file.settings sits

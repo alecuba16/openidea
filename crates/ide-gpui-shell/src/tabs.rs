@@ -15,12 +15,16 @@ pub enum TabKind {
     /// A PR timeline tab (`github.timeline`, github/index.ts:349): the
     /// PR number is the tab's data.
     PrTimeline { number: u32 },
+    /// A Local History tab (`localHistory`, localHistoryKind.ts:11): the
+    /// path whose history it shows is the tab's data.
+    LocalHistory { path: PathBuf },
 }
 
 impl TabKind {
     /// The synthetic-path scheme prefix of each kind.
     pub const AGENTS_SCHEME: &'static str = "agents://session/";
     pub const GITHUB_SCHEME: &'static str = "github://timeline/";
+    pub const LOCAL_HISTORY_SCHEME: &'static str = "localhistory://";
 
     /// The kind a tab key encodes. `sessionKey` is `agent:{task}`
     /// (agents/model.ts:36) but that collides with the tab-key grammar
@@ -38,6 +42,11 @@ impl TabKind {
         {
             return Some(TabKind::PrTimeline { number });
         }
+        if let Some(path) = s.strip_prefix(Self::LOCAL_HISTORY_SCHEME)
+            && !path.is_empty()
+        {
+            return Some(TabKind::LocalHistory { path: PathBuf::from(path) });
+        }
         None
     }
 
@@ -48,6 +57,9 @@ impl TabKind {
             TabKind::File => None,
             TabKind::AgentSession { task } => Some(PathBuf::from(format!("{}{task}", Self::AGENTS_SCHEME))),
             TabKind::PrTimeline { number } => Some(PathBuf::from(format!("{}{number}", Self::GITHUB_SCHEME))),
+            TabKind::LocalHistory { path } => {
+                Some(PathBuf::from(format!("{}{}", Self::LOCAL_HISTORY_SCHEME, path.display())))
+            }
         }
     }
 }
@@ -68,6 +80,16 @@ pub fn tab_label(entry: &TabEntry) -> String {
         && let Ok(number) = number.parse::<u32>()
     {
         return format!("#{number}");
+    }
+    if let Some(path) = s.strip_prefix(TabKind::LOCAL_HISTORY_SCHEME)
+        && !path.is_empty()
+    {
+        // The editor-kind title verbatim (features/vcs/index.ts:516):
+        // "Local History: {baseName}".
+        return format!(
+            "Local History: {}",
+            std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        );
     }
     entry
         .path

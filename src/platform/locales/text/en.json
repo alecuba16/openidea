@@ -7033,5 +7033,22 @@
   "Tag name must not be empty": "Tag name must not be empty",
   "Tag name:": "Tag name:",
   "Tags": "Tags",
-  "Worktrees": "Worktrees"
+  "Worktrees": "Worktrees",
+  "Put Label": "Put Label",
+  "Label name:": "Label name:",
+  "Enter a label name": "Enter a label name",
+  "Recent Changes": "Recent Changes",
+  "No recent changes": "No recent changes",
+  "Show Local History": "Show Local History",
+  "Open a file to show its local history": "Open a file to show its local history",
+  "Nothing recorded before this label": "Nothing recorded before this label",
+  "No local history for this folder yet": "No local history for this folder yet",
+  "No local history for this path yet": "No local history for this path yet",
+  "Label '{label}' added to Local History": "Label '{label}' added to Local History",
+  "Revert {name} to the revision from {time} ({label})?": "Revert {name} to the revision from {time} ({label})?",
+  "Revert {name} to label '{label}'?": "Revert {name} to label '{label}'?",
+  "Revert {n} files under {name} to label '{label}'?": "Revert {n} files under {name} to label '{label}'?",
+  "{name} reverted": "{name} reverted",
+  "{n} files reverted": "{n} files reverted",
+  "Local History: {name}": "Local History: {name}"
 }

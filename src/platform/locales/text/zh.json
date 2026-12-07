@@ -13084,5 +13084,7 @@
   "Remove it anyway, discarding its changes?": "仍要移除并丢弃其中的更改吗？",
   "Repository created": "仓库已创建",
   "Tag '{name}' already exists": "标签“{name}”已存在",
-  "Tag name must not be empty": "标签名称不能为空"
+  "Tag name must not be empty": "标签名称不能为空",
+  "Enter a label name": "输入标签名称",
+  "Local History: {name}": "本地历史记录：{name}"
 }
