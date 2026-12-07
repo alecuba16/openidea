@@ -14,20 +14,29 @@ use std::sync::{Arc, Mutex};
 
 /// Pending PTY output the pane has not folded into its grid yet: the op's
 /// Channel pushes here from the host runtime, the pane drains it in its
-/// executor context (the find/mod.rs bridge pattern).
+/// executor context (the find/mod.rs bridge pattern). The Notify wakes the
+/// pane's drain task on the first push (no idle tick); `notify_one`'s
+/// stored permit means a push racing the drain's take cannot be missed.
 #[derive(Default)]
 pub struct OutputQueue {
     chunks: Mutex<Vec<String>>,
+    notify: tokio::sync::Notify,
 }
 
 impl OutputQueue {
     pub fn push(&self, chunk: String) {
         self.chunks.lock().unwrap().push(chunk);
+        self.notify.notify_one();
     }
 
     /// Takes everything buffered, oldest first.
     pub fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.chunks.lock().unwrap())
+    }
+
+    /// The drain task's wake signal: fires after the first push.
+    pub async fn notified(&self) {
+        self.notify.notified().await;
     }
 }
 

@@ -584,8 +584,11 @@ impl SessionStream {
         self._drain = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
-                let events = this.update(cx, |pane, _cx| pane.queue.take()).ok();
-                let Some(events) = events else { continue };
+                // Drop-exit: a failed update means the pane entity is gone
+                // (run/pane.rs:377's precedent), stop ticking instead of
+                // polling a dead queue forever.
+                let events = this.update(cx, |pane, _cx| pane.queue.take());
+                let Ok(events) = events else { break };
                 if events.is_empty() {
                     continue;
                 }

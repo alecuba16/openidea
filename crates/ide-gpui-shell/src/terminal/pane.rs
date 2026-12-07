@@ -262,8 +262,11 @@ impl TerminalPane {
         cx.notify();
     }
 
-    /// Periodic drain of the session's output queue into the grid, folded in
-    /// on the UI side; the stream handler only pushes into the queue.
+    /// Notify-driven drain of the session's output queue into the grid,
+    /// folded in on the UI side; the stream handler only pushes into the
+    /// queue. A wake parks until the first push, then a DRAIN_INTERVAL
+    /// coalesce window batches a burst into one fold (the old fixed tick
+    /// cost a wakeup every 16ms even when the PTY was idle).
     fn start_drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let queue = session.queue.clone();
@@ -272,6 +275,7 @@ impl TerminalPane {
         let host = ipc::host(cx);
         let drain = cx.spawn_in(window, async move |this, cx| {
             loop {
+                queue.notified().await;
                 cx.background_executor().timer(DRAIN_INTERVAL).await;
                 let chunks = queue.take();
                 let stopped = this.update_in(cx, |pane, _window, cx| {

@@ -259,20 +259,29 @@ struct OpenLine {
 
 /// Pending output the pane has not folded in yet: the op's Channel pushes
 /// here from the host runtime, the pane drains it on the UI side (the
-/// terminal session.rs `OutputQueue` pattern).
+/// terminal session.rs `OutputQueue` pattern). The Notify wakes the pane's
+/// drain task on the first push (no idle tick); `notify_one`'s stored
+/// permit means a push racing the drain's take cannot be missed.
 #[derive(Default)]
 pub struct OutputQueue {
     chunks: Mutex<Vec<OutputChunk>>,
+    notify: tokio::sync::Notify,
 }
 
 impl OutputQueue {
     pub fn push(&self, chunk: OutputChunk) {
         self.chunks.lock().unwrap().push(chunk);
+        self.notify.notify_one();
     }
 
     /// Takes everything buffered, oldest first.
     pub fn take(&self) -> Vec<OutputChunk> {
         std::mem::take(&mut *self.chunks.lock().unwrap())
+    }
+
+    /// The drain task's wake signal: fires after the first push.
+    pub async fn notified(&self) {
+        self.notify.notified().await;
     }
 }
 

@@ -47,16 +47,23 @@ pub struct NotificationStore {
 }
 
 impl NotificationStore {
+    /// Reference cap: the queue keeps the newest 200, drops from the tail.
+    pub const MAX_ITEMS: usize = 200;
+
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Pushes a notification; errors always unread so the badge counts them.
+    /// Items cap at MAX_ITEMS: the oldest beyond the cap drop from the tail,
+    /// so an unread one falling off decrements the badge (accepted: the
+    /// notificationStore.ts list never grows without bound).
     pub fn push(&mut self, level: NotificationLevel, title: String, body: Option<String>) -> Notification {
         self.next_id += 1;
         let notification =
             Notification { id: self.next_id, level, title, body, read: level != NotificationLevel::Error };
         self.items.insert(0, notification.clone());
+        self.items.truncate(Self::MAX_ITEMS);
         notification
     }
 
@@ -470,6 +477,20 @@ mod tests {
         store.clear();
         assert!(store.items().is_empty());
         assert_eq!(store.unread_count(), 0);
+    }
+
+    #[test]
+    fn push_beyond_cap_keeps_newest_200() {
+        let mut store = NotificationStore::new();
+        for i in 0..250 {
+            store.push(NotificationLevel::Info, format!("note {i}"), None);
+        }
+        let items = store.items();
+        assert_eq!(items.len(), NotificationStore::MAX_ITEMS);
+        // Newest first, so ids 51..=250 are the survivors, id 250 on top.
+        assert_eq!(items[0].id, 250);
+        assert_eq!(items[0].title, "note 249");
+        assert_eq!(items.last().unwrap().id, 51);
     }
 
     #[test]
