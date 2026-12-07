@@ -52,6 +52,11 @@ pub fn remote_title(kind: RemoteKind) -> (&'static str, &'static str) {
         RemoteKind::Fetch => ("Fetching", "Fetch"),
         RemoteKind::Pull => ("Updating project", "Update"),
         RemoteKind::Push => ("Pushing", "Push"),
+        // Slice 13's one-shot extras (ops.ts:189-196).
+        RemoteKind::Extra(op) => crate::vcs::git_extras::extra_title(&op),
+        // push-rejected recovery (remoteUi.tsx:1510): the fetch that
+        // precedes reopening the push dialog.
+        RemoteKind::FetchAndReview => ("Fetching", "Fetch"),
     }
 }
 
@@ -62,9 +67,15 @@ pub enum RemoteKind {
     Fetch,
     Pull,
     Push,
+    /// The git-extras' one-shot ops (git_extras.rs).
+    Extra(crate::vcs::git_extras::ExtraOp),
+    /// vcs.push.fetchAndReview's fetch leg (the review reopen follows).
+    FetchAndReview,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `FetchAndReview` carries a `PushSelection` (no `PartialEq` in
+/// ide-vcs), so the action is `Clone + Debug` only.
+#[derive(Clone, Debug)]
 pub enum RemoteAction {
     Fetch,
     OpenPush,
@@ -73,6 +84,21 @@ pub enum RemoteAction {
     SubmitPull,
     Cancel,
     Back,
+    /// vcs.initSubmodules / syncSubmodules / lfsPull / unshallow: run
+    /// straight, no dialog (actions.tsx:701-744).
+    Extra(crate::vcs::git_extras::ExtraOp),
+    /// vcs.push.fetchAndReview's rejected-push recovery leg.
+    FetchAndReview {
+        selection: ide_vcs::PushSelection,
+    },
+    /// vcs.pullRemoteBranch (branchOps.ts:1066): the split tracked ref.
+    PullFrom {
+        remote: String,
+        branch: String,
+        rebase: bool,
+    },
+    /// vcs.showConsole (actions.tsx:1249): the output view, no op.
+    ShowConsole,
 }
 
 /// The host op for a UI request (ops.ts runRemote's op construction).
@@ -87,6 +113,14 @@ pub enum RemoteRequest {
     /// the resolved selection and the force-with-lease / set-upstream
     /// options (pushInspection.tsx:122 selectedPushOperation).
     Push { selection: ide_vcs::PushSelection, force_with_lease: bool, set_upstream: bool },
+    /// The one-shot extras (actions.tsx:701-744): no report, progress
+    /// and done titles only.
+    Extra(crate::vcs::git_extras::ExtraOp),
+    /// fetchAndReviewPush (remoteUi.tsx:1510): fetch the rejected
+    /// push's target, then reopen the push view for the review.
+    FetchAndReview { selection: ide_vcs::PushSelection },
+    /// pullRemoteBranch (branchOps.ts:1066): the split tracking ref.
+    PullFrom { remote: String, branch: String, rebase: bool },
 }
 
 impl RemoteRequest {
@@ -95,6 +129,9 @@ impl RemoteRequest {
             RemoteRequest::Fetch => RemoteKind::Fetch,
             RemoteRequest::Pull { .. } => RemoteKind::Pull,
             RemoteRequest::Push { .. } => RemoteKind::Push,
+            RemoteRequest::Extra(op) => RemoteKind::Extra(*op),
+            RemoteRequest::FetchAndReview { .. } => RemoteKind::FetchAndReview,
+            RemoteRequest::PullFrom { .. } => RemoteKind::Pull,
         }
     }
 
@@ -111,6 +148,14 @@ impl RemoteRequest {
                 tags: None,
                 no_verify: false,
                 inspected: None,
+            },
+            RemoteRequest::Extra(op) => op.remote_op(),
+            RemoteRequest::FetchAndReview { selection } => RemoteOp::FetchPushTarget { selection: selection.clone() },
+            RemoteRequest::PullFrom { remote, branch, rebase } => RemoteOp::PullFrom {
+                remote: remote.clone(),
+                branches: vec![branch.clone()],
+                rebase: Some(*rebase),
+                options: Default::default(),
             },
         }
     }
@@ -283,7 +328,9 @@ impl SyncBadge {
 }
 
 /// What the overlay tells the shell.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `PushSelection` (ide-vcs) carries no `PartialEq`, so the event is
+/// `Clone + Debug` only.
+#[derive(Clone, Debug)]
 pub enum RemoteEvent {
     /// The op finished: the notification title plus the report lines
     /// (runRemote's done notice).
@@ -297,9 +344,11 @@ pub enum RemoteEvent {
         message: String,
     },
     /// The push was rejected (ops.ts isPushRejected): the shell
-    /// notifies; the recovery rounds are a declared non-goal.
+    /// surfaces the recovery round (fetchAndReviewPush, remoteUi.tsx:1510).
     PushRejected {
         message: String,
+        /// The rejected push's selection, the fetch-and-review input.
+        selection: ide_vcs::PushSelection,
     },
     Closed,
 }
@@ -347,6 +396,12 @@ pub struct RemoteOverlay {
     choices: Option<ide_vcs::PushTargetChoices>,
     /// The last observed badge (BranchInfo + check-incoming).
     badge: SyncBadge,
+    /// The pending review round (fetchAndReviewPush): the fetch's
+    /// Done folds this back into the push view.
+    review_selection: Option<ide_vcs::PushSelection>,
+    /// The last submitted push selection, the rejected round's
+    /// recovery input (pushReviewTarget).
+    last_push_selection: Option<ide_vcs::PushSelection>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -390,6 +445,8 @@ impl RemoteOverlay {
             pull_rebase: false,
             choices: None,
             badge: SyncBadge::default(),
+            review_selection: None,
+            last_push_selection: None,
         };
         this.refresh_push_choices(window, cx);
         this.refresh_badge(cx);
@@ -559,6 +616,15 @@ impl RemoteOverlay {
                             lines.push(done.to_string());
                         }
                         this.output.extend(lines.iter().cloned());
+                        // The review round's second leg (fetchAndReviewPush):
+                        // the fetch finished, reopen the push view on the
+                        // same selection so the review happens there.
+                        if kind == RemoteKind::FetchAndReview {
+                            if let Some(selection) = this.review_selection.take() {
+                                this.last_push_selection = Some(selection);
+                            }
+                            this.view = RemoteView::Push;
+                        }
                         cx.emit(RemoteEvent::Done { kind, title: done.to_string(), lines });
                     }
                     Err(e) => {
@@ -566,7 +632,15 @@ impl RemoteOverlay {
                         let rejected = kind == RemoteKind::Push && is_push_rejected(&message);
                         if rejected {
                             this.output.push(message.clone());
-                            cx.emit(RemoteEvent::PushRejected { message });
+                            let selection =
+                                this.last_push_selection.clone().unwrap_or_else(|| ide_vcs::PushSelection {
+                                    branch: None,
+                                    revision: None,
+                                    remote: String::new(),
+                                    target: String::new(),
+                                    special_ref: false,
+                                });
+                            cx.emit(RemoteEvent::PushRejected { message, selection });
                         } else if e.kind == ide_core::error::ErrorKind::Cancelled {
                             let tx = i18n::text_catalogs(cx);
                             this.output.push(tx.tx("Cancelled", &[]));
@@ -610,11 +684,13 @@ impl RemoteOverlay {
             return;
         }
         let branch = self.choices.as_ref().and_then(|choices| choices.branch.clone());
+        let selection = ide_vcs::PushSelection { branch, revision: None, remote, target, special_ref: false };
         let request = RemoteRequest::Push {
-            selection: ide_vcs::PushSelection { branch, revision: None, remote, target, special_ref: false },
+            selection: selection.clone(),
             force_with_lease: self.push_force,
             set_upstream: self.push_setup_upstream,
         };
+        self.last_push_selection = Some(selection);
         self.start(request, cx);
     }
 
@@ -733,6 +809,22 @@ impl RemoteOverlay {
             RemoteAction::SubmitPush => self.submit_push(cx),
             RemoteAction::SubmitPull => self.submit_pull(cx),
             RemoteAction::Cancel => self.cancel(cx),
+            RemoteAction::Extra(op) => self.start(RemoteRequest::Extra(op), cx),
+            RemoteAction::FetchAndReview { selection } => {
+                // fetchAndReviewPush (remoteUi.tsx:1510): fetch the
+                // rejected target; Done reopens the push view below.
+                self.review_selection = Some(selection.clone());
+                self.start(RemoteRequest::FetchAndReview { selection }, cx);
+            }
+            RemoteAction::PullFrom { remote, branch, rebase } => {
+                self.start(RemoteRequest::PullFrom { remote, branch, rebase }, cx);
+            }
+            RemoteAction::ShowConsole => {
+                // vcs.showConsole (actions.tsx:1249): the output view
+                // without starting anything.
+                self.view = RemoteView::Running;
+                cx.notify();
+            }
             RemoteAction::Back => {
                 self.view = RemoteView::Idle;
                 cx.notify();
@@ -765,9 +857,12 @@ impl RemoteOverlay {
             .rounded(px(IslandsTheme::RADIUS.small))
             .when(enabled, |s| s.hover(|s| s.bg(theme.palette.bg_stripe_hover)).text_color(theme.ink()))
             .when(!enabled, |s| s.text_color(theme.ink_faint()))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                if this.request.is_none() {
-                    this.run_action(action, window, cx);
+            .on_click(cx.listener({
+                let action = action.clone();
+                move |this, _: &ClickEvent, window, cx| {
+                    if this.request.is_none() {
+                        this.run_action(action.clone(), window, cx);
+                    }
                 }
             }))
             .child(
