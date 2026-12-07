@@ -22,6 +22,12 @@
 //!                             `cmd` (mac), `super`, or `win`.
 //! click_vcs <name>            activate the visible VCS change row named <name>
 //!                             (last path segment), same routing as a click
+//! commit_amend_on/off          flip the commit panel's Amend checkbox
+//! amend_target_open            open the commit panel's amend-target picker
+//! amend_target_select_last     pick "Amend Last Commit" (picker row 0)
+//! amend_target_select_n <n>    pick picker row <n> (1-based over earlier)
+//! expect_amend_target <label>  assert the amend strip's target label
+//! amend_keep                   accept the standing amend-conflict recovery
 //! se_open                     open Search Everywhere
 //! settings_page <title>       switch the open settings overlay to the page
 //!                             named <title> (the page-list click path)
@@ -353,6 +359,17 @@ pub enum Action {
     /// Commit Changelist on the selected list (fix-brief D3): the list's
     /// paths become the commit panel's checks and the Commit window opens.
     ChangelistCommit,
+    /// The commit panel's Amend checkbox flip (this lane): 1 on, 0 off.
+    CommitAmend(bool),
+    /// Opens the commit panel's amend-target picker (this lane).
+    AmendTargetOpen,
+    /// Picks picker row <n> (0 = "Amend Last Commit"); "last" also means 0.
+    AmendTargetSelect(u8),
+    /// Asserts the amend strip's target label (the chosen summary, or the
+    /// action title when no target stands).
+    ExpectAmendTarget(String),
+    /// Accepts the standing amend-conflict recovery offer, if any.
+    AmendKeep,
     /// The list's pending confirm select: 0 ok, 1 cancel (b.md #29).
     ChangelistSelectConfirm(u8),
     /// The Patch overlay open (b.md #30): 1 Create, 2 Apply.
@@ -710,6 +727,23 @@ impl Action {
             Action::ChangelistSetActive => "changelist_set_active",
             Action::ChangelistAskDelete => "changelist_ask_delete",
             Action::ChangelistCommit => "changelist_commit",
+            Action::CommitAmend(on) => {
+                if *on {
+                    "commit_amend_on"
+                } else {
+                    "commit_amend_off"
+                }
+            }
+            Action::AmendTargetOpen => "amend_target_open",
+            Action::AmendTargetSelect(n) => {
+                if *n == 0 {
+                    "amend_target_select_last"
+                } else {
+                    "amend_target_select_n"
+                }
+            }
+            Action::ExpectAmendTarget(_) => "expect_amend_target",
+            Action::AmendKeep => "amend_keep",
             Action::ChangelistSelectConfirm(_) => "changelist_select_confirm",
             Action::PatchOpen(_) => "patch_open",
             Action::PatchToggleCreateFile(_) => "patch_toggle_create_file",
@@ -1435,6 +1469,17 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
             "changelist_set_active" => Action::ChangelistSetActive,
             "changelist_ask_delete" => Action::ChangelistAskDelete,
             "changelist_commit" => Action::ChangelistCommit,
+            "commit_amend_on" => Action::CommitAmend(true),
+            "commit_amend_off" => Action::CommitAmend(false),
+            "amend_target_open" => Action::AmendTargetOpen,
+            "amend_target_select_last" => Action::AmendTargetSelect(0),
+            "amend_target_select_n" => Action::AmendTargetSelect(
+                arg(verb, rest, idx)?
+                    .parse::<u8>()
+                    .map_err(|_| format!("line {}: amend_target_select_n needs a row number", idx + 1))?,
+            ),
+            "expect_amend_target" => Action::ExpectAmendTarget(arg(verb, rest, idx)?.to_string()),
+            "amend_keep" => Action::AmendKeep,
             "changelist_select_confirm" => {
                 let n = arg(verb, rest, idx)?;
                 match n.parse::<u8>() {

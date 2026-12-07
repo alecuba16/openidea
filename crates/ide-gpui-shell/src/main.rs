@@ -6140,6 +6140,54 @@ impl Shell {
                 overlay.update(cx, |overlay, cx| overlay.request_commit(cx));
                 Ok(())
             }
+            Action::CommitAmend(on) => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    let vcs = vcs.clone();
+                    vcs.update(cx, |vcs, cx| vcs.toggle_amend(*on, window, cx));
+                    Ok(())
+                } else {
+                    Err("commit_amend: workbench not ready".into())
+                }
+            }
+            Action::AmendTargetOpen => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    let vcs = vcs.clone();
+                    vcs.update(cx, |vcs, cx| vcs.open_amend_picker("", window, cx));
+                    Ok(())
+                } else {
+                    Err("amend_target_open: workbench not ready".into())
+                }
+            }
+            Action::AmendTargetSelect(n) => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    let vcs = vcs.clone();
+                    vcs.update(cx, |vcs, cx| vcs.uitest_amend_select(*n, window, cx))
+                } else {
+                    Err("amend_target_select: workbench not ready".into())
+                }
+            }
+            Action::ExpectAmendTarget(want) => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    let vcs = vcs.clone();
+                    let label = vcs.update(cx, |vcs, cx| vcs.uitest_amend_label(cx));
+                    if label == *want {
+                        Ok(())
+                    } else {
+                        Err(format!("expect_amend_target: got '{label}', want '{want}'"))
+                    }
+                } else {
+                    Err("expect_amend_target: workbench not ready".into())
+                }
+            }
+            Action::AmendKeep => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    let vcs = vcs.clone();
+                    vcs.update(cx, |vcs, cx| vcs.accept_amend_recovery(window, cx));
+                    Ok(())
+                } else {
+                    Err("amend_keep: workbench not ready".into())
+                }
+            }
             Action::ChangelistSelectConfirm(which) => {
                 let Some(overlay) = self.changelists_overlay.clone() else {
                     return Err("changelist_select_confirm: the Changelists overlay is not open".into());
@@ -7876,6 +7924,30 @@ impl Shell {
             A::ActivateStructure => self.activate_structure(window, cx),
             A::ActivateCommit => self.activate_left_window(LeftWindow::Commit, window, cx),
             A::OpenBranchesPopup => self.open_branches_popup(window, cx),
+            // vcs.toggleAmend / vcs.selectAmendTarget / vcs.keepAmendCommit
+            // (actions.tsx:510/524/532): all act on the Commit tool window's
+            // panel; outside Ready there is no panel to act on.
+            A::ToggleAmend => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    let vcs = vcs.clone();
+                    vcs.update(cx, |vcs, cx| {
+                        let on = !vcs.amend_enabled();
+                        vcs.toggle_amend(on, window, cx);
+                    });
+                }
+            }
+            A::SelectAmendTarget => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    let vcs = vcs.clone();
+                    vcs.update(cx, |vcs, cx| vcs.open_amend_picker("", window, cx));
+                }
+            }
+            A::KeepAmendCommit => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    let vcs = vcs.clone();
+                    vcs.update(cx, |vcs, cx| vcs.accept_amend_recovery(window, cx));
+                }
+            }
             A::OpenNewBranchForm => self.open_new_branch_form(window, cx),
             A::OpenStashCreate => self.open_stashes(true, window, cx),
             A::OpenStashList => self.open_stashes(false, window, cx),

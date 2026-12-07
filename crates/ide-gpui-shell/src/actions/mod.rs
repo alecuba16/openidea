@@ -71,6 +71,15 @@ pub enum ShellAction {
     /// vcs.branches (Branches…, actions.tsx:1151): open the Git
     /// Branches popup over `vcs_branches`.
     OpenBranchesPopup,
+    /// vcs.toggleAmend (actions.tsx:510): flips the commit panel's Amend
+    /// checkbox; toggled state lives in the panel.
+    ToggleAmend,
+    /// vcs.selectAmendTarget (amendTargets.ts:5, hidden): opens the commit
+    /// panel's amend-target picker.
+    SelectAmendTarget,
+    /// vcs.keepAmendCommit (changeOps.tsx:65, hidden): accepts the pending
+    /// amend-conflict recovery.
+    KeepAmendCommit,
     /// vcs.newBranch (New Branch…, BranchWidget.tsx:209): open the Create
     /// form of the branches popup (source = HEAD). Runs the popup's own
     /// open when the popup is up; from elsewhere it opens the popup on
@@ -859,6 +868,35 @@ fn install_vcs(cx: &App) {
     // vcs.branches (actions.tsx:1151, title "Branches…", when VCS): opens
     // the Git Branches popup (A5-1); the TS ships no preset binding.
     register(cx, spec("vcs.branches", "Branches…", Some("vcsAvailable"), None, ShellAction::OpenBranchesPopup));
+    // vcs.toggleAmend (actions.tsx:510, when VCS): flips the commit panel's
+    // Amend checkbox; no preset binding in TS.
+    register(cx, spec("vcs.toggleAmend", "Amend", Some("vcsAvailable"), None, ShellAction::ToggleAmend));
+    // vcs.selectAmendTarget (amendTargets.ts:5, hidden like actions.tsx:524):
+    // the picker's programmatic entry.
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.selectAmendTarget".into(),
+            title: "Choose Commit to Amend".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            run: Some(Box::new(move |_| push(ShellAction::SelectAmendTarget))),
+            ..Default::default()
+        },
+    );
+    // vcs.keepAmendCommit (changeOps.tsx:65, hidden like actions.tsx:532):
+    // accepts the pending amend-conflict recovery.
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.keepAmendCommit".into(),
+            title: "Create Amend Commit Anyway".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            run: Some(Box::new(move |_| push(ShellAction::KeepAmendCommit))),
+            ..Default::default()
+        },
+    );
     // vcs.newBranch (New Branch…, BranchWidget.tsx:209): the Create form
     // with no source row. The preset JSONs already carry the TS binding
     // parity (intellij ⌥⌘N, BranchWidget.tsx:333 shares it with Inline);

@@ -5,6 +5,7 @@
 //! the Commit button (`vcs_commit`). Amend, staging actions, diffs and
 //! Commit and Push are non-goals.
 
+pub mod amend_target;
 pub mod blame;
 pub mod branches;
 pub mod changelists;
@@ -28,7 +29,8 @@ use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::{Sizable, checkbox::Checkbox};
+use gpui_kit::component::{Icon, Sizable, checkbox::Checkbox};
+use gpui_kit::gpui::Entity;
 use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
@@ -478,6 +480,22 @@ pub struct VcsToolWindow {
     /// The amend preview: HEAD's id/summary while Amend is on (setAmend's
     /// vcsLog read, commitStore.ts:470+); the loading state is the empty box.
     amend_preview: Option<commit::AmendPreview>,
+    /// The chosen amend target (amendTarget, commitStore.ts:46): the
+    /// earlier commit Amend rewrites, with the head snapshot taken when it
+    /// was chosen (EarlierAmend). None = plain HEAD amend.
+    amend_target: Option<amend_target::EarlierAmend>,
+    /// The last amend-target list load (loadAmendTargets' answer), kept for
+    /// the choice resolution while the picker is open.
+    amend_targets_cache: Option<amend_target::LoadedTargets>,
+    /// The amend-target picker while it is open (AmendTargetMenu's Popup).
+    amend_picker: Option<Entity<amend_target::AmendPickerOverlay>>,
+    /// The target-list load while the picker is open, so it is not dropped.
+    _amend_targets: Option<Task<()>>,
+    /// The amend-conflict recovery offer while it stands (offerAmendRecovery,
+    /// changeOps.tsx:84-104): the prepared commit id; the shell's
+    /// notification surface carries no action buttons, so the offer is a
+    /// row in the amend strip instead of a notification action.
+    amend_recovery: Option<String>,
     /// The author-input tasks' home; inputs are read at commit time.
     author_input: gpui_kit::gpui::Entity<gpui_kit::component::input::InputState>,
     author_date_input: gpui_kit::gpui::Entity<gpui_kit::component::input::InputState>,
@@ -589,6 +607,11 @@ impl VcsToolWindow {
             draft_message: String::new(),
             amend_head_message: String::new(),
             amend_preview: None,
+            amend_target: None,
+            amend_targets_cache: None,
+            amend_picker: None,
+            _amend_targets: None,
+            amend_recovery: None,
             author_input,
             author_date_input,
             checks_result: None,
@@ -877,7 +900,7 @@ impl VcsToolWindow {
                 })
                 .collect();
             let host = ipc::host(cx);
-            let options = commit::commit_options(&plan, &self.settings);
+            let options = commit::commit_options(&plan, &self.settings, None);
             let paths: Vec<std::path::PathBuf> =
                 plan.stage.iter().map(|p| std::path::PathBuf::from(p.as_str())).collect();
             let limit = commit::DEFAULTS.large_file_limit();
@@ -921,6 +944,11 @@ impl VcsToolWindow {
         let plan = self.commit_plan();
         let message = self.message.read(cx).value().to_string();
         self.commit_note = None;
+        // The amend-target guard (changeOps.tsx:274-278) runs where the
+        // current head is readable: inside the commit task below. A target
+        // only rides the commit when the repo root still matches and the
+        // head has not moved; a mismatch shows the notice instead.
+        let target = self.amend_target.clone();
         cx.notify();
         let settings = self.settings.clone();
         let author = self.author_input.read(cx).value().to_string();
@@ -932,11 +960,81 @@ impl VcsToolWindow {
             },
             ..settings
         };
+        // commitSelection.ts:274-298: the target folded into CommitOptions,
+        // with the guard and the protected-remote read inside the task
+        // (the head must be read at commit time, the branches alongside).
         let host = ipc::host(cx);
         let remembered = message.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let result = commit::run_commit(&host, message, &plan, &settings).await;
+            let (amend_target, guard_error) = match target {
+                Some(t) => {
+                    let host = host.clone();
+                    let inner = host.clone();
+                    let info =
+                        host.runtime
+                            .clone()
+                            .spawn(async move {
+                                ide_host::ops::vcs::vcs_branch_info(&inner, WindowRegistry::MAIN, None).await
+                            })
+                            .await
+                            .ok()
+                            .and_then(|r| r.ok());
+                    let root = commit::primary_repo(&host).await;
+                    match root.map(|root| (info, root)) {
+                        Some((info, root)) => {
+                            let guard = amend_target::amend_target_guard(
+                                &[root],
+                                &t.root,
+                                info.as_ref().and_then(|i| i.head_commit.as_deref()),
+                                &t.head.commit,
+                            );
+                            match guard {
+                                Ok(()) => {
+                                    let host2 = host.clone();
+                                    let host3 = host2.clone();
+                                    let patterns = host2
+                                        .blocking(move || {
+                                            let project = host3.project(WindowRegistry::MAIN)?;
+                                            Ok(project.settings.effective().vcs.git.protected_branches.clone())
+                                        })
+                                        .await
+                                        .unwrap_or_else(|_| "master; main".into());
+                                    let branches = ide_host::ops::vcs::vcs_branches(&host, WindowRegistry::MAIN, None)
+                                        .await
+                                        .unwrap_or_default();
+                                    let protected = branches
+                                        .iter()
+                                        .filter(|b| amend_target::is_protected_remote_branch(b, &patterns))
+                                        .map(|b| b.name.clone())
+                                        .collect();
+                                    (
+                                        Some(ide_vcs::AmendTarget {
+                                            commit: t.commit.id.clone(),
+                                            head: t.head.clone(),
+                                            protected_branches: protected,
+                                        }),
+                                        None,
+                                    )
+                                }
+                                Err(error) => (None, Some(error)),
+                            }
+                        }
+                        None => (None, Some(amend_target::AmendGuardError::RepositoryChanged)),
+                    }
+                }
+                None => (None, None),
+            };
+            let result = commit::run_commit(&host, message, &plan, &settings, amend_target.as_ref()).await;
             let _ = this.update_in(cx, |vcs, _window, cx| {
+                if let Some(error) = guard_error {
+                    // changeOps.tsx:283-289: the guard's notice, the commit
+                    // did not run; the target is gone with the mismatch.
+                    vcs.commit_note = Some(tx(cx, error.key(), &[]));
+                    vcs.commit_failed = true;
+                    vcs.amend_target = None;
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(CommitResult::Committed { files, head }) => {
                         // finishCommitDraft: the message clears, the committed
@@ -952,6 +1050,8 @@ impl VcsToolWindow {
                         vcs.commit_failed = false;
                         vcs.checks_result = None;
                         vcs.committed_anyway = false;
+                        vcs.amend_target = None;
+                        vcs.amend_recovery = None;
                         vcs.refresh(cx);
                         // pushAfterCommit (commitUi.ts:97): the push of the
                         // just-made commit follows a Commit and Push.
@@ -962,6 +1062,13 @@ impl VcsToolWindow {
                     Ok(CommitResult::Failed(message)) => {
                         vcs.commit_note = Some(message);
                         vcs.commit_failed = true;
+                    }
+                    Ok(CommitResult::AmendConflict { commit }) => {
+                        // offerAmendRecovery (changeOps.tsx:84-104): the
+                        // strip's recovery row; setAmend(false) after keep.
+                        vcs.commit_note = None;
+                        vcs.commit_failed = false;
+                        vcs.amend_recovery = Some(commit);
                     }
                     Err(e) => {
                         vcs.commit_note = Some(e.to_string());
@@ -991,7 +1098,7 @@ impl VcsToolWindow {
     /// HEAD's message through vcs_log (the reference's single-root read) and
     /// swaps it into the box, keeping the draft; unchecking restores the draft
     /// unless the amend message was edited (amendData, :409-411).
-    fn toggle_amend(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_amend(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.amend = on;
         if !on {
             let (message, _) = commit::amend_message_swap(
@@ -1002,6 +1109,8 @@ impl VcsToolWindow {
             );
             self.amend_preview = None;
             self.amend_head_message.clear();
+            self.amend_target = None;
+            self.amend_recovery = None;
             self.message.update(cx, |state, cx| state.set_value(message, window, cx));
             cx.notify();
             return;
@@ -1044,6 +1153,189 @@ impl VcsToolWindow {
             });
         });
         self._amend_load = Some(load);
+    }
+
+    /// Opens the amend-target picker (AmendTargetMenu's chevron,
+    /// vcs.selectAmendTarget's entry): the load runs on the host runtime
+    /// (loadAmendTargets, amendTargets.ts:23-52) and lands in the overlay.
+    pub fn open_amend_picker(&mut self, _initial_query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self._commit.is_some() || self.amend_picker.is_some() {
+            return; // the reference disables the button while committing
+        }
+        let picker = cx.new(|cx| amend_target::AmendPickerOverlay::loading(false, window, cx));
+        cx.subscribe_in(&picker, window, |vcs, _, event: &amend_target::AmendPickerEvent, window, cx| {
+            match event {
+                amend_target::AmendPickerEvent::Choose(value) => {
+                    vcs.amend_picker = None;
+                    vcs.apply_amend_choice(value.clone(), window, cx);
+                }
+                amend_target::AmendPickerEvent::Closed => vcs.amend_picker = None,
+            }
+            cx.notify();
+        })
+        .detach();
+        picker.update(cx, |p, cx| p.focus_input(window, cx));
+        self.amend_picker = Some(picker);
+        cx.notify();
+        // loadAmendTargets (amendTargets.ts:23-52): branch info guard,
+        // first-parent log of 20, protected remotes' merge bases; the pure
+        // fold lives in amend_target.
+        let host = ipc::host(cx);
+        let load = cx.spawn_in(window, async move |this, cx| {
+            let inner = host.clone();
+            let runtime = host.runtime.clone();
+            let result = runtime.spawn(async move { amend_target::load(&inner, WindowRegistry::MAIN).await }).await;
+            let _ = this.update_in(cx, |vcs: &mut VcsToolWindow, _window, cx| {
+                if let Ok(Some(loaded)) = result {
+                    vcs.amend_targets_cache = Some(loaded.clone());
+                    if let Some(picker) = vcs.amend_picker.clone() {
+                        picker.update(cx, |p, cx| p.set_targets(Some(loaded.targets), cx));
+                    }
+                } else if let Some(picker) = vcs.amend_picker.clone() {
+                    picker.update(cx, |p, cx| p.set_targets(None, cx));
+                }
+                cx.notify();
+            });
+        });
+        self._amend_targets = Some(load);
+    }
+
+    /// Applies the picker's choice (SELECT_AMEND_TARGET's run, setAmend with
+    /// target, commitStore.ts:424-456): the last commit clears any target,
+    /// an earlier commit becomes it and its message seeds the box (the
+    /// draft is kept like the plain amend swap).
+    fn apply_amend_choice(&mut self, value: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(loaded) = self.amend_targets_cache.clone() else {
+            // No list loaded yet: nothing to choose from.
+            return;
+        };
+        let targets = loaded.targets;
+        match value.and_then(|id| targets.earlier.iter().find(|c| c.id == id).cloned()) {
+            Some(commit) => {
+                let Some(latest) = targets.latest.clone() else { return };
+                let head = ide_vcs::HistoryTip {
+                    branch: match self.branch {
+                        Some(BranchState::On(ref name)) => Some(name.clone()),
+                        _ => None,
+                    },
+                    commit: latest.id.clone(),
+                };
+                self.amend_target =
+                    Some(amend_target::EarlierAmend { root: loaded.root, head, commit: commit.clone() });
+                self.draft_message = self.message.read(cx).value().to_string();
+                self.amend_head_message = commit.message.clone();
+                self.amend_preview = Some(commit::AmendPreview {
+                    head: commit.id.clone(),
+                    message: commit.message.clone(),
+                    summary: commit.summary.lines().next().unwrap_or("").to_string(),
+                });
+                self.message.update(cx, |state, cx| state.set_value(commit.message.clone(), window, cx));
+            }
+            None => {
+                // "Amend Last Commit": the plain HEAD amend.
+                self.amend_target = None;
+                if !self.settings.amend {
+                    self.toggle_amend(true, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The target button's label (AmendTargetMenu.tsx:42-48): the chosen
+    /// target's summary, or the action title when no target stands.
+    fn amend_label(&self, cx: &Context<Self>) -> String {
+        self.amend_target
+            .as_ref()
+            .map(|t| t.commit.summary.lines().next().unwrap_or("").to_string())
+            .unwrap_or_else(|| tx(cx, "Choose Commit to Amend", &[]))
+    }
+
+    /// The Amend checkbox's state (vcs.toggleAmend's toggled read).
+    pub fn amend_enabled(&self) -> bool {
+        self.settings.amend
+    }
+
+    /// Accepts the standing recovery offer, if any (vcs.keepAmendCommit's
+    /// run; the strip row and this action share keep_amend_commit).
+    pub fn accept_amend_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(commit) = self.amend_recovery.clone() {
+            self.keep_amend_commit(commit, window, cx);
+        }
+    }
+
+    /// uitest amend_target_select: pick the picker's visible row <n>
+    /// (0 = "Amend Last Commit"); needs the loaded list and the open picker.
+    pub fn uitest_amend_select(&mut self, n: u8, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(picker) = self.amend_picker.clone() else {
+            return Err("amend_target_select: the picker is not open".into());
+        };
+        let value = picker.update(cx, |p, _cx| {
+            p.visible_rows()
+                .get(n as usize)
+                .map(|row| row.value.clone())
+                .ok_or_else(|| format!("amend_target_select: no row {}", n))
+        })?;
+        self.amend_picker = None;
+        self.apply_amend_choice(value, window, cx);
+        Ok(())
+    }
+
+    /// uitest expect_amend_target: the strip's target label.
+    pub fn uitest_amend_label(&mut self, cx: &mut Context<Self>) -> String {
+        self.amend_label(cx)
+    }
+
+    /// The recovery accept (keepPreparedAmend, changeOps.tsx:112-135):
+    /// keep the prepared amend commit via `vcs_keep_amend_commit`, then
+    /// setAmend(false) (the conflict branch, :432-436).
+    fn keep_amend_commit(&mut self, commit: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self._commit.is_some() {
+            return; // the reference's busy gate
+        }
+        self.amend_recovery = None;
+        cx.notify();
+        let host = ipc::host(cx);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let inner = host.clone();
+            let repo = commit::primary_repo(&host).await;
+            let result = host
+                .runtime
+                .clone()
+                .spawn(async move {
+                    ide_host::ops::vcs::vcs_keep_amend_commit(
+                        &inner,
+                        WindowRegistry::MAIN,
+                        repo.unwrap_or_default(),
+                        commit,
+                    )
+                    .await
+                })
+                .await;
+            let _ = this.update_in(cx, |vcs: &mut VcsToolWindow, _window, cx| {
+                match result {
+                    Ok(Ok(_)) => {
+                        vcs.commit_note = Some(tx(cx, "Amend commit created", &[]));
+                        vcs.commit_failed = false;
+                        if vcs.settings.amend {
+                            vcs.toggle_amend(false, _window, cx);
+                        }
+                        vcs.refresh(cx);
+                    }
+                    Ok(Err(e)) => {
+                        vcs.commit_note =
+                            Some(format!("{} {}", tx(cx, "Could not keep the prepared amend commit", &[]), e));
+                        vcs.commit_failed = true;
+                    }
+                    Err(_) => {
+                        vcs.commit_note = Some(tx(cx, "Could not keep the prepared amend commit", &[]));
+                        vcs.commit_failed = true;
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self._commit = Some(task);
     }
 
     /// rememberMessage (commitStore.ts:282-289): the committed message goes
@@ -1689,6 +1981,36 @@ impl VcsToolWindow {
                             .text_size(px(typography.fs_small))
                             .text_color(theme.ink_secondary()),
                     )
+                    // AmendTargetMenu's chevron ghost button (AmendTargetMenu.tsx
+                    // :30-56): opens the target picker; the strip's label
+                    // shows the chosen target (button label = target summary).
+                    .child(
+                        div()
+                            .id("vcs-amend-target-button")
+                            .role(Role::Button)
+                            .aria_label(tx(cx, "Choose Commit to Amend", &[]))
+                            .h(px(SUMMARY_HEIGHT))
+                            .px(px(spacing.one))
+                            .flex()
+                            .items_center()
+                            .gap(px(spacing.half))
+                            .rounded(px(radius))
+                            .text_color(theme.ink_secondary())
+                            .when(busy, |s| s.opacity(0.5))
+                            .on_click(cx.listener(|vcs, _: &ClickEvent, window, cx| vcs.open_amend_picker("", window, cx)))
+                            .child(
+                                Label::new(self.amend_label(cx))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_tiny))
+                                    .text_color(theme.ink_secondary()),
+                            )
+                            .child(
+                                Icon::default()
+                                    .data(CHEVRON_DOWN_SVG)
+                                    .with_size(px(12.))
+                                    .text_color(theme.ink_faint()),
+                            ),
+                    )
                     .child(
                         Checkbox::new(SharedString::from("vcs-signoff-check"))
                             .checked(self.settings.sign_off)
@@ -2193,11 +2515,68 @@ impl VcsToolWindow {
                         ),
                 )
             })
+            // The amend-conflict recovery offer (offerAmendRecovery,
+            // changeOps.tsx:84-104): the notification surface carries no
+            // action buttons, so the offer is a strip row with the keep
+            // action (Create Amend Commit Anyway, vcs.keepAmendCommit).
+            .when_some(self.amend_recovery.clone(), |this, commit| {
+                this.child(
+                    div()
+                        .id("vcs-amend-recovery")
+                        .role(Role::Status)
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(spacing.one))
+                        .child(
+                            Label::new(tx(
+                                cx,
+                                "Amending this commit would cause a conflict. You can keep the prepared changes as a separate amend commit.",
+                                &[],
+                            ))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_tiny))
+                            .text_color(theme.warning()),
+                        )
+                        .child(
+                            div()
+                                .id("vcs-amend-keep-button")
+                                .role(Role::Button)
+                                .aria_label(tx(cx, "Create Amend Commit Anyway", &[]))
+                                .h(px(SUMMARY_HEIGHT))
+                                .px(px(spacing.two))
+                                .flex()
+                                .items_center()
+                                .rounded(px(radius))
+                                .border_1()
+                                .border_color(theme.hairline())
+                                .text_color(theme.ink_secondary())
+                                .on_click({
+                                    let commit = commit.clone();
+                                    cx.listener(move |vcs, _: &ClickEvent, window, cx| {
+                                        vcs.keep_amend_commit(commit.clone(), window, cx)
+                                    })
+                                })
+                                .child(
+                                    Label::new(tx(cx, "Create Amend Commit Anyway", &[]))
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_small)),
+                                ),
+                        ),
+                )
+            })
+            // The amend-target picker overlay (AmendTargetMenu's Popup).
+            .when_some(self.amend_picker.clone(), |this, picker| {
+                this.child(picker)
+            })
     }
 }
 
 /// Summary strip min-height, the find window's summary rhythm.
 const SUMMARY_HEIGHT: f32 = 32.0;
+
+/// AmendTargetMenu's chevron-down (lucide), the tree chevron's SVG source.
+const CHEVRON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#;
 
 /// Enter or space activates a control, the stripe-button key rule.
 fn key_activates(event: &KeyDownEvent) -> bool {

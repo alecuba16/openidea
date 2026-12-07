@@ -4,8 +4,9 @@
 //! Amend toggle with its HEAD-message preview (setAmend, commitStore.ts),
 //! author fields and sign-off (CommitAuthorFields.tsx, CommitOptions.tsx),
 //! the commit checks' client-side half (commitChecks.tsx), and the
-//! `vcs_commit` host call. Partial hunks and amend-of-older-commits
-//! (amendTarget, AmendTargetMenu.tsx) are non-goals this round.
+//! `vcs_commit` host call. Partial hunks are a non-goal this round; the
+//! amend-of-older-commits target (amendTarget, AmendTargetMenu.tsx) rides
+//! CommitOptions.amend_target and the AmendConflict recovery below.
 
 use super::{ChangeKind, FileRow};
 use ide_core::RequestId;
@@ -542,11 +543,19 @@ pub enum CommitResult {
     Committed { head: String, files: usize },
     /// The backend's message, shown as-is; nothing was committed.
     Failed(String),
+    /// A conflicted history replay left a prepared amend commit (ErrorData
+    /// ::AmendConflict, commit_rewrite.rs:340); the id is what
+    /// vcs_keep_amend_commit takes.
+    AmendConflict { commit: String },
 }
 
 /// The CommitOptions a plan + settings pair carries (changeOps.tsx:250-262,
 /// the same fold run_commit sends).
-pub fn commit_options(plan: &CommitPlan, settings: &CommitSettings) -> ide_vcs::CommitOptions {
+pub fn commit_options(
+    plan: &CommitPlan,
+    settings: &CommitSettings,
+    amend_target: Option<&ide_vcs::AmendTarget>,
+) -> ide_vcs::CommitOptions {
     let author = &settings.author;
     ide_vcs::CommitOptions {
         stage: plan.stage.iter().map(|p| IpcPath::from(p.as_str())).collect(),
@@ -556,6 +565,7 @@ pub fn commit_options(plan: &CommitPlan, settings: &CommitSettings) -> ide_vcs::
         run_hooks: settings.run_hooks,
         author: author.is_set().then(|| author.author.clone()).filter(|a| !a.trim().is_empty()),
         author_date: author.author_date.clone().filter(|d| !d.trim().is_empty()),
+        amend_target: amend_target.cloned(),
         ..Default::default()
     }
 }
@@ -584,6 +594,7 @@ pub async fn run_commit(
     message: String,
     plan: &CommitPlan,
     settings: &CommitSettings,
+    amend_target: Option<&ide_vcs::AmendTarget>,
 ) -> ide_core::IdeResult<CommitResult> {
     let message = message.trim().to_owned();
     // changeOps.tsx:272: an empty message is an amend reusing HEAD's; the
@@ -592,11 +603,18 @@ pub async fn run_commit(
         return Err(ide_core::IdeError::invalid("commit message is empty"));
     }
     let repo = primary_repo(host).await;
-    let options = commit_options(plan, settings);
+    let options = commit_options(plan, settings, amend_target);
     let files = plan.included;
     match ide_host::ops::vcs::vcs_commit(host, WindowRegistry::MAIN, repo, message, options).await {
         Ok(head) => Ok(CommitResult::Committed { head, files }),
-        Err(e) => Ok(CommitResult::Failed(e.to_string())),
+        // The amend-conflict branch (changeOps.tsx:265-295): the recovery
+        // offer gets the prepared commit's id, the panel's message stays.
+        Err(e) => {
+            if let Some(ide_core::error::ErrorData::AmendConflict { commit }) = e.data {
+                return Ok(CommitResult::AmendConflict { commit });
+            }
+            Ok(CommitResult::Failed(e.to_string()))
+        }
     }
 }
 
@@ -809,7 +827,7 @@ mod tests {
 
         let result = host
             .runtime()
-            .block_on(run_commit(host.host(), "second commit".into(), &plan, &CommitSettings::default()))
+            .block_on(run_commit(host.host(), "second commit".into(), &plan, &CommitSettings::default(), None))
             .unwrap();
         let CommitResult::Committed { files, .. } = result else { panic!("expected a commit, got {result:?}") };
         assert_eq!(files, 1);
@@ -829,7 +847,9 @@ mod tests {
         std::fs::write(root.join("committed.txt"), "one\ntwo\n").unwrap();
         let plan = CommitPlan { included: 1, ..Default::default() };
         assert!(
-            host.runtime().block_on(run_commit(host.host(), "   ".into(), &plan, &CommitSettings::default())).is_err()
+            host.runtime()
+                .block_on(run_commit(host.host(), "   ".into(), &plan, &CommitSettings::default(), None))
+                .is_err()
         );
     }
 
@@ -900,7 +920,7 @@ mod tests {
             ..Default::default()
         };
         let repo = host.runtime().block_on(primary_repo(host.host())).unwrap();
-        let options = commit_options(&plan, &CommitSettings::default());
+        let options = commit_options(&plan, &CommitSettings::default(), None);
         let (crlf, large) = host.runtime().block_on(run_backend_commit_checks(
             host.host(),
             Some(repo),
