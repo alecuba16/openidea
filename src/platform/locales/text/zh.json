@@ -6753,6 +6753,7 @@
   "Patch application continued": "补丁应用已继续",
   "Commit skipped": "已跳过提交",
   "Rebase aborted": "变基已中止",
+  "Rebase finished": "变基已完成",
   "Merge aborted": "合并已中止",
   "Cherry-pick aborted": "拣选已中止",
   "Revert aborted": "还原已中止",

@@ -6851,6 +6851,7 @@
   "Merge continued": "Merge continued",
   "Rebase aborted": "Rebase aborted",
   "Rebase continued": "Rebase continued",
+  "Rebase finished": "Rebase finished",
   "Commit skipped": "Commit skipped",
   "Resolve all conflicts before continuing": "Resolve all conflicts before continuing",
   "No merge, rebase, cherry-pick or revert in progress": "No merge, rebase, cherry-pick or revert in progress",

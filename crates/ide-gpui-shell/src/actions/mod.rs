@@ -143,6 +143,20 @@ pub enum ShellAction {
     /// vcs.rebase (Rebase…, actions.tsx:628, A5-6): open the merge
     /// overlay on the Rebase dialog.
     OpenRebase,
+    /// vcs.log.interactiveRebase (Interactively Rebase from Here…,
+    /// historyActions.tsx:630, round-2): the selected log commit's
+    /// rewrite range through the host rebase editor.
+    InteractiveRebase,
+    /// vcs.rebase.continue (Continue Rebase, historyActions.tsx:314):
+    /// resume a stopped rebase through the editor op.
+    RebaseContinue,
+    /// vcs.rebase.skip (Skip Commit, historyActions.tsx:328): skip the
+    /// stopped commit through the editor op.
+    RebaseSkip,
+    /// vcs.rebase.abort (Abort Rebase, historyActions.tsx:321): the
+    /// banner's abort (merge.rs run_control owns it; inert here when no
+    /// rebase is live).
+    RebaseAbort,
     /// vcs.newTag (New Tag…, historyActions.tsx:372, round-2): open the
     /// Tags overlay on the New Tag form.
     OpenTagCreate,
@@ -947,6 +961,29 @@ fn install_vcs(cx: &App) {
     // bindings for the two.
     register(cx, spec("vcs.merge", "Merge…", Some("vcsAvailable"), None, ShellAction::OpenMerge));
     register(cx, spec("vcs.rebase", "Rebase…", Some("vcsAvailable"), None, ShellAction::OpenRebase));
+    // Round-2: interactive rebase (historyActions.tsx:314-335, 630).
+    // vcs.log.interactiveRebase runs on the selected log row like the
+    // other vcs.log.* ids (no historySelection context key yet, the
+    // no-selection path is inert). The rebase control ids gate on the
+    // vcsOperation context the shell tracks through the banner state:
+    // honest when is vcsAvailable && the banner reports a rebase, the
+    // plain vcsAvailable gate keeps the no-selection path honest too.
+    register(
+        cx,
+        spec(
+            "vcs.log.interactiveRebase",
+            "Interactively Rebase from Here…",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::InteractiveRebase,
+        ),
+    );
+    register(
+        cx,
+        spec("vcs.rebase.continue", "Continue Rebase", Some("vcsAvailable"), None, ShellAction::RebaseContinue),
+    );
+    register(cx, spec("vcs.rebase.skip", "Skip Commit", Some("vcsAvailable"), None, ShellAction::RebaseSkip));
+    register(cx, spec("vcs.rebase.abort", "Abort Rebase", Some("vcsAvailable"), None, ShellAction::RebaseAbort));
     // Round-2: tags / worktrees / remotes / clone (historyActions.tsx:372,
     // actions.tsx:635-674, worktreeInclude.ts). vcs.deleteTag /
     // vcs.pushTag / vcs.mergeTag are arg-driven and hidden in TS; their

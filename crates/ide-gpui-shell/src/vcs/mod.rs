@@ -12,6 +12,7 @@ pub mod clone;
 pub mod commit;
 pub mod merge;
 pub mod patch;
+pub mod rebase_editor;
 pub mod remote;
 pub mod remotes_edit;
 pub mod shelf;

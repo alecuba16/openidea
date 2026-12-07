@@ -75,6 +75,9 @@ pub enum HistoryToolWindowEvent {
     /// Preset the commit interface's message and activate it
     /// (prepareFixup's useCommit.setState + openCommit).
     PrepareCommitMessage { message: String },
+    /// Start the interactive rebase from the prechecked row (the shell
+    /// mounts the rebase editor overlay; upstream = the range's base).
+    StartInteractiveRebase { upstream: Option<String> },
 }
 
 impl EventEmitter<HistoryToolWindowEvent> for HistoryToolWindow {}
