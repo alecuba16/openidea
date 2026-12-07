@@ -1413,10 +1413,11 @@ mod tests {
 
     #[test]
     fn settings_page_rejects_unknown_title() {
-        assert_eq!(
-            parse("settings_page Plugins\n").unwrap_err(),
-            "line 1: settings_page needs a page title (Appearance|Behavior|Keymap|Editor|Version Control|Terminal|Database|MCP Server), got 'Plugins'"
-        );
+        // The expected list is the live `page_list`, so new pages cannot
+        // make this test a lie by hardcoding titles.
+        let expected =
+            format!("line 1: settings_page needs a page title ({}), got 'Plugins'", settings_page_titles().join("|"));
+        assert_eq!(parse("settings_page Plugins\n").unwrap_err(), expected);
     }
 
     #[test]

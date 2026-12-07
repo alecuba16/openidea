@@ -17,10 +17,15 @@ pub enum PageId {
     Behavior,
     Keymap,
     Editor,
+    FileTypes,
     VersionControl,
     Terminal,
     Database,
     McpServer,
+    Python,
+    Java,
+    JavaScriptRuntime,
+    Go,
 }
 
 impl PageId {
@@ -34,6 +39,11 @@ impl PageId {
             Self::Terminal => "Terminal",
             Self::Database => "Database",
             Self::McpServer => "MCP Server",
+            Self::FileTypes => "File Types",
+            Self::Python => "Python",
+            Self::Java => "Java",
+            Self::JavaScriptRuntime => "JavaScript Runtime",
+            Self::Go => "Go",
         }
     }
 }
@@ -46,10 +56,15 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::Behavior, "Behavior"),
         (PageId::Keymap, "Keymap"),
         (PageId::Editor, "Editor"),
+        (PageId::FileTypes, "File Types"),
         (PageId::VersionControl, "Version Control"),
         (PageId::Terminal, "Terminal"),
         (PageId::Database, "Database"),
         (PageId::McpServer, "MCP Server"),
+        (PageId::Python, "Python"),
+        (PageId::Java, "Java"),
+        (PageId::JavaScriptRuntime, "JavaScript Runtime"),
+        (PageId::Go, "Go"),
     ]
 }
 
@@ -152,6 +167,23 @@ impl SettingsRow {
             "mcpServer.fixedToken" => bool_text(settings.mcp_server.fixed_token),
             "database.inEditorResults" => bool_text(settings.database.in_editor_results),
             "database.outputDestination" => database_output_text(&settings.database.output_destination),
+            "files.localHistoryDays" => settings.files.local_history_days.to_string(),
+            "files.localHistoryMaxMb" => settings.files.local_history_max_mb.to_string(),
+            "languages.python.interpreter" => settings.languages.python.interpreter.clone(),
+            "languages.python.activateVirtualenv" => bool_text(settings.languages.python.activate_virtualenv),
+            "languages.python.testRunner" => settings.languages.python.test_runner.clone(),
+            "languages.python.profiler" => settings.languages.python.profiler.clone(),
+            "languages.java.jdk" => settings.languages.java.jdk.clone(),
+            "languages.java.languageLevel" => settings.languages.java.language_level.clone(),
+            "languages.java.jdtlsJdk" => settings.languages.java.jdtls_jdk.clone(),
+            "languages.java.jdtlsVmArgs" => settings.languages.java.jdtls_vm_args.clone(),
+            "languages.java.jdtlsShared" => bool_text(settings.languages.java.jdtls_shared),
+            "languages.node.interpreter" => settings.languages.node.interpreter.clone(),
+            "languages.node.packageManager" => settings.languages.node.package_manager.clone(),
+            "languages.node.runtime" => settings.languages.node.runtime.clone(),
+            "languages.go.goroot" => settings.languages.go.goroot.clone(),
+            "languages.go.gopath" => settings.languages.go.gopath.clone(),
+            "languages.go.gofumpt" => bool_text(settings.languages.go.gofumpt),
             _ => "Default".to_string(),
         }
     }
@@ -447,11 +479,16 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
         PageId::Appearance => appearance_rows(),
         PageId::Behavior => behavior_rows(),
         PageId::Keymap => vec![],
+        PageId::FileTypes => vec![],
         PageId::Editor => editor_rows(),
         PageId::VersionControl => version_control_rows(),
         PageId::Terminal => terminal_rows(),
         PageId::Database => database_rows(),
         PageId::McpServer => mcp_server_rows(),
+        PageId::Python => python_rows(),
+        PageId::Java => java_rows(),
+        PageId::JavaScriptRuntime => node_rows(),
+        PageId::Go => go_rows(),
     }
 }
 
@@ -486,6 +523,21 @@ pub fn database_rows() -> Vec<SettingsRow> {
 /// The modes `general.openProjectIn` holds (behavior.tsx:620's enum).
 pub const OPEN_PROJECT_IN: &[&str] = &["ask", "new", "same", "attach"];
 
+/// The Local History bounds the TS page enforces (schema.ts:384-385).
+pub const LOCAL_HISTORY_DAYS: (f64, f64) = (1.0, 365.0);
+pub const LOCAL_HISTORY_MAX_MB: (f64, f64) = (16.0, 16384.0);
+
+/// `languages.python.testRunner` (PythonSettings): auto, pytest or unittest.
+pub const PYTHON_TEST_RUNNERS: &[&str] = &["auto", "pytest", "unittest"];
+/// `languages.python.profiler` (PythonSettings).
+pub const PYTHON_PROFILERS: &[&str] = &["auto", "cprofile", "py-spy", "yappi"];
+/// `languages.java.languageLevel` (JavaSettings).
+pub const JAVA_LANGUAGE_LEVELS: &[&str] = &["", "8", "11", "17", "21", "25"];
+/// `languages.node.packageManager` (NodeSettings).
+pub const NODE_PACKAGE_MANAGERS: &[&str] = &["", "npm", "pnpm", "yarn"];
+/// `languages.node.runtime` (NodeSettings).
+pub const NODE_RUNTIMES: &[&str] = &["", "node", "bun", "deno"];
+
 /// The Behavior page rows. Only keys the backend persists and reads back;
 /// `general.openProjectIn` and `defaultProjectDirectory` shape the Open…
 /// dialog the host still owns, `saveOnIdle`/`autoSave`/`syncOnFocus` are
@@ -493,7 +545,9 @@ pub const OPEN_PROJECT_IN: &[&str] = &["ask", "new", "same", "attach"];
 /// Reference rows left out because nothing in this port reads them:
 /// `general.dateFormat.*`, `general.autoCheckUpdates`, `general.updateSource`,
 /// `general.showWhatsNewAfterUpdate`, `files.trimTrailingWhitespace`,
-/// `files.ensureFinalNewline`, `files.localHistoryDays/MaxMb`.
+/// `files.ensureFinalNewline`. Local History moved in: the host's project
+/// boot prunes by `files.localHistoryDays` / `localHistoryMaxMb`
+/// (ide-host project.rs).
 pub fn behavior_rows() -> Vec<SettingsRow> {
     vec![
         SettingsRow {
@@ -578,6 +632,20 @@ pub fn behavior_rows() -> Vec<SettingsRow> {
             label: "Power save mode",
             hint: "no automatic popups or background highlighting",
             kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "files.localHistoryDays",
+            label: "Keep local history for",
+            hint: "working days with changes; older revisions are removed when a project opens",
+            kind: RowKind::Number(LOCAL_HISTORY_DAYS.0, LOCAL_HISTORY_DAYS.1),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "files.localHistoryMaxMb",
+            label: "Maximum local history size per project",
+            hint: "in MB; the oldest revisions go first",
+            kind: RowKind::Number(LOCAL_HISTORY_MAX_MB.0, LOCAL_HISTORY_MAX_MB.1),
             scope: SettingsScope::Global,
         },
     ]
@@ -768,6 +836,148 @@ pub fn mcp_server_rows() -> Vec<SettingsRow> {
     ]
 }
 
+/// The Python page rows (languages.tsx:68-94's `python.interpreter`, the
+/// row-shaped slice of PythonInterpreterPage). Every key is consumed by
+/// the host: the interpreter by ops/sdk.rs and run, testRunner by run,
+/// profiler by the profiler ops, activateVirtualenv by ide-sdk apply
+/// (terminal env). The interpreter-list UI (interpreters, hidden lists,
+/// sys.path folders) stays out: lists this row model cannot edit.
+pub fn python_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "languages.python.interpreter",
+            label: "Project interpreter",
+            hint: "executable or virtualenv folder; empty = auto-detect",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.python.activateVirtualenv",
+            label: "Activate virtualenv in terminals",
+            hint: "new terminal sessions get the interpreter's environment",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.python.testRunner",
+            label: "Default test runner",
+            hint: "auto, pytest or unittest",
+            kind: RowKind::Enum(PYTHON_TEST_RUNNERS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.python.profiler",
+            label: "Profiler",
+            hint: "what Profile runs Python under",
+            kind: RowKind::Enum(PYTHON_PROFILERS),
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The Java page rows (languages.tsx:170-193's `languages.java`). The JDK
+/// and language level feed the build and run ops; jdtlsJdk/jdtlsVmArgs/
+/// jdtlsShared shape the language server launch (ide-host java_runtime.rs).
+/// Maven/Gradle sub-structs are A4 (run/build wave) and stay out; so does
+/// addedJdks, a list this row model cannot edit.
+pub fn java_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "languages.java.jdk",
+            label: "Project JDK",
+            hint: "JDK home; empty = the installed JDK matching the module's target",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.languageLevel",
+            label: "Language level",
+            hint: "empty = SDK default",
+            kind: RowKind::Enum(JAVA_LANGUAGE_LEVELS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.jdtlsJdk",
+            label: "JDK for the language server",
+            hint: "JDK home jdtls runs on; empty = the project JDK when new enough",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "languages.java.jdtlsVmArgs",
+            label: "Language server JVM options",
+            hint: "space-separated, e.g. -Xmx2g",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "languages.java.jdtlsShared",
+            label: "Share the language server between builds",
+            hint: "one JDT LS across builds in an ordinary project window",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+    ]
+}
+
+/// The JavaScript Runtime page rows (languages.tsx:195-203's
+/// `languages.node`). `runTarget` is skipped: its consumers are the A6
+/// remote-dev run-target machinery, out of this wave.
+pub fn node_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "languages.node.interpreter",
+            label: "Node executable",
+            hint: "path to node; empty = the one on PATH",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.node.packageManager",
+            label: "Package manager",
+            hint: "empty = detect from the lock file / packageManager",
+            kind: RowKind::Enum(NODE_PACKAGE_MANAGERS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.node.runtime",
+            label: "Runtime",
+            hint: "node, bun or deno; empty = from the project",
+            kind: RowKind::Enum(NODE_RUNTIMES),
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The Go page rows (languages.tsx:138-146's `languages.go`). goRoot and
+/// goPath feed the toolchain resolution (ide-sdk), gofumpt the formatter.
+/// Build Tags and Go Modules are custom bodies and stay out.
+pub fn go_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "languages.go.goroot",
+            label: "GOROOT",
+            hint: "directory holding the Go toolchain; empty = the go on PATH",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.go.gopath",
+            label: "GOPATH",
+            hint: "empty = go env GOPATH",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.go.gofumpt",
+            label: "Format with gofumpt",
+            hint: "a stricter gofmt",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -793,17 +1003,18 @@ mod tests {
         let all = page_list();
         assert_eq!(
             all.len(),
-            8,
-            "Appearance, Behavior, Keymap, Editor, Version Control, Terminal, Database, MCP Server"
+            13,
+            "Appearance, Behavior, Keymap, Editor, File Types, Version Control, Terminal, Database, MCP Server, Python, Java, JavaScript Runtime, Go"
         );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::Behavior, "Behavior"));
         assert_eq!(all[2], (PageId::Keymap, "Keymap"));
         assert_eq!(all[3], (PageId::Editor, "Editor"));
-        assert_eq!(all[4], (PageId::VersionControl, "Version Control"));
-        assert_eq!(all[5], (PageId::Terminal, "Terminal"));
-        assert_eq!(all[6], (PageId::Database, "Database"));
-        assert_eq!(all[7], (PageId::McpServer, "MCP Server"));
+        assert_eq!(all[4], (PageId::FileTypes, "File Types"));
+        assert_eq!(all[9], (PageId::Python, "Python"));
+        assert_eq!(all[10], (PageId::Java, "Java"));
+        assert_eq!(all[11], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
+        assert_eq!(all[12], (PageId::Go, "Go"));
 
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
@@ -826,9 +1037,9 @@ mod tests {
         assert!(terminal_rows().iter().all(|row| row.scope == SettingsScope::Project));
         assert!(database_rows().iter().all(|row| row.scope == SettingsScope::Global));
         for page in page_list().into_iter().map(|(id, _)| id) {
-            // The Keymap page owns a custom body, not rows.
-            if page == PageId::Keymap {
-                assert!(active_page_rows(page).is_empty(), "Keymap has no settings rows");
+            // The Keymap and File Types pages own a custom body, not rows.
+            if page == PageId::Keymap || page == PageId::FileTypes {
+                assert!(active_page_rows(page).is_empty(), "{} has no settings rows", page.title());
                 continue;
             }
             assert!(!active_page_rows(page).is_empty(), "{} has rows", page.title());
@@ -1099,5 +1310,106 @@ mod tests {
         let saved = serde_json::to_value(&settings).unwrap();
         assert_eq!(saved["database"]["inEditorResults"], serde_json::json!(true));
         assert_eq!(saved["database"]["outputDestination"], "services");
+    }
+
+    #[test]
+    fn local_history_rows_read_the_file_settings_and_clamp_the_ts_bounds() {
+        // behavior.tsx:1192-1213's rows; LIMITS.localHistoryDays/MaxMb
+        // (schema.ts:384-385) are the bounds.
+        let rows = behavior_rows();
+        let days = rows.iter().find(|r| r.key == "files.localHistoryDays").unwrap();
+        assert_eq!(days.kind, RowKind::Number(1.0, 365.0));
+        assert_eq!(days.scope, SettingsScope::Global);
+        assert_eq!(days.display_value(&Settings::default()), "5", "schema.ts:273 default");
+        assert_eq!(days.raw("30").as_deref(), Some("30"));
+        assert_eq!(days.raw("0"), None, "below the bound");
+        let max = rows.iter().find(|r| r.key == "files.localHistoryMaxMb").unwrap();
+        assert_eq!(max.kind, RowKind::Number(16.0, 16384.0));
+        assert_eq!(max.display_value(&Settings::default()), "512", "schema.ts:274 default");
+        assert_eq!(max.raw("8").as_deref(), None, "below the bound");
+        assert_eq!(max.raw("16385").as_deref(), None, "above the bound");
+        let mut settings = Settings::default();
+        settings.files.local_history_days = 30;
+        settings.files.local_history_max_mb = 1024;
+        assert_eq!(days.display_value(&settings), "30");
+        assert_eq!(max.display_value(&settings), "1024");
+    }
+
+    #[test]
+    fn language_pages_have_rows_and_round_trip_the_struct_values() {
+        let mut settings = Settings::default();
+        settings.languages.python.interpreter = ".venv/bin/python".into();
+        settings.languages.python.activate_virtualenv = false;
+        settings.languages.python.test_runner = "pytest".into();
+        settings.languages.python.profiler = "py-spy".into();
+        settings.languages.java.jdk = "/jdk".into();
+        settings.languages.java.language_level = "21".into();
+        settings.languages.java.jdtls_vm_args = "-Xmx2g".into();
+        settings.languages.java.jdtls_shared = true;
+        settings.languages.node.interpreter = "/node".into();
+        settings.languages.node.package_manager = "pnpm".into();
+        settings.languages.go.goroot = "/goroot".into();
+        settings.languages.go.gofumpt = true;
+
+        let check = |rows: Vec<SettingsRow>, expect: &[(&str, &str)]| {
+            for (key, wanted) in expect {
+                let row = rows.iter().find(|r| r.key == *key).unwrap_or_else(|| panic!("missing {key}"));
+                assert_eq!(row.display_value(&settings), *wanted, "{}", key);
+            }
+        };
+        check(
+            active_page_rows(PageId::Python),
+            &[
+                ("languages.python.interpreter", ".venv/bin/python"),
+                ("languages.python.activateVirtualenv", "false"),
+                ("languages.python.testRunner", "pytest"),
+                ("languages.python.profiler", "py-spy"),
+            ],
+        );
+        check(
+            active_page_rows(PageId::Java),
+            &[
+                ("languages.java.jdk", "/jdk"),
+                ("languages.java.languageLevel", "21"),
+                ("languages.java.jdtlsVmArgs", "-Xmx2g"),
+                ("languages.java.jdtlsShared", "true"),
+            ],
+        );
+        check(
+            active_page_rows(PageId::JavaScriptRuntime),
+            &[
+                ("languages.node.interpreter", "/node"),
+                ("languages.node.packageManager", "pnpm"),
+                ("languages.node.runtime", ""),
+            ],
+        );
+        check(active_page_rows(PageId::Go), &[("languages.go.goroot", "/goroot"), ("languages.go.gofumpt", "true")]);
+        // The struct the host persists round-trips the same nested key.
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["languages"]["python"]["interpreter"], ".venv/bin/python");
+        assert_eq!(saved["languages"]["go"]["gofumpt"], true);
+    }
+
+    #[test]
+    fn language_enum_rows_take_only_documented_values_and_scopes_match() {
+        let rows = active_page_rows(PageId::Python);
+        let runner = rows.iter().find(|r| r.key == "languages.python.testRunner").unwrap();
+        assert_eq!(runner.raw("pytest").as_deref(), Some("\"pytest\""));
+        assert_eq!(runner.raw("nose"), None);
+        let profiler = rows.iter().find(|r| r.key == "languages.python.profiler").unwrap();
+        assert_eq!(profiler.raw("yappi").as_deref(), Some("\"yappi\""));
+        assert_eq!(profiler.raw("pyinstrument"), None);
+
+        let rows = active_page_rows(PageId::Java);
+        let level = rows.iter().find(|r| r.key == "languages.java.languageLevel").unwrap();
+        assert_eq!(level.raw("21").as_deref(), Some("\"21\""));
+        assert_eq!(level.raw("7"), None, "only documented levels");
+        // The jdtls rows are Global (user-level server config); the project
+        // rows (jdk, languageLevel) Project.
+        assert!(java_rows().iter().all(|row| matches!(row.key, "languages.java.jdk" | "languages.java.languageLevel")
+            == (row.scope == SettingsScope::Project)));
+        assert!(python_rows().iter().all(|row| row.scope == SettingsScope::Project));
+        assert!(node_rows().iter().all(|row| row.scope == SettingsScope::Project));
+        assert!(go_rows().iter().all(|row| row.scope == SettingsScope::Project));
     }
 }

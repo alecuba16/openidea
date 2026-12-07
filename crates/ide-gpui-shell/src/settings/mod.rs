@@ -10,6 +10,7 @@
 //! shell (main.rs) swaps the whole-app theme on it. The overlay itself keeps
 //! showing the committed value, which is its own honest preview.
 
+pub mod file_types_page;
 pub mod keymap_page;
 pub mod model;
 
@@ -30,6 +31,7 @@ use ide_gpui::platform::i18n;
 use ide_gpui::platform::key_adapter;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::project::{settings_get, settings_set};
+use ide_workspace::settings::SettingsScope;
 use model::{PageId, active_page_rows, encode_value, page_list, theme_mode_of};
 
 use crate::welcome::set_global_setting;
@@ -72,6 +74,9 @@ pub struct SettingsWindow {
     /// The Keymap page entity, mounted while that page is selected (the
     /// other pages are row-driven; this one owns its editing state).
     keymap_page: Option<gpui_kit::Entity<keymap_page::KeymapPage>>,
+    /// The File Types page entity, mounted while that page is selected
+    /// (custom body, same mounting rule as the Keymap page).
+    file_types_page: Option<gpui_kit::Entity<file_types_page::FileTypesPage>>,
     focus_handle: FocusHandle,
     close_focus_handle: FocusHandle,
     /// Tracks the settings page list scroll for its themed scrollbar.
@@ -99,6 +104,7 @@ impl SettingsWindow {
             rows: Vec::new(),
             error: None,
             keymap_page: None,
+            file_types_page: None,
             focus_handle: cx.focus_handle(),
             // The close button is a DOM control, a tab stop in the reference
             // (DialogButtons' Cancel, SettingsDialog.tsx:440); the page list
@@ -127,6 +133,19 @@ impl SettingsWindow {
             let page = cx.new(|cx| keymap_page::KeymapPage::new(&self.settings, window, cx));
             cx.subscribe(&page, |this, _, _: &keymap_page::KeymapPageEvent, cx| {
                 this.commit_keymap(cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.file_types_page = if self.page == PageId::FileTypes {
+            let settings = self.settings.clone();
+            let registry = ide_gpui::platform::ipc::host(cx).languages.clone();
+            let page = cx.new(|cx| file_types_page::FileTypesPage::new(&settings, &registry, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &file_types_page::FileTypesPageEvent, window, cx| {
+                let file_types_page::FileTypesPageEvent::Commit(key, raw) = event;
+                this.commit_file_types(key.clone(), raw.clone(), window, cx);
             })
             .detach();
             Some(page)
@@ -178,6 +197,36 @@ impl SettingsWindow {
                 cx,
             );
         }
+    }
+
+    /// Persists a File Types page commit (Global scope, the page's raw
+    /// JSON): `files.fileTypes`, `files.ignoredNames` or `files.exclude`.
+    /// The effective settings come back and rebuild the page's fields
+    /// (the same commit-and-refresh contract `commit_row` has).
+    fn commit_file_types(&mut self, key: String, raw: String, window: &mut Window, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let result =
+            runtime.spawn_blocking(move || settings_set(&host, WindowRegistry::MAIN, SettingsScope::Global, key, raw));
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                match outcome {
+                    Ok(settings) => {
+                        this.settings = settings;
+                        this.error = None;
+                    }
+                    Err(message) => this.error = Some(("files.fileTypes", message)),
+                }
+                if let Some(page) = this.file_types_page.clone() {
+                    let settings = this.settings.clone();
+                    page.update(cx, |page, cx| page.settings_updated(settings, window, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Rebuilds the live dispatcher table from the effective settings
@@ -578,14 +627,15 @@ impl Render for SettingsWindow {
                                             .text_size(px(typography.fs_ui))
                                             .text_color(theme.ink()),
                                     )
-                                    .children(if self.page == PageId::Keymap {
-                                        // The Keymap page renders its own island;
-                                        // the row list is empty for it.
+                                    .children(if self.page == PageId::Keymap || self.page == PageId::FileTypes {
+                                        // The Keymap and File Types pages render their
+                                        // own island; the row list is empty for them.
                                         Vec::new()
                                     } else {
                                         (0..self.rows.len()).map(|idx| self.row(idx, cx)).collect()
                                     })
-                                    .children(self.keymap_page.iter().cloned()),
+                                    .children(self.keymap_page.iter().cloned())
+                                    .children(self.file_types_page.iter().cloned()),
                             )
                             // Themed scrollbar over the content page, same
                             // global metrics (styles/global.css:280-299).
