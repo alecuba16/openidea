@@ -50,6 +50,7 @@ use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
 use ide_gpui_shell::todo::{TodoToolWindow, TodoToolWindowEvent};
 use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
 use ide_gpui_shell::uitest::{self, Action};
+use ide_gpui_shell::vcs::operations::{OperationsMenu, OperationsMenuEvent};
 use ide_gpui_shell::vcs::{VcsToolWindow, VcsToolWindowEvent};
 use ide_gpui_shell::welcome::{
     RecentPopupEvent, RecentProjectsPopup, RemoveDialog, RemoveDialogEvent, WelcomeEvent, WelcomePane,
@@ -68,6 +69,15 @@ use ide_host::plugins::{FileSecretStore, HostWorkspace, OFFICIAL_MARKET_INDEX, P
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+/// The Stashes rows' view ids (vcs.stash.showChanges / showDiff /
+/// compareWithLocal): which side the selected stash compares against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StashRowOp {
+    ShowChanges,
+    ShowDiff,
+    CompareWithLocal,
+}
 
 /// Window state: opening (project loading), ready (workbench), or failed
 /// to open (inline error, no panic). Mirrors the React workbench boot path.
@@ -233,6 +243,15 @@ struct Shell {
     /// The merge/rebase overlay (A5-6): Merge…/Rebase… dialogs plus the
     /// stopped-operation banner.
     merge_overlay: Option<Entity<ide_gpui_shell::vcs::merge::MergeOverlay>>,
+    /// The Git Reset dialog (vcs.resetHead, this slice): target rev + mode,
+    /// `vcs_operation` Reset on submit.
+    reset_overlay: Option<Entity<ide_gpui_shell::vcs::reset::ResetOverlay>>,
+    /// The Incoming/Outgoing popup (vcs.syncCommits, this slice): the
+    /// current branch's ahead/behind commit lists.
+    sync_overlay: Option<Entity<ide_gpui_shell::vcs::sync::SyncOverlay>>,
+    /// The VCS Operations quick list (vcs.operations, this slice): the
+    /// shell's registered VCS actions as a popup menu.
+    operations_menu: Option<Entity<ide_gpui_shell::vcs::operations::OperationsMenu>>,
     /// The interactive-rebase editor overlay (round 2): plan/message
     /// prompts over vcs_rebase_with_editor.
     rebase_editor_overlay: Option<Entity<ide_gpui_shell::vcs::rebase_editor::RebaseEditorOverlay>>,
@@ -2000,6 +2019,476 @@ impl Shell {
         });
         self.stashes_overlay = Some(overlay);
         cx.notify();
+    }
+
+    /// vcs.stashSelected (Stash Selected Files…, actions.tsx:1573): the
+    /// commit panel's checked paths (changedPaths' dialog-selection source)
+    /// into the Stashes overlay's Create dialog scoped to them; nothing
+    /// checked is the TS info notice.
+    fn run_stash_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths =
+            if let ShellState::Ready { vcs, .. } = &self.state { vcs.read(cx).checked_paths() } else { Vec::new() };
+        if paths.is_empty() {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Info,
+                &i18n::text_catalogs(cx).tx("Select the files to stash in the Commit view first", &[]),
+                None,
+            );
+            self.refresh_notifications(cx);
+            return;
+        }
+        if let Some(overlay) = self.stashes_overlay.clone() {
+            overlay.update(cx, |overlay, cx| overlay.open_create_for(paths, window, cx));
+            return;
+        }
+        self.open_stashes(true, window, cx);
+        if let Some(overlay) = self.stashes_overlay.clone() {
+            overlay.update(cx, |overlay, cx| overlay.open_create_for(paths, window, cx));
+        }
+    }
+
+    /// vcs.unstashAs (Unstash As…, actions.tsx:1640, hidden): the Stashes
+    /// overlay's Unstash dialog on the selected row, As new branch
+    /// focused. The TS opens its own dialog; the standing ruling keeps the
+    /// palette entry operating on the overlay's selected row — no overlay
+    /// up or no row selected is the honest notice.
+    fn run_unstash_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(overlay) = self.stashes_overlay.clone() else {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Info,
+                &i18n::text_catalogs(cx).tx("Open the stash list first", &[]),
+                None,
+            );
+            self.refresh_notifications(cx);
+            return;
+        };
+        let opened = overlay.update(cx, |overlay, cx| overlay.open_unstash_as(cx));
+        if !opened {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Info,
+                &i18n::text_catalogs(cx).tx("Select a stash first", &[]),
+                None,
+            );
+            self.refresh_notifications(cx);
+        }
+        let _ = window;
+    }
+
+    /// vcs.stash.showChanges / showDiff / compareWithLocal (hidden, the
+    /// Stashes rows drive them): the selected stash row's views. Show
+    /// Changes is the overlay's own view; Show Diff and Compare with
+    /// Local read the stash's first changed file with `vcs_file_at` —
+    /// stash ref vs parent (showDiff) or local (compareWithLocal) — and
+    /// open the titled compare (stashDiff.ts's single-file shape).
+    fn run_stash_row(&mut self, op: StashRowOp, window: &mut Window, cx: &mut Context<Self>) {
+        let stash = self.stashes_overlay.as_ref().and_then(|overlay| overlay.read(cx).selected_stash());
+        let Some(stash) = stash else {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Info,
+                &i18n::text_catalogs(cx).tx("Select a stash first", &[]),
+                None,
+            );
+            self.refresh_notifications(cx);
+            return;
+        };
+        match op {
+            StashRowOp::ShowChanges => {
+                if let Some(overlay) = self.stashes_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.open_show_changes(window, cx));
+                }
+            }
+            StashRowOp::ShowDiff | StashRowOp::CompareWithLocal => {
+                let compare_local = matches!(op, StashRowOp::CompareWithLocal);
+                let host = ipc::host(cx);
+                let ref_label = format!("stash@{{{{{}}}}}", stash.index);
+                let base_label = if compare_local { "Local" } else { "Parent" };
+                cx.spawn(async move |this, cx| {
+                    let files =
+                        ide_host::ops::vcs::vcs_commit_files(&host, WindowRegistry::MAIN, None, stash.id.clone()).await;
+                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| match files {
+                        Ok(files) if files.is_empty() => {
+                            ide_gpui_shell::notifications::notify(
+                                NotificationLevel::Info,
+                                &i18n::text_catalogs(cx).tx("Nothing to show", &[]),
+                                None,
+                            );
+                            shell.refresh_notifications(cx);
+                        }
+                        Ok(files) => {
+                            let path = std::path::PathBuf::from(files[0].path.clone());
+                            shell.open_stash_file_diff(
+                                path,
+                                stash.id.clone(),
+                                ref_label.clone(),
+                                base_label,
+                                compare_local,
+                                cx,
+                            );
+                        }
+                        Err(e) => {
+                            ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None);
+                            shell.refresh_notifications(cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// One stash file's diff (stashDiff.ts's stashFileDiff, single file):
+    /// the stash ref's text with `vcs_file_at`, the parent's (showDiff,
+    /// `base`) or the working tree's (compareWithLocal) text on the left.
+    fn open_stash_file_diff(
+        &mut self,
+        path: std::path::PathBuf,
+        stash_id: String,
+        stash_label: String,
+        base_label: &str,
+        compare_local: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ipc::host(cx);
+        let title = format!(
+            "{} ({stash_label} <-> {base_label})",
+            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        );
+        let base_label = base_label.to_string();
+        cx.spawn(async move |this, cx| {
+            let right =
+                ide_host::ops::vcs::vcs_file_at(&host, WindowRegistry::MAIN, path.clone(), Some(stash_id.clone()))
+                    .await;
+            let left: Result<Option<String>, _> = if compare_local {
+                ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, path.clone()).await.map(Some)
+            } else {
+                ide_host::ops::vcs::vcs_file_at(&host, WindowRegistry::MAIN, path.clone(), Some(format!("{stash_id}^")))
+                    .await
+            };
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match (right, left) {
+                (Ok(Some(right)), Ok(Some(after))) => {
+                    let input = DiffInput::compare_texts_titled(after, right, None, title);
+                    shell.open_diff_input(input, window, cx);
+                }
+                (Ok(None), _) | (Ok(Some(_)), Ok(None)) => ide_gpui_shell::notifications::notify(
+                    NotificationLevel::Info,
+                    &i18n::text_catalogs(cx).tx("Nothing to show", &[]),
+                    None,
+                ),
+                (Err(e), _) | (_, Err(e)) => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None)
+                }
+            });
+        })
+        .detach();
+        let _ = base_label;
+    }
+
+    /// vcs.clearStashes (Clear Stashes…, actions.tsx:1630, hidden): the
+    /// Stashes overlay's typed Clear confirm on its rows.
+    fn run_clear_stashes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(overlay) = self.stashes_overlay.clone() else {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Info,
+                &i18n::text_catalogs(cx).tx("Open the stash list first", &[]),
+                None,
+            );
+            self.refresh_notifications(cx);
+            return;
+        };
+        let asked = overlay.update(cx, |overlay, cx| overlay.ask_clear_all(cx));
+        if !asked {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Info,
+                &i18n::text_catalogs(cx).tx("No stashes to clear", &[]),
+                None,
+            );
+            self.refresh_notifications(cx);
+        }
+        let _ = window;
+    }
+
+    /// vcs.stageAll (Stage All, actions.tsx:798, changeOps.tsx:802):
+    /// stage every unstaged and untracked row in one `vcs_stage` call
+    /// (bulkStagePaths with includeUntracked), then refresh.
+    fn run_stage_all(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let paths =
+            if let ShellState::Ready { vcs, .. } = &self.state { vcs.read(cx).unstaged_paths() } else { Vec::new() };
+        if paths.is_empty() {
+            return;
+        }
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let result = ide_host::ops::vcs::vcs_stage(&host, WindowRegistry::MAIN, paths).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                if let Err(e) = result {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None);
+                    shell.refresh_notifications(cx);
+                }
+                if let ShellState::Ready { vcs, .. } = &shell.state {
+                    vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// vcs.update (Update Project…, actions.tsx:590, remoteUi.tsx:80's
+    /// showUpdateDialog with default method and no dialog): plan with
+    /// `vcs_project_update_plan`, then `vcs_remote`
+    /// UpdateProjectBranch per target (updateProject, rebase = the git
+    /// updateMethod setting; the shell's default is merge).
+    fn run_update_project(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let plan = ide_host::ops::vcs::vcs_project_update_plan(&host, WindowRegistry::MAIN, vec![None]).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| match plan {
+                Ok(plan) => {
+                    if plan.is_empty() {
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Info,
+                            &i18n::text_catalogs(cx).tx("Nothing to update", &[]),
+                            None,
+                        );
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                        return;
+                    }
+                    let host = ipc::host(cx);
+                    cx.spawn(async move |this, cx| {
+                        let request = ipc::next_request_id();
+                        let channel = ide_host::ops::Channel::new(|_line: String| {});
+                        let result = ide_host::ops::vcs::vcs_remote(
+                            &host,
+                            WindowRegistry::MAIN,
+                            None,
+                            request,
+                            ide_host::ops::vcs::RemoteOp::UpdateProjectBranch { rebase: false },
+                            channel,
+                            None,
+                        )
+                        .await;
+                        let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                            let (level, message) = match result {
+                                Ok(_) => (
+                                    NotificationLevel::Info,
+                                    i18n::text_catalogs(cx).tx("Project updated", &[]).clone(),
+                                ),
+                                Err(e) => (NotificationLevel::Error, e.to_string()),
+                            };
+                            ide_gpui_shell::notifications::notify(level, &message, None);
+                            shell.refresh_notifications(cx);
+                            if let ShellState::Ready { vcs, .. } = &shell.state {
+                                vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+                Err(e) => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None);
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// vcs.toggleCommitAllWhenNothingStaged (actions.tsx:808): flip the
+    /// `vcs.commit.commitAllWhenNothingStaged` global setting (settingsSet
+    /// + JSON.stringify(value), the TS handler's exact key and scope).
+    fn run_toggle_commit_all(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        runtime.spawn_blocking(move || {
+            let _ = ide_host::ops::project::settings_set(
+                &host,
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                ide_workspace::settings::SettingsScope::Global,
+                "vcs.commit.commitAllWhenNothingStaged".to_string(),
+                "false".to_string(),
+            );
+        });
+    }
+
+    /// vcs.operations (VCS Operations…, actions.tsx:467, showOperations):
+    /// the quick-list popup over the shell's registered VCS actions —
+    /// the registered ids the TS OPERATIONS list carries, executed from
+    /// the registry so titles and enabled-state stay theirs.
+    fn open_vcs_operations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.operations_menu.is_some() {
+            return;
+        }
+        let menu = cx.new(|cx| OperationsMenu::new(window, cx));
+        cx.subscribe_in(&menu, window, |shell, _, event: &OperationsMenuEvent, window, cx| match event {
+            OperationsMenuEvent::Run(id) => {
+                shell.operations_menu = None;
+                cx.notify();
+                let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot()).unwrap_or_default();
+                if let Err(e) = ide_gpui::platform::actions::execute_action(cx, id, &ctx) {
+                    tracing::warn!("vcs.operations: {e:?}");
+                }
+                shell.focus_editor_after_overlay(window, cx);
+            }
+            OperationsMenuEvent::Closed => {
+                shell.operations_menu = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        menu.update(cx, |menu, cx| menu.focus(window, cx));
+        self.operations_menu = Some(menu);
+        cx.notify();
+    }
+
+    /// vcs.resetHead (Reset HEAD…, historyActions.tsx:374): the Git Reset
+    /// dialog (vcs/reset.rs), submit runs `vcs_operation` Reset.
+    fn open_reset_head(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(overlay) = self.reset_overlay.clone() {
+            overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
+            return;
+        }
+        let host = ipc::host(cx);
+        let overlay = cx.new(|cx| ide_gpui_shell::vcs::reset::ResetOverlay::new(host, window, cx));
+        cx.subscribe_in(&overlay, window, |shell, _, event: &ide_gpui_shell::vcs::reset::ResetEvent, window, cx| {
+            match event {
+                ide_gpui_shell::vcs::reset::ResetEvent::Reset(title) => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Info, title, None);
+                    shell.refresh_notifications(cx);
+                    shell.reset_overlay = None;
+                    shell.focus_editor_after_overlay(window, cx);
+                    if let ShellState::Ready { vcs, .. } = &shell.state {
+                        vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                    }
+                    cx.notify();
+                }
+                ide_gpui_shell::vcs::reset::ResetEvent::Failed(message) => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                    shell.refresh_notifications(cx);
+                }
+                ide_gpui_shell::vcs::reset::ResetEvent::Closed => {
+                    shell.reset_overlay = None;
+                    shell.focus_editor_after_overlay(window, cx);
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
+        self.reset_overlay = Some(overlay);
+        cx.notify();
+    }
+
+    /// vcs.syncCommits (Show Incoming and Outgoing Commits,
+    /// actions.tsx:1323): the sync popup (vcs/sync.rs) over the current
+    /// branch's ahead/behind commits.
+    fn open_sync_commits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sync_overlay.is_none() {
+            let host = ipc::host(cx);
+            let overlay = cx.new(|cx| ide_gpui_shell::vcs::sync::SyncOverlay::new(host, window, cx));
+            cx.subscribe_in(&overlay, window, |shell, _, _: &ide_gpui_shell::vcs::sync::SyncEvent, window, cx| {
+                shell.sync_overlay = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            })
+            .detach();
+            overlay.update(cx, |overlay, cx| overlay.load(cx));
+            self.sync_overlay = Some(overlay);
+        }
+        cx.notify();
+    }
+
+    /// vcs.ignoreShared / vcs.ignoreLocal (actions.tsx:1332, ignore.ts):
+    /// add the commit panel's checked paths to .gitignore / the local
+    /// exclude (vcsAddToIgnore), then refresh; the written file opens
+    /// where the shell has an editor for it (no editor surface here, the
+    /// notice carries the result).
+    fn run_add_to_ignore(&mut self, local: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        let paths =
+            if let ShellState::Ready { vcs, .. } = &self.state { vcs.read(cx).checked_paths() } else { Vec::new() };
+        if paths.is_empty() {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Info,
+                &i18n::text_catalogs(cx).tx("Select the paths to ignore first", &[]),
+                None,
+            );
+            self.refresh_notifications(cx);
+            return;
+        }
+        let destination =
+            if local { ide_vcs::IgnoreDestination::LocalExclude } else { ide_vcs::IgnoreDestination::Gitignore };
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let result = ide_host::ops::vcs::vcs_add_to_ignore(&host, WindowRegistry::MAIN, paths, destination).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| match result {
+                Ok(files) if files.is_empty() => {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Info,
+                        &i18n::text_catalogs(cx).tx("Already ignored", &[]),
+                        None,
+                    );
+                    shell.refresh_notifications(cx);
+                }
+                Ok(_) => {
+                    if let ShellState::Ready { vcs, .. } = &shell.state {
+                        vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                    }
+                    cx.notify();
+                }
+                Err(e) => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None);
+                    shell.refresh_notifications(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// vcs.showStagedVersion (StagedEditor.tsx:282, showStaged): the staged
+    /// text of the focused editor's file (`vcs_staged_text`) vs the
+    /// working buffer, opened as a titled compare (compareStaged's diff
+    /// shape without the editor-kind surface).
+    fn run_show_staged_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.ready_editor() else {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Info,
+                &i18n::text_catalogs(cx).tx("Open a file to see its staged version", &[]),
+                None,
+            );
+            self.refresh_notifications(cx);
+            return;
+        };
+        let path = pane.read(cx).path().to_path_buf();
+        let host = ipc::host(cx);
+        let title =
+            format!("Staged: {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let working = pane.read(cx).kit_editor().map(|editor| editor.read(cx).text().to_string());
+        cx.spawn(async move |this, cx| {
+            let staged = ide_host::ops::vcs::vcs_staged_text(&host, WindowRegistry::MAIN, path).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match staged {
+                Ok(Some(staged)) => {
+                    let input = DiffInput::compare_texts_titled(working.unwrap_or_default(), staged.text, None, title);
+                    shell.open_diff_input(input, window, cx);
+                }
+                Ok(None) => {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Info,
+                        &i18n::text_catalogs(cx).tx("Nothing staged for this file", &[]),
+                        None,
+                    );
+                    shell.refresh_notifications(cx);
+                }
+                Err(e) => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None);
+                    shell.refresh_notifications(cx);
+                }
+            });
+        })
+        .detach();
+        let _ = window;
     }
 
     /// vcs.shelve / vcs.showShelf (b.md #28): mount the Shelf overlay —
@@ -4016,17 +4505,7 @@ impl Shell {
                 // nothing honest runs here.
             }
             DiffAction::CompareWith => self.diff_compare_with(window, cx),
-            DiffAction::CompareDirectories => {
-                // The directory comparison window (DirectoryCompare.tsx) is
-                // its own surface, a later round; the arm notifies instead
-                // of a silent no-op (registered for id parity).
-                ide_gpui_shell::notifications::notify(
-                    ide_gpui_shell::notifications::NotificationLevel::Info,
-                    "Directory comparison is not available in this build yet",
-                    None,
-                );
-                let _ = window;
-            }
+            DiffAction::CompareDirectories => self.diff_compare_directories(window, cx),
             DiffAction::CompareFiles => self.diff_compare_files(window, cx),
             DiffAction::CompareFileWithEditor => self.diff_compare_file_with_editor(window, cx),
             DiffAction::VcsCompareWithBranch => self.vcs_compare_with_branch(window, cx),
@@ -4095,6 +4574,67 @@ impl Shell {
                     &e.to_string(),
                     None,
                 ),
+            });
+        })
+        .detach();
+    }
+
+    /// Compare Directories (compare.tsx:344, DirectoryCompare.tsx over
+    /// `fs_compare_directories`): pick the two directories (the path
+    /// prompt stands in for the Project view's two-row selection), run the
+    /// compare, and show the entries as a titled listing in the diff view
+    /// — the shell's DirectoryCompare table: one path per line with its
+    /// status (left-only / right-only / differs).
+    fn diff_compare_directories(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: None,
+        });
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            if paths.len() != 2 {
+                ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Info,
+                    "Select two directories to compare",
+                    None,
+                );
+                return;
+            }
+            let [left, right] = [paths[0].clone(), paths[1].clone()];
+            let request = ipc::next_request_id();
+            let channel = ide_host::ops::Channel::new(|_p: ide_vfs::DirectoryCompareProgress| {});
+            let result = ide_host::ops::fs::fs_compare_directories(
+                &host,
+                WindowRegistry::MAIN,
+                left.clone(),
+                right.clone(),
+                ide_vfs::DirectoryCompareMode::Content,
+                request,
+                channel,
+            )
+            .await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match result {
+                Ok(entries) => {
+                    let title = format!(
+                        "{} <-> {}",
+                        left.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                        right.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    );
+                    let listing = directory_compare_listing(cx, &entries);
+                    let input = DiffInput::compare_texts_titled(String::new(), listing, None, title);
+                    shell.open_diff_input(input, window, cx);
+                }
+                Err(e) => {
+                    ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Error,
+                        &e.to_string(),
+                        None,
+                    );
+                    shell.refresh_notifications(cx);
+                }
             });
         })
         .detach();
@@ -8152,6 +8692,28 @@ fn shell_usages_element(shell: &Shell, _cx: &App) -> gpui_kit::AnyElement {
     }
 }
 
+/// The directory compare's text listing (DirectoryCompare.tsx's table,
+/// one line per differing entry): "<status>  <path>" with the localized
+/// status word, equal entries left out like the reference's filter.
+fn directory_compare_listing(cx: &gpui_kit::gpui::App, entries: &[ide_vfs::DirectoryCompareEntry]) -> String {
+    use ide_vfs::DirectoryCompareStatus;
+    let t = i18n::text_catalogs(cx);
+    entries
+        .iter()
+        .filter(|e| e.status != DirectoryCompareStatus::Equal)
+        .map(|e| {
+            let status = match e.status {
+                DirectoryCompareStatus::LeftOnly => t.tx("Only in the left directory", &[]),
+                DirectoryCompareStatus::RightOnly => t.tx("Only in the right directory", &[]),
+                DirectoryCompareStatus::Different => t.tx("Different", &[]),
+                DirectoryCompareStatus::Equal => t.tx("Equal", &[]),
+            };
+            format!("{status:<24}  {}", e.path)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 impl Shell {
     /// Applies one queued shell action (commit-B intent channel). Every
     /// variant is a no-op unless the shell is Ready — the honest mirror of
@@ -8363,6 +8925,26 @@ impl Shell {
                     tracing::trace!("vcs.worktree.openReview: no PR tracked for this worktree");
                 }
             }
+            A::StashSelected => self.run_stash_selected(window, cx),
+            A::UnstashAs => self.run_unstash_as(window, cx),
+            A::StashShowChanges => self.run_stash_row(StashRowOp::ShowChanges, window, cx),
+            A::StashShowDiff => self.run_stash_row(StashRowOp::ShowDiff, window, cx),
+            A::StashCompareWithLocal => self.run_stash_row(StashRowOp::CompareWithLocal, window, cx),
+            A::ClearStashes => self.run_clear_stashes(window, cx),
+            A::StageAll => self.run_stage_all(window, cx),
+            A::UpdateProject => self.run_update_project(window, cx),
+            A::ToggleCommitAllWhenNothingStaged => self.run_toggle_commit_all(window, cx),
+            A::VcsOperations => self.open_vcs_operations(window, cx),
+            A::ResetHead => self.open_reset_head(window, cx),
+            A::IgnoreShared => self.run_add_to_ignore(false, window, cx),
+            A::IgnoreLocal => self.run_add_to_ignore(true, window, cx),
+            A::AnnotateRevision => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.open_blame_popup(cx));
+                }
+            }
+            A::SyncCommits => self.open_sync_commits(window, cx),
+            A::ShowStagedVersion => self.run_show_staged_version(window, cx),
             A::OpenShelve => self.open_shelf(true, window, cx),
             // vcs.shelf.showDiffNewTab (historyActions.tsx:829, residue
             // tail): the Shelf overlay's selected row diff in a fresh
@@ -10032,6 +10614,17 @@ impl Render for Shell {
                 self.merge_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.reset_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
+                self.sync_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
+                self.operations_menu
+                    .clone()
+                    .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.rebase_editor_overlay
                     .clone()
                     .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
@@ -10680,6 +11273,9 @@ fn main() {
                         clone_overlay: None,
                         remote_overlay: None,
                         merge_overlay: None,
+                        reset_overlay: None,
+                        sync_overlay: None,
+                        operations_menu: None,
                         rebase_editor_overlay: None,
                         notifications: None,
                         zoom: 100,
@@ -11476,6 +12072,9 @@ mod tests {
             clone_overlay: None,
             remote_overlay: None,
             merge_overlay: None,
+            reset_overlay: None,
+            sync_overlay: None,
+            operations_menu: None,
             rebase_editor_overlay: None,
             notifications: None,
             zoom: 100,

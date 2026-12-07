@@ -270,6 +270,9 @@ pub struct StashesOverlay {
     unstash_reinstate_index: bool,
     /// The Unstash dialog's As new branch field (UnstashDialog's Input).
     unstash_branch_input: gpui_kit::gpui::Entity<InputState>,
+    /// vcs.stashSelected's paths (changeOps.tsx:854's `paths`): the Create
+    /// dialog stashes only these when set.
+    create_paths: Option<Vec<std::path::PathBuf>>,
     /// The stash whose paths the Show Changes view lists, and those
     /// paths once loaded (the empty state while the load runs).
     show_changes: Option<(ide_vcs::Stash, Vec<StashPathRow>)>,
@@ -302,6 +305,7 @@ impl StashesOverlay {
             unstash_pop: false,
             unstash_reinstate_index: false,
             unstash_branch_input,
+            create_paths: None,
             show_changes: None,
             _op: None,
             _load: None,
@@ -340,6 +344,14 @@ impl StashesOverlay {
         cx.notify();
     }
 
+    /// vcs.stashSelected (Stash Selected Files…, actions.tsx:1573): the
+    /// same Create dialog, but the stash is scoped to the passed paths
+    /// (stashChanges(paths)); a plain open clears the scope.
+    pub fn open_create_for(&mut self, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_paths = (!paths.is_empty()).then_some(paths);
+        self.open_create(window, cx);
+    }
+
     /// The Unstash Changes dialog (showUnstashDialog).
     pub fn open_unstash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.view = StashView::Unstash;
@@ -348,6 +360,39 @@ impl StashesOverlay {
         self.unstash_reinstate_index = false;
         self.unstash_branch_input.update(cx, |state, cx| state.set_value(String::new(), window, cx));
         cx.notify();
+    }
+
+    /// vcs.unstashAs (Unstash As…, actions.tsx:1640, showUnstashAsDialog):
+    /// the Unstash dialog on the selected row with the branch field focused
+    /// (the TS seeds it with `stash-as-<index>`-style intent: the user types
+    /// the new branch name; the shell leaves the field empty like open_unstash
+    /// but lands on the same form). Honest error when no row is selected.
+    pub fn open_unstash_as(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.rows.get(self.selected).is_none() {
+            return false;
+        }
+        self.view = StashView::Unstash;
+        self.unstash_index = self.selected;
+        self.unstash_pop = false;
+        self.unstash_reinstate_index = false;
+        cx.notify();
+        true
+    }
+
+    /// The selected row's stash, for the palette row-context ids
+    /// (the standing ruling: the action operates on the selected stash row).
+    pub fn selected_stash(&self) -> Option<ide_vcs::Stash> {
+        self.rows.get(self.selected).map(|row| row.stash.clone())
+    }
+
+    /// The Clear danger confirm from the palette (clearStashes): the
+    /// same confirm the list's Clear button asks, so one accept path.
+    pub fn ask_clear_all(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.rows.is_empty() {
+            return false;
+        }
+        self.ask_clear(cx);
+        true
     }
 
     /// The paths a stash affects (showStashChanges, StashChanges.tsx):
@@ -388,6 +433,7 @@ impl StashesOverlay {
         let message = (!message.is_empty()).then_some(message);
         let include_untracked = self.include_untracked;
         let keep_index = self.keep_index;
+        let create_paths = self.create_paths.take();
         self.view = StashView::List;
         let host = self.host.clone();
         self._op = Some(cx.spawn(async move |this, cx| {
@@ -398,7 +444,7 @@ impl StashesOverlay {
                 message,
                 include_untracked,
                 keep_index,
-                None,
+                create_paths,
             )
             .await;
             let _ = this.update(cx, |this: &mut Self, cx| match pushed {

@@ -13116,5 +13116,18 @@
   "Tag name must not be empty": "标签名称不能为空",
   "Enter a label name": "输入标签名称",
   "Local History: {name}": "本地历史记录：{name}",
-  "WIP": "WIP"
+  "WIP": "WIP",
+  "Reset HEAD to": "将 HEAD 重置到",
+  "Reset HEAD to {ref} ({mode})": "将 HEAD 重置到 {ref}（{mode}）",
+  "Project updated": "项目已更新",
+  "No incoming or outgoing commits": "没有传入或传出的提交",
+  "Select a stash first": "请先选择一个贮藏",
+  "Open the stash list first": "请先打开贮藏列表",
+  "No stashes to clear": "没有可清除的贮藏",
+  "Select the paths to ignore first": "请先选择要忽略的路径",
+  "Open a file to see its staged version": "打开一个文件以查看其暂存版本",
+  "Nothing staged for this file": "该文件没有暂存内容",
+  "Only in the left directory": "仅在左侧目录中",
+  "Only in the right directory": "仅在右侧目录中",
+  "Equal": "相同"
 }
