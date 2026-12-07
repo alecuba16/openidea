@@ -189,6 +189,35 @@ impl ExecutionWash {
     }
 }
 
+/// usages.ts caretContext's word extraction: the identifier around the
+/// UTF-16 column (None between words or on blanks).
+fn word_at_col(line: &str, col: usize) -> Option<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut u16_count = 0usize;
+    let mut idx = 0usize;
+    for (i, c) in chars.iter().enumerate() {
+        if u16_count >= col {
+            idx = i;
+            break;
+        }
+        u16_count += c.len_utf16();
+        idx = i + 1;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    if chars.get(idx).is_none_or(|c| !is_word(*c)) && idx > 0 && chars.get(idx - 1).is_some_and(|c| is_word(*c)) {
+        idx -= 1;
+    }
+    let mut start = idx;
+    while start > 0 && chars.get(start - 1).is_some_and(|c| is_word(*c)) {
+        start -= 1;
+    }
+    let mut end = idx;
+    while end < chars.len() && chars.get(end).is_some_and(|c| is_word(*c)) {
+        end += 1;
+    }
+    (start < end).then(|| chars[start..end].iter().collect())
+}
+
 /// executionMarks.ts:116 `state.sliceDoc(to, to + 1) === ";"`: the char
 /// at a UTF-16 offset (NUL past the end).
 fn char_at(text: &str, at: u32) -> char {
@@ -1378,6 +1407,18 @@ impl EditorPane {
             }
             _ => None,
         }
+    }
+
+    /// The caret context the usages / hierarchy opens need: doc id, UTF-16
+    /// position and the word at the caret (usages.ts caretContext, with the
+    /// basename fallback).
+    pub fn caret_context(&self, cx: &App) -> Option<(DocId, u32, u32, String)> {
+        let PaneState::Ready { doc, editor, .. } = &self.state else { return None };
+        let p = editor.read(cx).cursor_position();
+        let line_text = doc.text.split('\n').nth(p.line as usize)?.to_string();
+        let symbol = word_at_col(&line_text, p.character as usize)
+            .unwrap_or_else(|| self.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
+        Some((doc.id, p.line, p.character, symbol))
     }
 
     /// The kit editor entity when the doc finished loading, so the uitest

@@ -71,6 +71,11 @@ struct Shell {
     /// Modal overlays stack here (goto line now, settings later); top-level
     /// so it renders above the workbench regardless of ShellState.
     goto_dialog: Option<Entity<GotoLineDialog>>,
+    /// The Usages tool window entity (id "usages", code-insight/index.ts:114),
+    /// alive whenever the project is Ready like the Find pane.
+    usages: Option<Entity<ide_gpui_shell::usages::UsagesToolWindow>>,
+    /// The Type Hierarchy dialog overlay (navigate.typeHierarchy).
+    hierarchy_dialog: Option<Entity<ide_gpui_shell::hierarchy::HierarchyDialog>>,
     /// The definitions chooser, cmd+b with several targets (navigation.ts's
     /// chooser popup); overlay like goto_dialog so it renders above all.
     definition_chooser: Option<Entity<DefinitionChooser>>,
@@ -334,6 +339,7 @@ enum BottomWindow {
     Git,
     Debug,
     Todo,
+    Usages,
 }
 
 impl BottomWindow {
@@ -351,6 +357,7 @@ impl BottomWindow {
             Self::Git => "git",
             Self::Debug => "debug",
             Self::Todo => "todo",
+            Self::Usages => "usages",
         }
         .to_string()
     }
@@ -1003,6 +1010,7 @@ impl Shell {
             BottomWindow::Terminal => terminal.read(cx).is_focused(window, cx),
             BottomWindow::Problems => problems.read(cx).is_focused(window, cx),
             BottomWindow::Todo => todo.read(cx).is_focused(window, cx),
+            BottomWindow::Usages => shell_usages_focused(self, window, cx),
             BottomWindow::Git => history.read(cx).is_focused(window, cx),
             BottomWindow::Debug => debug.read(cx).is_focused(window, cx),
         }
@@ -1024,6 +1032,7 @@ impl Shell {
             BottomWindow::Terminal => terminal.read(cx).focus_handle(),
             BottomWindow::Problems => problems.read(cx).focus_handle(),
             BottomWindow::Todo => todo.read(cx).focus_handle(),
+            BottomWindow::Usages => shell_usages_focus_handle(self, cx),
             BottomWindow::Git => history.read(cx).focus_handle(),
             BottomWindow::Debug => debug.read(cx).focus_handle(),
         };
@@ -4054,6 +4063,25 @@ impl Shell {
     }
 }
 
+/// The Usages pane's focus check; false when the entity is not up yet.
+fn shell_usages_focused(shell: &Shell, window: &Window, cx: &App) -> bool {
+    shell.usages.as_ref().is_some_and(|u| u.read(cx).is_focused(window, cx))
+}
+
+/// The Usages pane's focus handle; a fresh one when the entity is missing.
+fn shell_usages_focus_handle(shell: &Shell, cx: &App) -> gpui_kit::gpui::FocusHandle {
+    shell.usages.as_ref().map(|u| u.read(cx).focus_handle()).unwrap_or_else(|| cx.focus_handle())
+}
+
+/// The Usages pane's render element; a placeholder island when missing.
+fn shell_usages_element(shell: &Shell, _cx: &App) -> gpui_kit::AnyElement {
+    use gpui_kit::prelude::*;
+    match &shell.usages {
+        Some(u) => u.clone().into_any_element(),
+        None => div().id("usages-missing").size_full().into_any_element(),
+    }
+}
+
 impl Shell {
     /// Applies one queued shell action (commit-B intent channel). Every
     /// variant is a no-op unless the shell is Ready — the honest mirror of
@@ -4522,6 +4550,63 @@ impl Shell {
             A::SwitcherForward => self.open_switcher(window, cx),
             A::SwitcherBack => self.open_switcher(window, cx),
             A::FindInPath => self.find_in_path(window, cx),
+            A::ActivateUsages => self.activate_bottom_window(BottomWindow::Usages, window, cx),
+            A::FindUsages | A::ShowUsages => {
+                // find.usages / find.showUsages: the same search into the tool
+                // window (the popup variant's dedicated overlay is a later
+                // slice; the search itself is the shared core, usages.ts).
+                let Some((doc, line, col, symbol)) =
+                    self.ready_editor().and_then(|pane| pane.read(cx).caret_context(cx))
+                else {
+                    return;
+                };
+                self.ensure_usages_pane(window, cx);
+                let query = ide_gpui_shell::usages::UsagesQuery { doc, pos: ide_core::Pos::new(line, col), symbol };
+                let Some(usages) = self.usages.clone() else { return };
+                self.show_bottom_window(BottomWindow::Usages, window, cx);
+                usages.update(cx, |usages, cx| usages.search(query, window, cx));
+            }
+            A::OpenTypeHierarchy | A::OpenCallHierarchy => {
+                // navigate.typeHierarchy / navigate.callHierarchy: the shared
+                // dialog, mode picked by the arm (showHierarchy's two entries).
+                let mode = match action {
+                    A::OpenCallHierarchy => ide_gpui_shell::hierarchy::HierarchyMode::Call,
+                    _ => ide_gpui_shell::hierarchy::HierarchyMode::Type,
+                };
+                let Some((doc, line, col, symbol)) =
+                    self.ready_editor().and_then(|pane| pane.read(cx).caret_context(cx))
+                else {
+                    return;
+                };
+                let path = self.ready_editor().map(|pane| pane.read(cx).path().to_path_buf()).unwrap_or_default();
+                let query = ide_gpui_shell::hierarchy::HierarchyQuery { doc, pos: ide_core::Pos::new(line, col) };
+                let dialog = self
+                    .hierarchy_dialog
+                    .clone()
+                    .unwrap_or_else(|| cx.new(|cx| ide_gpui_shell::hierarchy::HierarchyDialog::new(window, cx)));
+                if self.hierarchy_dialog.is_none() {
+                    cx.subscribe_in(&dialog, window, |shell, _, event, window, cx| match event {
+                        ide_gpui_shell::hierarchy::HierarchyDialogEvent::OpenType { path, line, col } => {
+                            shell.open_editor_at(path.clone(), *line, *col, window, cx);
+                        }
+                        ide_gpui_shell::hierarchy::HierarchyDialogEvent::Closed => {
+                            shell.hierarchy_dialog = None;
+                            shell.focus_editor_after_overlay(window, cx);
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                }
+                self.hierarchy_dialog = Some(dialog.clone());
+                dialog.update(cx, |dialog, cx| {
+                    dialog.open(mode, query, symbol, path, ide_core::Pos::new(line, col), window, cx)
+                });
+                dialog.update(cx, |dialog, cx| {
+                    let focus = dialog.focus_handle();
+                    window.focus(&focus, cx);
+                });
+                cx.notify();
+            }
             // The agents S1/S2 rows: every arm reads the Agents pane's
             // selected task (TS's focusedTaskListSelection semantics), the
             // composer arms reach the open session's stream.
@@ -4677,6 +4762,27 @@ impl Shell {
     /// live editor, and the drain keeps that honesty for dispatch intents.
     fn ready_editor(&self) -> Option<Entity<EditorPane>> {
         if let ShellState::Ready { editor: Some(pane), .. } = &self.state { Some(pane.clone()) } else { None }
+    }
+
+    /// Creates the Usages pane on first use (a project may open without it;
+    /// construct_ready does not build one until a search or activation
+    /// needs it). Subscribes its OpenFile events like the Find pane's.
+    fn ensure_usages_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.usages.is_some() {
+            return;
+        }
+        let pane = cx.new(|cx| ide_gpui_shell::usages::UsagesToolWindow::new(window, cx));
+        cx.subscribe_in(
+            &pane,
+            window,
+            |shell, _, event: &ide_gpui_shell::usages::UsagesToolWindowEvent, window, cx| {
+                let ide_gpui_shell::usages::UsagesToolWindowEvent::OpenFile { path, line, col } = event;
+                shell.open_editor_at(path.clone(), *line, *col, window, cx);
+            },
+        )
+        .detach();
+        self.usages = Some(pane);
+        cx.notify();
     }
 
     /// The Ready Agents pane (the S1 arms' target); the drain only runs in
@@ -4913,6 +5019,7 @@ impl Render for Shell {
                         BottomWindow::Terminal => terminal.clone().into_any_element(),
                         BottomWindow::Problems => problems.clone().into_any_element(),
                         BottomWindow::Todo => todo.clone().into_any_element(),
+                        BottomWindow::Usages => shell_usages_element(self, cx),
                         BottomWindow::Git => history.clone().into_any_element(),
                         BottomWindow::Debug => debug.clone().into_any_element(),
                     };
@@ -5134,6 +5241,9 @@ impl Render for Shell {
                 self.definition_chooser
                     .clone()
                     .map(|chooser| div().absolute().top_0().left_0().size_full().child(chooser)),
+            )
+            .children(
+                self.hierarchy_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
                 self.highlighting_level_menu
@@ -5605,6 +5715,8 @@ fn main() {
                         state: ShellState::Opening,
                         right_window: None,
                         goto_dialog: None,
+            usages: None,
+            hierarchy_dialog: None,
                         definition_chooser: None,
                         highlighting_level_menu: None,
                         settings_window: None,
@@ -6259,6 +6371,8 @@ mod tests {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: ShellState::Opening,
             goto_dialog: None,
+            usages: None,
+            hierarchy_dialog: None,
             definition_chooser: None,
             highlighting_level_menu: None,
             settings_window: None,

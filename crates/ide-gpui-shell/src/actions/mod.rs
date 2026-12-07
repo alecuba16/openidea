@@ -200,6 +200,20 @@ pub enum ShellAction {
     /// find.inPath (search/index.ts:459): Find in Files scoped to the
     /// tree's selection.
     FindInPath,
+    /// toolwindow.usages: show/hide the Usages tool window.
+    ActivateUsages,
+    /// find.usages (code-insight/index.ts:149, ⌥F7 intellij-macos.ts:302):
+    /// searches the caret symbol's usages into the Usages tool window.
+    FindUsages,
+    /// find.showUsages (code-insight/index.ts:152, ⌥⌘F7 intellij-macos.ts:78):
+    /// same search, the popup opens the tool window with its results.
+    ShowUsages,
+    /// navigate.typeHierarchy (code-insight/index.ts:205, ⌃H
+    /// intellij-macos.ts:30): the type hierarchy of the caret type.
+    OpenTypeHierarchy,
+    /// navigate.callHierarchy (code-insight/index.ts:198, ⌃⌥H
+    /// intellij-macos.ts:29): the call hierarchy of the caret method.
+    OpenCallHierarchy,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -284,6 +298,10 @@ fn install_toolwindows(cx: &App) {
     register(cx, spec("toolwindow.git", "Git", None, None, ShellAction::ActivateGit));
     register(cx, spec("toolwindow.terminal", "Terminal", None, None, ShellAction::ActivateTerminal));
     register(cx, spec("toolwindow.notifications", "Notifications", None, None, ShellAction::ActivateNotifications));
+    // code-insight/index.ts:114's tool window (id "usages", title "Find
+    // Usages"); the TS toolwindow.usages row registers from the table
+    // (toolwindows/actions.ts:194), no preset binds it.
+    register(cx, spec("toolwindow.usages", "Find Usages", None, None, ShellAction::ActivateUsages));
 }
 
 /// Tab cycling + search-everywhere entry points (diff-plan §1a rows).
@@ -352,6 +370,20 @@ fn install_navigate(cx: &App) {
         spec("navigate.switcherBack", "Switcher (Backward)", Some("projectOpen"), None, ShellAction::SwitcherBack),
     );
     register(cx, spec("find.inPath", "Find in Files…", Some("projectOpen"), None, ShellAction::FindInPath));
+    // code-insight/index.ts:149/:152 (find.usages / find.showUsages) and
+    // :198/:205 (navigate.callHierarchy / navigate.typeHierarchy); the
+    // intellij-macos rows ride presets.json (find.usages ⌥F7 :302,
+    // find.showUsages ⌥⌘F7 :78, callHierarchy ⌃⌥H :29, typeHierarchy ⌃H :30).
+    register(cx, spec("find.usages", "Find Usages", Some(EDITOR_WHEN), None, ShellAction::FindUsages));
+    register(cx, spec("find.showUsages", "Show Usages", Some(EDITOR_WHEN), None, ShellAction::ShowUsages));
+    register(
+        cx,
+        spec("navigate.callHierarchy", "Call Hierarchy", Some(EDITOR_WHEN), None, ShellAction::OpenCallHierarchy),
+    );
+    register(
+        cx,
+        spec("navigate.typeHierarchy", "Type Hierarchy", Some(EDITOR_WHEN), None, ShellAction::OpenTypeHierarchy),
+    );
 }
 
 /// The editor-pane keys (diff-plan §1b rows). Every handler is a queue
