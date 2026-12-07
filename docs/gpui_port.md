@@ -160,7 +160,8 @@ menu_model ruling, keymap list row kind (risk 13).
    task-slot clobber, locale drift, rejected-regex drift, describePush
    arms; coordinator fixed the drain-vs-completion race). Next:
    merge/rebase plain (M). Shares: A5-1/2/3 one BranchWidget popup,
-   A5-5/6 the vcs_operation streaming seam.
+   A5-5/6 the vcs_operation streaming seam. CUT rows on record: SVN
+   browser,
    merge editor family, interactive rebase plan UI, worktrees/tags/remotes.
    Deferred-flagged: log+graph (own lane), blame, shelf/patches, DiffEditor
    depth. Favorites persistence needs a decision. Shell already has:
