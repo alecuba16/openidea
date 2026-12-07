@@ -256,6 +256,90 @@ impl HistoryToolWindow {
         cx.emit(super::HistoryToolWindowEvent::PrepareCommitMessage { message: format!("{kind}! {}", row.summary) });
     }
 
+    /// vcs.log.interactiveRebase's precheck + start (rebase.tsx:550
+    /// interactivelyRebaseFrom): the branch-info guard, the parent..HEAD
+    /// log (rebaseRange), then the shell mounts the rebase editor
+    /// overlay. The overlay carries the upstream (the range's base);
+    /// merge commits refuse (rebaseRange's error), the git-plan
+    /// autosquash check rides the host's todo parsing.
+    pub fn begin_interactive_rebase(
+        &mut self,
+        host: std::sync::Arc<ide_host::Host>,
+        row: CommitRow,
+        parent: Option<String>,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if self._op.is_some() || self._precheck.is_some() {
+            return;
+        }
+        self._precheck = Some(cx.spawn_in(window, async move |this, cx| {
+            let _ = this.update_in(cx, |this: &mut Self, _window, _cx| this._precheck = None);
+            // rangeFrom (rebase.tsx:176-218): the in-progress guard.
+            let branch = match ops::branch_info(&host).await {
+                Ok(branch) => branch,
+                Err(e) => {
+                    let _ =
+                        this.update_in(cx, |this: &mut Self, _window, cx| this.note_failure(&e.message.clone(), cx));
+                    return;
+                }
+            };
+            if let Some(op) = branch.operation.clone() {
+                let _ = this.update_in(cx, |_this: &mut Self, _window, cx| {
+                    let body = i18n::text_catalogs(cx).tx("Cannot rebase", &[]).clone();
+                    crate::notifications::notify(
+                        crate::notifications::NotificationLevel::Error,
+                        &format!("{body}\nA {op} is in progress"),
+                        None,
+                    );
+                    cx.notify();
+                });
+                return;
+            }
+            // rewriteHistory (rebase.tsx:165): parent..HEAD, no page limit.
+            let tip = branch.head_commit.clone().unwrap_or_else(|| "HEAD".to_string());
+            let range = match &parent {
+                Some(base) => format!("{base}..{tip}"),
+                None => tip.clone(),
+            };
+            let history = match ops::log_range(&host, range).await {
+                Ok(rows) => rows,
+                Err(e) => {
+                    let _ =
+                        this.update_in(cx, |this: &mut Self, _window, cx| this.note_failure(&e.message.clone(), cx));
+                    return;
+                }
+            };
+            // rebaseRange (rebasePlan.ts:46): the target must be in the
+            // branch, merges refuse.
+            let merges = history.iter().any(|commit| commit.parents.len() > 1);
+            let in_branch = history.iter().any(|commit| commit.id == row.id);
+            let problem = if !in_branch {
+                Some("The commit is not in the current branch")
+            } else if merges {
+                Some("Interactive rebase is not supported for a range that contains merge commits")
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                let _ = this.update_in(cx, |_this: &mut Self, _window, cx| {
+                    let title = i18n::text_catalogs(cx).tx("Cannot rebase", &[]).clone();
+                    crate::notifications::notify(
+                        crate::notifications::NotificationLevel::Error,
+                        &format!("{title}\n{problem}"),
+                        None,
+                    );
+                    cx.notify();
+                });
+                return;
+            }
+            let _ = this.update_in(cx, |_this: &mut Self, _window, cx| {
+                cx.emit(super::HistoryToolWindowEvent::StartInteractiveRebase { upstream: parent });
+                cx.notify();
+            });
+        }));
+    }
+
     /// Undo Commit (rebase.tsx:95-140): undoCommitProblem's four guards
     /// (rebasePlan.ts:56-66), then the warnings confirm (rebase.tsx:104-116)
     /// — empty warnings run the undo directly, no dialog. The precheck runs

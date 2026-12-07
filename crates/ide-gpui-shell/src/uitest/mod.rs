@@ -274,6 +274,25 @@ pub enum Action {
     MergeControl(String),
     /// The merge overlay's Esc seam (A5-6).
     MergeCancel,
+    /// The interactive-rebase overlay's row action: rebase_row_action
+    /// <key> <pick|reword|edit|squash|fixup|fixupReplace|fixupEdit|drop>
+    RebaseRowAction(String, String),
+    /// The plan's Move Up / Move Down on the selected row:
+    /// rebase_move_row <up|down>.
+    RebaseMoveRow(i8),
+    /// The plan / message / raw view's submit (Start Rebasing / Save
+    /// Commit Message / the raw todo's Start).
+    RebaseSubmit,
+    /// The overlay's Esc seam (Cancel: replies None, the host cancels).
+    RebaseCancel,
+    /// The plan's Edit as Text swap.
+    RebaseEditAsText,
+    /// The raw view's back-to-plan swap.
+    RebaseBackToPlan,
+    /// The overlay state assert: plan | message | raw | running.
+    ExpectRebaseView(String),
+    /// The pending prompt kind assert: plan | message.
+    ExpectRebasePrompt(String),
     /// The Stashes overlay view assert: 1 list, 2 create, 3 unstash.
     ExpectStashView(u8),
     /// The Stashes overlay confirm assert: 0 none, 1 drop, 2 clear,
@@ -703,6 +722,14 @@ impl Action {
             Action::MergeSubmit => "merge_submit",
             Action::MergeControl(_) => "merge_control",
             Action::MergeCancel => "merge_cancel",
+            Action::RebaseRowAction(..) => "rebase_row_action",
+            Action::RebaseMoveRow(_) => "rebase_move_row",
+            Action::RebaseSubmit => "rebase_submit",
+            Action::RebaseCancel => "rebase_cancel",
+            Action::RebaseEditAsText => "rebase_edit_as_text",
+            Action::RebaseBackToPlan => "rebase_back_to_plan",
+            Action::ExpectRebaseView(_) => "expect_rebase_view",
+            Action::ExpectRebasePrompt(_) => "expect_rebase_prompt",
             Action::StashSetMessage(_) => "stash_set_message",
             Action::StashToggleKeep => "stash_toggle_keep",
             Action::StashToggleUntracked => "stash_toggle_untracked",
@@ -1179,6 +1206,48 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
             "merge_submit" => Action::MergeSubmit,
             "merge_control" => Action::MergeControl(arg(verb, rest, idx)?.to_string()),
             "merge_cancel" => Action::MergeCancel,
+            "rebase_row_action" => {
+                let rest = rest.trim();
+                let (key, action) = rest
+                    .split_once(char::is_whitespace)
+                    .ok_or_else(|| format!("line {}: rebase_row_action needs <key> <action>", idx + 1))?;
+                let action = action.trim().to_string();
+                if !matches!(
+                    action.as_str(),
+                    "pick" | "reword" | "edit" | "squash" | "fixup" | "fixupReplace" | "fixupEdit" | "drop"
+                ) {
+                    return Err(format!("line {}: rebase_row_action needs a valid action, got '{action}'", idx + 1));
+                }
+                Action::RebaseRowAction(key.trim().to_string(), action)
+            }
+            "rebase_move_row" => match arg(verb, rest, idx)?.as_str() {
+                "up" => Action::RebaseMoveRow(-1),
+                "down" => Action::RebaseMoveRow(1),
+                other => {
+                    return Err(format!("line {}: rebase_move_row needs up|down, got '{other}'", idx + 1));
+                }
+            },
+            "rebase_submit" => Action::RebaseSubmit,
+            "rebase_cancel" => Action::RebaseCancel,
+            "rebase_edit_as_text" => Action::RebaseEditAsText,
+            "rebase_back_to_plan" => Action::RebaseBackToPlan,
+            "expect_rebase_view" => {
+                let view = arg(verb, rest, idx)?.to_string();
+                if !matches!(view.as_str(), "plan" | "message" | "raw" | "running") {
+                    return Err(format!(
+                        "line {}: expect_rebase_view needs plan|message|raw|running, got '{view}'",
+                        idx + 1
+                    ));
+                }
+                Action::ExpectRebaseView(view)
+            }
+            "expect_rebase_prompt" => {
+                let kind = arg(verb, rest, idx)?.to_string();
+                if !matches!(kind.as_str(), "plan" | "message") {
+                    return Err(format!("line {}: expect_rebase_prompt needs plan|message, got '{kind}'", idx + 1));
+                }
+                Action::ExpectRebasePrompt(kind)
+            }
             "stash_set_message" => Action::StashSetMessage(arg(verb, rest, idx)?.to_string()),
             "log_select" => Action::LogSelect(
                 arg(verb, rest, idx)?

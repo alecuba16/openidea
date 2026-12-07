@@ -212,6 +212,9 @@ struct Shell {
     /// The merge/rebase overlay (A5-6): Merge…/Rebase… dialogs plus the
     /// stopped-operation banner.
     merge_overlay: Option<Entity<ide_gpui_shell::vcs::merge::MergeOverlay>>,
+    /// The interactive-rebase editor overlay (round 2): plan/message
+    /// prompts over vcs_rebase_with_editor.
+    rebase_editor_overlay: Option<Entity<ide_gpui_shell::vcs::rebase_editor::RebaseEditorOverlay>>,
     /// The Notifications tool window (right slot, activate.ts:98's
     /// "notifications"); mounted once, shown/hidden by right_window.
     notifications: Option<Entity<NotificationsToolWindow>>,
@@ -660,6 +663,15 @@ impl Shell {
                     // prepareFixup (rebase.tsx:536): preset the Commit
                     // window's message and activate it.
                     shell.apply_commit_message(message.clone(), window, cx);
+                }
+                HistoryToolWindowEvent::StartInteractiveRebase { upstream } => {
+                    // interactivelyRebaseFrom (rebase.tsx:550): the
+                    // precheck passed; the editor overlay starts the op.
+                    shell.open_rebase_editor(
+                        ide_gpui_shell::vcs::rebase_editor::SessionStart::Start { upstream: upstream.clone() },
+                        window,
+                        cx,
+                    );
                 }
             }
         })
@@ -2396,6 +2408,135 @@ impl Shell {
         .detach();
         self.merge_overlay = Some(overlay);
         cx.notify();
+    }
+
+    /// vcs.log.interactiveRebase (round 2, historyActions.tsx:630): the
+    /// selected commit's rewrite-range precheck (rebase.tsx rangeFrom:
+    /// the operation-in-progress guard, the parent..HEAD log), then the
+    /// editor overlay starts the interactive rebase. Both TS arms (the
+    /// autosquash/updateRefs git-plan arm and the plain RebasePlanDialog
+    /// arm) go through the host editor here: the host parses the todo
+    /// either way and prompts the plan view.
+    fn open_interactive_rebase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ShellState::Ready { history, .. } = &self.state else { return };
+        let Some(row) = history.read(cx).selected_commit() else {
+            // The palette no-selection path (the reference's guard).
+            return;
+        };
+        let host = ide_gpui::platform::ipc::host(cx);
+        let history = history.clone();
+        let parent = row.parents.first().cloned();
+        history.update(cx, |history, cx| {
+            history.begin_interactive_rebase(host, row.clone(), parent, window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Mounts the interactive-rebase editor overlay (one session at a
+    /// time; a live session is refused with the runOp busy notice).
+    fn open_rebase_editor(
+        &mut self,
+        start: ide_gpui_shell::vcs::rebase_editor::SessionStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        if self.rebase_editor_overlay.is_some() {
+            let message = i18n::text_catalogs(cx).tx("Another operation is in progress", &[]).clone();
+            ide_gpui_shell::notifications::notify(NotificationLevel::Error, &message, None);
+            self.refresh_notifications(cx);
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let overlay =
+            cx.new(|cx| ide_gpui_shell::vcs::rebase_editor::RebaseEditorOverlay::start(host, start, window, cx));
+        cx.subscribe_in(
+            &overlay,
+            window,
+            |shell, _, event: &ide_gpui_shell::vcs::rebase_editor::RebaseEditorEvent, window, cx| {
+                use ide_gpui_shell::vcs::rebase_editor::RebaseEditorEvent;
+                match event {
+                    RebaseEditorEvent::Done { title } => {
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Info, title, None);
+                        shell.refresh_notifications(cx);
+                    }
+                    RebaseEditorEvent::Failed { message } => {
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                        shell.refresh_notifications(cx);
+                    }
+                    RebaseEditorEvent::Changed => {
+                        if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                            vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                        }
+                    }
+                    RebaseEditorEvent::Closed => {
+                        shell.rebase_editor_overlay = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        self.rebase_editor_overlay = Some(overlay);
+        cx.notify();
+    }
+
+    /// vcs.rebase.abort (Abort Rebase, historyActions.tsx:321): the
+    /// palette entry over a stopped rebase. The banner's run_control is
+    /// the same op (controlOperation's abort arm), so this runs the
+    /// GitOperation directly when the branch reports a live rebase.
+    fn run_rebase_abort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        if self.rebase_editor_overlay.is_some() {
+            let message = i18n::text_catalogs(cx).tx("Another operation is in progress", &[]).clone();
+            ide_gpui_shell::notifications::notify(NotificationLevel::Error, &message, None);
+            self.refresh_notifications(cx);
+            cx.notify();
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let shell = cx.entity().downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            let info = ide_host::ops::vcs::vcs_branch_info(&host, WindowRegistry::MAIN, None).await;
+            let live = matches!(&info, Ok(info) if info.operation.as_deref() == Some("rebase"));
+            if !live {
+                let _ = shell.update(cx, |shell: &mut Self, cx| {
+                    let title = i18n::text_catalogs(cx).tx("No rebase in progress", &[]).clone();
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, None);
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                });
+                return;
+            }
+            let request = ide_gpui::platform::ipc::next_request_id();
+            let op =
+                ide_host::ops::vcs::GitOperation::Abort { expected: Some("rebase".to_string()), expected_rebase: None };
+            let channel = ide_host::ops::Channel::new(|_line: String| {});
+            let result =
+                ide_host::ops::vcs::vcs_operation(&host, WindowRegistry::MAIN, None, request, op, channel).await;
+            let _ = shell.update(cx, |shell: &mut Self, cx| {
+                match result {
+                    Ok(_) => {
+                        let title = i18n::text_catalogs(cx).tx("Rebase aborted", &[]).clone();
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, None);
+                    }
+                    Err(e) => {
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.message, None);
+                    }
+                }
+                if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                    vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                }
+                shell.refresh_notifications(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// vcs.newBranch (New Branch…, BranchWidget.tsx:209): the popup's
@@ -4676,6 +4817,79 @@ impl Shell {
                 overlay.update(cx, |overlay, cx| overlay.uitest_cancel(cx));
                 Ok(())
             }
+            Action::RebaseRowAction(key, action) => {
+                let Some(overlay) = self.rebase_editor_overlay.clone() else {
+                    return Err("rebase_row_action: the rebase editor overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_set_row_action(key, action, window, cx));
+                Ok(())
+            }
+            Action::RebaseMoveRow(delta) => {
+                let Some(overlay) = self.rebase_editor_overlay.clone() else {
+                    return Err("rebase_move_row: the rebase editor overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_move_row(*delta, cx));
+                Ok(())
+            }
+            Action::RebaseSubmit => {
+                let Some(overlay) = self.rebase_editor_overlay.clone() else {
+                    return Err("rebase_submit: the rebase editor overlay is not open".into());
+                };
+                let action = match overlay.read(cx).uitest_state() {
+                    "message" => ide_gpui_shell::vcs::rebase_editor::RebaseEditorAction::SubmitMessage,
+                    "raw" => ide_gpui_shell::vcs::rebase_editor::RebaseEditorAction::SubmitRaw,
+                    _ => ide_gpui_shell::vcs::rebase_editor::RebaseEditorAction::Submit,
+                };
+                overlay.update(cx, |overlay, cx| overlay.uitest_run(action, window, cx));
+                Ok(())
+            }
+            Action::RebaseCancel => {
+                let Some(overlay) = self.rebase_editor_overlay.clone() else {
+                    return Err("rebase_cancel: the rebase editor overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| {
+                    overlay.uitest_run(ide_gpui_shell::vcs::rebase_editor::RebaseEditorAction::Cancel, window, cx)
+                });
+                Ok(())
+            }
+            Action::RebaseEditAsText => {
+                let Some(overlay) = self.rebase_editor_overlay.clone() else {
+                    return Err("rebase_edit_as_text: the rebase editor overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| {
+                    overlay.uitest_run(ide_gpui_shell::vcs::rebase_editor::RebaseEditorAction::EditAsText, window, cx)
+                });
+                Ok(())
+            }
+            Action::RebaseBackToPlan => {
+                let Some(overlay) = self.rebase_editor_overlay.clone() else {
+                    return Err("rebase_back_to_plan: the rebase editor overlay is not open".into());
+                };
+                overlay.update(cx, |overlay, cx| {
+                    overlay.uitest_run(ide_gpui_shell::vcs::rebase_editor::RebaseEditorAction::BackToPlan, window, cx)
+                });
+                Ok(())
+            }
+            Action::ExpectRebaseView(view) => {
+                let Some(overlay) = self.rebase_editor_overlay.clone() else {
+                    return Err("expect_rebase_view: the rebase editor overlay is not open".into());
+                };
+                let actual = overlay.read(cx).uitest_state();
+                if actual != view.as_str() {
+                    return Err(format!("expect_rebase_view: expected {view}, got {actual}"));
+                }
+                Ok(())
+            }
+            Action::ExpectRebasePrompt(kind) => {
+                let Some(overlay) = self.rebase_editor_overlay.clone() else {
+                    return Err("expect_rebase_prompt: the rebase editor overlay is not open".into());
+                };
+                let actual = overlay.read(cx).uitest_prompt_kind().unwrap_or("none");
+                if actual != kind.as_str() {
+                    return Err(format!("expect_rebase_prompt: expected {kind}, got {actual}"));
+                }
+                Ok(())
+            }
             Action::StashSetMessage(value) => {
                 let Some(overlay) = self.stashes_overlay.clone() else {
                     return Err("stash_set_message: the Stashes overlay is not open".into());
@@ -6923,6 +7137,16 @@ impl Shell {
             A::OpenRemotePull => self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::OpenPull, window, cx),
             A::OpenMerge => self.open_merge(ide_gpui_shell::vcs::merge::MergeAction::OpenMerge, window, cx),
             A::OpenRebase => self.open_merge(ide_gpui_shell::vcs::merge::MergeAction::OpenRebase, window, cx),
+            A::InteractiveRebase => self.open_interactive_rebase(window, cx),
+            A::RebaseContinue => self.open_rebase_editor(
+                ide_gpui_shell::vcs::rebase_editor::SessionStart::Continue { stage: false },
+                window,
+                cx,
+            ),
+            A::RebaseSkip => {
+                self.open_rebase_editor(ide_gpui_shell::vcs::rebase_editor::SessionStart::Skip, window, cx)
+            }
+            A::RebaseAbort => self.run_rebase_abort(window, cx),
             // VCS slice 1 (gutter markers + blame): all five act on the
             // focused editor pane's caret state.
             A::StageGutterChange | A::UnstageGutterChange => {
@@ -8281,6 +8505,11 @@ impl Render for Shell {
                 self.merge_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.rebase_editor_overlay
+                    .clone()
+                    .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.run_anything.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
@@ -8836,6 +9065,7 @@ fn main() {
                         clone_overlay: None,
                         remote_overlay: None,
                         merge_overlay: None,
+                        rebase_editor_overlay: None,
                         notifications: None,
                         zoom: 100,
                         bookmarks: Arc::new(Mutex::new(Vec::new())),
@@ -9625,6 +9855,7 @@ mod tests {
             clone_overlay: None,
             remote_overlay: None,
             merge_overlay: None,
+            rebase_editor_overlay: None,
             notifications: None,
             zoom: 100,
             bookmarks: Arc::new(Mutex::new(Vec::new())),
