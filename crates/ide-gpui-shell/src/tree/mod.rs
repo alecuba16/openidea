@@ -343,6 +343,18 @@ fn create_target_dir(at: PathBuf) -> PathBuf {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectTreeEvent {
     OpenFile(PathBuf),
+    /// Copy Path/Reference… › Path From Repository Root
+    /// (copyRepositoryPath.ts:53-69): the row's path from its
+    /// repository's root.
+    CopyRepositoryPath(PathBuf),
+    /// Open In › <hosting> / the hosting's Link (openOnRemote.ts:116-167):
+    /// the row's file or directory page on the repository's web remote —
+    /// `copy` false opens it, true copies its address.
+    RemotePage {
+        path: PathBuf,
+        dir: bool,
+        copy: bool,
+    },
     /// A file op finished; the shell refreshes tabs and routes errors.
     FileOpDone {
         op: FileOpKind,
@@ -539,53 +551,75 @@ impl ProjectTree {
         let path = row.path.clone();
         let is_dir = row.is_dir;
         let weak_for_menu = weak.clone();
-        let menu = menu
-            .item(PopupMenuItem::new(tx.tx("New File", &[])).on_click({
-                let weak = weak_for_menu.clone();
-                let path = path.clone();
-                move |_, _, cx| {
-                    weak.update(cx, |tree, cx| tree.begin_create(FileOpKind::NewFile, path.clone(), cx)).ok();
-                }
-            }))
-            .item(PopupMenuItem::new(tx.tx("New Directory", &[])).on_click({
-                let weak = weak_for_menu.clone();
-                let path = path.clone();
-                move |_, _, cx| {
-                    weak.update(cx, |tree, cx| tree.begin_create(FileOpKind::NewFolder, path.clone(), cx)).ok();
-                }
-            }))
-            .separator()
-            .item(PopupMenuItem::new(tx.tx("Rename…", &[])).on_click({
-                let weak = weak_for_menu.clone();
-                let path = path.clone();
-                move |_, _, cx| {
-                    weak.update(cx, |tree, cx| tree.begin_rename(path.clone(), cx)).ok();
-                }
-            }))
-            .item(PopupMenuItem::new(tx.tx("Copy Path", &[])).on_click({
-                let weak = weak_for_menu.clone();
-                let path = path.clone();
-                move |_, _, cx| {
-                    weak.update(cx, |tree, cx| tree.copy_path(&path, cx)).ok();
-                }
-            }))
-            .item(PopupMenuItem::new(tx.tx("Copy Absolute Path", &[])).on_click({
-                let weak = weak_for_menu.clone();
-                let path = path.clone();
-                move |_, _, cx| {
-                    weak.update(cx, |tree, cx| tree.copy_path(&path, cx)).ok();
-                }
-            }))
-            .separator()
-            .item(PopupMenuItem::new(tx.tx("Delete…", &[])).on_click({
-                let weak = weak_for_menu.clone();
-                let path = path.clone();
-                move |_, _, cx| {
-                    weak.update(cx, |tree, cx| tree.begin_delete(path.clone(), cx)).ok();
-                }
-            }));
-        let _ = is_dir;
-        menu
+        menu.item(PopupMenuItem::new(tx.tx("New File", &[])).on_click({
+            let weak = weak_for_menu.clone();
+            let path = path.clone();
+            move |_, _, cx| {
+                weak.update(cx, |tree, cx| tree.begin_create(FileOpKind::NewFile, path.clone(), cx)).ok();
+            }
+        }))
+        .item(PopupMenuItem::new(tx.tx("New Directory", &[])).on_click({
+            let weak = weak_for_menu.clone();
+            let path = path.clone();
+            move |_, _, cx| {
+                weak.update(cx, |tree, cx| tree.begin_create(FileOpKind::NewFolder, path.clone(), cx)).ok();
+            }
+        }))
+        .separator()
+        .item(PopupMenuItem::new(tx.tx("Rename…", &[])).on_click({
+            let weak = weak_for_menu.clone();
+            let path = path.clone();
+            move |_, _, cx| {
+                weak.update(cx, |tree, cx| tree.begin_rename(path.clone(), cx)).ok();
+            }
+        }))
+        .item(PopupMenuItem::new(tx.tx("Copy Path", &[])).on_click({
+            let weak = weak_for_menu.clone();
+            let path = path.clone();
+            move |_, _, cx| {
+                weak.update(cx, |tree, cx| tree.copy_path(&path, cx)).ok();
+            }
+        }))
+        .item(PopupMenuItem::new(tx.tx("Path From Repository Root", &[])).on_click({
+            let weak = weak_for_menu.clone();
+            let path = path.clone();
+            move |_, _, cx| {
+                weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::CopyRepositoryPath(path.clone()))).ok();
+            }
+        }))
+        .item(PopupMenuItem::new(tx.tx("Open on Git Remote", &[])).on_click({
+            let weak = weak_for_menu.clone();
+            let path = path.clone();
+            let dir = is_dir;
+            move |_, _, cx| {
+                weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::RemotePage { path: path.clone(), dir, copy: false }))
+                    .ok();
+            }
+        }))
+        .item(PopupMenuItem::new(tx.tx("Copy Link to Git Remote", &[])).on_click({
+            let weak = weak_for_menu.clone();
+            let path = path.clone();
+            let dir = is_dir;
+            move |_, _, cx| {
+                weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::RemotePage { path: path.clone(), dir, copy: true }))
+                    .ok();
+            }
+        }))
+        .item(PopupMenuItem::new(tx.tx("Copy Absolute Path", &[])).on_click({
+            let weak = weak_for_menu.clone();
+            let path = path.clone();
+            move |_, _, cx| {
+                weak.update(cx, |tree, cx| tree.copy_path(&path, cx)).ok();
+            }
+        }))
+        .separator()
+        .item(PopupMenuItem::new(tx.tx("Delete…", &[])).on_click({
+            let weak = weak_for_menu.clone();
+            let path = path.clone();
+            move |_, _, cx| {
+                weak.update(cx, |tree, cx| tree.begin_delete(path.clone(), cx)).ok();
+            }
+        }))
     }
 
     /// New File / New Directory: the inline input under `at` (the dir

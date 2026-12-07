@@ -424,7 +424,7 @@ impl SvnOverlay {
                 "Dry run (test merge without modifying files)",
                 self.merge_dry_run,
                 cx,
-                { |this| this.merge_dry_run = !this.merge_dry_run },
+                |this| this.merge_dry_run = !this.merge_dry_run,
             ))
             .child(
                 div()

@@ -221,6 +221,19 @@ pub enum ShellAction {
     /// svn.copyUrl (Copy URL, actions.tsx:1505): the focused path's
     /// repository URL to the clipboard.
     SvnCopyUrl,
+    /// vcs.copyRepositoryPath (Copy Path From Repository Root,
+    /// copyRepositoryPath.ts:40): the checked paths, each from its
+    /// repository's root.
+    CopyRepositoryPath,
+    /// vcs.copyRemoteLink (Copy Link to Git Remote, openOnRemote.ts:102):
+    /// the checked path's page on the repository's web remote.
+    CopyRemoteLink,
+    /// vcs.openOnRemote (Open on Git Remote, openOnRemote.ts:89): the
+    /// checked path's page on the web remote, in the browser.
+    OpenOnRemote,
+    /// vcs.copyBranchName (Copy Branch Name, copyBranchName.ts:31): the
+    /// current branch's name to the clipboard.
+    CopyBranchName,
     /// svn.ignoreName (Ignore in svn:ignore, actions.tsx:1517): add the
     /// focused names to the parent's svn:ignore.
     SvnIgnoreName,
@@ -954,6 +967,30 @@ fn install_vcs(cx: &App) {
             ShellAction::CopyChangesAsPatch,
         ),
     );
+    // The copy/open-on-remote family (openOnRemote.ts:87-114,
+    // copyRepositoryPath.ts:38-51, copyBranchName.ts): hidden palette ids in
+    // the reference, driven from the tree's context menu and the checked
+    // rows — the shell keeps them out of the palette the same way while the
+    // tree menu calls the same handlers with the row's path.
+    register(
+        cx,
+        spec(
+            "vcs.copyRepositoryPath",
+            "Copy Path From Repository Root",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::CopyRepositoryPath,
+        ),
+    );
+    register(
+        cx,
+        spec("vcs.copyRemoteLink", "Copy Link to Git Remote", Some("vcsAvailable"), None, ShellAction::CopyRemoteLink),
+    );
+    register(cx, spec("vcs.openOnRemote", "Open on Git Remote", Some("vcsAvailable"), None, ShellAction::OpenOnRemote));
+    register(
+        cx,
+        spec("vcs.copyBranchName", "Copy Branch Name", Some("vcsAvailable"), None, ShellAction::CopyBranchName),
+    );
     // vcs.fetch / vcs.push / vcs.pull (actions.tsx:685/574/599, when VCS):
     // the remote overlay — Fetch runs at once, Push… / Pull… open their
     // dialogs. The TS ships no preset bindings for the three.
@@ -1168,6 +1205,7 @@ fn install_vcs(cx: &App) {
         ("vcs.log.goToParent", "Go to Parent Commit", L::GoToParent),
         ("vcs.log.copyRevision", "Copy Revision Number", L::CopyRevision),
         ("vcs.log.copyCommitSubject", "Copy Commit Subject", L::CopyCommitSubject),
+        ("vcs.log.openInBrowser", "View in Browser", L::OpenInBrowser),
     ];
     for (id, title, action) in log_specs {
         register(cx, spec(id, title, Some("vcsAvailable"), None, ShellAction::HistoryRowAction(action)));

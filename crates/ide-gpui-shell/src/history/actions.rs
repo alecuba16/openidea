@@ -35,6 +35,9 @@ pub enum LogRowAction {
     GoToParent,
     CopyRevision,
     CopyCommitSubject,
+    /// View in Browser (historyActions.tsx:194/:622): the commit's page on
+    /// the current branch's remote web UI.
+    OpenInBrowser,
 }
 
 /// The id each row action registers under, the TS literal
@@ -56,6 +59,7 @@ pub fn action_id(action: LogRowAction) -> &'static str {
         LogRowAction::GoToParent => "vcs.log.goToParent",
         LogRowAction::CopyRevision => "vcs.log.copyRevision",
         LogRowAction::CopyCommitSubject => "vcs.log.copyCommitSubject",
+        LogRowAction::OpenInBrowser => "vcs.log.openInBrowser",
     }
 }
 
@@ -78,6 +82,7 @@ pub fn action_title(cx: &gpui_kit::gpui::App, action: LogRowAction) -> String {
         LogRowAction::GoToParent => t.tx("Go to Parent Commit", &[]),
         LogRowAction::CopyRevision => t.tx("Copy Revision Number", &[]),
         LogRowAction::CopyCommitSubject => t.tx("Copy Commit Subject", &[]),
+        LogRowAction::OpenInBrowser => t.tx("View in Browser", &[]),
     }
     .clone()
 }
@@ -152,6 +157,9 @@ impl HistoryToolWindow {
         match action {
             LogRowAction::CopyRevision => copy_text(cx, &row.id),
             LogRowAction::CopyCommitSubject => copy_text(cx, &row.summary),
+            LogRowAction::OpenInBrowser => {
+                cx.emit(super::HistoryToolWindowEvent::OpenCommitInBrowser { commit_id: row.id.clone() });
+            }
             LogRowAction::GoToParent => {
                 if let Some(parent) = row.parents.first().cloned() {
                     self.go_to_revision(parent, cx);

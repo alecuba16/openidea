@@ -19,6 +19,7 @@ pub mod shelf;
 pub mod stashes;
 pub mod svn;
 pub mod tags;
+pub mod web_links;
 pub mod worktrees;
 
 use crate::actions;

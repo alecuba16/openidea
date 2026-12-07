@@ -6922,6 +6922,8 @@
   "Text or hash": "Text or hash",
   "The commit is not in the current branch": "The commit is not in the current branch",
   "Undo Commit": "Undo Commit",
+  "View in Browser": "View in Browser",
+  "No web URL for remote '{remote}'": "No web URL for remote '{remote}'",
   "Undo Commit…": "Undo Commit…",
   "Commit message of {id} changed": "Commit message of {id} changed",
   "Cannot undo a commit while a {operation} is in progress": "Cannot undo a commit while a {operation} is in progress",

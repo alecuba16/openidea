@@ -479,6 +479,108 @@ impl Shell {
         .detach();
     }
 
+    /// vcs.copyRepositoryPath (copyRepositoryPath.ts:13-22 + :38-51): the
+    /// given paths, each relative to the root of its own (innermost)
+    /// repository, one per line, `.` for a repository's own root — the
+    /// palette arm passes the commit panel's checked rows, the tree menu
+    /// the single clicked row.
+    fn run_copy_repository_path(&mut self, paths: Vec<PathBuf>, _window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let roots = detected_roots(&host).await;
+            let strings: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            let Some(text) = ide_gpui_shell::vcs::web_links::repository_paths(&strings, &roots) else {
+                return;
+            };
+            let _ = this.update(cx, |shell, cx| shell.copy_with_hint(&text, cx));
+        })
+        .detach();
+    }
+
+    /// vcs.openOnRemote / vcs.copyRemoteLink (openOnRemote.ts:66-85): the
+    /// path's page on its repository's web remote — the upstream remote's
+    /// URL at the upstream tip, else `origin` at HEAD — opened in the
+    /// browser or copied. `copy` false opens, true copies.
+    fn run_remote_page(&mut self, path: PathBuf, dir: bool, copy: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let page = remote_page(&host, &path, dir).await;
+            let _ = this.update(cx, |shell, cx| match page {
+                Some(page) => {
+                    if copy {
+                        shell.copy_with_hint(&page, cx);
+                    } else {
+                        shell.open_external_url(&page, cx);
+                    }
+                }
+                None => {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Warning,
+                        &i18n::text_catalogs(cx).tx("This file has no page on a Git remote", &[]),
+                        None,
+                    );
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// vcs.copyBranchName (copyBranchName.ts:31): the current branch's
+    /// name to the clipboard (the branch popup's row action runs the same
+    /// write, branches.rs copy_name).
+    fn run_copy_branch_name(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let branch =
+                ide_host::ops::vcs::vcs_branch_info(&host, ide_gpui::platform::window::WindowRegistry::MAIN, None)
+                    .await;
+            let _ = this.update(cx, |shell, cx| {
+                let Some(name) = branch.ok().and_then(|b| b.head) else { return };
+                shell.copy_with_hint(&name, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The copy feedback (copyWithHint, copyRepositoryPath.ts:25-36): the
+    /// write itself plus the svn.copyUrl notification shape (no editor
+    /// hint surface exists in the shell).
+    fn copy_with_hint(&mut self, text: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        let title = i18n::text_catalogs(cx).tx("Copied", &[("text", text)]).clone();
+        ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, None);
+        self.refresh_notifications(cx);
+        cx.notify();
+    }
+
+    /// vcs.log.openInBrowser (openCommitInBrowser, historyActions.tsx:194):
+    /// the commit's page on the web UI of the current branch's upstream
+    /// remote, else `origin`.
+    fn run_open_commit_in_browser(&mut self, commit_id: String, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let page = commit_page(&host, &commit_id).await;
+            let _ = this.update(cx, |shell, cx| match page {
+                Some(page) => shell.open_external_url(&page, cx),
+                None => {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Warning,
+                        &i18n::text_catalogs(cx).tx("No web URL for remote '{remote}'", &[("remote", "origin")]),
+                        None,
+                    );
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// openProjectDialog (shellActions.ts:20-42, `file.openProject`): the
     /// OS folder picker (one directory), then the picked path through the
     /// same welcome-open route a recent row takes — trust prompt over
@@ -688,6 +790,11 @@ impl Shell {
                         cx,
                     );
                 }
+                HistoryToolWindowEvent::OpenCommitInBrowser { commit_id } => {
+                    // openCommitInBrowser (historyActions.tsx:194): the
+                    // commit page on the current branch's remote.
+                    shell.run_open_commit_in_browser(commit_id.clone(), cx);
+                }
             }
         })
         .detach();
@@ -774,6 +881,12 @@ impl Shell {
         cx.subscribe_in(&tree, window, move |shell, _, event, window, cx| match event {
             ProjectTreeEvent::OpenFile(path) => {
                 shell.open_editor(path.clone(), window, cx);
+            }
+            ProjectTreeEvent::CopyRepositoryPath(path) => {
+                shell.run_copy_repository_path(vec![path.clone()], window, cx);
+            }
+            ProjectTreeEvent::RemotePage { path, dir, copy } => {
+                shell.run_remote_page(path.clone(), *dir, *copy, window, cx);
             }
             ProjectTreeEvent::FileOpDone { op, path, ok, message } => {
                 if *ok {
@@ -5793,6 +5906,38 @@ impl Shell {
                 history.update(cx, |history, cx| history.uitest_select(*at, cx));
                 Ok(())
             }
+            Action::VcsCopyRepositoryPath => {
+                let paths = self.svn_focused_paths(cx).into_iter().map(PathBuf::from).collect::<Vec<_>>();
+                self.run_copy_repository_path(paths, window, cx);
+                Ok(())
+            }
+            Action::VcsCopyRemoteLink | Action::VcsOpenOnRemote => {
+                let copy = matches!(action, Action::VcsCopyRemoteLink);
+                let Some(path) = self.svn_focused_paths(cx).into_iter().next() else {
+                    return Err("vcs_copy_remote_link: no checked row".into());
+                };
+                let path = PathBuf::from(path);
+                let dir = path.is_dir();
+                self.run_remote_page(path, dir, copy, window, cx);
+                Ok(())
+            }
+            Action::VcsCopyBranchName => {
+                self.run_copy_branch_name(window, cx);
+                Ok(())
+            }
+            Action::VcsLogOpenInBrowser(row) => {
+                let ShellState::Ready { history, .. } = &self.state else {
+                    return Err("vcs_log_open_in_browser: the shell is not ready".into());
+                };
+                let history = history.clone();
+                let Some(commit_id) = history.read(cx).uitest_row_commit(*row) else {
+                    return Err(format!("vcs_log_open_in_browser: no history row {row}"));
+                };
+                history.update(cx, |_, cx| {
+                    cx.emit(HistoryToolWindowEvent::OpenCommitInBrowser { commit_id });
+                });
+                Ok(())
+            }
             Action::LogRun(name) => {
                 let ShellState::Ready { history, .. } = &self.state else {
                     return Err("log_run: the shell is not ready".into());
@@ -8110,6 +8255,21 @@ impl Shell {
                     self.run_svn_copy_url(path, window, cx);
                 }
             }
+            A::CopyRepositoryPath => {
+                let paths = self.svn_focused_paths(cx).into_iter().map(PathBuf::from).collect::<Vec<_>>();
+                self.run_copy_repository_path(paths, window, cx);
+            }
+            A::CopyRemoteLink | A::OpenOnRemote => {
+                let copy = matches!(action, A::CopyRemoteLink);
+                if let Some(path) = self.svn_focused_paths(cx).into_iter().next() {
+                    let path = PathBuf::from(path);
+                    let dir = path.is_dir();
+                    self.run_remote_page(path, dir, copy, window, cx);
+                }
+            }
+            A::CopyBranchName => {
+                self.run_copy_branch_name(window, cx);
+            }
             A::SvnIgnoreName | A::SvnIgnoreExtension => {
                 let by_extension = matches!(action, A::SvnIgnoreExtension);
                 let paths = self.svn_focused_paths(cx);
@@ -9577,6 +9737,88 @@ fn os_opener() -> (&'static str, Vec<&'static str>) {
     } else {
         ("xdg-open", Vec::new())
     }
+}
+
+/// The repository roots Directory Mappings detects (vcs_detected_roots),
+/// as strings for the web_links model. Empty on failure: the copy/open
+/// helpers then find no repository, the honest answer.
+async fn detected_roots(host: &Arc<ide_host::Host>) -> Vec<String> {
+    ide_host::ops::vcs::vcs_detected_roots(host, ide_gpui::platform::window::WindowRegistry::MAIN)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|root| root.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The path's page on its repository's web remote (openOnRemote.ts
+/// remotePage :57-60): the innermost root holding it, that root's
+/// upstream-or-`origin` remote URL (resolved ssh alias preferred), and
+/// the upstream tip else HEAD as the revision. `None` when the path is in
+/// no repository, the remote has no web URL or no revision is known.
+async fn remote_page(host: &Arc<ide_host::Host>, path: &Path, dir: bool) -> Option<String> {
+    let roots = detected_roots(host).await;
+    let path_string = path.to_string_lossy().into_owned();
+    let root = ide_gpui_shell::vcs::web_links::root_of(&path_string, &roots)?.to_string();
+    let repo = PathBuf::from(&root);
+    let branch =
+        ide_host::ops::vcs::vcs_branch_info(host, ide_gpui::platform::window::WindowRegistry::MAIN, Some(repo.clone()))
+            .await
+            .ok()?;
+    // remoteName (openOnRemote.ts:26-30): the upstream remote of the
+    // repository the file belongs to, else `origin`.
+    let remote =
+        branch.upstream.as_deref().and_then(|upstream| upstream.split_once('/')).map(|(name, _)| name.to_string());
+    let remote = remote.unwrap_or_else(|| "origin".to_string());
+    let url = remote_web_source(host, &repo, &remote).await;
+    let url = url.as_deref()?;
+    // revision (openOnRemote.ts:38-43): the upstream ref tip else HEAD.
+    let revision = match branch.upstream.as_deref().and_then(|upstream| upstream.split_once('/')) {
+        Some((_, tip)) => Some(tip.to_string()),
+        None => branch.head_commit.clone(),
+    }?;
+    let relative = path_string.strip_prefix(&format!("{root}/"))?;
+    ide_gpui_shell::vcs::web_links::file_web_url(url, &revision, relative, dir, None, None)
+}
+
+/// The commit's page on the current branch's remote web UI
+/// (openCommitInBrowser, historyActions.tsx:194): the primary
+/// repository's upstream remote, else `origin`, then commitWebUrl.
+async fn commit_page(host: &Arc<ide_host::Host>, commit_id: &str) -> Option<String> {
+    let repo = ide_gpui_shell::vcs::commit::primary_repo(host).await?;
+    let branch =
+        ide_host::ops::vcs::vcs_branch_info(host, ide_gpui::platform::window::WindowRegistry::MAIN, Some(repo.clone()))
+            .await
+            .ok()?;
+    let remote = branch.upstream.as_deref().and_then(|u| u.split_once('/')).map(|(name, _)| name.to_string());
+    let remote = remote.unwrap_or_else(|| "origin".to_string());
+    let url = remote_web_source(host, &repo, &remote).await?;
+    ide_gpui_shell::vcs::web_links::commit_web_url(&url, commit_id)
+}
+
+/// The remote's fetch URL (remoteWebSource, remoteUrl.ts:7-12): the
+/// remotes list's resolved ssh-alias URL, else its raw URL, else the
+/// config read.
+async fn remote_web_source(host: &Arc<ide_host::Host>, repo: &Path, remote: &str) -> Option<String> {
+    let remotes = ide_host::ops::vcs::vcs_remotes(
+        host,
+        ide_gpui::platform::window::WindowRegistry::MAIN,
+        Some(repo.to_path_buf()),
+    )
+    .await
+    .ok()?;
+    if let Some(found) = remotes.iter().find(|r| r.name == remote) {
+        return Some(found.resolved_url.clone().unwrap_or_else(|| found.url.clone()));
+    }
+    ide_host::ops::vcs::vcs_config_get(
+        host,
+        ide_gpui::platform::window::WindowRegistry::MAIN,
+        Some(repo.to_path_buf()),
+        format!("remote.{remote}.url"),
+    )
+    .await
+    .ok()
+    .flatten()
 }
 
 /// `<W>x<H>` in points, both positive. Fractional sizes are not a thing the

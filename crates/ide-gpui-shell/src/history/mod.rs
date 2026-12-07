@@ -79,6 +79,10 @@ pub enum HistoryToolWindowEvent {
     /// Start the interactive rebase from the prechecked row (the shell
     /// mounts the rebase editor overlay; upstream = the range's base).
     StartInteractiveRebase { upstream: Option<String> },
+    /// vcs.log.openInBrowser (View in Browser, historyActions.tsx:194): the
+    /// commit's page on the web UI of the current branch's remote — the
+    /// shell builds the URL and opens it.
+    OpenCommitInBrowser { commit_id: String },
 }
 
 impl EventEmitter<HistoryToolWindowEvent> for HistoryToolWindow {}
@@ -409,6 +413,13 @@ impl HistoryToolWindow {
     /// expand toggle the click path rides.
     pub fn uitest_select(&mut self, at: usize, cx: &mut Context<Self>) {
         self.select_row(at, cx);
+    }
+
+    /// The uitest row's commit id (vcs_log_open_in_browser verb),
+    /// without the selection change log_select makes.
+    pub fn uitest_row_commit(&self, at: u32) -> Option<String> {
+        let HistoryState::Loaded(rows) = &self.state else { return None };
+        rows.get(at as usize).map(|row| row.id.clone())
     }
 
     /// The pending dialog kind for asserts: 0 none, 1 reset, 2 reword,
@@ -914,6 +925,7 @@ impl HistoryToolWindow {
             GoToParent,
             CopyRevision,
             CopyCommitSubject,
+            OpenInBrowser,
         ];
         let mut menu = menu;
         for action in items {
@@ -1715,6 +1727,7 @@ mod tests {
         assert_eq!(actions::action_id(GoToParent), "vcs.log.goToParent");
         assert_eq!(actions::action_id(CopyRevision), "vcs.log.copyRevision");
         assert_eq!(actions::action_id(CopyCommitSubject), "vcs.log.copyCommitSubject");
+        assert_eq!(actions::action_id(OpenInBrowser), "vcs.log.openInBrowser");
     }
 
     #[test]

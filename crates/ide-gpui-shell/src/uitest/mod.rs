@@ -367,6 +367,16 @@ pub enum Action {
     PatchSetFilePath(String),
     /// The Create form's submit (b.md #30).
     PatchSubmitCreate,
+    /// vcs.copyRepositoryPath on the commit panel's first checked row.
+    VcsCopyRepositoryPath,
+    /// vcs.copyRemoteLink on the commit panel's first checked row.
+    VcsCopyRemoteLink,
+    /// vcs.openOnRemote on the commit panel's first checked row.
+    VcsOpenOnRemote,
+    /// vcs.copyBranchName on the current branch.
+    VcsCopyBranchName,
+    /// vcs.log.openInBrowser on history row <n> (0-based).
+    VcsLogOpenInBrowser(u32),
     /// The Apply preview's file toggle (b.md #30).
     PatchTogglePreviewFile(String),
     /// The Apply form's submit (b.md #30).
@@ -712,6 +722,11 @@ impl Action {
             Action::ChangelistCommit => "changelist_commit",
             Action::ChangelistSelectConfirm(_) => "changelist_select_confirm",
             Action::PatchOpen(_) => "patch_open",
+            Action::VcsCopyRepositoryPath => "vcs_copy_repository_path",
+            Action::VcsCopyRemoteLink => "vcs_copy_remote_link",
+            Action::VcsOpenOnRemote => "vcs_open_on_remote",
+            Action::VcsCopyBranchName => "vcs_copy_branch_name",
+            Action::VcsLogOpenInBrowser(_) => "vcs_log_open_in_browser",
             Action::PatchToggleCreateFile(_) => "patch_toggle_create_file",
             Action::PatchToggleReverse => "patch_toggle_reverse",
             Action::PatchSetDestination(_) => "patch_set_destination",
@@ -1472,6 +1487,16 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 }
             }
             "patch_toggle_create_file" => Action::PatchToggleCreateFile(arg(verb, rest, idx)?.to_string()),
+            "vcs_copy_repository_path" => Action::VcsCopyRepositoryPath,
+            "vcs_copy_remote_link" => Action::VcsCopyRemoteLink,
+            "vcs_open_on_remote" => Action::VcsOpenOnRemote,
+            "vcs_copy_branch_name" => Action::VcsCopyBranchName,
+            "vcs_log_open_in_browser" => {
+                let row = arg(verb, rest, idx)?;
+                Action::VcsLogOpenInBrowser(row.parse().map_err(|_| {
+                    format!("line {}: vcs_log_open_in_browser needs a row index, got '{}'", idx + 1, row)
+                })?)
+            }
             "patch_toggle_reverse" => Action::PatchToggleReverse,
             "patch_set_destination" => {
                 let n = arg(verb, rest, idx)?;
