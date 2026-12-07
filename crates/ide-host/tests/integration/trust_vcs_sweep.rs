@@ -12,7 +12,7 @@ use std::pin::Pin;
 use std::process::{Command, Stdio};
 
 /// Allowed in Restricted Mode and not swept: none of them starts git for the project.
-const NOT_THE_PROJECT_REPOSITORY: [&str; 10] = [
+const NOT_THE_PROJECT_REPOSITORY: [&str; 11] = [
     "vcs_clone",        // clones a URL the user gives into a new folder
     "svn_checkout",     // checks a URL the user gives out into a new folder
     "svn_version",      // the version of svn on PATH, run in a temporary folder
@@ -21,8 +21,9 @@ const NOT_THE_PROJECT_REPOSITORY: [&str; 10] = [
     "vcs_shelves",      // the shelf and the changelists are files of the IDE
     "vcs_shelf_patch",
     "vcs_changelists_load",
-    "vcs_write_patch", // writes a patch the UI already holds
-    "vcs_read_patch",  // reads patch text without running Git
+    "vcs_favorite_branches_load", // the favorite branches are a file of the IDE
+    "vcs_write_patch",            // writes a patch the UI already holds
+    "vcs_read_patch",             // reads patch text without running Git
 ];
 
 fn git(root: &Path, args: &[&str]) -> String {

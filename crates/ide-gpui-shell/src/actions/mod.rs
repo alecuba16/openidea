@@ -86,6 +86,23 @@ pub enum ShellAction {
     /// vcs.keepAmendCommit (changeOps.tsx:65, hidden): accepts the pending
     /// amend-conflict recovery.
     KeepAmendCommit,
+    /// vcs.log.branches.toggleFavorite (logPaneActions.ts:216,
+    /// "Mark/Unmark As Favorite", hidden): the branch popup's selected
+    /// row toggles its star.
+    ToggleBranchFavorite,
+    /// vcs.rebaseOntoBranch (branchMenu.ts:217, `Rebase '{cur}' onto
+    /// '{b.name}'`): the popup's selected row is the onto target.
+    RebaseOntoBranch,
+    /// vcs.checkoutAndRebase (actions.tsx:1196, "Checkout and Rebase",
+    /// hidden): the popup's selected row checks out and rebases onto the
+    /// current branch.
+    CheckoutAndRebase,
+    /// vcs.log.compareBranches ("Compare with Current", logPaneActions.ts:126,
+    /// hidden): the popup's selected row opens the comparison tab.
+    CompareBranches,
+    /// vcs.log.branches.update ("Update Selected", logPaneActions.ts:198,
+    /// hidden): fast-forwards the popup's non-current local branches.
+    UpdateBranches,
     /// vcs.newBranch (New Branch…, BranchWidget.tsx:209): open the Create
     /// form of the branches popup (source = HEAD). Runs the popup's own
     /// open when the popup is up; from elsewhere it opens the popup on
@@ -1066,6 +1083,65 @@ fn install_vcs(cx: &App) {
             run: Some(Box::new(move |_| push(ShellAction::KeepAmendCommit))),
             ..Default::default()
         },
+    );
+    // vcs.log.branches.toggleFavorite: the TS action is hidden and runs on
+    // a branch target argument; the shell's surface is the popup's
+    // selected row, so the no-popup path notifies (the reference's guard).
+    register(
+        cx,
+        spec(
+            "vcs.log.branches.toggleFavorite",
+            "Mark/Unmark As Favorite",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::ToggleBranchFavorite,
+        ),
+    );
+    // vcs.log.compareBranches ("Compare with Current"): the popup's
+    // selected row opens the comparison tab (CompareBranches.tsx).
+    register(
+        cx,
+        spec(
+            "vcs.log.compareBranches",
+            "Compare with Current",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::CompareBranches,
+        ),
+    );
+    // vcs.rebaseOntoBranch (branchRebase.ts:60): rebases the current
+    // branch onto the popup's selected row (GIT_ONLY, actions.tsx's VCS
+    // family).
+    register(
+        cx,
+        spec(
+            "vcs.rebaseOntoBranch",
+            "Rebase Current Branch",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::RebaseOntoBranch,
+        ),
+    );
+    // vcs.checkoutAndRebase (actions.tsx:1196): checks the popup's
+    // selected row out and rebases it onto the current branch (GIT_ONLY,
+    // hidden in TS — the row menu is the surface, the id is the palette
+    // parity).
+    register(
+        cx,
+        spec(
+            "vcs.checkoutAndRebase",
+            "Checkout and Rebase",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::CheckoutAndRebase,
+        ),
+    );
+    // vcs.log.branches.update ("Update Selected"): the popup's non-current
+    // local branches with an upstream (updateBranches' targets). Hidden in
+    // TS; the row menu is the surface, the id is the palette parity.
+    register(
+        cx,
+        spec("vcs.log.branches.update", "Update Selected", Some("vcsAvailable"), None, ShellAction::UpdateBranches),
     );
     // vcs.newBranch (New Branch…, BranchWidget.tsx:209): the Create form
     // with no source row. The preset JSONs already carry the TS binding

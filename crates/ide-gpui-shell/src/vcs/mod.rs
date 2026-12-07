@@ -7,6 +7,8 @@
 
 pub mod amend_target;
 pub mod blame;
+pub mod branch_compare;
+pub mod branch_rebase;
 pub mod branches;
 pub mod changelists;
 pub mod clone;

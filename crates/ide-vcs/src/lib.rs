@@ -1036,6 +1036,8 @@ mod blame;
 mod block_history;
 mod case_rename;
 pub mod changelists;
+pub mod favorites;
+pub use favorites::FavoriteBranches;
 mod cherry_pick_plan;
 mod cli;
 mod commit_message;

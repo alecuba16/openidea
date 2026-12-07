@@ -71,15 +71,15 @@ pub struct BranchPopupRow {
 
 /// The popup's row list for a branch set: the New Branch… action row
 /// first (POPUP_ACTIONS, BranchWidget.tsx:203-211), then the branches —
-/// current first, then by name (branches.ts byRank without favorites —
-/// the shell has no favorites store yet), locals before remotes
-/// (sortLocal + sortRemote stacked).
-pub fn popup_rows(branches: &[ide_vcs::Branch]) -> Vec<BranchPopupRow> {
+/// current first, then favorites, then by name (branches.ts byRank;
+/// `favorites` = the repo's stored list, None = the main/master
+/// defaults), locals before remotes (sortLocal + sortRemote stacked).
+pub fn popup_rows(branches: &[ide_vcs::Branch], favorites: Option<&[String]>) -> Vec<BranchPopupRow> {
     let mut local: Vec<&ide_vcs::Branch> = branches.iter().filter(|b| !b.remote).collect();
     let mut remote: Vec<&ide_vcs::Branch> =
         branches.iter().filter(|b| b.remote && !b.name.ends_with("/HEAD")).collect();
-    local.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name)));
-    remote.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name)));
+    local.sort_by(|a, b| rank(a, favorites).cmp(&rank(b, favorites)).then_with(|| a.name.cmp(&b.name)));
+    remote.sort_by(|a, b| rank(a, favorites).cmp(&rank(b, favorites)).then_with(|| a.name.cmp(&b.name)));
     let mut rows: Vec<BranchPopupRow> = std::iter::once(BranchPopupRow {
         name: "New Branch…".to_string(),
         detail: String::new(),
@@ -119,8 +119,78 @@ pub fn rename_form(row: &BranchPopupRow) -> String {
     row.name.clone()
 }
 
-fn rank(b: &ide_vcs::Branch) -> u8 {
-    if b.current { 0 } else { 2 }
+fn rank(b: &ide_vcs::Branch, favorites: Option<&[String]>) -> u8 {
+    if b.current {
+        0
+    } else if ide_vcs::favorites::is_favorite(&b.name, b.remote, favorites) {
+        1
+    } else {
+        2
+    }
+}
+
+/// The update summary's detail lines (branchUpdateSummary,
+/// branchOps.ts:1515-1536): one line per status group, failed branches
+/// one line each. Pure data, unit-testable.
+pub fn update_summary_lines(
+    updates: &[ide_vcs::BranchUpdate],
+    t: &ide_gpui::platform::i18n::TextCatalogs,
+) -> Vec<String> {
+    use ide_vcs::BranchUpdateStatus;
+    let names = |status: BranchUpdateStatus| {
+        updates.iter().filter(|u| u.status == status).map(|u| u.branch.as_str()).collect::<Vec<&str>>().join(", ")
+    };
+    let mut lines = Vec::new();
+    let updated = updates.iter().filter(|u| u.status == BranchUpdateStatus::Updated).count();
+    if updated > 0 {
+        lines.push(t.tx("Updated: {names}", &[("names", names(BranchUpdateStatus::Updated).as_str())]));
+    }
+    let up_to_date = updates.iter().filter(|u| u.status == BranchUpdateStatus::UpToDate).count();
+    if up_to_date > 0 {
+        lines.push(t.tx("Already up-to-date: {names}", &[("names", names(BranchUpdateStatus::UpToDate).as_str())]));
+    }
+    if updates.iter().any(|u| u.status == BranchUpdateStatus::NotFastForward) {
+        lines.push(t.tx(
+            "Not updated, cannot be fast-forwarded: {names}",
+            &[("names", names(BranchUpdateStatus::NotFastForward).as_str())],
+        ));
+    }
+    if updates.iter().any(|u| u.status == BranchUpdateStatus::NoUpstream) {
+        lines.push(t.tx(
+            "Not updated, no tracked branch: {names}",
+            &[("names", names(BranchUpdateStatus::NoUpstream).as_str())],
+        ));
+    }
+    for u in updates.iter().filter(|u| u.status == BranchUpdateStatus::Failed) {
+        lines.push(t.tx(
+            "Failed to update {branch}: {message}",
+            &[("branch", u.branch.as_str()), ("message", u.message.as_deref().unwrap_or(""))],
+        ));
+    }
+    lines
+}
+
+/// The update summary's title (branchUpdateSummary's `title`): the
+/// updated count, else the problem / up-to-date note. Pure data.
+pub fn update_summary_title(updates: &[ide_vcs::BranchUpdate], t: &ide_gpui::platform::i18n::TextCatalogs) -> String {
+    use ide_vcs::BranchUpdateStatus;
+    let updated = updates.iter().filter(|u| u.status == BranchUpdateStatus::Updated).count();
+    if updated > 0 {
+        if updated == 1 {
+            t.tx("Updated {n} branch", &[("n", "1")])
+        } else {
+            t.tx("Updated {n} branches", &[("n", &updated.to_string())])
+        }
+    } else if updates.iter().any(|u| {
+        matches!(
+            u.status,
+            BranchUpdateStatus::NotFastForward | BranchUpdateStatus::NoUpstream | BranchUpdateStatus::Failed
+        )
+    }) {
+        t.tx("No branches were updated", &[])
+    } else {
+        t.tx("Selected branches are up-to-date", &[])
+    }
 }
 
 /// A name validation error: the catalog key plus the params its text
@@ -276,6 +346,11 @@ pub enum GuardQuestion {
     /// Restore on the follow-up row (the TS notification's Restore
     /// action, notifyBranchDeletion branchOps.ts:921).
     UnmergedDeleted { name: String },
+    /// checkoutAndRebase's divergence question (branchOps.ts:1380-1393):
+    /// the local branch of a remote row has commits the remote lacks.
+    /// Use Local Branch rebases the local commits, Drop Local Commits
+    /// resets to the remote tip.
+    CheckoutRebaseDrop { branch_name: String },
 }
 
 /// The overwrite plan's decision from the merge-base answer
@@ -396,6 +471,16 @@ pub enum BranchPopupEvent {
     OperationFailed {
         message: String,
     },
+    /// The rebase-onto finished (the reference's success notification
+    /// title); the popup closes.
+    Rebased {
+        title: String,
+    },
+    /// The row's Compare with '{current}' menu entry ran
+    /// (showCompareBranches); the shell opens the comparison tab.
+    CompareRequested {
+        comparison: super::branch_compare::BranchComparison,
+    },
     Closed,
 }
 
@@ -409,6 +494,24 @@ pub struct BranchPopupOverlay {
     theme: IslandsTheme,
     host: Arc<ide_host::Host>,
     branches: Vec<BranchPopupRow>,
+    /// The source branch set (popup_rows' input), kept for the favorites
+    /// re-rank after a toggle.
+    branch_source: Vec<ide_vcs::Branch>,
+    /// The project's favorite branches (vcs_favorite_branches_load), the
+    /// rank source and the toggle's state.
+    favorites: ide_vcs::FavoriteBranches,
+    /// The save task while vcs_favorite_branches_save runs, so it is not
+    /// dropped (a toggle must persist even if the popup closes first).
+    _favorites_save: Option<gpui_kit::Task<()>>,
+    /// The update task while `vcs_update_branches` runs, so it is not
+    /// dropped.
+    _update: Option<gpui_kit::Task<()>>,
+    /// The rebase task while the plan build + `vcs_operation` run, so it
+    /// is not dropped (the op must finish even if the popup closes).
+    _rebase: Option<gpui_kit::Task<()>>,
+    /// The prepared checkout-rebase while its divergence question is
+    /// pending (checkoutAndRebase's `candidates` + drop decision).
+    pending_checkout_rebase: Option<super::branch_rebase::CheckoutRebaseInput>,
     /// The filtered rows for the current query.
     rows: Vec<BranchPopupRow>,
     query_input: gpui_kit::gpui::Entity<InputState>,
@@ -487,6 +590,7 @@ impl BranchPopupOverlay {
     pub fn new(
         host: Arc<ide_host::Host>,
         branches: Vec<ide_vcs::Branch>,
+        favorites: ide_vcs::FavoriteBranches,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -503,6 +607,12 @@ impl BranchPopupOverlay {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             host,
             branches: Vec::new(),
+            branch_source: branches.clone(),
+            favorites,
+            _favorites_save: None,
+            _update: None,
+            _rebase: None,
+            pending_checkout_rebase: None,
             rows: Vec::new(),
             query_input,
             selected: 0,
@@ -516,7 +626,7 @@ impl BranchPopupOverlay {
             focus_handle: cx.focus_handle(),
             list_scroll: ScrollHandle::new(),
         };
-        this.branches = popup_rows(&branches);
+        this.branches = popup_rows(&branches, this.favorites.of(""));
         this.rows = this.branches.clone();
         this
     }
@@ -537,6 +647,407 @@ impl BranchPopupOverlay {
     /// The guard question pending, if any (the uitest guard assert).
     pub fn guard_pending(&self) -> Option<&GuardQuestion> {
         self.guard.as_ref()
+    }
+
+    /// The project's favorites as the row menu's toggle sees them (the
+    /// uitest favorites assert).
+    pub fn favorites(&self) -> &ide_vcs::FavoriteBranches {
+        &self.favorites
+    }
+
+    /// The selected row's index (toggleFavorite's target).
+    pub fn selected_row(&self) -> usize {
+        self.selected
+    }
+
+    /// The visible row under the selection, for the row-targeting actions
+    /// (rebaseOntoBranch's onto target).
+    pub fn selected_branch_row(&self) -> Option<BranchPopupRow> {
+        self.rows.get(self.selected).cloned()
+    }
+
+    /// The comparison input for the selected row (showCompareBranches,
+    /// CompareBranches.tsx:47): the current branch is the repo's head,
+    /// the branch rev the row's refspec (branchRef).
+    pub fn selected_comparison(&self) -> Option<super::branch_compare::BranchComparison> {
+        let row = self.rows.get(self.selected).cloned()?;
+        let current = self.branch_source.iter().find(|b| b.current)?;
+        let head = current.name.clone();
+        Some(super::branch_compare::BranchComparison {
+            branch_name: row.name.clone(),
+            branch_rev: super::branch_rebase::branch_ref(&row.name, row.remote),
+            current_name: head,
+            current_rev: super::branch_rebase::branch_ref(&current.name, false),
+        })
+    }
+
+    /// Update Selected (logPaneActions.ts:198 → updateBranches,
+    /// branchOps.ts:1458): fast-forwards the non-current local branches
+    /// that have an upstream (`vcs_update_branches`), then reports the
+    /// per-branch summary (branchUpdateSummary, branchOps.ts:1515). The
+    /// current branch's pull path (RemoteOp pull with the workflow's
+    /// rebase flag) is a declared deviation: the shell has no
+    /// workflow-settings surface, so the action reports it unchanged.
+    pub fn update_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let targets: Vec<String> = self
+            .branch_source
+            .iter()
+            .filter(|b| !b.remote && !b.current && b.upstream.is_some())
+            .map(|b| b.name.clone())
+            .collect();
+        if targets.is_empty() {
+            let t = i18n::text_catalogs(cx);
+            crate::notifications::notify(
+                crate::notifications::NotificationLevel::Info,
+                t.tx("Selected branches are up-to-date", &[]).as_str(),
+                None,
+            );
+            return;
+        }
+        let host = self.host.clone();
+        let _update_task = cx.spawn_in(window, async move |this, cx| {
+            let request = ide_gpui::platform::ipc::next_request_id();
+            let channel = ide_host::ops::Channel::new(|_line: String| {});
+            let result = ide_host::ops::vcs::vcs_update_branches(
+                &host,
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                None,
+                request,
+                targets,
+                channel,
+                None,
+            )
+            .await;
+            let _ = this.update_in(cx, |_this: &mut Self, _window, cx| {
+                match result {
+                    Ok(updates) => {
+                        let t = i18n::text_catalogs(cx);
+                        let lines = update_summary_lines(&updates, t);
+                        let title = update_summary_title(&updates, t);
+                        let level = if updates.iter().any(|u| {
+                            matches!(
+                                u.status,
+                                ide_vcs::BranchUpdateStatus::NotFastForward
+                                    | ide_vcs::BranchUpdateStatus::NoUpstream
+                                    | ide_vcs::BranchUpdateStatus::Failed
+                            )
+                        }) {
+                            crate::notifications::NotificationLevel::Warning
+                        } else {
+                            crate::notifications::NotificationLevel::Info
+                        };
+                        let body = lines.join("\n");
+                        let message = if body.is_empty() { title } else { format!("{title}\n{body}") };
+                        crate::notifications::notify(level, message.as_str(), None);
+                    }
+                    Err(e) => crate::notifications::notify(
+                        crate::notifications::NotificationLevel::Error,
+                        &e.to_string(),
+                        None,
+                    ),
+                }
+                cx.notify();
+            });
+        });
+        self._update = Some(_update_task);
+        cx.notify();
+    }
+
+    /// vcs.rebaseOntoBranch (rebaseOntoBranch, branchRebase.ts:63): build
+    /// the plan over `vcs_branch_info` + the row's tip, run it through
+    /// `vcs_operation` RebaseBranch, and offer the Rollback question when a
+    /// completed rebase is followed by a failure. Conflicts surface on the
+    /// stopped-operation banner (the merge overlay), not a rollback.
+    pub fn start_rebase_onto(&mut self, row: &BranchPopupRow, window: &mut Window, cx: &mut Context<Self>) {
+        if self._rebase.is_some() {
+            return;
+        }
+        let host = self.host.clone();
+        let branch = row.name.clone();
+        let remote = row.remote;
+        let tip = row.tip.clone();
+        let label = branch.clone();
+        self._rebase = Some(cx.spawn_in(window, async move |this, cx| {
+            let info = ide_host::ops::vcs::vcs_branch_info(&host, WindowRegistry::MAIN, None).await;
+            let _ = this.update_in(cx, |this: &mut Self, window, cx| {
+                let t = i18n::text_catalogs(cx);
+                match info {
+                    Ok(info) => match super::branch_rebase::plan_rebase_onto(&branch, remote, &info, tip.as_deref()) {
+                        Ok(planned) => this.run_planned_rebase(planned, &label, window, cx),
+                        Err((key, params)) => {
+                            let message = super::branch_rebase::problem_text(key, &params, t);
+                            cx.emit(BranchPopupEvent::OperationFailed { message });
+                            cx.notify();
+                        }
+                    },
+                    Err(e) => {
+                        cx.emit(BranchPopupEvent::OperationFailed { message: e.message.clone() });
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// vcs.checkoutAndRebase (checkoutAndRebase, branchOps.ts:1320): the
+    /// row's short name, the guards over `vcs_branch_info`, the local
+    /// branch's tip from `vcs_branches`, then the divergence check
+    /// (`vcs_merge_base` of the local tip and the source tip) before the
+    /// `checkoutRebase` operation. The name-conflict rename prompt (an
+    /// existing local branch with a different upstream) is the shell's
+    /// declared deviation: the local name is kept.
+    pub fn start_checkout_rebase(&mut self, row: &BranchPopupRow, window: &mut Window, cx: &mut Context<Self>) {
+        if self._rebase.is_some() {
+            return;
+        }
+        let Some(tip) = row.tip.clone() else { return };
+        let host = self.host.clone();
+        let branch = row.name.clone();
+        let remote = row.remote;
+        let branch_name = if remote { super::branch_rebase::short_remote_name(&branch) } else { branch.clone() };
+        self._rebase = Some(cx.spawn_in(window, async move |this, cx| {
+            let info = ide_host::ops::vcs::vcs_branch_info(&host, WindowRegistry::MAIN, None).await;
+            let branches = ide_host::ops::vcs::vcs_branches(&host, WindowRegistry::MAIN, None).await;
+            // The divergence question's merge-base answer (branchOps.ts:1374-1375),
+            // fetched only for a remote row with a differing local tip.
+            let merge_base = match (&info, &branches) {
+                (Ok(_), Ok(list)) => list
+                    .iter()
+                    .find(|b| !b.remote && b.name == branch_name)
+                    .and_then(|b| (!b.commit.is_empty()).then(|| b.commit.clone()))
+                    .filter(|local_tip: &String| remote && local_tip != &tip)
+                    .map(|local_tip| {
+                        let host = host.clone();
+                        let tip_for_base = tip.clone();
+                        async move {
+                            ide_host::ops::vcs::vcs_merge_base(
+                                &host,
+                                WindowRegistry::MAIN,
+                                None,
+                                local_tip.clone(),
+                                tip_for_base,
+                            )
+                            .await
+                            .ok()
+                            .flatten()
+                        }
+                    }),
+                _ => None,
+            };
+            let merge_base = match merge_base {
+                Some(task) => Some(task.await),
+                None => None,
+            };
+            let _ = this.update_in(cx, |this: &mut Self, _window, cx| {
+                let t = i18n::text_catalogs(cx);
+                let (Ok(info), Ok(branches)) = (&info, &branches) else {
+                    let message = info
+                        .as_ref()
+                        .err()
+                        .map(|e| e.message.clone())
+                        .or_else(|| branches.as_ref().err().map(|e| e.message.clone()));
+                    cx.emit(BranchPopupEvent::OperationFailed { message: message.unwrap_or_default() });
+                    cx.notify();
+                    return;
+                };
+                let input = super::branch_rebase::CheckoutRebaseInput {
+                    branch: branch.clone(),
+                    remote,
+                    source_tip: tip.clone(),
+                    branch_tip: branches
+                        .iter()
+                        .find(|b| !b.remote && b.name == branch_name)
+                        .and_then(|b| (!b.commit.is_empty()).then(|| b.commit.clone())),
+                };
+                if let Some((key, params)) = super::branch_rebase::checkout_rebase_problem(info, &input, &branch_name) {
+                    let message = super::branch_rebase::problem_text(key, &params, t);
+                    cx.emit(BranchPopupEvent::OperationFailed { message });
+                    cx.notify();
+                    return;
+                }
+                let merge_base = merge_base.flatten();
+                let divergent = super::branch_rebase::diverged_local(
+                    input.branch_tip.as_deref(),
+                    input.source_tip.as_str(),
+                    merge_base.as_deref(),
+                );
+                if divergent {
+                    // branchOps.ts:1380-1393: the drop-local-commits
+                    // question before the run.
+                    this.pending_checkout_rebase = Some(input);
+                    this.guard = Some(GuardQuestion::CheckoutRebaseDrop { branch_name: branch_name.clone() });
+                    cx.notify();
+                    return;
+                }
+                this.run_planned_checkout_rebase(&input, &branch_name, divergent, false, cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The CheckoutRebaseDrop answers (branchOps.ts:1391-1392): Use Local
+    /// Branch keeps the local commits (drop false), Drop Local Commits
+    /// resets to the remote tip.
+    fn finish_checkout_rebase(&mut self, drop_local_commits: bool, cx: &mut Context<Self>) {
+        let Some(input) = self.pending_checkout_rebase.take() else { return };
+        self.guard = None;
+        let branch_name =
+            if input.remote { super::branch_rebase::short_remote_name(&input.branch) } else { input.branch.clone() };
+        self.run_planned_checkout_rebase(&input, &branch_name, true, drop_local_commits, cx);
+    }
+
+    /// runBranchRebases' single-plan checkout-rebase run (branchOps.ts:1417,
+    /// operation `checkoutRebase`): the plan over the current HEAD, the
+    /// `vcs_operation` call, the "Checked out and rebased '{branchName}'"
+    /// success notification. Conflicts fall through to the
+    /// stopped-operation banner, like the rebase-onto path.
+    fn run_planned_checkout_rebase(
+        &mut self,
+        input: &super::branch_rebase::CheckoutRebaseInput,
+        branch_name: &str,
+        divergent: bool,
+        drop_local_commits: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let host = self.host.clone();
+        let branch_name = branch_name.to_string();
+        let input = input.clone();
+        self._rebase = Some(cx.spawn(async move |this, cx| {
+            let info = ide_host::ops::vcs::vcs_branch_info(&host, WindowRegistry::MAIN, None).await;
+            let info = match info {
+                Ok(info) => info,
+                Err(e) => {
+                    let message = e.message.clone();
+                    let _ = this.update(cx, |_this: &mut Self, cx| {
+                        cx.emit(BranchPopupEvent::OperationFailed { message });
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let planned =
+                super::branch_rebase::plan_checkout_rebase(&info, &input, &branch_name, divergent, drop_local_commits);
+            let op = ide_host::ops::vcs::GitOperation::CheckoutRebase { plan: planned.plan, shelf_batch: None };
+            let request = ide_gpui::platform::ipc::next_request_id();
+            let channel = ide_host::ops::Channel::new(|_line: String| {});
+            let result =
+                ide_host::ops::vcs::vcs_operation(&host, WindowRegistry::MAIN, None, request, op, channel).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                let t = i18n::text_catalogs(cx);
+                let _ = this;
+                match result {
+                    Ok(Some(ide_host::ops::vcs::GitOperationResult::Rebased { .. })) => {
+                        let title =
+                            t.tx("Checked out and rebased '{branchName}'", &[("branchName", branch_name.as_str())]);
+                        cx.emit(BranchPopupEvent::Rebased { title });
+                    }
+                    Ok(_) => {
+                        cx.emit(BranchPopupEvent::OperationFailed { message: t.tx("Checkout and Rebase failed", &[]) });
+                    }
+                    Err(e) => {
+                        cx.emit(BranchPopupEvent::OperationFailed { message: e.message.clone() });
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// runBranchRebases' single-plan run (branchRebase.ts:166-242): the
+    /// `vcs_operation` call with a request id and a sink channel, the
+    /// success notification, the rollback question on a mid-batch failure.
+    /// The stopped-rebase conflict path is left to Git itself: the failure
+    /// message surfaces and the merge overlay's banner offers the
+    /// controls (conflictsInstead's port).
+    fn run_planned_rebase(
+        &mut self,
+        planned: super::branch_rebase::PlannedRebase,
+        label: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = self.host.clone();
+        let label = label.to_string();
+        let op = ide_host::ops::vcs::GitOperation::RebaseBranch { plan: planned.plan, shelf_batch: None };
+        self._rebase = Some(cx.spawn(async move |this, cx| {
+            let request = ide_gpui::platform::ipc::next_request_id();
+            let channel = ide_host::ops::Channel::new(|_line: String| {});
+            let result =
+                ide_host::ops::vcs::vcs_operation(&host, WindowRegistry::MAIN, None, request, op, channel).await;
+            let _ = this.update(cx, |_this: &mut Self, cx| {
+                let t = i18n::text_catalogs(cx);
+                match result {
+                    Ok(Some(ide_host::ops::vcs::GitOperationResult::Rebased { rebased: _ })) => {
+                        let title = t.tx("Rebased onto {label}", &[("label", label.as_str())]);
+                        cx.emit(BranchPopupEvent::Rebased { title });
+                    }
+                    Ok(Some(_)) => {
+                        cx.emit(BranchPopupEvent::OperationFailed {
+                            message: t.tx("The rebase result is unavailable", &[]),
+                        });
+                    }
+                    Ok(None) => {
+                        cx.emit(BranchPopupEvent::OperationFailed {
+                            message: t.tx("The rebase result is unavailable", &[]),
+                        });
+                    }
+                    Err(e) => {
+                        // A stopped rebase fails through the host error; the
+                        // merge overlay's banner is the honest surface for
+                        // it. Nothing completed before the failure (the
+                        // popup is single-repo; runBranchRebases' Rollback
+                        // ask fires only when a completed root precedes a
+                        // later failure, which needs the multi-root batch).
+                        cx.emit(BranchPopupEvent::OperationFailed { message: e.message.clone() });
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Toggles `row`'s favorite star (favoriteMenuItem, branchMenu.ts:68:
+    /// Add to Favorites / Remove from Favorites) and saves the list.
+    /// The first edit starts from the defaults the rows currently show
+    /// (setFavoriteBranch, branchOps.ts:1911-1927).
+    pub fn toggle_favorite(&mut self, row: &BranchPopupRow, cx: &mut Context<Self>) {
+        // The popup's rows all belong to the one repo the branches load
+        // came from (vcs_branches without a repo), so the whole project
+        // shares this list — the per-repo map's project root entry.
+        let stored = self.favorites.of("").map(|names| names.to_vec()).unwrap_or_else(|| {
+            self.branches
+                .iter()
+                .filter(|r| ide_vcs::favorites::is_favorite(&r.name, r.remote, None))
+                .map(|r| r.name.clone())
+                .collect()
+        });
+        let favorite = ide_vcs::favorites::is_favorite(&row.name, row.remote, Some(&stored));
+        let names: Vec<String> =
+            stored.into_iter().filter(|n| n != &row.name).chain((!favorite).then(|| row.name.clone())).collect();
+        self.favorites.set("", Some(names));
+        // Rank follows the star (byRank), the rows rebuild.
+        let branches: Vec<ide_vcs::Branch> = self.branch_source.clone();
+        self.branches = popup_rows(&branches, self.favorites.of(""));
+        let host = self.host.clone();
+        let favorites = self.favorites.clone();
+        self._favorites_save = Some(cx.spawn(async move |_, cx| {
+            // The op is synchronous by design (the changelists-save rule:
+            // main-thread saves land in order).
+            let result = ide_host::ops::vcs::vcs_favorite_branches_save(
+                &host,
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                favorites,
+            );
+            if let Err(e) = result {
+                cx.update(|_cx| {
+                    crate::notifications::notify(crate::notifications::NotificationLevel::Error, &e.to_string(), None);
+                });
+            }
+        }));
+        cx.notify();
     }
 
     /// The undo offer pending, if any: 1 = Restore, 2 = Undo (the
@@ -1088,6 +1599,9 @@ impl BranchPopupOverlay {
                 self.retry_guarded(ide_vcs::CheckoutMode::Smart, Some(ide_vcs::DivergedLocal::Rebase), window, cx)
             }
             Some(GuardQuestion::OverwriteBranch { .. }) => self.start_overwrite_create(window, cx),
+            // The checkout-rebase question's primary is Use Local Branch
+            // (the dialog's primary button).
+            Some(GuardQuestion::CheckoutRebaseDrop { .. }) => self.finish_checkout_rebase(false, cx),
             // The delete already ran; the question is the after-the-fact
             // disclosure. Primary moves on and keeps the Restore offer.
             Some(GuardQuestion::UnmergedDeleted { .. }) => {
@@ -1122,14 +1636,34 @@ impl BranchPopupOverlay {
         cx.notify();
     }
 
+    /// The row's Compare with '{current}' (showCompareBranches): the
+    /// comparison input over the row and the current branch, the shell
+    /// opens the tab.
+    fn compare_row(&mut self, row: &BranchPopupRow, cx: &mut Context<Self>) {
+        let current = self.branch_source.iter().find(|b| b.current).cloned();
+        let Some(current) = current else { return };
+        cx.emit(BranchPopupEvent::CompareRequested {
+            comparison: super::branch_compare::BranchComparison {
+                branch_name: row.name.clone(),
+                branch_rev: super::branch_rebase::branch_ref(&row.name, row.remote),
+                current_name: current.name.clone(),
+                current_rev: super::branch_rebase::branch_ref(&current.name, false),
+            },
+        });
+    }
+
     /// The uitest row selection: index into the visible rows.
     pub fn uitest_select(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.guard.is_some() {
-            // 0 = the primary choice, 1 = Cancel on the question.
-            if idx == 0 {
-                self.accept_guard_primary(window, cx);
-            } else {
-                self.cancel_guard(cx);
+            // 0 = the primary choice, 1 = the question's secondary, 2 =
+            // Cancel. The two-answer questions treat 1 as Cancel.
+            match (&self.guard, idx) {
+                (Some(GuardQuestion::CheckoutRebaseDrop { .. }), 1) => {
+                    self.finish_checkout_rebase(true, cx);
+                }
+                (_, 0) => self.accept_guard_primary(window, cx),
+                (_, 1) | (_, 2) => self.cancel_guard(cx),
+                _ => {}
             }
             return;
         }
@@ -1150,6 +1684,11 @@ impl BranchPopupOverlay {
             "newFrom" => self.open_create_form(Some(&row), window, cx),
             "copy" => self.copy_name(&row, cx),
             "delete" => self.start_delete(&row, window, cx),
+            "rebase" => self.start_rebase_onto(&row, window, cx),
+            "checkoutRebase" => self.start_checkout_rebase(&row, window, cx),
+            "compare" => self.compare_row(&row, cx),
+            "favorite" => self.toggle_favorite(&row, cx),
+            "update" => self.update_selected(window, cx),
             _ => {}
         }
     }
@@ -1227,6 +1766,25 @@ impl BranchPopupOverlay {
         let tx = i18n::text_catalogs(cx);
         let from_label = tx.tx("New Branch from '{name}'…", &[("name", row.name.as_str())]);
         let delete_label = tx.tx("Delete", &[]);
+        // The menu's favorites toggle (favoriteMenuItem, branchMenu.ts:68):
+        // the label follows the current star, the click toggles it.
+        let favorite = weak
+            .upgrade()
+            .map(|popup| {
+                popup
+                    .read(cx)
+                    .favorites()
+                    .of("")
+                    .is_some_and(|list| ide_vcs::favorites::is_favorite(&row.name, row.remote, Some(list)))
+            })
+            .unwrap_or(false);
+        let favorite_label = tx.tx(if favorite { "Remove from Favorites" } else { "Add to Favorites" }, &[]);
+        // The current branch's name for the rebase-onto label
+        // (`Rebase '{cur}' onto '{b.name}'`, branchMenu.ts:217).
+        let current_name = weak
+            .upgrade()
+            .and_then(|popup| popup.read(cx).branch_source.iter().find(|b| b.current).map(|b| b.name.clone()))
+            .unwrap_or_default();
         menu.item(PopupMenuItem::new(from_label).on_click({
             let weak = weak.clone();
             let row = row.clone();
@@ -1248,6 +1806,57 @@ impl BranchPopupOverlay {
                 weak.update(cx, |popup, cx| popup.copy_name(&row, cx)).ok();
             }
         }))
+        .item(PopupMenuItem::new(favorite_label).on_click({
+            let weak = weak.clone();
+            let row = row.clone();
+            move |_, _, cx| {
+                weak.update(cx, |popup, cx| popup.toggle_favorite(&row, cx)).ok();
+            }
+        }))
+        .item(PopupMenuItem::new(tx.tx("Compare with '{current}'", &[("current", current_name.as_str())])).on_click({
+            let weak = weak.clone();
+            let row = row.clone();
+            move |_, _, cx| {
+                weak.update(cx, |popup, cx| popup.compare_row(&row, cx)).ok();
+            }
+        }))
+        .item(
+            PopupMenuItem::new(tx.tx("Checkout and Rebase onto '{current}'", &[("current", current_name.as_str())]))
+                .on_click({
+                    let weak = weak.clone();
+                    let row = row.clone();
+                    move |_, window, cx| {
+                        weak.update(cx, |popup, cx| popup.start_checkout_rebase(&row, window, cx)).ok();
+                    }
+                }),
+        )
+        .item(
+            PopupMenuItem::new(tx.tx(
+                "Rebase '{current}' onto '{name}'",
+                &[("current", current_name.as_str()), ("name", row.name.as_str())],
+            ))
+            .on_click({
+                let weak = weak.clone();
+                let row = row.clone();
+                move |_, window, cx| {
+                    weak.update(cx, |popup, cx| popup.start_rebase_onto(&row, window, cx)).ok();
+                }
+            }),
+        )
+        .map(|menu| {
+            // Update Selected rides local rows with an upstream (the menu's
+            // update item, canUpdateBranch, logPaneActions.ts:110).
+            if row.remote || row.detail.is_empty() {
+                menu
+            } else {
+                menu.item(PopupMenuItem::new(tx.tx("Update Selected", &[])).on_click({
+                    let weak = weak.clone();
+                    move |_, window, cx| {
+                        weak.update(cx, |popup, cx| popup.update_selected(window, cx)).ok();
+                    }
+                }))
+            }
+        })
         .item(PopupMenuItem::new(delete_label).danger().on_click({
             let weak = weak.clone();
             let row = row.clone();
@@ -1356,6 +1965,26 @@ impl BranchPopupOverlay {
                     [("Delete Unmerged Branch", "Delete Unmerged Branch"), ("Restore", "Restore")]
                         .into_iter()
                         .collect(),
+                )
+            }
+            Some(GuardQuestion::CheckoutRebaseDrop { branch_name }) => {
+                let title = tx.tx("Checkout '{name}'", &[("name", branch_name.as_str())]);
+                let line = tx.tx(
+                    "Local branch '{branchName}' has commits that do not exist in '{name}'. Which commits should be rebased onto the current branch?",
+                    &[("branchName", branch_name.as_str()), ("name", branch_name.as_str())],
+                );
+                (
+                    title,
+                    vec![line],
+                    // branchOps.ts:1385-1389: Use Local Branch (primary),
+                    // Drop Local Commits, Cancel.
+                    [
+                        ("Use Local Branch", "Use Local Branch"),
+                        ("Drop Local Commits", "Drop Local Commits"),
+                        ("Cancel", "Cancel"),
+                    ]
+                    .into_iter()
+                    .collect(),
                 )
             }
             None => (String::new(), Vec::new(), Vec::new()),
@@ -1709,12 +2338,15 @@ mod tests {
     fn popup_rows_current_first_then_name_locals_before_remotes() {
         // branches.ts byRank: current first, then by name; sortLocal then
         // sortRemote stack locals before remotes.
-        let rows = popup_rows(&[
-            branch("zeta", false, false, None),
-            branch("main", false, true, Some("origin/main")),
-            branch("beta", true, false, None),
-            branch("alpha", false, false, None),
-        ]);
+        let rows = popup_rows(
+            &[
+                branch("zeta", false, false, None),
+                branch("main", false, true, Some("origin/main")),
+                branch("beta", true, false, None),
+                branch("alpha", false, false, None),
+            ],
+            None,
+        );
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["New Branch…", "main", "alpha", "zeta", "beta"]);
         assert_eq!(rows[0].action, RowAction::NewBranch, "the New Branch… action row leads (BranchWidget.tsx:209)");
@@ -1726,7 +2358,8 @@ mod tests {
     #[test]
     fn popup_rows_drop_remote_head_pointers() {
         // sortRemote filters `*/HEAD` (branches.ts:207).
-        let rows = popup_rows(&[branch("origin/HEAD", true, false, None), branch("origin/dev", true, false, None)]);
+        let rows =
+            popup_rows(&[branch("origin/HEAD", true, false, None), branch("origin/dev", true, false, None)], None);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["New Branch…", "origin/dev"]);
     }
@@ -1815,7 +2448,7 @@ mod tests {
                 None,
             ))
             .unwrap();
-        let rows = popup_rows(&branches);
+        let rows = popup_rows(&branches, None);
         assert!(rows.iter().any(|r| r.name == "other"), "the second branch is listed: {rows:?}");
 
         // Normal checkout: blocked, the guard question carries the file.
@@ -1959,7 +2592,7 @@ mod tests {
                 None,
             ))
             .unwrap();
-        let rows = popup_rows(&branches);
+        let rows = popup_rows(&branches, None);
         assert!(rows.iter().any(|r| r.name == "topic" && !r.current), "topic listed, not current");
 
         // Rename it.
@@ -1981,7 +2614,7 @@ mod tests {
                 None,
             ))
             .unwrap();
-        let rows = popup_rows(&branches);
+        let rows = popup_rows(&branches, None);
         assert!(rows.iter().any(|r| r.name == "renamed-topic"), "the renamed branch is listed");
         assert!(rows.iter().all(|r| r.name != "topic"), "the old name is gone");
         drop(base);
@@ -2029,7 +2662,7 @@ mod tests {
                 None,
             ))
             .unwrap();
-        let rows = popup_rows(&branches);
+        let rows = popup_rows(&branches, None);
         let tip = rows
             .iter()
             .find(|r| r.name == "side" && !r.remote)
@@ -2220,6 +2853,74 @@ mod tests {
         assert!(!gone.status.success(), "the created branch is gone");
         drop(base);
     }
+
+    fn update(name: &str, status: ide_vcs::BranchUpdateStatus, message: Option<&str>) -> ide_vcs::BranchUpdate {
+        ide_vcs::BranchUpdate { branch: name.into(), status, message: message.map(Into::into), worktree: None }
+    }
+
+    fn catalogs() -> ide_gpui::platform::i18n::TextCatalogs {
+        // The same fallback path as init's failure branch: an empty catalog
+        // makes tx return the source text with params filled, enough for
+        // these pure-data assertions.
+        ide_gpui::platform::i18n::TextCatalogs::for_tests()
+    }
+
+    #[test]
+    fn update_summary_title_counts_updated_and_notes_problems() {
+        // branchUpdateSummary's title: the updated count, else the problem
+        // note, else the up-to-date note.
+        let t = catalogs();
+        assert_eq!(
+            update_summary_title(&[update("main", ide_vcs::BranchUpdateStatus::Updated, None)], &t),
+            "Updated 1 branch"
+        );
+        assert_eq!(
+            update_summary_title(
+                &[
+                    update("a", ide_vcs::BranchUpdateStatus::Updated, None),
+                    update("b", ide_vcs::BranchUpdateStatus::Updated, None),
+                    update("c", ide_vcs::BranchUpdateStatus::UpToDate, None),
+                ],
+                &t
+            ),
+            "Updated 2 branches"
+        );
+        assert_eq!(
+            update_summary_title(&[update("a", ide_vcs::BranchUpdateStatus::NotFastForward, None)], &t),
+            "No branches were updated"
+        );
+        assert_eq!(
+            update_summary_title(&[update("a", ide_vcs::BranchUpdateStatus::UpToDate, None)], &t),
+            "Selected branches are up-to-date"
+        );
+    }
+
+    #[test]
+    fn update_summary_lines_group_by_status_and_list_failures() {
+        // branchUpdateSummary's lines: one line per status group, failures
+        // one line each with their message.
+        let t = catalogs();
+        let lines = update_summary_lines(
+            &[
+                update("main", ide_vcs::BranchUpdateStatus::Updated, None),
+                update("dev", ide_vcs::BranchUpdateStatus::UpToDate, None),
+                update("feat", ide_vcs::BranchUpdateStatus::NotFastForward, None),
+                update("hot", ide_vcs::BranchUpdateStatus::NoUpstream, None),
+                update("bad", ide_vcs::BranchUpdateStatus::Failed, Some("lock held")),
+            ],
+            &t,
+        );
+        assert_eq!(
+            lines,
+            [
+                "Updated: main",
+                "Already up-to-date: dev",
+                "Not updated, cannot be fast-forwarded: feat",
+                "Not updated, no tracked branch: hot",
+                "Failed to update bad: lock held",
+            ]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2291,7 +2992,9 @@ mod window_tests {
                     |window, cx| {
                         let host = host.host().clone();
                         let branches = branches.clone();
-                        let popup = cx.new(|cx| BranchPopupOverlay::new(host, branches, window, cx));
+                        let popup = cx.new(|cx| {
+                            BranchPopupOverlay::new(host, branches, ide_vcs::FavoriteBranches::default(), window, cx)
+                        });
                         cx.subscribe(&popup, move |_, event: &BranchPopupEvent, _| {
                             for_subscription.lock().unwrap().push(event.clone());
                         })

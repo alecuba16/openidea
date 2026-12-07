@@ -336,6 +336,12 @@ impl TextCatalogs {
         self.active.read().locale().to_string()
     }
 
+    /// An empty catalog for unit tests: `tx` returns the source text with
+    /// params filled (the same fallback as init's failure branch).
+    pub fn for_tests() -> Self {
+        Self { dir: std::path::PathBuf::new(), active: RwLock::new(TextCatalog::empty("en")) }
+    }
+
     /// `setLocale` in i18n.ts: switches the active catalog (loading it from
     /// the same directory); unsupported tags resolve to English.
     pub fn set_locale(&self, setting: Option<&str>, system_language: &str) -> Result<String, CatalogError> {
