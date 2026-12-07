@@ -198,28 +198,87 @@ zh 13077); Rust auto-merged clean, clippy+nextest the seam check.
 Integrated tree: fmt PASS, clippy 0, nextest 1404/1404 (1401 + 3),
 locale 81 passed + known pre-existing. Spider reassigned to local
 history (vcs-slices/lhistory/brief.md, 4 ids, host store verified).
-ROUND-2 BRIEFS READY (spawn as workers free): interactive rebase
-(vcs-slices/rebase/brief.md, 9 ids, host editor fully built), SVN
-(vcs-slices/svn/brief.md, all 18 svn.* ids, USER RULING: in scope).
-In flight: rebase (snake), SVN (squid), local history (spider).
-Also queued: commit amend-target, branch
-extras (favorites, compare, rebase-onto), copy/open-on-remote
-helpers, unavailable-repos banner. On each report: review at source,
-gate on integrated tree, commit, board, spawn next lane. Iterate
-until quorum-recheck = 100%, then next area (editor 262 ids, run
-188, database 73, debugger 69).
-KNOWN CATALOG DEBT (pre-existing at HEAD, verified by receiver sweep
-2026-12-07): 66 en / 5 zh tx-receivers missing catalog keys
-(stash/breakpoints/agents lanes — e.g. 'Pop Stash', 'View
-Breakpoints', 'WIP', 'Press Enter to confirm', zh 'Name
-<mail@example.com>'). NOT any single lane's defect; fold into a
-small cleanup lane or per-lane going forward.
-Inline-completion lane landed as c51bebb0f (ghost text via
-lsp_inline_completion, six editor.inlineCompletion.* actions, kit
-vendor wrappers pub(crate) workaround, en +6; zh restyle by the worker
-reverted by the coordinator — keys already existed with different
-wording). Gate at commit: fmt PASS, clippy 0, nextest 1342/1342,
-locale 81 passed + known pre-existing zh script failure only.
+ROUND-2 LANDED: slice 7 svn action family 3fe892277 (squid; 18/18
+census ids cross-checked against quorum evidence — report table used
+informal names (svn.showBrowser = svn.browseRepository) but
+registrations are census-exact. svn/ module 2694 lines: core (9
+units), dialogs (SvnOverlay 12 views, every spawn in _op/_load/
+_browser slots), dialogs_render, panels (working copies format check
+
+- upgrade). Deviations: svn.revertRevision errors (no file-history
+  pane = no revision source; reverse merge live via merge view),
+  svn.showWorkingCopies activates Commit left window (panel built, not
+  its own tool window). en +15 / zh +8 (7 keys pre-covered from
+  earlier slices, verified). Lane gates: fmt, clippy 0, nextest
+  1398/1398, locale known-failure only. Integration: merge from
+  88e627965 (6 behind), 5 conflicts (actions 2, uitest 2, vcs mod 1,
+  locales 2) — union via git merge-file --diff3, 1 fmt-caught module-
+  order nit (pub mod svn after worktrees). First union script had a
+  state-machine bug (dropped normal lines) caught by line-count check
+  before staging, redone from intact index stages. Integrated: fmt,
+  clippy 0, nextest 1415/1415 (1404 + 11), locale known-failure only.
+  ROUND-2 LANDED: slice 8 interactive rebase b2a49f78f (snake;
+  rebase_editor.rs ~700 lines: plan model PlanRow/RebaseRow w/
+  native_plan_rows/roots/problem/move (block-swap never splits a
+  squash group), 4 views plan/message/raw/running, PromptQueue
+  Mutex+Notify drain task, typed channel over vcs_rebase_with_editor
+- reply, events Done/Failed/Changed/Closed. vcs.log.interactive-
+  Rebase over history begin_interactive_rebase (parent..HEAD, merge
+  refused), continue/skip via SessionStart stages, abort refuses while
+  overlay open then GitOperation::Abort w/ expected check. 3 mid-lane
+  test failures fixed (scissors comment strip, nativePlanProblem first-
+  row-only, group-anchored moves). ide-host ops/vcs.rs +1 pub use
+  (RebaseEditorPrompt additive). en/zh +1 ("Rebase finished").
+  Lane gates: fmt, clippy (incl ide-host), nextest 1410/1410, locale
+  known-failure only. Integration: 1 conflict (main.rs dispatch block,
+  union), locales auto. Integrated: nextest 1424/1424 (1415 + 9),
+  locale known-failure only.
+  ROUND-2 LANDED: slice 9 local history 70e1482cc (spider; brief
+  claimed 4 ids, census-verified 3 distinct (vcs.putLabel does not
+  exist, verified) + localHistory editor kind. history/local.rs ~1130
+  lines: pure model (snapshots_before, revision_range, recent_changes
+  collapse TS-exact w/ label-run break + 40 cap), LocalHistoryEditor
+  as TabKind::LocalHistory (github.timeline mount shape, list +
+  embedded DiffView, typed Revert/Restore confirm per TS questions,
+  label edge cases "did not exist at label"/"Nothing recorded"),
+  PutLabelDialog (promptText port), show_recent_changes over
+  NavPickerOverlay. KEPT_WITHOUT_GIT: all rows when:projectOpen, host
+  test over plain temp dir NO git proves save+label recording. en
+  +17 / zh +2 (6 templates reuse existing placeholder variants,
+  textCatalog dedup). Declared gaps: list multi-select UI (model +
+  range diff exist, plain selection wired), editor context-menu items
+  need a menu round. Lane gates: fmt, clippy 0, nextest 1410/1410,
+  locale known-failure only. Integration: clean auto-merge (base only
+  1 behind). Integrated: nextest 1430/1430 (1424 + 6), locale
+  known-failure only.
+  ROUND-3 BRIEFS READY (surveyed by snake + spider, host ops
+  verified fn+line): commit amend-target (vcs-slices/commit-amend/
+  brief.md, 3 ids: toggleAmend checkbox-exists-unregistered,
+  selectAmendTarget + keepAmendCommit hidden; AmendTargetMenu, Amend
+  conflict recovery, owns commit.rs), unavailable-repos banner
+  (vcs-slices/unavailable-banner/brief.md, 0 ids, pure surface over
+  vcs_roots unavailable flag — shell never calls vcs_roots today),
+  branch extras (vcs-slices/branch-extras/brief.md, favorites+update
+- compareBranches/trees + rebaseOnto + checkoutAndRebase; favorites
+  needs host store pair, changelists precedent), copy/open-on-remote
+  (vcs-slices/copy-remote/brief.md, web_links.rs pure model port,
+  only vcs_remotes host op needed, no bindings regen). All four are
+  launchable lanes. On each report: review at source, gate on
+  integrated tree, commit, board, reassign. Iterate until quorum-
+  recheck = 100%, then next area (editor 262 ids, run 188, database
+  73, debugger 69).
+  KNOWN CATALOG DEBT (pre-existing at HEAD, verified by receiver sweep
+  2026-12-07): 66 en / 5 zh tx-receivers missing catalog keys
+  (stash/breakpoints/agents lanes — e.g. 'Pop Stash', 'View
+  Breakpoints', 'WIP', 'Press Enter to confirm', zh 'Name
+  <mail@example.com>'). NOT any single lane's defect; fold into a
+  small cleanup lane or per-lane going forward.
+  Inline-completion lane landed as c51bebb0f (ghost text via
+  lsp_inline_completion, six editor.inlineCompletion.* actions, kit
+  vendor wrappers pub(crate) workaround, en +6; zh restyle by the worker
+  reverted by the coordinator — keys already existed with different
+  wording). Gate at commit: fmt PASS, clippy 0, nextest 1342/1342,
+  locale 81 passed + known pre-existing zh script failure only.
 
 Deferred keymap items on record:
 mouse shortcuts, IntelliJ XML import, JSON export, settings search
