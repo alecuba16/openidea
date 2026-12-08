@@ -1584,6 +1584,22 @@ impl VcsToolWindow {
         cx.notify();
     }
 
+    /// Rollback… from outside the tool window (the review dialog's
+    /// Rollback…): offer the confirm on the given paths, resolved to
+    /// the current status rows.
+    pub fn open_rollback_for(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.rollback.is_some() {
+            return;
+        }
+        let wanted: Vec<std::path::PathBuf> = paths;
+        let rows: Vec<FileRow> = self.rows().into_iter().filter(|row| wanted.contains(&row.path)).collect();
+        if rows.is_empty() {
+            return;
+        }
+        self.rollback = Some(RollbackDialog::new(rows));
+        cx.notify();
+    }
+
     /// Rollback… (vcs.rollback, actions.tsx:557): open the confirm dialog on
     /// the selected rows (RollbackChangesDialog.tsx). Selection here is the
     /// panel's single activated row.
