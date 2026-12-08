@@ -7221,5 +7221,7 @@
   "Local History": "Local History",
   "Imported {count} project": "Imported {count} project",
   "Imported {count} projects": "Imported {count} projects",
-  "Import failed": "Import failed"
+  "Import failed": "Import failed",
+  "Git branch: {head}": "Git branch: {head}",
+  "Current File": "Current File"
 }

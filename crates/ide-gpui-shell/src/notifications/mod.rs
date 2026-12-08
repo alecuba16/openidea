@@ -145,22 +145,46 @@ const BALLOON_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The bottom-right balloon stack (Notifications.tsx Balloons): newest
 /// first, at most 3 visible, X dismisses, info/warning auto-fade after
-/// 10 s while errors stay until dismissed. The hover/blur clock pause and
-/// per-notification actions are port gaps (no window-focus stream or
-/// action carrier in the store's push seam).
+/// 10 s while errors stay until dismissed. The fade clock pauses while a
+/// balloon is hovered or the window inactive (Notifications.tsx:67-82,
+/// useWindowActive + the hover gate) and re-arms with the remaining time.
 pub struct BalloonStack {
     theme: IslandsTheme,
     /// The ids the stack last rendered, so a refresh can diff what is new
     /// (the store is the single source; the entity holds no copy).
     shown: Vec<u64>,
+    /// The balloon under the pointer, pausing its fade clock (hover).
+    hovered: Option<u64>,
+    /// The window's active state (blur pauses every fade clock).
+    window_active: bool,
+    /// The running fade timer; each arm replaces the previous one (one
+    /// clock per stack, the newest batch's).
+    _fade: Option<gpui_kit::Task<()>>,
 }
 
 impl BalloonStack {
     /// Notifications.tsx MAX_BALLOONS = 3.
     pub const MAX_BALLOONS: usize = 3;
 
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { theme: ide_gpui::platform::theme::theme(cx).clone(), shown: Vec::new() }
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // useWindowActive (Notifications.tsx:27-35): blur stops every fade
+        // clock, focus re-arms it with the remaining time.
+        cx.observe_window_activation(window, |stack, window, cx| {
+            stack.window_active = window.is_window_active();
+            if stack.window_active {
+                stack.refresh(window, cx);
+            } else {
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            theme: ide_gpui::platform::theme::theme(cx).clone(),
+            shown: Vec::new(),
+            hovered: None,
+            window_active: true,
+            _fade: None,
+        }
     }
 
     /// The store's balloon rows; also arms the auto-fade timer for ids the
@@ -180,18 +204,42 @@ impl BalloonStack {
                 _ => Some(n.id),
             });
             if let Some(id) = newest_fade {
-                cx.spawn_in(window, async move |this, cx| {
-                    cx.background_executor().timer(BALLOON_TIMEOUT).await;
-                    let _ = this.update_in(cx, |stack: &mut BalloonStack, _window, cx| {
-                        let _ = global_store().lock().map(|mut store| store.dismiss_balloon(id));
-                        stack.shown.retain(|shown| *shown != id);
-                        cx.notify();
-                    });
-                })
-                .detach();
+                self.arm_fade(id, BALLOON_TIMEOUT, window, cx);
             }
         }
         cx.notify();
+    }
+
+    /// Arms (or re-arms) one balloon's fade clock with the time left. The
+    /// timer callback re-checks the pause gates before dismissing: a
+    /// hovered balloon or an inactive window reschedules the remainder
+    /// instead (Notifications.tsx:71-82's clearTimeout/remaining dance).
+    fn arm_fade(&mut self, id: u64, remaining: std::time::Duration, window: &mut Window, cx: &mut Context<Self>) {
+        self._fade = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(remaining).await;
+            let _ = this.update_in(cx, |stack: &mut BalloonStack, window, cx| {
+                let still_shown = stack.shown.contains(&id);
+                let level = global_store()
+                    .lock()
+                    .ok()
+                    .and_then(|store| store.balloon_items().into_iter().find(|n| n.id == id))
+                    .map(|n| n.level);
+                if !still_shown || level == Some(NotificationLevel::Error) {
+                    return;
+                }
+                if stack.hovered == Some(id) || !stack.window_active {
+                    // Paused: re-check in a beat so an unhover/refocus can
+                    // land before the dismiss (the TS resumes from the
+                    // stored remaining; a short re-arm keeps the seam
+                    // simple and the pause honest).
+                    stack.arm_fade(id, std::time::Duration::from_millis(500), window, cx);
+                    return;
+                }
+                let _ = global_store().lock().map(|mut store| store.dismiss_balloon(id));
+                stack.shown.retain(|shown| *shown != id);
+                cx.notify();
+            });
+        }));
     }
 
     fn balloon(&self, index: usize, item: &Notification, cx: &Context<Self>) -> gpui_kit::gpui::AnyElement {
@@ -205,9 +253,16 @@ impl BalloonStack {
             NotificationLevel::Error => theme.danger(),
         };
         let close_label = i18n::text_catalogs(cx).tx("Close", &[]);
+        let hovered = cx.listener(move |stack: &mut BalloonStack, hovered: &bool, _, cx| {
+            // Notifications.tsx:67-69: the balloon's own hover state pauses
+            // its fade clock; leaving re-arms it via refresh.
+            stack.hovered = hovered.then_some(id);
+            cx.notify();
+        });
         div()
             .id(("notification-balloon", index))
             .role(gpui_kit::gpui::accesskit::Role::Alert)
+            .on_hover(hovered)
             .w(px(360.0))
             .flex()
             .flex_none()

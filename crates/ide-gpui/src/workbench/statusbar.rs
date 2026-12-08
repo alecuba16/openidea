@@ -10,12 +10,13 @@ use crate::platform::theme::Theme;
 use crate::platform::window::WindowRegistry;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
-use gpui_kit::gpui::{App, Div, IntoElement, Stateful, Window};
-use gpui_kit::{InteractiveElement, ParentElement, Styled, div, px};
+use gpui_kit::gpui::{App, ClickEvent, Div, IntoElement, Stateful, Window};
+use gpui_kit::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px};
 use ide_host::ops::project::{settings_get_global, settings_set};
 use ide_text::LineEnding;
 use ide_workspace::settings::SettingsScope;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// --h-statusbar (DESIGN.md status bar; 30px measured in the reference).
 pub const STATUSBAR_HEIGHT: f32 = 30.0;
@@ -316,9 +317,21 @@ fn is_widget_visible_by_id(inner: &std::sync::Arc<ide_host::Host>, id: &str) -> 
     widget_registry().into_iter().find(|w| w.id == id).map(|w| is_widget_visible(&w, &overrides)).unwrap_or(false)
 }
 
+/// A click the widget's shell owner runs (TitlebarClick's pattern): the
+/// bar stays renderable without a Shell context, the closure carries
+/// whatever opening the popup needs.
+pub type StatusbarClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 /// Renders the strip. Widgets come from the registry filtered by the
 /// visibility map; a widget whose data is `None` this frame is skipped too.
-pub fn status_bar(theme: Theme, data: &StatusData, overrides: &BTreeMap<String, bool>) -> Stateful<Div> {
+/// `clicks` carries per-id click handlers; a widget with one renders as a
+/// button, without one it stays a plain label (the port's pre-wave-3 look).
+pub fn status_bar(
+    theme: Theme,
+    data: &StatusData,
+    overrides: &BTreeMap<String, bool>,
+    clicks: Option<&BTreeMap<&'static str, StatusbarClick>>,
+) -> Stateful<Div> {
     let typography = Theme::TYPOGRAPHY;
     let spacing = Theme::SPACING;
     let mut left = div().id("status-left").flex().items_center().gap(px(spacing.two));
@@ -334,9 +347,31 @@ pub fn status_bar(theme: Theme, data: &StatusData, overrides: &BTreeMap<String, 
             .font_family(typography.font_ui)
             .text_size(px(typography.fs_ui))
             .text_color(theme.ink_muted());
+        let Some(click) = clicks.and_then(|map| map.get(widget.id).cloned()) else {
+            // No click handler: the plain label the bar always painted.
+            match widget.align {
+                WidgetAlign::Left => left = left.child(label),
+                WidgetAlign::Right => right = right.child(label),
+            }
+            continue;
+        };
+        // vcs.statusBranch (BranchWidget.tsx:108-133): the widget is a
+        // button that opens the branches popup, not a bare label.
+        let button = div()
+            .id(widget.id)
+            .role(gpui_kit::gpui::accesskit::Role::Button)
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .h(px(STATUSBAR_HEIGHT - spacing.one - spacing.one))
+            .px(px(spacing.one))
+            .rounded(px(Theme::RADIUS.toolbar_button))
+            .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+            .on_click(move |event: &ClickEvent, window, cx| click(event, window, cx))
+            .child(label);
         match widget.align {
-            WidgetAlign::Left => left = left.child(label),
-            WidgetAlign::Right => right = right.child(label),
+            WidgetAlign::Left => left = left.child(button),
+            WidgetAlign::Right => right = right.child(button),
         }
     }
     div()
@@ -353,16 +388,19 @@ pub fn status_bar(theme: Theme, data: &StatusData, overrides: &BTreeMap<String, 
 /// The bar with its right-click toggle menu wired (StatusBar.tsx:170-174:
 /// the footer's onContextMenu opens statusBarMenu). The host handle lives
 /// in the menu rows' click closures, so a click persists the flip.
+/// `clicks` feeds [`status_bar`]'s per-widget buttons (vcs.statusBranch's
+/// branches popup today).
 pub fn status_bar_with_menu(
     theme: Theme,
     data: &StatusData,
     host: &std::sync::Arc<ide_host::Host>,
     _window: &mut Window,
     _cx: &mut App,
+    clicks: BTreeMap<&'static str, StatusbarClick>,
 ) -> impl IntoElement {
     let overrides = settings_get_global(host).appearance.status_bar_widgets;
     let rows = context_menu_rows(host, &overrides);
-    status_bar(theme, data, &overrides).context_menu(move |menu, _, _| {
+    status_bar(theme, data, &overrides, Some(&clicks)).context_menu(move |menu, _, _| {
         let mut menu = menu;
         for row in &rows {
             menu = menu.item(row.menu_item());
@@ -542,4 +580,20 @@ mod tests {
 
     #[test]
     fn honest_skips_are_documented() {}
+
+    fn noop_click(_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut App) {}
+
+    #[test]
+    fn status_bar_accepts_widget_clicks() {
+        // Wave 3: the render takes the click map without changing the
+        // painted text; the harness cannot click, so the shape is the
+        // seam's contract (a widget id maps to one handler).
+        let theme = Theme::light();
+        let data = StatusData::new("proj", Some(BranchState::On("main".into())));
+        let overrides = [("vcs.statusBranch".to_string(), true)].into();
+        let clicks: BTreeMap<&'static str, StatusbarClick> =
+            [("vcs.statusBranch", std::rc::Rc::new(noop_click) as StatusbarClick)].into();
+        let bar = status_bar(theme, &data, &overrides, Some(&clicks));
+        let _ = bar;
+    }
 }

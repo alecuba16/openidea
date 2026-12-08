@@ -134,6 +134,12 @@ struct Shell {
     /// EditConfigsDialog.tsx), opened over the workbench like
     /// settings_window.
     edit_configs: Option<Entity<ide_gpui_shell::run::edit_dialog_ui::EditConfigsDialog>>,
+    /// The Run/Debug Configuration chooser overlay (ConfigChooser.tsx's
+    /// first cut, wave 3): rows over the run pane's configs plus the Edit
+    /// Configurations entry.
+    run_chooser: Option<Entity<ide_gpui_shell::run::chooser::ConfigChooserOverlay>>,
+    /// Where the chooser anchors (below the titlebar Run widget).
+    run_chooser_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// The trust dialog (project-trust/index.tsx TrustDialog), shown over
     /// the workbench when the boot project is undecided.
     trust_overlay: Option<Entity<TrustOverlay>>,
@@ -2712,6 +2718,22 @@ impl Shell {
         self.refresh_notifications(cx);
     }
 
+    /// The status bar's per-widget click handlers (wave 3): the branch
+    /// widget opens the Git Branches popup (StatusBranchWidget,
+    /// BranchWidget.tsx:108-133 with place "status").
+    fn statusbar_clicks(
+        &self,
+        cx: &Context<Self>,
+    ) -> std::collections::BTreeMap<&'static str, statusbar::StatusbarClick> {
+        let shell = cx.entity().downgrade();
+        let branch: statusbar::StatusbarClick = std::rc::Rc::new(move |_, window, cx| {
+            let _ = shell.update(cx, |shell: &mut Shell, cx| {
+                shell.open_branches_popup(window, cx);
+            });
+        });
+        [("vcs.statusBranch", branch)].into()
+    }
+
     /// The titlebar's right widgets (mainToolbar.ts resolveToolbar's right
     /// list, H1-H3): the VCS fallback menu, the Search Everywhere action,
     /// the Run configuration selector. Registered-but-absent rows are
@@ -2721,17 +2743,31 @@ impl Shell {
         let tx = ide_gpui::platform::i18n::text_catalogs(cx);
         let shell = cx.entity().downgrade();
         let mut widgets = Vec::new();
+        // vcs.branch (index.ts:141-148, BranchWidget.tsx:112+): inside a
+        // repository the label carries the branch name, otherwise the
+        // fallback "Version Control" stays (the registry rows are the
+        // same either way). BranchState::Detached and no-repo keep the
+        // fallback, like the TS widget rendering null there.
+        let (vcs_label, vcs_tooltip) = match &self.state {
+            ShellState::Ready { status, .. } => match status.branch.as_ref() {
+                Some(statusbar::BranchState::On(name)) => {
+                    (name.clone(), Some(tx.tx("Git branch: {head}", &[("head", name)])))
+                }
+                _ => (tx.tx("Version Control", &[]), None),
+            },
+            _ => (tx.tx("Version Control", &[]), None),
+        };
         // H1: the VCS fallback menu - the rows the registry can run
         // (mainToolbar.ts VCS_FALLBACK_ACTIONS filtered by presence).
         let shell_for_vcs = shell.clone();
         widgets.push(TitlebarWidget {
             id: "titlebar-vcs",
-            label: tx.tx("Version Control", &[]),
-            tooltip: None,
+            label: vcs_label,
+            tooltip: vcs_tooltip,
             chevron: true,
             on_click: std::rc::Rc::new(move |event: &gpui_kit::ClickEvent, window, cx| {
                 let _ = shell_for_vcs.update(cx, |shell: &mut Shell, cx| {
-                    shell.open_titlebar_vcs_menu(
+                    shell.open_titlebar_vcs(
                         gpui_kit::Point { x: event.position().x, y: event.position().y },
                         window,
                         cx,
@@ -2768,11 +2804,33 @@ impl Shell {
             chevron: true,
             on_click: std::rc::Rc::new(move |_, window, cx| {
                 let _ = shell.update(cx, |shell: &mut Shell, cx| {
-                    shell.show_bottom_window(BottomWindow::Run, window, cx);
+                    shell.open_run_chooser(window, cx);
                 });
             }),
         });
         widgets
+    }
+
+    /// The titlebar VCS widget's click (BranchWidget.tsx:171-172): on a
+    /// branch it opens the Git Branches popup like the TS widget, outside
+    /// a repository it keeps lane H's fallback menu.
+    fn open_titlebar_vcs(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on_branch = match &self.state {
+            ShellState::Ready { status, .. } => {
+                matches!(status.branch.as_ref(), Some(statusbar::BranchState::On(_)))
+            }
+            _ => false,
+        };
+        if on_branch {
+            self.open_branches_popup(window, cx);
+        } else {
+            self.open_titlebar_vcs_menu(position, window, cx);
+        }
     }
 
     /// The VCS widget's fallback popup (TitleBar.tsx's Version Control
@@ -4723,11 +4781,67 @@ impl Shell {
         cx.notify();
     }
 
-    /// Opens the Run/Debug Configurations editor (run.editConfigs,
-    /// EditConfigsDialog.tsx): the draft starts from the run pane's list
-    /// with the pane's current pick as the edit target; OK/Apply saves
-    /// through `run_save_configs` (the user-only projection - store.ts:699's
-    /// trap: detected configs never persist), Cancel writes nothing.
+    /// Opens the Run/Debug Configuration chooser (ConfigChooser.tsx's
+    /// first cut, wave 3): the run pane's configs plus the Edit
+    /// Configurations row. A pick selects (and starts, the titlebar
+    /// widget's default mode); Escape closes. The pane's own picker
+    /// stays for the tool window's toolbar button.
+    fn open_run_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = (if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None }) else {
+            return;
+        };
+        if self.run_chooser.is_some() {
+            self.run_chooser = None;
+            cx.notify();
+            return;
+        }
+        let configs = run.read(cx).config_list();
+        let selected_id = run.read(cx).selected_config_id();
+        let overlay =
+            cx.new(|cx| ide_gpui_shell::run::chooser::ConfigChooserOverlay::new(configs, selected_id, window, cx));
+        cx.subscribe_in(
+            &overlay,
+            window,
+            |shell, _, event: &ide_gpui_shell::run::chooser::ConfigChooserEvent, window, cx| {
+                use ide_gpui_shell::run::chooser::ConfigChooserEvent;
+                match event {
+                    ConfigChooserEvent::Picked { id, run: start } => {
+                        shell.run_chooser = None;
+                        if let ShellState::Ready { run, .. } = &shell.state {
+                            let picked = run.update(cx, |pane, cx| pane.select_config(id, cx));
+                            if *start && picked {
+                                run.update(cx, |pane, cx| pane.start_selected(window, cx));
+                            }
+                        }
+                        shell.show_bottom_window(BottomWindow::Run, window, cx);
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                    }
+                    ConfigChooserEvent::EditConfigs => {
+                        shell.run_chooser = None;
+                        shell.open_edit_configs(window, cx);
+                    }
+                    ConfigChooserEvent::Closed => {
+                        shell.run_chooser = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+        // Anchor under the titlebar Run widget (ConfigChooser.tsx anchors
+        // [data-run-chooser]); the port has no widget bounds, so the strip's
+        // right edge, one titlebar down.
+        let bounds = window.bounds().size;
+        self.run_chooser_at = gpui_kit::Point {
+            x: (bounds.width - px(340.0)).max(gpui_kit::Pixels::ZERO),
+            y: px(titlebar::TITLEBAR_HEIGHT + 4.0),
+        };
+        self.run_chooser = Some(overlay);
+        cx.notify();
+    }
+
     fn open_edit_configs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.edit_configs.is_some() {
             return;
@@ -11879,13 +11993,9 @@ impl Shell {
             A::ActivateTerminal => self.activate_bottom_window(BottomWindow::Terminal, window, cx),
             A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),
             A::ChooseRunConfig => {
-                let run = if let ShellState::Ready { run, .. } = &self.state {
-                    run.clone()
-                } else {
-                    return;
-                };
-                self.show_bottom_window(BottomWindow::Run, window, cx);
-                run.update(cx, |pane, cx| pane.choose_config(window, cx));
+                if let ShellState::Ready { .. } = &self.state {
+                    self.open_run_chooser(window, cx);
+                }
             }
             A::RunEditConfigs => self.open_edit_configs(window, cx),
             A::Rerun => {
@@ -14201,6 +14311,10 @@ impl Render for Shell {
                         let at = self.titlebar_vcs_menu_at;
                         this.child(div().id("titlebar-vcs-menu").absolute().top(at.y).left(at.x).child(menu))
                     })
+                    .when_some(self.run_chooser.clone(), |this, chooser| {
+                        let at = self.run_chooser_at;
+                        this.child(div().id("run-chooser-anchor").absolute().top(at.y).left(at.x).child(chooser))
+                    })
                     .when_some(self.balloon_stack.clone(), |this, balloons| this.child(balloons))
                     .child(
                         div()
@@ -14223,14 +14337,16 @@ impl Render for Shell {
                                     .child(editor_row)
                                     .child(bottom_row),
                             ),
-                    )
-                    .child(statusbar::status_bar_with_menu(
-                        theme,
-                        status,
-                        &ide_gpui::platform::ipc::host(cx),
-                        window,
-                        cx,
-                    ));
+                    );
+                let statusbar_clicks = self.statusbar_clicks(cx);
+                let workbench = workbench.child(statusbar::status_bar_with_menu(
+                    theme,
+                    status,
+                    &ide_gpui::platform::ipc::host(cx),
+                    window,
+                    cx,
+                    statusbar_clicks,
+                ));
                 workbench.into_any_element()
             }
         };
@@ -14271,6 +14387,13 @@ impl Render for Shell {
                 // first (SE renders above settings, which renders above goto,
                 // the render order below).
                 if k.key == "escape" && k.modifiers == gpui_kit::Modifiers::default() {
+                    if shell.run_chooser.is_some() {
+                        shell.run_chooser = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
                     if shell.welcome_remove_dialog.is_some() {
                         shell.welcome_remove_dialog = None;
                         if let ShellState::Welcome(pane) = &shell.state {
@@ -15218,7 +15341,9 @@ fn main() {
                         search_everywhere: None,
                         run_anything: None,
                         edit_configs: None,
-                        scratch_chooser: None,
+            run_chooser: None,
+            run_chooser_at: gpui_kit::Point { x: gpui_kit::Pixels::ZERO, y: gpui_kit::Pixels::ZERO },
+            scratch_chooser: None,
                         recent_projects_popup: None,
                         scratch_recent: Vec::new(),
                         scratch_buffer: 0,
@@ -16087,6 +16212,8 @@ mod tests {
             search_everywhere: None,
             run_anything: None,
             edit_configs: None,
+            run_chooser: None,
+            run_chooser_at: gpui_kit::Point { x: gpui_kit::Pixels::ZERO, y: gpui_kit::Pixels::ZERO },
             trust_overlay: None,
             prompt_dialog: None,
             conflicts_dialog: None,

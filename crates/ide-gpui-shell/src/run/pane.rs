@@ -305,6 +305,17 @@ impl RunPane {
         self.start_selected(window, cx);
     }
 
+    /// selectConfig (ConfigChooser.tsx:229-251): pick `id` as the
+    /// selection without starting it; the chooser's select-mode accept.
+    /// Returns false for an unknown id so the caller can keep the chooser
+    /// open (the TS list only ever holds known ids).
+    pub fn select_config(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.configs.iter().position(|c| c.id == id) else { return false };
+        self.selected = index;
+        cx.notify();
+        true
+    }
+
     /// A temporary config straight from Run Anything's shell-command
     /// fallback (model.ts shellRunConfig): started as-is, never added to
     /// the picker's config list (detected configs come from the host).
