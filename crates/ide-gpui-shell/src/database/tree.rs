@@ -497,6 +497,98 @@ impl DatabaseTree {
         cx.notify();
     }
 
+    /// `db.refresh` on the tree's selection (treeActions.ts:392's
+    /// no-arg shape): the selected node's level, or a full sources
+    /// reload when nothing is selected (refreshSources).
+    pub fn refresh_selected(&mut self, cx: &mut Context<Self>) {
+        match self.selected_node() {
+            Some(node) => self.refresh_node(&node, cx),
+            None => self.reload_roots(cx),
+        }
+    }
+
+    /// `db.newDatabase` on the tree's selection: the New Database dialog
+    /// over the selected source (ObjectDialogs.tsx:1573), the same
+    /// builder the menu's New ▸ Database takes.
+    pub fn new_database_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(NodeKind::Source { id, .. }) = self.selected_node()
+            && let Some(source) = self.source_view(&id).filter(objects::creates_databases)
+            && !source.read_only
+        {
+            self.open_create_database(id, source, window, cx);
+        }
+    }
+
+    /// `db.drop` on the tree's selection: the Confirm Drop dialog over a
+    /// database node (ObjectDialogs.tsx:1577), never the connected one.
+    pub fn drop_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(NodeKind::Database { target, name, current }) = self.selected_node()
+            && !current
+        {
+            let (id, _database) = super::sources::split_target(&target);
+            let id = id.to_owned();
+            if let Some(source) = self.source_view(&id).filter(objects::creates_databases)
+                && !source.read_only
+            {
+                self.open_drop_database(id, name, source, window, cx);
+            }
+        }
+    }
+
+    /// `db.goToDdl` on the tree's selection: the selected table's DDL
+    /// written and opened (treeActions.ts:456 -> openDdl).
+    pub fn go_to_ddl_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(NodeKind::Table { target, schema, name, .. }) = self.selected_node() {
+            self.go_to_ddl(target, schema, name, window, cx);
+        }
+    }
+
+    /// `db.ddlToClipboard` on the tree's selection (treeActions.ts:704).
+    pub fn ddl_to_clipboard_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(NodeKind::Table { target, schema, name, .. }) = self.selected_node() {
+            self.ddl_to_clipboard(target, schema, name, cx);
+        }
+    }
+
+    /// `db.ddlToConsole` on the tree's selection (treeActions.ts:715).
+    pub fn ddl_to_console_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(NodeKind::Table { target, schema, name, .. }) = self.selected_node() {
+            self.ddl_to_console(target, schema, name, cx);
+        }
+    }
+
+    /// `db.expandAll` (treeActions.ts:831): every visible expandable row,
+    /// expanding into its load like activate_row does.
+    pub fn expand_all(&mut self, cx: &mut Context<Self>) {
+        let rows: Vec<(NodeKind, String)> = self
+            .model
+            .visible_rows()
+            .into_iter()
+            .filter(|(node, _)| node.expandable())
+            .map(|(node, _)| (node.clone(), node.key()))
+            .collect();
+        for (node, key) in rows {
+            self.model.expand(&key);
+            if self.model.cached_children(&key).is_none() {
+                self.load_children(node, key, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `db.collapseAll` (treeActions.ts:837): the expanded set clears.
+    pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.model.expanded.clear();
+        cx.notify();
+    }
+
+    /// The selected node, cloned (the menu paths hold the node; the action
+    /// paths hold the selection).
+    pub fn selected_node(&self) -> Option<NodeKind> {
+        let key = self.selected.clone()?;
+        self.model.visible_rows().into_iter().find(|(n, _)| n.key() == key).map(|(n, _)| n)
+    }
+
     /// Expand without activating (uitest expand_tree shape).
     pub fn uitest_expand(&mut self, key: &str, cx: &mut Context<Self>) {
         self.model.expand(key);
