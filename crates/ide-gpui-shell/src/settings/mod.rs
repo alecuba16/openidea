@@ -10,6 +10,7 @@
 //! shell (main.rs) swaps the whole-app theme on it. The overlay itself keeps
 //! showing the committed value, which is its own honest preview.
 
+pub mod dialogs;
 pub mod file_types_page;
 pub mod keymap_page;
 pub mod model;
