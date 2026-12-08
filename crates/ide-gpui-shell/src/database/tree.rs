@@ -9,15 +9,16 @@
 
 use super::objects::{self, ObjectDialog, ObjectDialogEvent, SourceView};
 use super::sources::{SourceStore, lists_databases};
+use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable};
-use gpui_kit::gpui::{AnyElement, ClipboardItem, ScrollHandle, prelude::FluentBuilder};
+use gpui_kit::gpui::{AnyElement, ClipboardItem, KeyDownEvent, ScrollHandle, prelude::FluentBuilder};
 use gpui_kit::{
-    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px,
+    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ide_db::{DataSource, DbDriver, TableDetails, TableInfo};
 use ide_gpui::platform::i18n;
@@ -63,6 +64,30 @@ const COLUMN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24"
 
 /// Spinner for a loading row's glyph, tree/mod.rs's static loader.
 const SPINNER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>"#;
+
+/// Toolbar: plus (New).
+const PLUS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>"#;
+
+/// Toolbar: Properties (lucide `settings-2`).
+const PROPERTIES_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>"#;
+
+/// Toolbar: Refresh (lucide `refresh-cw`).
+const REFRESH_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg>"#;
+
+/// Toolbar: Deactivate (lucide `unplug`).
+const DISCONNECT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 5-9 9"/><path d="m11 19-9-9"/><path d="M13 4h6l2 2-3 3"/><path d="M11 20H5l-2-2 3-3"/></svg>"#;
+
+/// Toolbar: Jump to Query Console (lucide `terminal`).
+const CONSOLE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>"#;
+
+/// Header trio: Select Opened File (lucide `locate`).
+const LOCATE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="2" x2="5" y1="12" y2="12"/><line x1="19" x2="22" y1="12" y2="12"/><line x1="12" x2="12" y1="2" y2="5"/><line x1="12" x2="12" y1="19" y2="22"/></svg>"#;
+
+/// Header trio: Expand All (lucide `chevrons-down-up` variant, `unfold-vertical`).
+const EXPAND_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-3 3h6z"/><path d="m12 21 3-3H9z"/><path d="M12 6v12"/></svg>"#;
+
+/// Header trio: Collapse All (lucide `fold-vertical`).
+const COLLAPSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 13 9 10h6z"/><path d="m12 10-3 3h6z"/><path d="M12 3v4"/><path d="M12 21v-4"/></svg>"#;
 
 /// One visible tree node, the DbNode kinds B7 renders (nodes.ts:65) plus
 /// the transient loading/error message rows.
@@ -373,6 +398,23 @@ pub enum DatabaseTreeEvent {
         schema: String,
         tables: Vec<String>,
     },
+    /// db.jumpToConsole (DatabaseView.tsx:869, treeActions.ts:438):
+    /// the target's console file opened as an editor tab (the shell's
+    /// openConsoleWith shape minus the insert text).
+    OpenConsole {
+        target: String,
+        path: std::path::PathBuf,
+    },
+    /// db.properties (treeActions.ts:343): the selected source's
+    /// properties editor, DataDialogs' surface; the shell owns the dialog.
+    OpenSourceProperties {
+        id: String,
+    },
+    /// db.disconnect (DatabaseView.tsx:862-867): the target's connection
+    /// dropped, store.ts:973.
+    Disconnected {
+        target: String,
+    },
 }
 
 impl EventEmitter<DatabaseTreeEvent> for DatabaseTree {}
@@ -391,6 +433,20 @@ pub struct DatabaseTree {
     dialog: Option<Entity<ObjectDialog>>,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
+    /// Toolbar buttons (the DatabaseView.tsx:836-882 strip plus the
+    /// :888-893 header trio), tab stops like every Icon Button row.
+    tool_new_focus: FocusHandle,
+    tool_properties_focus: FocusHandle,
+    tool_refresh_focus: FocusHandle,
+    tool_disconnect_focus: FocusHandle,
+    tool_console_focus: FocusHandle,
+    tool_edit_data_focus: FocusHandle,
+    tool_ddl_focus: FocusHandle,
+    tool_select_opened_focus: FocusHandle,
+    tool_expand_focus: FocusHandle,
+    tool_collapse_focus: FocusHandle,
+    /// The New button's open popup (DatabaseView.tsx:844-849 `Menu`).
+    new_menu: Option<Entity<PopupMenu>>,
 }
 
 /// Convenience constructor mirroring agents_pane; registration is rhino's
@@ -423,6 +479,17 @@ impl DatabaseTree {
             dialog: None,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
+            tool_new_focus: tabbable(cx),
+            tool_properties_focus: tabbable(cx),
+            tool_refresh_focus: tabbable(cx),
+            tool_disconnect_focus: tabbable(cx),
+            tool_console_focus: tabbable(cx),
+            tool_edit_data_focus: tabbable(cx),
+            tool_ddl_focus: tabbable(cx),
+            tool_select_opened_focus: tabbable(cx),
+            tool_expand_focus: tabbable(cx),
+            tool_collapse_focus: tabbable(cx),
+            new_menu: None,
         };
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|pane, cx| {
             pane.theme = ide_gpui::platform::theme::theme(cx).clone();
@@ -591,6 +658,120 @@ impl DatabaseTree {
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
         self.model.expanded.clear();
         cx.notify();
+    }
+
+    /// The target the toolbar acts on (DatabaseView.tsx:826 `nodeTarget`):
+    /// the selection when it carries one, else the only source when there
+    /// is exactly one. Table/column/folder nodes carry their schema's target.
+    pub fn toolbar_target(&self) -> Option<String> {
+        let node = self.selected_node()?;
+        match &node {
+            NodeKind::Source { id, .. } => Some(id.clone()),
+            NodeKind::Database { target, .. } => Some(target.clone()),
+            NodeKind::Schema { target, .. } => Some(target.clone()),
+            NodeKind::Folder { target, .. }
+            | NodeKind::Table { target, .. }
+            | NodeKind::Detail { target, .. }
+            | NodeKind::Column { target, .. } => Some(target.clone()),
+            _ => None,
+        }
+        .or_else(|| {
+            let store = self.store.lock().unwrap();
+            let sources = store.sources();
+            (sources.len() == 1).then(|| sources[0].id.clone())
+        })
+    }
+
+    /// The toolbar's table gate (DatabaseView.tsx:825): Edit Data and Go to
+    /// DDL need a table, column or detail-group selection.
+    pub fn selected_table(&self) -> Option<(String, String, String)> {
+        match &self.selected_node()? {
+            NodeKind::Table { target, schema, name, .. } => Some((target.clone(), schema.clone(), name.clone())),
+            NodeKind::Column { target, schema, table, .. } | NodeKind::Detail { target, schema, table, .. } => {
+                Some((target.clone(), schema.clone(), table.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `target` is connected (DatabaseView.tsx:830 `active`): the
+    /// connected set holds the exact target, or the source when the node
+    /// target carries no database split.
+    pub fn target_connected(&self, target: &str) -> bool {
+        let store = self.store.lock().unwrap();
+        let (id, database) = super::sources::split_target(target);
+        store.connected().iter().any(|t| {
+            let (tid, tdb) = super::sources::split_target(t);
+            tid == id && database.map(|d| tdb == Some(d)).unwrap_or(true)
+        })
+    }
+
+    /// `db.disconnect` on the toolbar's target (store.ts:973): the op on the
+    /// host runtime, the store fold on the way back. A failure keeps the
+    /// connected dot honestly, the error logged.
+    pub fn disconnect_toolbar_target(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.toolbar_target() else { return };
+        let host = ipc::host(cx).clone();
+        let call_target = target.clone();
+        cx.spawn(async move |this, cx| {
+            let result = host
+                .runtime
+                .spawn({
+                    let host = host.clone();
+                    async move { super::sources::ops::disconnect(&host, call_target).await }
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            let _ = this.update(cx, |pane, cx| match result {
+                Ok(()) => {
+                    pane.store.lock().unwrap().set_disconnected(&target);
+                    cx.notify();
+                }
+                Err(e) => {
+                    pane.model.set_error(&target, e.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// `db.jumpToConsole` on the toolbar's target (DatabaseView.tsx:869,
+    /// treeActions.ts:438): the console file (creating one when the source
+    /// has none, db_consoles create:true) opened as an editor tab.
+    pub fn jump_to_console(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.toolbar_target() else { return };
+        let (id, _) = super::sources::split_target(&target);
+        let id = id.to_owned();
+        let host = ipc::host(cx).clone();
+        cx.spawn(async move |this, cx| {
+            let path = host
+                .runtime
+                .spawn({
+                    let host = host.clone();
+                    async move {
+                        let consoles = super::console::console_files(&host, &id, true)?;
+                        Ok::<_, ide_core::IdeError>(consoles.first().cloned())
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            let _ = this.update(cx, |pane, cx| match path {
+                Ok(Some(path)) => {
+                    cx.emit(DatabaseTreeEvent::OpenConsole { target: target.clone(), path });
+                    cx.notify();
+                }
+                Ok(None) => {
+                    pane.model.set_error(&target, "Cannot open the query console".to_string());
+                    cx.notify();
+                }
+                Err(e) => {
+                    pane.model.set_error(&target, e.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// The selected node, cloned (the menu paths hold the node; the action
@@ -1295,10 +1476,320 @@ impl DatabaseTree {
             .context_menu(move |menu, window, cx| DatabaseTree::build_menu(weak.clone(), menu, &menu_node, window, cx));
         row.into_any_element()
     }
+
+    /// The DatabaseView.tsx:836-882 toolbar strip plus the :888-893
+    /// header trio (Select Opened / Expand All / Collapse All): the New
+    /// popup button, Properties, Refresh, Disconnect, Jump to Console,
+    /// Edit Data, the DDL text button. Gates follow the reference
+    /// (`sources.length`, `active`, `target`, `table`); the header trio
+    /// rides the row's right end.
+    fn toolbar(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let store = self.store.lock().unwrap();
+        let sources_len = store.sources().len();
+        let connected_any = !store.connected().is_empty();
+        drop(store);
+        let target = self.toolbar_target();
+        let table = self.selected_table();
+        let active = target.as_deref().is_some_and(|t| self.target_connected(t));
+        // DatabaseView.tsx:825: `!multiSource` (the shell's single selection
+        // is never multi) and the node not a folder.
+        let selected_is_folder = matches!(self.selected_node(), Some(NodeKind::Folder { .. }));
+        let properties_enabled = sources_len > 0 && !selected_is_folder;
+        let disconnect_enabled = target.as_deref().map(|_| active).unwrap_or(connected_any);
+        let target = target.clone();
+        let table = table.clone();
+        let edit_table = table.clone();
+        let mut row = div()
+            .id("db-toolbar")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .h(px(26.0))
+            .border_b_1()
+            .border_color(theme.hairline())
+            // New (DatabaseView.tsx:836-852): the db-add popup.
+            .child(
+                div()
+                    .id("db-tool-new")
+                    .role(gpui_kit::gpui::Role::Button)
+                    .tab_index(0)
+                    .track_focus(&self.tool_new_focus.clone())
+                    .aria_label(tx.tx("New", &[]))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.0))
+                    .rounded(px(IslandsTheme::RADIUS.small))
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover).text_color(theme.palette.fg_strong))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(|pane, _: &ClickEvent, window, cx| pane.open_new_menu(window, cx)))
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            pane.open_new_menu(window, cx);
+                        }
+                    }))
+                    .child(Icon::default().data(PLUS_SVG).with_size(px(ICON_SIZE)).text_color(theme.ink_muted())),
+            )
+            // Properties (db.properties): the source dialog, the shell
+            // has no dialog surface yet so the button tells the shell.
+            .child(Self::tool_icon_button(
+                "db-tool-properties",
+                PROPERTIES_SVG,
+                tx.tx("Data Source Properties…", &[]),
+                &self.tool_properties_focus,
+                !properties_enabled,
+                &theme,
+                cx.listener(|pane, _: &ClickEvent, _window, cx| pane.open_source_properties(cx)),
+            ))
+            .child(div().id("db-toolbar-sep-1").w(px(1.0)).h(px(14.0)).bg(theme.hairline()))
+            .child(Self::tool_icon_button(
+                "db-tool-refresh",
+                REFRESH_SVG,
+                tx.tx("Refresh", &[]),
+                &self.tool_refresh_focus,
+                sources_len == 0,
+                &theme,
+                cx.listener(|pane, _: &ClickEvent, _window, cx| pane.refresh_selected(cx)),
+            ))
+            .child(Self::tool_icon_button(
+                "db-tool-disconnect",
+                DISCONNECT_SVG,
+                tx.tx("Deactivate", &[]),
+                &self.tool_disconnect_focus,
+                !disconnect_enabled,
+                &theme,
+                cx.listener(|pane, _: &ClickEvent, _window, cx| pane.disconnect_toolbar_target(cx)),
+            ))
+            .child(div().id("db-toolbar-sep-2").w(px(1.0)).h(px(14.0)).bg(theme.hairline()))
+            .child(Self::tool_icon_button(
+                "db-tool-console",
+                CONSOLE_SVG,
+                tx.tx("Jump to Query Console…", &[]),
+                &self.tool_console_focus,
+                target.is_none(),
+                &theme,
+                cx.listener(|pane, _: &ClickEvent, _window, cx| pane.jump_to_console(cx)),
+            ))
+            .child(Self::tool_icon_button(
+                "db-tool-edit-data",
+                TABLE_SVG,
+                tx.tx("Edit Data", &[]),
+                &self.tool_edit_data_focus,
+                table.is_none(),
+                &theme,
+                cx.listener(move |_pane, _: &ClickEvent, _window, cx| {
+                    if let Some((target, schema, table)) = edit_table.clone() {
+                        cx.emit(DatabaseTreeEvent::OpenTableData { target, schema, table });
+                    }
+                }),
+            ));
+        // The DDL text button (DatabaseView.tsx:872-882: IDEA labels it
+        // with text, not an icon).
+        let ddl_enabled = table.is_some();
+        let ddl_click_table = table.clone();
+        let ddl_key_table = table;
+        row = row.child(
+            div()
+                .id("db-tool-ddl")
+                .role(gpui_kit::gpui::Role::Button)
+                .tab_index(0)
+                .track_focus(&self.tool_ddl_focus.clone())
+                .aria_label(tx.tx("Go to DDL", &[]))
+                .flex()
+                .flex_none()
+                .items_center()
+                .px(px(spacing.one))
+                .h(px(20.0))
+                .rounded(px(IslandsTheme::RADIUS.small))
+                .when(!ddl_enabled, |el| el.opacity(0.4))
+                .when(ddl_enabled, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
+                .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                .on_click(cx.listener(move |pane, _: &ClickEvent, window, cx| {
+                    if let Some((target, schema, table)) = ddl_click_table.clone() {
+                        pane.go_to_ddl(target, schema, table, window, cx);
+                    }
+                }))
+                .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, window, cx| {
+                    if ddl_enabled
+                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        && let Some((target, schema, table)) = ddl_key_table.clone()
+                    {
+                        pane.go_to_ddl(target, schema, table, window, cx);
+                    }
+                }))
+                .child(
+                    Label::new(tx.tx("DDL", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_secondary()),
+                ),
+        );
+        // The header trio (DatabaseHeaderActions, :888-893): Select
+        // Opened File, Expand All, Collapse All, right-aligned like the
+        // hover actions row.
+        row.child(
+            div()
+                .id("db-toolbar-header-actions")
+                .ml_auto()
+                .flex()
+                .items_center()
+                .gap(px(spacing.one))
+                .child(Self::tool_icon_button(
+                    "db-tool-select-opened",
+                    LOCATE_SVG,
+                    tx.tx("Select Opened File", &[]),
+                    &self.tool_select_opened_focus,
+                    false,
+                    &theme,
+                    // The shell's tree keys are db targets, not paths; the
+                    // opened-file locate needs the editor surface the
+                    // pane does not hold (honest notice in the summary).
+                    |_event, _window, _cx| {},
+                ))
+                .child(Self::tool_icon_button(
+                    "db-tool-expand-all",
+                    EXPAND_SVG,
+                    tx.tx("Expand All", &[]),
+                    &self.tool_expand_focus,
+                    false,
+                    &theme,
+                    cx.listener(|pane, _: &ClickEvent, _window, cx| pane.expand_all(cx)),
+                ))
+                .child(Self::tool_icon_button(
+                    "db-tool-collapse-all",
+                    COLLAPSE_SVG,
+                    tx.tx("Collapse All", &[]),
+                    &self.tool_collapse_focus,
+                    false,
+                    &theme,
+                    cx.listener(|pane, _: &ClickEvent, _window, cx| pane.collapse_all(cx)),
+                )),
+        )
+    }
+
+    /// The New popup (DatabaseView.tsx:836-852, treeMenu.ts:110 `newMenu`):
+    /// New Query Console / Query Workspace, then the Data Source submenu
+    /// (New Data Source…, per-vendor entries inert without the source
+    /// dialog), then Folder…. Entries without a shell surface stay
+    /// disabled, honestly.
+    fn open_new_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_menu.is_some() {
+            self.new_menu = None;
+            cx.notify();
+            return;
+        }
+        let t = i18n::text_catalogs(cx);
+        let label_console = t.tx("New Query Console", &[]);
+        let label_workspace = t.tx("Query Workspace", &[]);
+        let label_new_source = t.tx("New Data Source…", &[]);
+        let label_from_file = t.tx("Data Source from File…", &[]);
+        let label_from_url = t.tx("Data Source from URL…", &[]);
+        let label_from_clipboard = t.tx("Import from Clipboard", &[]);
+        let label_new_folder = t.tx("New Data Source Folder…", &[]);
+        let weak = cx.entity().downgrade();
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+            let menu = menu
+                .item(PopupMenuItem::new(label_console).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |pane, cx| pane.jump_to_console(cx)).ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(label_workspace).disabled(true))
+                .separator()
+                .item(PopupMenuItem::new(label_new_source).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |pane, cx| pane.open_source_properties(cx)).ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(label_from_file).disabled(true))
+                .item(PopupMenuItem::new(label_from_url).disabled(true))
+                .item(PopupMenuItem::new(label_from_clipboard).disabled(true))
+                .separator()
+                .item(PopupMenuItem::new(label_new_folder).disabled(true));
+            let _ = (window, cx);
+            menu
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.new_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.new_menu = Some(menu);
+        cx.notify();
+    }
+
+    /// db.properties on the toolbar (treeActions.ts:343): the selected
+    /// source's id up to the shell; the source dialog surface is the
+    /// shell's to own (an honest notification until it lands).
+    fn open_source_properties(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.toolbar_target() {
+            let (id, _) = super::sources::split_target(&id);
+            cx.emit(DatabaseTreeEvent::OpenSourceProperties { id: id.to_owned() });
+            cx.notify();
+        }
+    }
+
+    /// One toolbar icon button (IconButton size="small": 20px square,
+    /// --radius-small, toolbar-hover wash on hover, fs-ui ink-muted; every
+    /// one a DOM tab stop with keyboard activation like the reference's
+    /// IconButtons). Takes the theme so render-side call sites pass the
+    /// pane's tracked copy.
+    fn tool_icon_button(
+        id: &'static str,
+        glyph: &'static [u8],
+        aria: String,
+        focus: &FocusHandle,
+        disabled: bool,
+        theme: &IslandsTheme,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let theme = theme.clone();
+        let focus = focus.clone();
+        let handler = std::rc::Rc::new(handler);
+        let key_handler = handler.clone();
+        div()
+            .id(id)
+            .role(gpui_kit::gpui::Role::Button)
+            .tab_index(0)
+            .track_focus(&focus)
+            .aria_label(aria)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(20.0))
+            .rounded(px(IslandsTheme::RADIUS.small))
+            .when(disabled, |el| el.opacity(0.4))
+            .when(!disabled, |el| {
+                el.hover(|s| s.bg(theme.palette.bg_toolbar_hover).text_color(theme.palette.fg_strong))
+            })
+            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            .on_click(move |event: &ClickEvent, window, cx| {
+                if !disabled {
+                    handler(event, window, cx);
+                }
+            })
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if !disabled && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    key_handler(&ClickEvent::default(), window, cx);
+                }
+            })
+            .child(Icon::default().data(glyph).with_size(px(ICON_SIZE)).text_color(theme.ink_muted()))
+    }
 }
 
 impl Render for DatabaseTree {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let rows = self.model.visible_rows();
         let error = self.store.lock().unwrap().error().map(|s| s.to_owned());
@@ -1367,6 +1858,8 @@ impl Render for DatabaseTree {
                 .into_any_element()
         };
 
+        let toolbar = self.toolbar(window, cx);
+
         div()
             .id("database-tree")
             .track_focus(&self.focus_handle)
@@ -1374,8 +1867,10 @@ impl Render for DatabaseTree {
             .relative()
             .flex()
             .flex_col()
+            .child(toolbar)
             .child(body)
             .when_some(self.dialog.clone(), |el, dialog| el.child(dialog))
+            .when_some(self.new_menu.clone(), |el, menu| el.child(menu))
             .child(Scrollbar::vertical(&self.scroll).id("db-scrollbar-thumb").styles(|styles| {
                 styles
                     .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
