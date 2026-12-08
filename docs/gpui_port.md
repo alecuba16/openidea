@@ -543,6 +543,29 @@ _browser slots), dialogs_render, panels (working copies format check
   disarmed. Scoreboard: VCS 230/230, Run 62/62, Editor 122/122,
   Debugger 69/69. NEXT: USER decides whether Database (73, the
   last area) starts — no new area started unilaterally.
+  DATABASE AREA OPENED (2026-12-08): USER chose Database (73
+  planning ids) as the final single-area target. Reconnaissance:
+  TS registration surface is exactly 73 ids (69 db.* across
+  cellActions, treeActions, resultTabActions, valueEditorActions,
+  index, JsonValueEditor; plus 4 database.* console/csv/dialogs/
+  mybatis surface ids), matching the planning hint exactly. Shell
+  registers ONE db action id (db.showToolWindow, actions/mod.rs);
+  the database.inEditorResults / database.outputDestination shell
+  literals are settings keys, not actions. Shell database module
+  exists (crates/ide-gpui-shell/src/database/: console.rs, data.rs,
+  diagram.rs, drivers.rs, grid.rs, mod.rs, model.rs, objects.rs,
+  results.rs, sources.rs, sql.rs, tree.rs) — unregistered surfaces
+  likely, expect the largest missing-to-registered gap of all
+  areas. Boundary questions for the quorum: database.* surface
+  ids vs db.* actions, settings keys (database.inEditorResults,
+  database.outputDestination), plugin bridge ids (db.pluginConnect,
+  db.introspect consumed by features/plugin), csvModes.ts
+  database.csvLive. Basis quorum (round-1) DISPATCHED: three fresh
+  reviewers censuring user-invocable db._/database._ action ids,
+  owner-feature judged. Reports recheck-{ee,ff,gg}.md under
+  database-parity-quorum evidence dir. Protocol repeats: basis ->
+  ruling -> fix rounds -> fresh quorum until certified. 30-min
+  cadence armed.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
