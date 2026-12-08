@@ -10,6 +10,7 @@ use crate::platform::theme::Theme;
 use crate::platform::window::WindowRegistry;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::gpui::{App, ClickEvent, Div, IntoElement, Stateful, Window};
 use gpui_kit::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px};
 use ide_host::ops::project::{settings_get_global, settings_set};
@@ -241,6 +242,27 @@ pub fn branch_label(data: &StatusData) -> Option<String> {
     }
 }
 
+/// One widget's tooltip text (StatusBar.tsx BarButton tooltips), as catalog
+/// source text; `None` = no tooltip (app.projectName, app.language are
+/// untitled and carry none). The tooltip closure runs the text through tx
+/// at show time.
+fn widget_tooltip(widget: &StatusWidget, data: &StatusData) -> Option<&'static str> {
+    match widget.id {
+        // CaretStatus: "Go to Line:Column".
+        "editor.caret" if caret_label(data).is_some() => Some("Go to Line:Column"),
+        // BranchWidget: the widget's menu title.
+        "vcs.statusBranch" if branch_label(data).is_some() => Some("Git Branch"),
+        // LineEndingStatus: "Line Separator".
+        "editor.lineEnding" if line_ending_label(data).is_some() => Some("Line Separator"),
+        // EncodingStatus: "File Encoding".
+        "editor.encoding" if data.encoding.as_deref().is_some_and(|s| !s.is_empty()) => Some("File Encoding"),
+        // ReadOnlyStatus: the lock's action label (the widget only shows
+        // while read-only, so the tooltip is always "Make file writable").
+        "editor.readOnly" if data.read_only == Some(true) => Some("Make file writable"),
+        _ => None,
+    }
+}
+
 /// The bar's painted text, the labels a render with these overrides would
 /// show. Shared by the paint and the uitest status asserts so a check can
 /// never pass on data the bar hides.
@@ -347,17 +369,36 @@ pub fn status_bar(
             .font_family(typography.font_ui)
             .text_size(px(typography.fs_ui))
             .text_color(theme.ink_muted());
+        // Per-widget tooltip (StatusBar.tsx BarButton tooltip): the text goes
+        // through the catalog at show time, so the locale follows the app.
+        let tooltip = widget_tooltip(&widget, data).map(|tip| {
+            move |window: &mut Window, cx: &mut App| {
+                let text = crate::platform::i18n::text_catalogs(cx).tx(tip, &[]);
+                Tooltip::new(text).build(window, cx)
+            }
+        });
         let Some(click) = clicks.and_then(|map| map.get(widget.id).cloned()) else {
-            // No click handler: the plain label the bar always painted.
+            // No click handler: the plain label the bar always painted,
+            // wrapped in a stateless trigger when a tooltip applies.
             match widget.align {
-                WidgetAlign::Left => left = left.child(label),
-                WidgetAlign::Right => right = right.child(label),
+                WidgetAlign::Left => {
+                    left = left.child(match tooltip {
+                        Some(tip) => div().id(widget.id).child(label).tooltip(tip).into_any_element(),
+                        None => label.into_any_element(),
+                    })
+                }
+                WidgetAlign::Right => {
+                    right = right.child(match tooltip {
+                        Some(tip) => div().id(widget.id).child(label).tooltip(tip).into_any_element(),
+                        None => label.into_any_element(),
+                    })
+                }
             }
             continue;
         };
         // vcs.statusBranch (BranchWidget.tsx:108-133): the widget is a
         // button that opens the branches popup, not a bare label.
-        let button = div()
+        let mut button = div()
             .id(widget.id)
             .role(gpui_kit::gpui::accesskit::Role::Button)
             .tab_index(0)
@@ -367,8 +408,11 @@ pub fn status_bar(
             .px(px(spacing.one))
             .rounded(px(Theme::RADIUS.toolbar_button))
             .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
-            .on_click(move |event: &ClickEvent, window, cx| click(event, window, cx))
-            .child(label);
+            .on_click(move |event: &ClickEvent, window, cx| click(event, window, cx));
+        if let Some(tip) = tooltip {
+            button = button.tooltip(tip);
+        }
+        let button = button.child(label);
         match widget.align {
             WidgetAlign::Left => left = left.child(button),
             WidgetAlign::Right => right = right.child(button),

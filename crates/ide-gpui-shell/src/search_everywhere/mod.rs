@@ -1545,13 +1545,16 @@ impl SearchEverywhereOverlay {
             .flex()
             .flex_col()
             .bg(theme.palette.bg_popup)
+            // Dialog.module.css `.popup`: 1px --border-popup frame,
+            // --radius-popup-large corners, --shadow-popup wash.
             .border_1()
-            .border_color(theme.hairline())
-            // --radius-popup, the dialog's 8px (SearchEverywhere.module.css:6
-            // .dialog on --radius-popup, not the island's 10).
-            .rounded(px(IslandsTheme::RADIUS.popup))
+            .border_color(theme.palette.border_popup)
+            .rounded(px(IslandsTheme::RADIUS.popup_large))
             .overflow_hidden()
-            .shadow_lg()
+            .shadow(vec![
+                gpui_kit::gpui::BoxShadow::new(gpui_kit::gpui::px(0.0), gpui_kit::gpui::px(6.0), theme.shadow_popup())
+                    .blur_radius(gpui_kit::gpui::px(20.0)),
+            ])
             .child(self.category_tabs(cx))
             .child(self.input_row(cx))
             .child(body)
@@ -1850,7 +1853,6 @@ impl SearchEverywhereOverlay {
 
 impl Render for SearchEverywhereOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme.clone();
         // Dialog.tsx:543-548: the resized dialog positions itself by explicit
         // offset over its centered base. The base is the horizontally
         // centered, top-padded slot (position="top",
@@ -1881,7 +1883,10 @@ impl Render for SearchEverywhereOverlay {
                 this.handle_key(event, window, cx);
             }))
             .size_full()
-            .bg(theme.frame().opacity(0.5))
+            // Dialog.module.css `.backdrop`: the modal layer never dims the
+            // workbench behind it (IDEA dialogs are separate windows);
+            // `transparentBackdrop` in SearchEverywhere.tsx keeps that.
+            .bg(gpui_kit::gpui::transparent_black())
             .child(self.panel(pos, cx))
     }
 }
