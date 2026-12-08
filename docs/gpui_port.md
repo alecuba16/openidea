@@ -389,18 +389,20 @@ _browser slots), dialogs_render, panels (working copies format check
   preferred there). O open questions recorded: ide-host/menu.rs:678-691
   advertises 12 run ids unregistered in the shell; presets.json binds
   ~13 run ids into nothing; run.debug held-config delta. Basis fold:
-  fold-basis.md. RUN FIX LANE LANDED (2026-12-08): 58 ids registered in lane worktree
-  runfix1, committed 8eace8c98, clean merge 0125d6f6b. 9 real chains
-  (run.run/stop/stopProcess via pane start_selected/stop,
-  chooseDebugConfig/debugConfig via debug pane pick-or-start,
-  reloadConfigs via reload_run_configs, createConfig plus the two
-  import ids via the Edit Configurations dialog), 49 hidden inert with
-  group notices naming the real gaps (marks precedent; arg-channel
-  gap declared for the ids carrying run/config args). Merged-tree
-  gates: fmt EXIT=0, clippy EXIT=0, nextest 1483/1483. Worktree
-  removed, builder stopped. Round-2 fresh quorum DISPATCHED:
-  reviewers P/Q/R vs tip 0125d6f6b, denominator 62, reports
-  recheck-{p,q,r}.md under run-parity-quorum evidence dir.
+  RUN PARITY CERTIFIED (2026-12-08): round-2 fresh quorum (P/Q/R =
+  fish/fox/hamster, zero prior Run exposure) UNANIMOUS PASS 62/62;
+  three independent census routes reconcile the denominator exactly
+  (44 run/index.ts, 4 runTabs, 6 services, 2 threadDump, 2 coverage,
+  4 profiler, withExecutor once). 0 MISSING, 0 SURFACE-WITHOUT-ID,
+  0 BROKEN CHAIN. Real/inert split variance recorded (13/49 builder
+  accounting, P 12/49, Q 16/46 — boundary judgment inside the same
+  62 REGISTERED). Declared deviations: 9-13 real chains, 46-49
+  hidden inert with honest group notices, RunFn arg-channel gap.
+  Fold: fold-round2.md; reports recheck-{p,q,r}.md. Round history:
+  basis 4/62, fix lane 8eace8c98, merge 0125d6f6b, round-2 PASS.
+  Status: single-area directive (RUN) COMPLETE; Run cadence
+  disarmed. NEXT: USER decides the next area (editor 262, database
+  73, debugger 69) — no new area started unilaterally.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
