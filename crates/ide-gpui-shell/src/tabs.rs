@@ -22,6 +22,9 @@ pub enum TabKind {
     /// the two revs plus names, URL-encoded, are the tab's data
     /// (`kind:JSON[rev,currentRev,repos]`, CompareBranches.tsx:52).
     BranchComparison { branch_name: String, branch_rev: String, current_name: String, current_rev: String },
+    /// An agent task's Changes tab (`agent-changes`, AgentsView.tsx's
+    /// Changes toolbar entry): the task id is the tab's data.
+    AgentChanges { task: String },
 }
 
 impl TabKind {
@@ -30,6 +33,7 @@ impl TabKind {
     pub const GITHUB_SCHEME: &'static str = "github://timeline/";
     pub const LOCAL_HISTORY_SCHEME: &'static str = "localhistory://";
     pub const BRANCH_COMPARISON_SCHEME: &'static str = "branchcomparison://";
+    pub const AGENT_CHANGES_SCHEME: &'static str = "agentchanges://";
 
     /// The kind a tab key encodes. `sessionKey` is `agent:{task}`
     /// (agents/model.ts:36) but that collides with the tab-key grammar
@@ -57,6 +61,11 @@ impl TabKind {
         {
             return Some(kind);
         }
+        if let Some(task) = s.strip_prefix(Self::AGENT_CHANGES_SCHEME)
+            && !task.is_empty()
+        {
+            return Some(TabKind::AgentChanges { task: task.to_owned() });
+        }
         None
     }
 
@@ -77,6 +86,7 @@ impl TabKind {
                     encode_branch_comparison(branch_name, branch_rev, current_name, current_rev)
                 )))
             }
+            TabKind::AgentChanges { task } => Some(PathBuf::from(format!("{}{task}", Self::AGENT_CHANGES_SCHEME))),
         }
     }
 }
@@ -158,6 +168,9 @@ pub fn tab_label(entry: &TabEntry) -> String {
             }
             _ => entry.path.to_string_lossy().into_owned(),
         };
+    }
+    if let Some(task) = s.strip_prefix(TabKind::AGENT_CHANGES_SCHEME) {
+        return if task.is_empty() { "Changes".to_owned() } else { format!("Changes: {task}") };
     }
     entry
         .path

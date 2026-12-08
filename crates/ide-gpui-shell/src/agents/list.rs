@@ -5,8 +5,9 @@
 //! Registration is rhino's main.rs hunk; `agents_pane` is the one-liner.
 
 use super::custom::{CustomAgentsModel, NamedId};
-use super::model::{self, Group, ROW_HEIGHT, TaskStore, can_fork_task};
+use super::model::{self, ROW_HEIGHT, TaskStore, can_fork_task};
 use crate::theme::IslandsTheme;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
@@ -45,6 +46,9 @@ const CHECK_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" 
 const CLOSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"#;
 const MINUS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>"#;
 
+/// The settings gear (AgentsView.tsx:104-106, lucide `settings`).
+const GEAR_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>"#;
+
 /// Events the host streams to the pane's Channel, queued here from the host
 /// runtime and drained on the UI side (run/console.rs `OutputQueue` pattern).
 #[derive(Default)]
@@ -76,7 +80,12 @@ pub async fn read_acp_json(path: std::path::PathBuf) -> std::io::Result<String> 
 /// session editor when it lands, until then the selection is observable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentsPaneEvent {
-    OpenTask { id: String },
+    OpenTask {
+        id: String,
+    },
+    /// The settings gear (AgentsView.tsx:104-106 `onAgentSettings`): the
+    /// shell opens the agent settings page.
+    OpenSettings,
 }
 
 impl EventEmitter<AgentsPaneEvent> for AgentsPane {}
@@ -102,6 +111,11 @@ pub struct AgentsPane {
     custom: CustomAgentsModel,
     /// The open Add Custom Agent dialog (`setAdding(true)`, :478).
     add_dialog: Option<Entity<AddCustomAgentDialog>>,
+    /// Search tasks (AgentsView.tsx:621): filters title/id, case-insensitive.
+    search_input: Entity<InputState>,
+    /// Group by Project toggle (AgentsView.tsx:100-106): false keeps the
+    /// status groups, true regroups by `project_root`.
+    group_by_project: bool,
 }
 
 /// The Add Custom Agent dialog (`CustomAgentModal`, AgentList.tsx:786+):
@@ -486,6 +500,10 @@ impl AgentsPane {
         self.activate_row(&newest, cx);
     }
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search_input = cx.new(|cx| {
+            let placeholder = i18n::text_catalogs(cx).tx("Search tasks", &[]);
+            InputState::new(_window, cx).placeholder(placeholder)
+        });
         let pane = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             store: TaskStore::new(),
@@ -498,6 +516,8 @@ impl AgentsPane {
             focus_handle: cx.focus_handle(),
             custom: CustomAgentsModel::default(),
             add_dialog: None,
+            search_input,
+            group_by_project: false,
         };
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|pane, cx| {
@@ -505,6 +525,8 @@ impl AgentsPane {
             cx.notify();
         })
         .detach();
+        // Search typing repaints the filtered list (AgentsView.tsx:622).
+        cx.observe(&pane.search_input, |_, _, cx| cx.notify()).detach();
         pane
     }
 
@@ -633,9 +655,99 @@ impl AgentsPane {
         }
     }
 
+    /// The pane's toolbar row (AgentsView.tsx:100-106, :621): the search
+    /// field, the Group by Project toggle and the settings gear. The
+    /// toggle reads pressed through the theme's selected background.
+    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let tx = i18n::text_catalogs(cx);
+        let search = self.search_input.clone();
+        let grouped = self.group_by_project;
+        let group_label = tx.tx("Group by Project", &[]);
+        div()
+            .id("agents-toolbar")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(spacing.one))
+            .p(px(spacing.one))
+            .border_b_1()
+            .border_color(theme.hairline())
+            .child(div().id("agents-search").flex_1().child(Input::new(&search).h(px(24.0)).bordered(true)))
+            .child(
+                Button::new("agents-group-toggle").label(group_label).small().when(grouped, |b| b.primary()).on_click(
+                    cx.listener(|pane, _e, _window, cx| {
+                        pane.group_by_project = !pane.group_by_project;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                div()
+                    .id("agents-settings-gear")
+                    .role(Role::Button)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .cursor_pointer()
+                    .child(Icon::default().data(GEAR_SVG).with_size(px(ICON_SIZE)).text_color(theme.ink_muted()))
+                    .on_click(cx.listener(|_, _e, _, cx| {
+                        cx.emit(AgentsPaneEvent::OpenSettings);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The groups to render, after the search filter and the Group by
+    /// Project toggle (AgentsView.tsx:100-106, :621-622). Status groups
+    /// keep the store's order; project groups fold every task into its
+    /// `project_root` folder name ("No Project" when absent), sorted by
+    /// name, tasks newest-first inside.
+    fn visible_groups(&self, cx: &App) -> Vec<(String, Vec<AgentTask>)> {
+        let query = self.search_input.read(cx).value().trim().to_lowercase();
+        let mut all: Vec<AgentTask> = self
+            .store
+            .groups()
+            .into_iter()
+            .flat_map(|g| g.tasks)
+            .filter(|t| {
+                query.is_empty() || t.title.to_lowercase().contains(&query) || t.id.to_lowercase().contains(&query)
+            })
+            .collect();
+        if !self.group_by_project {
+            return self
+                .store
+                .groups()
+                .into_iter()
+                .filter_map(|g| {
+                    let tasks: Vec<AgentTask> =
+                        g.tasks.into_iter().filter(|t| all.iter().any(|v| v.id == t.id)).collect();
+                    (!tasks.is_empty()).then(|| (g.id.label().to_owned(), tasks))
+                })
+                .collect();
+        }
+        let mut by_project: std::collections::BTreeMap<String, Vec<AgentTask>> = Default::default();
+        for task in all.drain(..) {
+            let label = task
+                .project_root
+                .as_ref()
+                .map(|p| p.0.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "No Project".to_string());
+            by_project.entry(label).or_default().push(task);
+        }
+        by_project.into_iter().collect()
+    }
+
     /// One group header row, GroupRow (AgentsView.tsx:149-167): label and
     /// member count.
-    fn render_group_header(&self, group: &Group, idx: usize, cx: &Context<Self>) -> AnyElement {
+    fn render_group_header(&self, label: &str, count: usize, idx: usize, cx: &Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         div()
@@ -646,14 +758,14 @@ impl AgentsPane {
             .items_center()
             .gap(px(IslandsTheme::SPACING.one))
             .child(
-                Label::new(i18n::text_catalogs(cx).tx(group.id.label(), &[]))
+                Label::new(i18n::text_catalogs(cx).tx(label, &[]))
                     .id(("group-label", idx))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_ui))
                     .text_color(theme.ink_muted()),
             )
             .child(
-                Label::new(group.tasks.len().to_string())
+                Label::new(count.to_string())
                     .id(("group-count", idx))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_ui))
@@ -1130,7 +1242,7 @@ impl Render for AgentsPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
-        let groups = self.store.groups();
+        let groups = self.visible_groups(cx);
 
         let body: AnyElement = if let Some(error) = self.store.error() {
             self.render_error(error, cx)
@@ -1151,10 +1263,10 @@ impl Render for AgentsPane {
             let mut idx = 0usize;
             let rows: Vec<AnyElement> = groups
                 .iter()
-                .flat_map(|group| {
-                    let mut out = vec![self.render_group_header(group, idx, cx)];
+                .flat_map(|(label, tasks)| {
+                    let mut out = vec![self.render_group_header(label, tasks.len(), idx, cx)];
                     idx += 1;
-                    for task in &group.tasks {
+                    for task in tasks {
                         out.push(self.render_task_row(task, idx, cx));
                         idx += 1;
                     }
@@ -1204,6 +1316,7 @@ impl Render for AgentsPane {
                     _ => {}
                 }
             }))
+            .child(self.render_toolbar(cx))
             .child(body)
             .child(self.render_custom_actions(cx))
             .children(self.add_dialog.clone().map(|dialog| dialog.into_any_element()))

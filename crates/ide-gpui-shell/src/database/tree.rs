@@ -361,7 +361,18 @@ impl SchemaContent {
 /// observable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DatabaseTreeEvent {
-    OpenTableData { target: String, schema: String, table: String },
+    OpenTableData {
+        target: String,
+        schema: String,
+        table: String,
+    },
+    /// db.showDiagram (treeActions.ts:757) on a table, schema folder or
+    /// schema: the tables to diagram, their details fetched by the shell.
+    ShowDiagram {
+        target: String,
+        schema: String,
+        tables: Vec<String>,
+    },
 }
 
 impl EventEmitter<DatabaseTreeEvent> for DatabaseTree {}
@@ -938,6 +949,11 @@ impl DatabaseTree {
                 }
             }
             NodeKind::Table { target, schema, name, .. } => {
+                // Owned copies: every on_click / submenu closure below is
+                // 'static, the `&String` bindings would not survive.
+                let target = target.to_string();
+                let schema = schema.to_string();
+                let name = name.to_string();
                 // Navigation ▸ Go to DDL + SQL Scripts ▸ Generate DDL to
                 // Clipboard / Query Console (treeMenu.ts:421, sqlScripts'
                 // first two entries :128; the console write rides the
@@ -945,8 +961,25 @@ impl DatabaseTree {
                 let go_to = std::rc::Rc::new((weak.clone(), target.clone(), schema.clone(), name.clone()));
                 let to_clipboard = go_to.clone();
                 let to_console = go_to.clone();
+                // db.editData (treeMenu.ts:404): the table's Data dialog
+                // (DataView.tsx), the OpenTableData event the shell mounts.
+                let data_weak = weak.clone();
+                let data_target = target.clone();
+                let data_schema = schema.clone();
+                let data_table = name.clone();
                 menu = menu
                     .separator()
+                    .item(PopupMenuItem::new(tx.tx("Edit Data", &[])).on_click(move |_, _, cx| {
+                        data_weak
+                            .update(cx, |_pane, cx| {
+                                cx.emit(DatabaseTreeEvent::OpenTableData {
+                                    target: data_target.clone(),
+                                    schema: data_schema.clone(),
+                                    table: data_table.clone(),
+                                });
+                            })
+                            .ok();
+                    }))
                     .submenu(navigation_label, window, cx, move |menu, _window, cx| {
                         let tx = i18n::text_catalogs(cx);
                         let go_to = go_to.clone();
@@ -977,22 +1010,37 @@ impl DatabaseTree {
                                 .ok();
                             },
                         ))
-                        .item(
-                            PopupMenuItem::new(tx.tx("Generate DDL to Query Console", &[])).on_click(
-                                move |_, _window, cx| {
-                                    let (weak, target, schema, name) = (
-                                        to_console.0.clone(),
-                                        to_console.1.clone(),
-                                        to_console.2.clone(),
-                                        to_console.3.clone(),
-                                    );
-                                    weak.update(cx, |pane, cx| {
-                                        pane.ddl_to_console(target, schema, name, cx);
-                                    })
-                                    .ok();
-                                },
-                            ),
-                        )
+                        .item(PopupMenuItem::new(tx.tx("Generate DDL to Query Console", &[])).on_click(
+                            move |_, _window, cx| {
+                                let (weak, target, schema, name) = (
+                                    to_console.0.clone(),
+                                    to_console.1.clone(),
+                                    to_console.2.clone(),
+                                    to_console.3.clone(),
+                                );
+                                weak.update(cx, |pane, cx| {
+                                    pane.ddl_to_console(target, schema, name, cx);
+                                })
+                                .ok();
+                            },
+                        ))
+                        .separator()
+                        .item(PopupMenuItem::new(tx.tx("Show Diagram", &[])).on_click({
+                            let weak = weak.clone();
+                            let target = target.to_string();
+                            let schema = schema.to_string();
+                            let name = name.to_string();
+                            move |_, _, cx| {
+                                weak.update(cx, |_pane, cx| {
+                                    cx.emit(DatabaseTreeEvent::ShowDiagram {
+                                        target: target.clone(),
+                                        schema: schema.clone(),
+                                        tables: vec![name.clone()],
+                                    });
+                                })
+                                .ok();
+                            }
+                        }))
                     });
             }
             _ => {}

@@ -22,7 +22,7 @@ use super::attach::{self, AttachMode, AttachPopup, MissingAdapter};
 use super::breakpoints_dialog::{self, BreakpointsDialog, BreakpointsDialogEvent, DialogSnapshot};
 use super::console::{DebugCategory, DebugConsoleModel, DebugLine, ExpressionHistory};
 use super::session::{self, DebugSession, EventOutcome, LaunchOutcome, SessionState};
-use super::variables::VariablesFetcher;
+use super::variables::{VariableRow, VariablesFetcher};
 use super::watches::WatchList;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -36,7 +36,7 @@ use ide_core::DebugSessionId;
 use ide_core::event::DebugEvent;
 use ide_dap::LaunchConfig;
 use ide_gpui::platform::{i18n, ipc};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// The pure half of the pane: the session list, the console buffer and
@@ -293,6 +293,51 @@ pub struct DebugPane {
     watches: WatchList,
     /// The watch input field (DebugToolWindow.tsx:884's Add to Watches).
     watch_input: Entity<InputState>,
+    /// F1: the variables tree's expanded scope references
+    /// (VariablesView.tsx's expanded scope roots). Collapsed scopes render
+    /// their name row only; expanding fetches the reference's children.
+    expanded_scopes: BTreeSet<i64>,
+    /// The fetched children per expanded scope reference (the fetch fold
+    /// fills this; a stopped event clears it so the next pause refetches).
+    scope_vars: BTreeMap<i64, Vec<VariableRow>>,
+    /// F1: expanded variable rows (reference > 0), keyed by the row key the
+    /// fetch stamped (`{container}:{index}`), nested to one level like the
+    /// reference's recursive tree (deeper levels reuse the same map keyed
+    /// by the child row key).
+    expanded_vars: BTreeSet<String>,
+    /// The fetched children per expanded variable row key.
+    var_children: BTreeMap<String, Vec<VariableRow>>,
+    /// One in-flight variables fetch (the last click wins, the paused
+    /// refetch's pattern).
+    _variables: Option<Task<()>>,
+    /// F1: the row the Set Value inline editor edits (row key + the value
+    /// text it started from), None while no row edits.
+    editing_var: Option<EditingVar>,
+    /// The Set Value inline input (VariablesView.tsx `commitEdit`:331).
+    var_edit_input: Entity<InputState>,
+    /// F1: the Mute Breakpoints toggle's tab stop (DebugToolWindow.tsx:343).
+    mute_focus: FocusHandle,
+    /// Whether breakpoints are muted, pushed by the shell whenever the
+    /// store flips (the pane never reads the shell's DebuggerState lock).
+    breakpoints_muted: bool,
+}
+
+/// The Set Value inline edit target (F1): the row's identity plus the
+/// container/evaluate-name pair `set_value` needs.
+#[derive(Clone, Debug)]
+struct EditingVar {
+    key: String,
+    name: String,
+    container: i64,
+    evaluate_name: Option<String>,
+    frame_id: Option<i64>,
+}
+
+/// One variables fetch's target (F1): a scope root's reference or an
+/// expandable row's own reference.
+enum FetchTarget {
+    Scope(i64),
+    Var(VariableRow),
 }
 
 /// The Debug pane's view tabs (D3): the console stays the default, the
@@ -318,6 +363,11 @@ pub enum DebugPaneEvent {
     /// The toolbar's View Breakpoints click: the shell builds the
     /// snapshot and calls [`DebugPane::open_breakpoints_dialog`].
     OpenBreakpointsDialog,
+    /// F1: the toolbar's Mute Breakpoints click (setMuted's route): the
+    /// shell owns the store flip + the re-sync (the dialog's `SetMuted`
+    /// arm), then pushes the new state back with
+    /// [`DebugPane::set_breakpoints_muted`].
+    ToggleBreakpointsMute,
     BreakpointsDialog(Box<BreakpointsDialogEvent>),
     BreakpointsDialogDrafts(BTreeMap<SharedString, breakpoints_dialog::DraftFields>),
 }
@@ -331,6 +381,13 @@ impl DebugPane {
         });
         let watch_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Add to Watches", &[])));
+        let var_edit_input = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe_in(&var_edit_input, window, |pane, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => pane.commit_var_edit(window, cx),
+            InputEvent::Change => cx.notify(),
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        })
+        .detach();
         cx.subscribe_in(&watch_input, window, |pane, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => pane.submit_watch_input(window, cx),
             InputEvent::Change => cx.notify(),
@@ -374,6 +431,15 @@ impl DebugPane {
             view_frames_focus: cx.focus_handle(),
             watches: WatchList::new(),
             watch_input,
+            expanded_scopes: BTreeSet::new(),
+            scope_vars: BTreeMap::new(),
+            expanded_vars: BTreeSet::new(),
+            var_children: BTreeMap::new(),
+            _variables: None,
+            editing_var: None,
+            var_edit_input,
+            mute_focus: cx.focus_handle(),
+            breakpoints_muted: false,
         }
     }
 
@@ -860,6 +926,10 @@ impl DebugPane {
             if let Ok((session, _)) = refreshed {
                 let _ = this.update_in(cx, |pane, _window, cx| {
                     pane.model.fold_refreshed(session);
+                    // A new stop invalidates the variables tree's cached
+                    // rows (F1): the open scopes refetch right after the
+                    // fold (below), the same refresh TS's tree does per stop.
+                    pane.refetch_expanded_scopes(cx);
                     cx.notify();
                 });
             }
@@ -1219,6 +1289,40 @@ impl DebugPane {
                             .text_size(px(typography.fs_small)),
                     ),
             )
+            // F1: Mute Breakpoints (DebugToolWindow.tsx:343-352's toggle):
+            // the shell owns the store flip and the re-sync (the dialog's
+            // `SetMuted` arm), the state comes back through
+            // `set_breakpoints_muted`.
+            .child(
+                div()
+                    .id("debug-mute-button")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .track_focus(&self.mute_focus)
+                    .aria_label(i18n::text_catalogs(cx).tx("Mute Breakpoints", &[]))
+                    .flex()
+                    .items_center()
+                    .h(px(22.0))
+                    .px(px(IslandsTheme::SPACING.one))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .text_color(if self.breakpoints_muted { theme.ink() } else { theme.ink_secondary() })
+                    .when(self.breakpoints_muted, |el| el.bg(theme.palette.bg_tree_selected))
+                    .when(!self.breakpoints_muted, |el| el.hover(|s| s.bg(theme.palette.bg_tree_hover)))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
+                        pane.request_toggle_mute(window, cx);
+                    }))
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                        if key_activates(event) {
+                            pane.request_toggle_mute(window, cx);
+                        }
+                    }))
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("Mute Breakpoints", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            )
             // Step controls (DebugToolWindow.tsx's toolbar, the debug.*
             // action set): Rerun/Stop on a live session, Resume/Step
             // Over/Into/Out on a paused one, Pause on a running one. Each
@@ -1323,6 +1427,175 @@ impl DebugPane {
         cx.notify();
     }
 
+    /// The shell pushes the store's mute state (F1): the toggle renders
+    /// on/off from this, the pane never reads the shell's lock.
+    pub fn set_breakpoints_muted(&mut self, muted: bool, cx: &mut Context<Self>) {
+        self.breakpoints_muted = muted;
+        cx.notify();
+    }
+
+    /// The toolbar's Mute Breakpoints click (F1, setMuted's route): the
+    /// shell owns the flip and the re-sync.
+    fn request_toggle_mute(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(DebugPaneEvent::ToggleBreakpointsMute);
+    }
+
+    /// One scope row's expand/collapse (F1, VariablesView.tsx's scope
+    /// root toggle): expanding fetches the reference's children once,
+    /// cached until the next stop clears the tree.
+    fn toggle_scope(&mut self, reference: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.expanded_scopes.contains(&reference) {
+            self.expanded_scopes.remove(&reference);
+            cx.notify();
+            return;
+        }
+        self.expanded_scopes.insert(reference);
+        self.fetch_variables(FetchTarget::Scope(reference), window, cx);
+    }
+
+    /// One expandable variable row's expand/collapse (F1): same fetch
+    /// under the row's own reference, cached by the row key.
+    fn toggle_var_row(&mut self, row: VariableRow, window: &mut Window, cx: &mut Context<Self>) {
+        if self.expanded_vars.contains(&row.key) {
+            self.expanded_vars.remove(&row.key);
+            cx.notify();
+            return;
+        }
+        self.expanded_vars.insert(row.key.clone());
+        self.fetch_variables(FetchTarget::Var(row), window, cx);
+    }
+
+    /// The variables fetch (F1): `debug_variables` on the host runtime,
+    /// the rows folded back into the pane's cache. The last click wins
+    /// (the paused refetch's one-slot pattern).
+    fn fetch_variables(&mut self, target: FetchTarget, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(paused) = self.paused_session() else { return };
+        let session = paused.id;
+        let host = ipc::host(cx);
+        let fetcher = VariablesFetcher::new(host.clone(), host.runtime.clone(), session);
+        let fetch = cx.spawn(async move |this, cx| {
+            let reference = match &target {
+                FetchTarget::Scope(reference) => *reference,
+                FetchTarget::Var(row) => row.reference,
+            };
+            let rows = fetcher.variables(reference).await;
+            let _ = this.update(cx, |pane, cx| {
+                match (&target, rows) {
+                    (FetchTarget::Scope(reference), Ok(rows)) => {
+                        pane.scope_vars.insert(*reference, rows);
+                    }
+                    (FetchTarget::Var(row), Ok(rows)) => {
+                        pane.var_children.insert(row.key.clone(), rows);
+                    }
+                    (FetchTarget::Scope(reference), Err(_)) => {
+                        pane.expanded_scopes.remove(reference);
+                    }
+                    (FetchTarget::Var(row), Err(_)) => {
+                        pane.expanded_vars.remove(&row.key);
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self._variables = Some(fetch);
+    }
+
+    /// After a stopped refetch (F1): the still-open scopes and rows
+    /// refetch in one task (sequential, the one-slot pattern).
+    fn refetch_expanded_scopes(&mut self, cx: &mut Context<Self>) {
+        if (self.expanded_scopes.is_empty() && self.expanded_vars.is_empty()) || self.paused_session().is_none() {
+            return;
+        }
+        let Some(paused) = self.paused_session() else { return };
+        let session = paused.id;
+        let host = ipc::host(cx);
+        let fetcher = VariablesFetcher::new(host.clone(), host.runtime.clone(), session);
+        let scopes: Vec<i64> = self.expanded_scopes.iter().copied().collect();
+        let rows: Vec<VariableRow> = self
+            .scope_vars
+            .values()
+            .flatten()
+            .chain(self.var_children.values().flatten())
+            .filter(|row| self.expanded_vars.contains(&row.key) && row.reference > 0)
+            .cloned()
+            .collect();
+        let refetch = cx.spawn(async move |this, cx| {
+            for reference in scopes {
+                if let Ok(rows) = fetcher.variables(reference).await {
+                    let _ = this.update(cx, |pane, cx| {
+                        pane.scope_vars.insert(reference, rows);
+                        cx.notify();
+                    });
+                }
+            }
+            for row in rows {
+                if let Ok(children) = fetcher.variables(row.reference).await {
+                    let _ = this.update(cx, |pane, cx| {
+                        pane.var_children.insert(row.key.clone(), children);
+                        cx.notify();
+                    });
+                }
+            }
+        });
+        self._variables = Some(refetch);
+    }
+
+    /// Opens the Set Value inline editor on a row (F1,
+    /// VariablesView.tsx `editable`:328 gates which rows qualify).
+    fn begin_var_edit(&mut self, row: VariableRow, window: &mut Window, cx: &mut Context<Self>) {
+        if !row.editable() {
+            return;
+        }
+        let frame_id = self.paused_session().and_then(|s| s.selected_frame()).map(|f| f.id);
+        self.editing_var = Some(EditingVar {
+            key: row.key.clone(),
+            name: row.name.clone(),
+            container: row.container,
+            evaluate_name: row.evaluate_name.clone(),
+            frame_id,
+        });
+        let value = row.value.clone();
+        self.var_edit_input.update(cx, |state, cx| state.set_value(value, window, cx));
+        cx.notify();
+    }
+
+    /// Set Value's Enter (F1, `commitEdit`:331 + `setVariableValue`:1612):
+    /// `debug_set_variable` under the row's container or evaluate name; a
+    /// verbatim value cancels (the reference keeps the row), the fresh
+    /// Variable repaints the row once the fetch folds back. The next
+    /// stopped refetch repaints the whole tree.
+    fn commit_var_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.editing_var.take() else { return };
+        let value = self.var_edit_input.update(cx, |state, cx| {
+            let text = state.text().to_string();
+            state.set_value("", window, cx);
+            text
+        });
+        if value.is_empty() {
+            cx.notify();
+            return;
+        }
+        let Some(paused) = self.paused_session() else { return };
+        let session = paused.id;
+        let host = ipc::host(cx);
+        let fetcher = VariablesFetcher::new(host.clone(), host.runtime.clone(), session);
+        let name = edit.name.clone();
+        let evaluate_name = edit.evaluate_name.clone();
+        let frame_id = edit.frame_id;
+        let set = cx.spawn(async move |this, cx| {
+            let outcome = fetcher.set_value(edit.container, &name, evaluate_name.as_deref(), frame_id, &value).await;
+            let _ = this.update(cx, |_pane, cx| {
+                // The row's repaint rides the next stopped refetch; a
+                // failure lands in the console through the adapter's
+                // output, so no fake inline error row here.
+                let _ = outcome;
+                cx.notify();
+            });
+        });
+        self._variables = Some(set);
+        cx.notify();
+    }
+
     /// Frame selection from the Frames view (FramesPane's click,
     /// `selectFrame` state.ts:1366): marks the frame on the session.
     fn select_frame(&mut self, frame_id: i64, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1332,10 +1605,11 @@ impl DebugPane {
             return;
         };
         self.model.sessions[index].select_frame(frame_id);
-        // Jump-to-source on selection (revealFrame, state.ts:1503) is
-        // deferred: the pane has no file-open route; the execution-point
-        // update the selection drives already lands through the existing
-        // stopped-flow refresh.
+        // Jump-to-source on selection (revealFrame, state.ts:1503): the
+        // selected frame is what debug.jumpToSource reveals
+        // (DebugJumpToSource reads selected_frame), so the queue is the
+        // pane-IPC-free route to the shell's open_editor_at.
+        crate::actions::push(crate::actions::ShellAction::DebugJumpToSource);
         cx.notify();
     }
 
@@ -1372,26 +1646,49 @@ impl DebugPane {
         }
         row.into_any_element()
     }
-    /// The Variables body (D3): the paused session's scopes, one row per
-    /// scope name (VariablesView's collapsed scope rows; per-scope variable
-    /// fetching is deferred - the row shows the reference id the fetch
-    /// will read).
+    /// The Variables body (F1): the paused session's scopes as an
+    /// expandable tree (VariablesView.tsx's VarRoot scope rows), each
+    /// expanded scope's fetched children (name = value rows, the value
+    /// in its class colour), expandable container rows nested under them,
+    /// and the Set Value inline editor on editable rows.
     fn variables_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
         let Some(paused) = self.paused_session() else {
             return empty_note(cx, "No variables", &theme);
         };
+        let scopes = paused.scopes.clone();
         let mut list = div().id("debug-variables-body").flex_1().min_h_0().overflow_y_scroll();
-        for scope in &paused.scopes {
+        for scope in &scopes {
+            let reference = scope.variables_reference;
+            let expanded = self.expanded_scopes.contains(&reference);
             list = list.child(
                 div()
-                    .id(("debug-scope-row", scope.variables_reference as u64))
+                    .id(("debug-scope-row", reference as u64))
+                    .role(Role::TreeItem)
+                    .tab_index(0)
                     .flex()
                     .items_center()
-                    .gap(px(IslandsTheme::SPACING.two))
+                    .gap(px(spacing.one))
                     .h(px(22.0))
-                    .px(px(IslandsTheme::SPACING.two))
+                    .px(px(spacing.two))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(move |pane, _: &gpui_kit::ClickEvent, window, cx| {
+                        pane.toggle_scope(reference, window, cx);
+                    }))
+                    .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, window, cx| {
+                        if key_activates(event) {
+                            pane.toggle_scope(reference, window, cx);
+                        }
+                    }))
+                    .child(
+                        Label::new(if expanded { "\u{25be}" } else { "\u{25b8}" })
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint()),
+                    )
                     .child(
                         Label::new(scope.name.clone())
                             .font_family(typography.font_mono)
@@ -1399,8 +1696,151 @@ impl DebugPane {
                             .text_color(theme.ink()),
                     ),
             );
+            if expanded && let Some(rows) = self.scope_vars.get(&reference).cloned() {
+                for row in &rows {
+                    list = list.child(self.variable_row(row, 1, cx));
+                }
+            }
         }
         list.into_any_element()
+    }
+
+    /// One variable row (F1): name, the value in its class colour, the
+    /// expand arrow on container rows, the Set Value click on editable
+    /// ones and the inline editor when this row edits. `depth` indents.
+    fn variable_row(&mut self, row: &VariableRow, depth: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let key = format!("debug-var-row-{}", row.key);
+        let expanded = self.expanded_vars.contains(&row.key);
+        let editing = self.editing_var.as_ref().is_some_and(|edit| edit.key == row.key);
+        let expandable = row.reference > 0;
+        let mut el = div()
+            .id(gpui_kit::gpui::ElementId::Name(key.clone().into()))
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .h(px(22.0))
+            .pl(px(spacing.two * depth as f32))
+            .pr(px(spacing.two))
+            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+            .child(Label::new(" ").font_family(typography.font_ui).text_size(px(typography.fs_small)));
+        if expandable {
+            let click_target = row.clone();
+            let key_target = row.clone();
+            el = el.child(
+                div()
+                    .id(gpui_kit::gpui::ElementId::Name(format!("{}-expand", key).into()))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .size(px(16.0))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(move |pane, _: &gpui_kit::ClickEvent, window, cx| {
+                        pane.toggle_var_row(click_target.clone(), window, cx);
+                    }))
+                    .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, window, cx| {
+                        if key_activates(event) {
+                            pane.toggle_var_row(key_target.clone(), window, cx);
+                        }
+                    }))
+                    .child(
+                        Label::new(if expanded { "\u{25be}" } else { "\u{25b8}" })
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint()),
+                    ),
+            );
+        }
+        el = el.child(
+            Label::new(row.name.clone())
+                .font_family(typography.font_mono)
+                .text_size(px(typography.fs_code))
+                .text_color(theme.ink()),
+        );
+        if editing {
+            el = el.child(div().id("debug-var-edit-spacer").flex_1()).child(
+                Input::new(&self.var_edit_input)
+                    .bordered(true)
+                    .font_family(typography.font_mono)
+                    .text_size(px(typography.fs_code))
+                    .h(px(22.0))
+                    .w(px(180.0)),
+            );
+        } else {
+            let edit_click = row.clone();
+            let edit_key = row.clone();
+            let editable = row.editable();
+            el = el
+                .child(
+                    Label::new(row.value.clone())
+                        .font_family(typography.font_mono)
+                        .text_size(px(typography.fs_code))
+                        .text_color(self.value_color(row.kind)),
+                )
+                .child(div().id("debug-var-row-spacer").flex_1())
+                .when(editable, |row_el| {
+                    row_el.child(
+                        div()
+                            .id(gpui_kit::gpui::ElementId::Name(format!("{}-set", key).into()))
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .flex()
+                            .items_center()
+                            .h(px(18.0))
+                            .px(px(spacing.one))
+                            .rounded(px(IslandsTheme::RADIUS.control))
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                            .on_click(cx.listener(move |pane, _: &gpui_kit::ClickEvent, window, cx| {
+                                pane.begin_var_edit(edit_click.clone(), window, cx);
+                            }))
+                            .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, window, cx| {
+                                if key_activates(event) {
+                                    pane.begin_var_edit(edit_key.clone(), window, cx);
+                                }
+                            }))
+                            .child(
+                                Label::new(i18n::text_catalogs(cx).tx("Set Value", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_tiny))
+                                    .text_color(theme.ink_faint()),
+                            ),
+                    )
+                });
+        }
+        let el = el.into_any_element();
+        if expanded && let Some(children) = self.var_children.get(&row.key).cloned() {
+            let mut kids = Vec::new();
+            for child in &children {
+                kids.push(self.variable_row(child, depth + 1, cx));
+            }
+            // Re-wrap: the row plus its children render as one column.
+            let column = div()
+                .id(gpui_kit::gpui::ElementId::Name(format!("{}-kids", key).into()))
+                .flex()
+                .flex_col()
+                .child(el)
+                .children(kids);
+            return column.into_any_element();
+        }
+        el
+    }
+
+    /// The value colour per class (F1, values.ts `ValueKind`:4): numbers
+    /// and keywords read as accent-tinted, strings as success, objects as
+    /// plain ink; the classes stay token-based, no literals.
+    fn value_color(&self, kind: super::variables::ValueKind) -> gpui_kit::Hsla {
+        let theme = self.theme.clone();
+        match kind {
+            super::variables::ValueKind::Number | super::variables::ValueKind::Keyword => theme.ink(),
+            super::variables::ValueKind::String => theme.success(),
+            super::variables::ValueKind::Object | super::variables::ValueKind::Plain => theme.ink_secondary(),
+        }
     }
 
     /// The Watches body (D3): the pinned expressions with their values

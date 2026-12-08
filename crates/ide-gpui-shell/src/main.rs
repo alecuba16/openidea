@@ -25,7 +25,7 @@ use ide_gpui_shell::agents::session::canned_agent_session;
 use ide_gpui_shell::agents::stream::{SessionStream, canned_session_entries, session_stream};
 use ide_gpui_shell::database::console::{ConsoleModel, RunOutcome};
 use ide_gpui_shell::database::results::ResultsModel;
-use ide_gpui_shell::database::tree::{DatabaseTree, database_tree};
+use ide_gpui_shell::database::tree::{DatabaseTree, DatabaseTreeEvent, database_tree};
 use ide_gpui_shell::debugger;
 use ide_gpui_shell::diff::{DiffAction, DiffInput, DiffSource, DiffView, DiffViewEvent};
 
@@ -256,6 +256,14 @@ struct Shell {
     /// active result tab id so the table state (scroll, selection) survives
     /// re-renders; a tab change swaps the entity.
     database_grid: Option<(u64, Entity<ide_gpui_shell::database::grid::GridModel>)>,
+    /// The open table Data dialog (db.editData, DataView.tsx), rendered
+    /// over the workbench until it closes.
+    table_data_view: Option<Entity<ide_gpui_shell::database::data_view::TableDataView>>,
+    /// The open ER diagram surface (db.showDiagram, DiagramView.tsx).
+    db_diagram_view: Option<Entity<ide_gpui_shell::database::diagram_view::DiagramView>>,
+    /// The put-away strip of per-table view states (TableEditor.tsx:62
+    /// `rememberViewState`), shared by the Data dialogs.
+    table_view_states: ide_gpui_shell::database::data::TableViewStates,
     /// The caret-jump ring behind navigate.back/forward and
     /// navigate.recentLocations (navigation::NavHistory).
     nav_history: ide_gpui_shell::navigation::NavHistory,
@@ -437,6 +445,9 @@ pub(crate) enum ShellState {
         /// Mounted branch comparison tabs (vcs.log.compareBranches), keyed
         /// by the tab's synthetic path.
         branch_comparisons: BTreeMap<PathBuf, Entity<ide_gpui_shell::vcs::branch_compare::BranchComparisonEditor>>,
+        /// Mounted `agent-changes` kind tabs (the session's Changes pane),
+        /// keyed by the tab's synthetic path (AgentsView's Changes entry).
+        changes: BTreeMap<PathBuf, Entity<ide_gpui_shell::agents::changes::ChangesPane>>,
         status: Box<StatusData>,
     },
     Failed(String),
@@ -1007,6 +1018,11 @@ impl Shell {
         })
         .detach();
         let debug: Entity<debugger::pane::DebugPane> = cx.new(|cx| debugger::pane::DebugPane::new(window, cx));
+        // F1: the toolbar's Mute Breakpoints toggle renders the store's
+        // current state from boot (later flips push through
+        // `set_breakpoints_muted`).
+        let initial_mute = self.debugger.lock().map(|lane| lane.breakpoints.muted()).unwrap_or(false);
+        debug.update(cx, |debug, cx| debug.set_breakpoints_muted(initial_mute, cx));
         let debug_host = ide_gpui::platform::ipc::host(cx);
         let debug_pane = debug.clone();
         cx.spawn(async move |this, cx| {
@@ -1031,6 +1047,21 @@ impl Shell {
         .detach();
         let agents = agents_pane(window, cx);
         agents.update(cx, |pane, cx| pane.fetch(cx));
+        // OpenTask opens the session tab (AgentsView.tsx:1733 openTask),
+        // OpenSettings the settings surface (the gear, :104-106).
+        cx.subscribe_in(
+            &agents,
+            window,
+            move |shell, _pane, event: &ide_gpui_shell::agents::list::AgentsPaneEvent, window, cx| match event {
+                ide_gpui_shell::agents::list::AgentsPaneEvent::OpenTask { id } => {
+                    shell.open_kind_tab(TabKind::AgentSession { task: id.clone() }, window, cx);
+                }
+                ide_gpui_shell::agents::list::AgentsPaneEvent::OpenSettings => {
+                    shell.open_settings_page(ide_gpui_shell::settings::model::PageId::AgentRegistry, window, cx);
+                }
+            },
+        )
+        .detach();
         let github = github_pane(window, cx);
         // CheckedOut (list.rs GithubPaneEvent): the checked-out branch's PR
         // becomes the review hook's PR (reviewMode state.ts tracks
@@ -1050,6 +1081,15 @@ impl Shell {
         })
         .detach();
         let database = database_tree(window, cx);
+        cx.subscribe_in(&database, window, move |shell, _pane, event: &DatabaseTreeEvent, window, cx| match event {
+            DatabaseTreeEvent::OpenTableData { target, schema, table } => {
+                shell.open_table_data(target.clone(), schema.clone(), table.clone(), window, cx);
+            }
+            DatabaseTreeEvent::ShowDiagram { target, schema, tables } => {
+                shell.open_db_diagram(target.clone(), schema.clone(), tables.clone(), cx);
+            }
+        })
+        .detach();
         cx.subscribe_in(&find, window, move |shell, _, event, window, cx| match event {
             FindToolWindowEvent::OpenFile { path, line, col } => {
                 shell.open_editor_at(path.clone(), *line, *col, window, cx);
@@ -1151,6 +1191,7 @@ impl Shell {
             timelines: BTreeMap::new(),
             local_histories: BTreeMap::new(),
             branch_comparisons: BTreeMap::new(),
+            changes: BTreeMap::new(),
             status: Box::new(StatusData::default()),
         };
         // Boot focus lands on the tree, the reference's
@@ -5464,12 +5505,155 @@ impl Shell {
         .detach();
     }
 
+    /// db.editData over the tree's table row (DataView.tsx): the Data
+    /// dialog for one table, its view state remembered per table key
+    /// (TableEditor.tsx:62). The dialog lives until Escape closes it.
+    fn open_table_data(
+        &mut self,
+        target: String,
+        schema: String,
+        table: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::database::data::TableViewState;
+        let (id, _database) = ide_gpui_shell::database::sources::split_target(&target);
+        let host = ide_gpui::platform::ipc::host(cx).clone();
+        let source = ide_host::ops::db::db_sources(&host, ide_gpui::platform::window::WindowRegistry::MAIN)
+            .ok()
+            .and_then(|sources| sources.into_iter().find(|s| s.id == id));
+        let Some(source) = source else { return };
+        let key = format!("{}\u{0}{}\u{0}{}", target, schema, table);
+        let state = self.table_view_states.get(&key).cloned().unwrap_or(TableViewState {
+            offset: 0,
+            limit: 100,
+            sort: Vec::new(),
+            filter_text: String::new(),
+            filter: String::new(),
+        });
+        let dialog = cx.new(|cx| {
+            ide_gpui_shell::database::data_view::TableDataView::new(
+                host.clone(),
+                &source,
+                &schema,
+                &table,
+                None,
+                state,
+                window,
+                cx,
+            )
+        });
+        cx.subscribe(&dialog, |shell, dialog, event: &ide_gpui_shell::database::data_view::DataViewEvent, cx| {
+            if matches!(event, ide_gpui_shell::database::data_view::DataViewEvent::Closed) {
+                // Remember the dialog's view state per table key on close
+                // (TableEditor.tsx:62 rememberViewState, LRU-capped).
+                let view = dialog.read(cx);
+                let (source, schema, table) = view.state_key();
+                let key = format!("{}\u{0}{}\u{0}{}", source, schema, table);
+                let state = view.view_state();
+                shell.table_data_view = None;
+                shell.table_view_states.remember(&key, state);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.table_data_view = Some(dialog);
+        cx.notify();
+    }
+
+    /// db.showDiagram over the tree's table row (DiagramView.tsx): the
+    /// tables' details fetched over the host, the diagram model and
+    /// layout computed, then the surface mounted until Escape.
+    fn open_db_diagram(&mut self, target: String, schema: String, tables: Vec<String>, cx: &mut Context<Self>) {
+        let (id, _database) = ide_gpui_shell::database::sources::split_target(&target);
+        let id = id.to_owned();
+        let host = ide_gpui::platform::ipc::host(cx).clone();
+        let schema_clone = schema.clone();
+        cx.spawn(async move |this, cx| {
+            let host_inner = host.clone();
+            let id_inner = id.clone();
+            let schema_inner = schema_clone.clone();
+            let tables_inner = tables.clone();
+            let fetched = host
+                .runtime
+                .spawn(async move {
+                    let mut out = Vec::new();
+                    for table in tables_inner.iter().take(ide_gpui_shell::database::diagram::DIAGRAM_TABLE_LIMIT) {
+                        // one table at a time: each detail read rides
+                        // the same connection
+                        let details = ide_host::ops::db::db_table_details(
+                            &host_inner,
+                            ide_gpui::platform::window::WindowRegistry::MAIN,
+                            id_inner.clone(),
+                            schema_inner.clone(),
+                            table.clone(),
+                        )
+                        .await;
+                        match details {
+                            Ok(details) => out.push(ide_gpui_shell::database::diagram::DiagramTable {
+                                id: id_inner.clone(),
+                                schema: schema_inner.clone(),
+                                name: table.clone(),
+                                details,
+                            }),
+                            Err(_) => continue,
+                        }
+                    }
+                    out
+                })
+                .await
+                .unwrap_or_default();
+            let title = if fetched.len() == 1 { fetched[0].name.clone() } else { schema_clone.clone() };
+            let data = ide_gpui_shell::database::diagram::DiagramData { title, tables: fetched };
+            let _ = this.update(cx, |shell, cx| {
+                if data.tables.is_empty() {
+                    cx.notify();
+                    return;
+                }
+                let view = cx.new(|cx| ide_gpui_shell::database::diagram_view::DiagramView::new(data, cx));
+                cx.subscribe(
+                    &view,
+                    |shell, _view, event: &ide_gpui_shell::database::diagram_view::DiagramEvent, cx| {
+                        if matches!(event, ide_gpui_shell::database::diagram_view::DiagramEvent::Closed) {
+                            shell.db_diagram_view = None;
+                            cx.notify();
+                        }
+                    },
+                )
+                .detach();
+                shell.db_diagram_view = Some(view);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Shows `source`'s diff in the editor slot (openVcsDiff → openDiff's
     /// editor-tab surface, diffInput.ts:203-207): one view, lazily created,
     /// a new load replaces its content. Escape closes it back to whatever
     /// the editor area showed before (DiffWindow.tsx:210).
     fn open_diff(&mut self, source: DiffSource, window: &mut Window, cx: &mut Context<Self>) {
         self.open_diff_input(DiffInput::Source(source), window, cx);
+    }
+
+    /// F1: one mute flip through the whole flow (the dialog `SetMuted`
+    /// arm's body): the store flip, every re-sync, the dialog refresh and
+    /// the toolbar toggle's state push (the pane renders the flag).
+    fn apply_debug_mute(
+        &mut self,
+        pane: &Entity<debugger::pane::DebugPane>,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(mut store) = self.debugger.lock() {
+            store.breakpoints.set_muted(on);
+        }
+        self.sync_debug_breakpoints(pane, window, cx);
+        self.sync_debug_special(pane, window, cx);
+        self.sync_debug_classes(window, cx);
+        self.refresh_breakpoints_dialog(pane, window, cx);
+        pane.update(cx, |pane, cx| pane.set_breakpoints_muted(on, cx));
     }
 
     /// The Debug pane's dialog events (pane.rs DebugPaneEvent): the shell
@@ -5489,6 +5673,15 @@ impl Shell {
                     return;
                 };
                 pane.update(cx, |pane, cx| pane.open_breakpoints_dialog(snapshot, window, cx));
+            }
+            // F1: the toolbar's Mute Breakpoints toggle - the dialog's
+            // `SetMuted` arm's flow (store flip + re-sync), the pane's
+            // state pushed back after.
+            debugger::pane::DebugPaneEvent::ToggleBreakpointsMute => {
+                let muted = self.debugger.lock().ok().map(|lane| !lane.breakpoints.muted());
+                if let Some(on) = muted {
+                    self.apply_debug_mute(pane, on, window, cx);
+                }
             }
             debugger::pane::DebugPaneEvent::BreakpointsDialogDrafts(drafts) => {
                 self.apply_breakpoint_dialog_drafts(pane, drafts, window, cx);
@@ -5754,13 +5947,7 @@ impl Shell {
             // the special/class subscribers re-push their lists
             // (special.ts:299, exceptionClasses.ts:153).
             E::SetMuted(on) => {
-                if let Ok(mut store) = self.debugger.lock() {
-                    store.breakpoints.set_muted(on);
-                }
-                self.sync_debug_breakpoints(pane, window, cx);
-                self.sync_debug_special(pane, window, cx);
-                self.sync_debug_classes(window, cx);
-                self.refresh_breakpoints_dialog(pane, window, cx);
+                self.apply_debug_mute(pane, on, window, cx);
             }
             // The Add buttons select the fresh row (Overlays.tsx:595
             // `setSelected(addMethodBreakpoint("").id)`), and setLists
@@ -6328,6 +6515,28 @@ impl Shell {
                         if let ShellState::Ready { sessions, .. } = &mut self.state {
                             sessions.insert(task.clone(), entity.clone());
                         }
+                        // StreamEvent: a changed row's diff opens the file's
+                        // diff, the Changes entry the task's changes tab.
+                        cx.subscribe_in(
+                            &entity,
+                            window,
+                            |shell, _pane, event: &ide_gpui_shell::agents::stream::StreamEvent, window, cx| {
+                                use ide_gpui_shell::agents::stream::StreamEvent;
+                                match event {
+                                    StreamEvent::OpenDiff { task: _, path } => {
+                                        shell.open_diff(
+                                            DiffSource { path: std::path::PathBuf::from(path.as_str()), staged: false },
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                    StreamEvent::OpenChanges { task } => {
+                                        shell.open_kind_tab(TabKind::AgentChanges { task: task.clone() }, window, cx);
+                                    }
+                                }
+                            },
+                        )
+                        .detach();
                         entity
                     }
                 };
@@ -6382,6 +6591,60 @@ impl Shell {
                     .expect("LocalHistory kind carries a tab path");
                 if let ShellState::Ready { tabs, .. } = &mut self.state {
                     tabs.open(tab_path);
+                }
+                self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
+            }
+            TabKind::AgentChanges { task } => {
+                // The session's Changes pane (ChangesTab.tsx): rows, Accept,
+                // Rollback. OpenDiff opens the file's git diff, failures
+                // go to the notification center.
+                let mounted = if let ShellState::Ready { changes, .. } = &self.state {
+                    changes.get(&path).cloned()
+                } else {
+                    return;
+                };
+                let entity = match mounted {
+                    Some(entity) => entity,
+                    None => {
+                        let input = canned_agent_session(&task);
+                        let entity = ide_gpui_shell::agents::changes::changes_pane(input, window, cx);
+                        entity.update(cx, |pane, cx| pane.fetch(cx));
+                        cx.subscribe_in(
+                            &entity,
+                            window,
+                            |shell, _pane, event: &ide_gpui_shell::agents::changes::ChangesPaneEvent, window, cx| {
+                                use ide_gpui_shell::agents::changes::ChangesPaneEvent;
+                                match event {
+                                    ChangesPaneEvent::OpenDiff { path, .. } => {
+                                        shell.open_diff(
+                                            DiffSource { path: std::path::PathBuf::from(path.as_str()), staged: false },
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                    ChangesPaneEvent::ChangesAccepted { .. }
+                                    | ChangesPaneEvent::ChangesRolledBack { .. }
+                                    | ChangesPaneEvent::RollbackPrompt { .. } => cx.notify(),
+                                    ChangesPaneEvent::OpFailed { title, body } => {
+                                        ide_gpui_shell::notifications::notify(
+                                            NotificationLevel::Error,
+                                            title,
+                                            Some(body.clone()).filter(|b| !b.is_empty()),
+                                        );
+                                        cx.notify();
+                                    }
+                                }
+                            },
+                        )
+                        .detach();
+                        if let ShellState::Ready { changes, .. } = &mut self.state {
+                            changes.insert(path.clone(), entity.clone());
+                        }
+                        entity
+                    }
+                };
+                if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.open(path);
                 }
                 self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
             }
@@ -6676,7 +6939,8 @@ impl Shell {
     /// active - the editor pane renders - else the mounted session or
     /// timeline entity. The render's swap above reads this.
     fn active_kind_surface(&self) -> Option<AnyElement> {
-        let ShellState::Ready { tabs, sessions, timelines, local_histories, branch_comparisons, .. } = &self.state
+        let ShellState::Ready { tabs, sessions, timelines, local_histories, branch_comparisons, changes, .. } =
+            &self.state
         else {
             return None;
         };
@@ -6692,6 +6956,7 @@ impl Shell {
             Some(TabKind::BranchComparison { .. }) => {
                 branch_comparisons.get(&active.path).map(|editor| editor.clone().into_any_element())
             }
+            Some(TabKind::AgentChanges { .. }) => changes.get(&active.path).map(|pane| pane.clone().into_any_element()),
             _ => None,
         }
     }
@@ -6739,7 +7004,8 @@ impl Shell {
         // The closed tab's kind entity drops with it in every path —
         // the maps hold only tabs that are open.
         if let Some(kind) = closed_kind
-            && let ShellState::Ready { sessions, timelines, local_histories, branch_comparisons, .. } = &mut self.state
+            && let ShellState::Ready { sessions, timelines, local_histories, branch_comparisons, changes, .. } =
+                &mut self.state
         {
             match kind {
                 TabKind::AgentSession { task } => {
@@ -6754,6 +7020,11 @@ impl Shell {
                 TabKind::BranchComparison { .. } => {
                     if let Some(closed_path) = closed_path.as_ref() {
                         branch_comparisons.remove(closed_path);
+                    }
+                }
+                TabKind::AgentChanges { .. } => {
+                    if let Some(closed_path) = closed_path.as_ref() {
+                        changes.remove(closed_path);
                     }
                 }
                 TabKind::File => {}
@@ -10007,7 +10278,8 @@ impl Shell {
                     .unwrap_or(0.0)
                     .total_cmp(&b.output().last().map(|l| l.time).unwrap_or(0.0))
             })
-            .map(|(_, model)| model)?;
+            .map(|(path, model)| (path.clone(), model))?;
+        let (latest_key, latest) = latest;
         let section = div()
             .id("db-results-section")
             .flex()
@@ -10044,6 +10316,189 @@ impl Shell {
             );
         }
         let section = section.child(lines);
+        // The per-tab strip (ResultsView.tsx:663 result-tabs): Output plus
+        // one pill per tab, the active one selected; a click selects
+        // (store.ts:2770 `selectResult`), a close X closes through the
+        // same release funnel the tab strip owns. Output's own row stays
+        // selected when no tab is active.
+        let active = latest.active();
+        let tabs = latest.tabs().to_vec();
+        let model_tabs = tabs.len();
+        let mut strip = div()
+            .id("db-results-tabs")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .h(px(26.0))
+            .border_t_1()
+            .border_color(theme.hairline())
+            .child(
+                div()
+                    .id("db-results-tab-output")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(20.0))
+                    .px(px(spacing.two))
+                    .rounded(px(IslandsTheme::RADIUS.tab))
+                    .when(active == ide_gpui_shell::database::results::OUTPUT_TAB, |el| {
+                        el.bg(theme.palette.bg_tab_selected).border_1().border_color(theme.palette.border_tab_selected)
+                    })
+                    .when(active != ide_gpui_shell::database::results::OUTPUT_TAB, |el| {
+                        el.hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                    })
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("Output", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_tiny))
+                            .text_color(if active == ide_gpui_shell::database::results::OUTPUT_TAB {
+                                theme.ink()
+                            } else {
+                                theme.ink_secondary()
+                            }),
+                    )
+                    .on_click(cx.listener({
+                        let key = latest_key.clone();
+                        move |shell, _e, _window, cx| {
+                            if let Some(model) = shell.database_results.get_mut(&key)
+                                && model.active() != ide_gpui_shell::database::results::OUTPUT_TAB
+                            {
+                                model.select(ide_gpui_shell::database::results::OUTPUT_TAB);
+                                cx.notify();
+                            }
+                        }
+                    })),
+            );
+        for tab in &tabs {
+            let id = tab.id;
+            let is_active = active == id;
+            strip = strip.child(
+                div()
+                    .id(("db-results-tab", id))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(spacing.one))
+                    .h(px(20.0))
+                    .px(px(spacing.two))
+                    .rounded(px(IslandsTheme::RADIUS.tab))
+                    .when(is_active, |el| {
+                        el.bg(theme.palette.bg_tab_selected).border_1().border_color(theme.palette.border_tab_selected)
+                    })
+                    .when(!is_active, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
+                    .child(
+                        Label::new(tab.title.clone())
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_tiny))
+                            .text_color(if is_active { theme.ink() } else { theme.ink_secondary() }),
+                    )
+                    .on_click(cx.listener({
+                        let key = latest_key.clone();
+                        move |shell, _e, _window, cx| {
+                            if let Some(model) = shell.database_results.get_mut(&key)
+                                && model.active() != id
+                            {
+                                model.select(id);
+                                cx.notify();
+                            }
+                        }
+                    })),
+            );
+        }
+        let _ = model_tabs;
+        let section = section.child(strip);
+        // The Query Plan tab (ResultsView.tsx:766-790): the plan rows as
+        // an indented tree: the statement root, then each node with its
+        // params and properties (ResultsView's planIcon glyphs map to
+        // the tree's table/key SVGs).
+        let active_tab = latest.active_tab().cloned();
+        if let Some(tab) = active_tab
+            && let Some(plan) = tab.plan.as_ref()
+        {
+            let rows = ide_gpui_shell::database::results::plan_rows(&tab.outcome.statement.text, plan);
+            let mut tree_rows: Vec<gpui_kit::Stateful<Div>> = Vec::new();
+            // Depth-first walk over `children` references (plan_rows's
+            // row positions).
+            fn walk(
+                rows: &[ide_gpui_shell::database::results::PlanRow],
+                ix: usize,
+                depth: usize,
+                tree_rows: &mut Vec<gpui_kit::Stateful<Div>>,
+                theme: &IslandsTheme,
+                typography: &ide_gpui_shell::theme::Typography,
+            ) {
+                let Some(row) = rows.get(ix) else { return };
+                let indent = (depth * 14) as f32;
+                let props =
+                    row.properties.iter().map(|p| format!("{}: {}", p.name, p.value)).collect::<Vec<_>>().join(", ");
+                let label = if row.params.is_empty() {
+                    row.operation.clone()
+                } else {
+                    format!("{}  {}", row.operation, row.params)
+                };
+                tree_rows.push(
+                    div()
+                        .id(("db-plan-row", ix))
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(4.0))
+                        .pl(px(indent))
+                        .h(px(20.0))
+                        .child(
+                            Label::new(label)
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_tiny))
+                                .text_color(theme.ink()),
+                        )
+                        .child(
+                            div().ml_auto().child(
+                                Label::new(props)
+                                    .font_family(typography.font_mono)
+                                    .text_size(px(typography.fs_tiny))
+                                    .text_color(theme.ink_faint()),
+                            ),
+                        ),
+                );
+                for child in row.children.iter().copied() {
+                    let child = child as usize + 1; // children index nodes; rows are node + 1
+                    walk(rows, child, depth + 1, tree_rows, theme, typography);
+                }
+            }
+            // Rows reference nodes by position (0 = the node list), and
+            // the statement root holds the node positions; rows are
+            // node + 1 in `rows`.
+            for root in rows[0].children.iter().copied() {
+                walk(&rows, root as usize + 1, 1, &mut tree_rows, &theme, &typography);
+            }
+            let tree = div()
+                .id("db-plan-tree")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(spacing.two))
+                .py(px(spacing.one))
+                .children(tree_rows);
+            let header = div()
+                .id("db-plan-header")
+                .flex()
+                .items_center()
+                .h(px(26.0))
+                .px(px(spacing.two))
+                .border_t_1()
+                .border_color(theme.hairline())
+                .child(
+                    Label::new(i18n::text_catalogs(cx).tx("Query Plan", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_secondary()),
+                );
+            return Some(section.child(header).child(tree).into_any_element());
+        }
         // The active statement's grid, when the run produced rows
         // (ResultsView's DataTable). The entity is cached per result tab
         // so the kit table state survives re-renders.
@@ -10062,6 +10517,12 @@ impl Shell {
                 entity
             }
         };
+        // The active tab's outcome feeds the summary row (store.ts:1635
+        // `outcomeSummary` over the statement's result).
+        let summary = latest
+            .active_tab()
+            .map(|tab| ide_gpui_shell::database::results::outcome_summary(&tab.outcome))
+            .unwrap_or_default();
         let header = div()
             .id("db-results-grid-header")
             .flex()
@@ -10075,6 +10536,14 @@ impl Shell {
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))
                     .text_color(theme.ink_secondary()),
+            )
+            .child(
+                div().id("db-results-summary").ml_auto().child(
+                    Label::new(summary)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_tiny))
+                        .text_color(theme.ink_faint()),
+                ),
             );
         Some(section.child(header).child(grid_entity).into_any_element())
     }
@@ -13426,6 +13895,12 @@ impl Render for Shell {
             .children(
                 self.review_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
+            .children(
+                self.table_data_view.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.db_diagram_view.clone().map(|view| div().absolute().top_0().left_0().size_full().child(view)),
+            )
             .children(self.new_popup.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)))
             .children(
                 self.settings_window
@@ -14203,6 +14678,9 @@ fn main() {
                         closed_tabs: ide_gpui_shell::tabs::ClosedTabs::default(),
                         database_results: BTreeMap::new(),
                         database_grid: None,
+                        table_data_view: None,
+                        db_diagram_view: None,
+                        table_view_states: Default::default(),
                         // The drain's queue source: dropping this field would
                         // unsubscribe (Subscription's Drop), so the Shell owns
                         // it for its lifetime.
@@ -15044,6 +15522,9 @@ mod tests {
             closed_tabs: ide_gpui_shell::tabs::ClosedTabs::default(),
             database_results: BTreeMap::new(),
             database_grid: None,
+            table_data_view: None,
+            db_diagram_view: None,
+            table_view_states: Default::default(),
             // No drain in tests: the field only keeps boot's subscription
             // alive (drop = unsubscribe), and no test emits debug events.
             _debug_events: None,

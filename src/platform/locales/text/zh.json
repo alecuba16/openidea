@@ -12631,6 +12631,8 @@
   "No auto-memory note selected": "未选择自动记忆笔记",
   "Search skills...": "搜索 Skills...",
   "Agent Plugins": "Agent 插件",
+  "Agent Memory": "代理记忆",
+  "Agent Registry": "代理注册表",
   "Rules & Memory": "规则与记忆",
   "MCP": "MCP",
   "Maven build scripts found": "找到 Maven 构建脚本",

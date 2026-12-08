@@ -6172,6 +6172,8 @@
   "No auto-memory note selected": "No auto-memory note selected",
   "Search skills...": "Search skills...",
   "Agent Plugins": "Agent Plugins",
+  "Agent Memory": "Agent Memory",
+  "Agent Registry": "Agent Registry",
   "Rules & Memory": "Rules & Memory",
   "MCP": "MCP",
   "Maven build scripts found": "Maven build scripts found",
