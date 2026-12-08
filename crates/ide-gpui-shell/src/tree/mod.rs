@@ -1127,13 +1127,16 @@ impl ProjectTree {
                 .flex()
                 .items_center()
                 .gap(px(spacing.one_half))
-                .h(px(28.0))
+                // FileRefactorDialog's dialog metrics: --radius-control border,
+                // --space-2 padding (Dialog.module.css / FileRefactor.module.css).
+                .h(px(spacing.three + spacing.one_half))
                 .px(px(spacing.two))
                 .rounded(px(IslandsTheme::RADIUS.control))
                 .bg(theme.palette.bg_popup)
                 .border_1()
                 .border_color(theme.palette.border_popup)
-                .shadow_sm()
+                // --shadow-popup: one layer, 6px 20px.
+                .shadow(vec![gpui_kit::gpui::BoxShadow::new(px(0.), px(6.), theme.shadow_popup()).blur_radius(px(20.))])
                 .overflow_hidden()
                 .child(
                     Label::new(label)
@@ -1181,12 +1184,18 @@ impl Render for ProjectTree {
         let body: AnyElement = if root_loading {
             div()
                 .flex_1()
+                // ProjectView.module.css .empty: 8px 12px padding, fg-subtle.
                 .p(px(spacing.two))
+                .px(px(TREE_INSET))
+                .flex()
+                .items_center()
+                .gap(px(spacing.one))
+                .child(Icon::default().data(SPINNER_SVG).with_size(px(12.)).text_color(theme.ink_faint()))
                 .child(
-                    Label::new(i18n::text_catalogs(cx).tx("Loading project…", &[]))
+                    Label::new(i18n::text_catalogs(cx).tx("Loading…", &[]))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink_muted()),
+                        .text_color(theme.palette.fg_subtle),
                 )
                 .into_any_element()
         } else {
@@ -1208,13 +1217,14 @@ impl Render for ProjectTree {
                 div()
                     .flex_1()
                     .p(px(spacing.two))
+                    .px(px(TREE_INSET))
                     .child(
                         Label::new(
                             i18n::text_catalogs(cx).tx("Nothing to show in {view}", &[("view", self.project_name())]),
                         )
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink_muted()),
+                        .text_color(theme.palette.fg_subtle),
                     )
                     .into_any_element()
             } else {

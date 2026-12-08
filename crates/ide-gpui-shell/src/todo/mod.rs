@@ -8,6 +8,7 @@
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -23,6 +24,9 @@ use ide_search::{SearchQuery, SearchScope};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+/// Spinner glyph for the scanning state (Tree.tsx's Spinner stand-in).
+const SPINNER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>"#;
 
 /// todo.ts DEFAULT_PATTERNS: the shipped enabled keywords.
 pub const DEFAULT_KEYWORDS: [&str; 4] = ["TODO", "FIXME", "HACK", "XXX"];
@@ -337,12 +341,70 @@ impl Render for TodoToolWindow {
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
         let title = i18n::text_catalogs(cx).tx("TODO", &[]);
-        let status_text = if self.scanning {
-            i18n::text_catalogs(cx).tx("Loading…", &[])
+        let status_text = format!("{} {}", self.rows.count(), title);
+        // TodoView.tsx:573-591: the body's explicit states, the reference's
+        // EmptyState centred grey lines and the scanning spinner row.
+        let body_state: gpui_kit::gpui::AnyElement = if self.scanning {
+            div()
+                .id("todo-scanning")
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(spacing.two))
+                .child(Icon::default().data(SPINNER_SVG).with_size(px(14.)).text_color(theme.palette.fg_subtle))
+                .child(
+                    Label::new(i18n::text_catalogs(cx).tx("Scanning for TODO items…", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.palette.fg_subtle),
+                )
+                .into_any_element()
+        } else if self.rows.flat().is_empty() {
+            // Feedback.module.css .empty: centred, fg-subtle title.
+            div()
+                .id("todo-empty")
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .p(px(spacing.four))
+                .overflow_y_scroll()
+                .child(
+                    Label::new(i18n::text_catalogs(cx).tx("No TODO items found", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.palette.fg_subtle),
+                )
+                .into_any_element()
         } else {
-            format!("{} {}", self.rows.count(), title)
+            let rows: Vec<_> = self.rows.flat().iter().enumerate().map(|(i, item)| self.row(i, item, cx)).collect();
+            div()
+                .id("todo-list")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll_handle)
+                .flex()
+                .flex_col()
+                .children(rows)
+                .child(
+                    div().id("todo-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
+                        Scrollbar::vertical(&self.scroll_handle)
+                            .id("todo-scrollbar-thumb")
+                            .styles(|styles| {
+                                styles
+                                    .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
+                                    .thumb(|thumb| thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb))
+                                    .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                                    .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
+                            })
+                            .viewport_from_layout(),
+                    ),
+                )
+                .into_any_element()
         };
-        let rows: Vec<_> = self.rows.flat().iter().enumerate().map(|(i, item)| self.row(i, item, cx)).collect();
         div()
             .id("todo-tool-window")
             .role(Role::Group)
@@ -377,33 +439,7 @@ impl Render for TodoToolWindow {
                         ),
                     ),
             )
-            .child(
-                div()
-                    .id("todo-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll_handle)
-                    .flex()
-                    .flex_col()
-                    .children(rows)
-                    .child(
-                        div().id("todo-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
-                            Scrollbar::vertical(&self.scroll_handle)
-                                .id("todo-scrollbar-thumb")
-                                .styles(|styles| {
-                                    styles
-                                        .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
-                                        .thumb(|thumb| {
-                                            thumb.inset(px(2.)).radius(px(6.)).bg(theme.palette.scrollbar_thumb)
-                                        })
-                                        .thumb_hover(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
-                                        .thumb_active(|thumb| thumb.bg(theme.palette.scrollbar_thumb_hover))
-                                })
-                                .viewport_from_layout(),
-                        ),
-                    ),
-            )
+            .child(div().id("todo-list-wrap").relative().flex_1().min_h_0().flex().flex_col().child(body_state))
             .children(self.error.as_ref().map(|error| {
                 div().id("todo-error").flex_none().px(px(spacing.two)).child(
                     Label::new(error.clone())

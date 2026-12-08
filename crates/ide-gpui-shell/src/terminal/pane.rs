@@ -837,15 +837,22 @@ impl TerminalPane {
         let theme = self.theme.clone();
         let tx = i18n::text_catalogs(cx);
         let typography = IslandsTheme::TYPOGRAPHY;
-        let radius = IslandsTheme::RADIUS.toolbar_button;
+        let spacing = IslandsTheme::SPACING;
+        // IconButton size=small chrome (Button.module.css .iconButton/.is-small,
+        // TerminalView.tsx's toolbar): 20px square, --radius-small,
+        // --bg-toolbar-hover wash, fs-ui ink-muted.
+        let button_size = 20.0;
+        let radius = IslandsTheme::RADIUS.small;
         let running = matches!(self.state, TerminalSessionState::Running) && self.session.is_some();
         let mut row = div()
             .id("terminal-toolbar")
             .flex()
             .items_center()
-            .gap(px(IslandsTheme::SPACING.two))
-            .px(px(IslandsTheme::SPACING.two))
-            .py(px(IslandsTheme::SPACING.half))
+            .gap(px(spacing.half))
+            // TerminalView's tab strip padding (Terminal.module.css
+            // .tabActions): 0 2px.
+            .px(px(2.0))
+            .py(px(spacing.half))
             .border_b_1()
             .border_color(theme.hairline())
             .child(
@@ -857,11 +864,11 @@ impl TerminalPane {
                     .aria_label(tx.tx("New Session", &[]))
                     .flex()
                     .items_center()
-                    .h(px(26.0))
-                    .px(px(IslandsTheme::SPACING.two))
+                    .justify_center()
+                    .size(px(button_size))
                     .rounded(px(radius))
-                    .text_color(theme.ink_secondary())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                    .text_color(theme.ink_muted())
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover).text_color(theme.palette.fg_strong))
                     .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                     .on_click(cx.listener(|pane, _: &ClickEvent, window, cx| pane.spawn_session(window, cx)))
                     .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
@@ -872,7 +879,7 @@ impl TerminalPane {
                     .child(
                         Label::new(tx.tx("New Session", &[]))
                             .font_family(typography.font_ui)
-                            .text_size(px(typography.fs_small)),
+                            .text_size(px(typography.fs_ui)),
                     ),
             );
         if running {
@@ -885,11 +892,11 @@ impl TerminalPane {
                     .aria_label(tx.tx("Kill Session", &[]))
                     .flex()
                     .items_center()
-                    .h(px(26.0))
-                    .px(px(IslandsTheme::SPACING.two))
+                    .justify_center()
+                    .size(px(button_size))
                     .rounded(px(radius))
                     .text_color(theme.danger())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
                     .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                     .on_click(cx.listener(|pane, _: &ClickEvent, _window, cx| pane.kill_session(cx)))
                     .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
@@ -898,9 +905,7 @@ impl TerminalPane {
                         }
                     }))
                     .child(
-                        Label::new(tx.tx("Kill", &[]))
-                            .font_family(typography.font_ui)
-                            .text_size(px(typography.fs_small)),
+                        Label::new(tx.tx("Kill", &[])).font_family(typography.font_ui).text_size(px(typography.fs_ui)),
                     ),
             );
         }

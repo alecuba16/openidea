@@ -899,6 +899,41 @@ impl VcsToolWindow {
         commit::plan_commit(&self.rows(), &self.checks)
     }
 
+    /// The included-changes legend (commitLegend.ts:18-31): one chunk per
+    /// kind with a nonzero checked count, coloured by the kind's vcs token.
+    fn legend_chunks(&self, cx: &Context<Self>) -> Vec<gpui_kit::gpui::AnyElement> {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let mut counts: Vec<(ChangeKind, usize)> = vec![];
+        for row in self.rows() {
+            if !self.check_of(&row).is_on() {
+                continue;
+            }
+            let kind = row.effective_kind().unwrap_or(ChangeKind::Modified);
+            let slot = counts.iter_mut().find(|(k, _)| *k == kind);
+            match slot {
+                Some((_, n)) => *n += 1,
+                None => counts.push((kind, 1)),
+            }
+        }
+        counts
+            .into_iter()
+            .map(|(kind, n)| {
+                let (key, param) = match kind {
+                    ChangeKind::Added => ("{added} added", "added"),
+                    ChangeKind::Deleted => ("{deleted} deleted", "deleted"),
+                    _ => ("{modified} modified", "modified"),
+                };
+                let n = n.to_string();
+                Label::new(tx(cx, key, &[(param, n)]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(kind.token(&theme))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     /// The commit panel's checked change paths (changePaths, the palette
     /// ids' selection source): rows whose effective check is on.
     pub fn checked_paths(&self) -> Vec<PathBuf> {
@@ -2292,6 +2327,20 @@ impl VcsToolWindow {
                 )
             })
             .child(Textarea::new(&self.message).h(px(72.0)))
+            // The included-changes legend (CommitView.tsx:1734-1748,
+            // commitLegend.ts): one coloured chunk per kind, fs-small, the
+            // reference's status row above the options.
+            .child(
+                div()
+                    .id("vcs-commit-legend")
+                    .role(Role::Status)
+                    .aria_label(tx(cx, "Included changes", &[]))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(spacing.one))
+                    .children(self.legend_chunks(cx)),
+            )
             // The options row: Amend + Sign-off checkboxes and the author
             // inputs (CommitOptions.tsx:158-184, CommitAuthorFields.tsx).
             .child(
@@ -2610,15 +2659,20 @@ impl VcsToolWindow {
                 this.child(
                     div()
                         .id("vcs-history-picker")
+                        // The reference's Popup chrome (Menu.module.css .menu +
+                        // CommitView.module.css .messageHistory): bg-popup,
+                        // border-popup, --shadow-popup.
                         .flex()
                         .flex_col()
-                        .gap(px(spacing.half))
+                        .gap(px(spacing.one))
                         .max_h(px(160.0))
                         .overflow_y_scroll()
                         .border_1()
-                        .border_color(theme.hairline())
-                        .rounded(px(radius))
+                        .border_color(theme.palette.border_popup)
+                        .rounded(px(IslandsTheme::RADIUS.popup))
                         .p(px(spacing.one))
+                        .bg(theme.palette.bg_popup)
+                        .shadow(vec![gpui_kit::gpui::BoxShadow::new(px(0.), px(6.), theme.shadow_popup()).blur_radius(px(20.))])
                         .children(self.message_history.iter().enumerate().map(|(i, m)| {
                             let selected = i == self.history_selected;
                             div()

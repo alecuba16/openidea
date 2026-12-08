@@ -1186,13 +1186,14 @@ impl RunPane {
     /// One console line as a row of span runs, each colored and weighted by
     /// its SGR style (ConsoleView.tsx renders `line.spans` the same way).
     fn render_line(&self, line: &ConsoleLine) -> gpui_kit::AnyElement {
-        let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let mut row = div().id(("run-line", line.id)).flex().items_baseline().px(px(IslandsTheme::SPACING.one));
+        // ConsoleView.tsx:915-916: a row cut at MAX_LINE_LENGTH continues
+        // on the next with no visible break; the rows simply abut.
         if line.spans.is_empty() {
             // A bare newline or a cleared progress line still paints a row.
             row = row.child(
-                Label::new(if line.continues { " …".to_string() } else { String::new() })
+                Label::new(String::new())
                     .font_family(typography.font_mono)
                     .text_size(px(typography.fs_code))
                     .text_color(self.line_color(line.kind)),
@@ -1214,14 +1215,6 @@ impl RunPane {
                 label = label.underline();
             }
             row = row.child(label);
-        }
-        if line.continues {
-            row = row.child(
-                Label::new(" …")
-                    .font_family(typography.font_mono)
-                    .text_size(px(typography.fs_code))
-                    .text_color(theme.ink_muted()),
-            );
         }
         row.into_any_element()
     }
