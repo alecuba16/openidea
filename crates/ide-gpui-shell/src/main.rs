@@ -180,6 +180,23 @@ struct Shell {
     /// The About dialog (AboutDialog.tsx, Help > About): version,
     /// platform, config dir, Copy Info.
     about_dialog: Option<Entity<ide_gpui_shell::overlays::about::AboutDialog>>,
+    /// The Askpass credential dialog (AskpassDialog.tsx), fed by
+    /// IdeEvent::Askpass through the shell's askpass queue.
+    askpass_dialog: Option<Entity<ide_gpui_shell::overlays::askpass::AskpassDialog>>,
+    /// The pending askpass prompts (`useAskpass`'s queue), fed by the
+    /// "askpass" event drain.
+    askpass_queue: ide_gpui_shell::overlays::askpass::AskpassQueue,
+    /// The askpass server (ide-ssh), started at boot like the desktop's
+    /// (state.rs start_askpass); its env vars ride git's commands.
+    askpass_server: Option<ide_ssh::askpass::AskpassServer>,
+    /// The CLI sign-in dialog (CliSignInDialog.tsx), the IDE-managed PTY.
+    cli_sign_in_dialog: Option<Entity<ide_gpui_shell::overlays::cli_sign_in::CliSignInDialog>>,
+    /// The workspace dialog (WorkspaceDialog.tsx), create and manage.
+    workspace_dialog: Option<Entity<ide_gpui_shell::overlays::workspace_dialog::WorkspaceDialog>>,
+    /// The What's New dialog (WhatsNew.tsx).
+    whatsnew_dialog: Option<Entity<ide_gpui_shell::overlays::whatsnew::WhatsNewDialog>>,
+    /// The Connect dialog (ConnectDialog.tsx), an inert notice surface.
+    connect_dialog: Option<Entity<ide_gpui_shell::overlays::connect::ConnectDialog>>,
     /// The multi-repository Push dialog (remoteUi.tsx MultiPushDialog),
     /// vcs.push when several Git roots are detected.
     multi_push_dialog: Option<Entity<ide_gpui_shell::overlays::multi_push::MultiPushDialog>>,
@@ -409,6 +426,9 @@ struct Shell {
     _debug_events: Option<ipc::Subscription>,
     /// The "notify" EventBus subscription (H4's drain); same Drop rule.
     _notify_events: Option<ipc::Subscription>,
+    /// The "askpass" / "askpassDone" drains (W4-3); same Drop rule.
+    _askpass_events: Option<ipc::Subscription>,
+    _askpass_done_events: Option<ipc::Subscription>,
 }
 
 /// Tab reorder drag payload: the strip index the tab started from
@@ -969,6 +989,88 @@ impl Shell {
     ) {
         let name = snapshot.name.clone();
         let root = snapshot.root.clone();
+        // The askpass server (state.rs start_askpass): started once, its
+        // env vars ride every git command the host runs; prompts arrive
+        // as IdeEvent::Askpass through the "askpass" drain and queue +
+        // notify their way into the queue (the handler has no cx).
+        if self.askpass_server.is_none() {
+            let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("openidea"));
+            let prompts: Arc<Mutex<Vec<ide_gpui_shell::overlays::askpass::AskpassPrompt>>> = Arc::default();
+            let done: Arc<Mutex<Vec<u64>>> = Arc::default();
+            let wake = Arc::new(tokio::sync::Notify::new());
+            let on_prompt = {
+                let prompts = prompts.clone();
+                let wake = wake.clone();
+                Arc::new(move |p: ide_ssh::askpass::AskpassPrompt| {
+                    let remember = ide_ssh::askpass::remembers(&p.prompt);
+                    prompts.lock().unwrap().push(ide_gpui_shell::overlays::askpass::AskpassPrompt {
+                        id: p.id,
+                        prompt: p.prompt,
+                        kind: p.kind,
+                        remember,
+                    });
+                    wake.notify_one();
+                })
+            };
+            match ide_ssh::askpass::AskpassServer::start(exe, on_prompt) {
+                Ok(server) => {
+                    ide_vcs::set_askpass_env(server.env());
+                    self.askpass_server = Some(server);
+                }
+                Err(e) => tracing::warn!("askpass unavailable: {}", e.message),
+            }
+            let askpass_prompts = prompts.clone();
+            let askpass_wake = wake.clone();
+            let askpass_wake_a = askpass_wake.clone();
+            let askpass_done = done.clone();
+            let _askpass_events = cx.global::<ipc::EventBus>().subscribe(
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                "askpass",
+                Arc::new(move |event: &IdeEvent| {
+                    if let IdeEvent::Askpass { id, prompt, kind, remember } = event {
+                        askpass_prompts.lock().unwrap().push(ide_gpui_shell::overlays::askpass::AskpassPrompt {
+                            id: *id,
+                            prompt: prompt.clone(),
+                            kind: *kind,
+                            remember: *remember,
+                        });
+                        askpass_wake_a.notify_one();
+                    }
+                }),
+            );
+            let askpass_wake_b = askpass_wake.clone();
+            let _askpass_done_events = cx.global::<ipc::EventBus>().subscribe(
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                "askpassDone",
+                Arc::new(move |event: &IdeEvent| {
+                    if let IdeEvent::AskpassDone { id } = event {
+                        askpass_done.lock().unwrap().push(*id);
+                        askpass_wake_b.notify_one();
+                    }
+                }),
+            );
+            self._askpass_events = Some(_askpass_events);
+            self._askpass_done_events = Some(_askpass_done_events);
+            // The drain loop: fold queued prompts/dones into the queue and
+            // refresh the dialog (the debug drain's shape).
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    askpass_wake.notified().await;
+                    let prompts: Vec<_> = prompts.lock().unwrap().drain(..).collect();
+                    let dones: Vec<_> = done.lock().unwrap().drain(..).collect();
+                    let _ = this.update_in(cx, |shell, window, cx| {
+                        for prompt in prompts {
+                            shell.askpass_queue.enqueue(prompt);
+                        }
+                        for id in dones {
+                            shell.askpass_queue.drop_prompt(id);
+                        }
+                        shell.refresh_askpass(window, cx);
+                    });
+                }
+            })
+            .detach();
+        }
         let tree: Entity<ProjectTree> = cx.new(|cx| ProjectTree::new(snapshot, cx));
         let notifications: Entity<NotificationsToolWindow> = cx.new(|cx| NotificationsToolWindow::new(window, cx));
         cx.subscribe_in(&notifications, window, |shell, _, event: &NotificationsEvent, _window, _cx| match event {
@@ -2429,7 +2531,7 @@ impl Shell {
             return;
         }
         let entries = self.clipboard_ring.clone();
-        let dialog = cx.new(|cx| PasteHistoryDialog::new(entries, cx));
+        let dialog = cx.new(|cx| PasteHistoryDialog::new(entries, window, cx));
         let dialog_for_ring = dialog.clone();
         cx.subscribe_in(&dialog, window, move |shell, _, event: &PasteHistoryEvent, window, cx| {
             let ring = dialog_for_ring.read(cx).entries_snapshot().to_vec();
@@ -2437,6 +2539,24 @@ impl Shell {
                 PasteHistoryEvent::Picked(entry) => {
                     shell.paste_history_dialog = None;
                     if let ShellState::Ready { editor: Some(pane), .. } = &shell.state {
+                        let text = entry.text.clone();
+                        pane.update(cx, |pane, cx| {
+                            if let Some(editor) = pane.kit_editor() {
+                                editor.update(cx, |state, cx| {
+                                    state.insert(text, window, cx);
+                                });
+                            }
+                        });
+                    }
+                    shell.clipboard_ring = ring;
+                    shell.focus_editor_after_overlay(window, cx);
+                    cx.notify();
+                }
+                PasteHistoryEvent::PickedPlain(entry) => {
+                    shell.paste_history_dialog = None;
+                    if let ShellState::Ready { editor: Some(pane), .. } = &shell.state {
+                        // Plain pastes strip formatting: the shell's insert
+                        // is already plain text, so both modes share it.
                         let text = entry.text.clone();
                         pane.update(cx, |pane, cx| {
                             if let Some(editor) = pane.kit_editor() {
@@ -2758,6 +2878,335 @@ impl Shell {
         .detach();
         self.about_dialog = Some(dialog);
         cx.notify();
+    }
+
+    /// Syncs the askpass dialog with the queue head (the TS `key={head.id}`
+    /// remount): no head closes the dialog, a new head recreates it, the
+    /// same head keeps the dialog. Answers route through `route_answer`
+    /// (svn first, then the askpass server).
+    fn refresh_askpass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::askpass::{AskpassDialog, AskpassEvent};
+        let head = self.askpass_queue.head().cloned();
+        match (&head, &self.askpass_dialog) {
+            (None, _) => {
+                if self.askpass_dialog.take().is_some() {
+                    self.focus_editor_after_overlay(window, cx);
+                }
+            }
+            (Some(prompt), None) => {
+                let dialog = cx.new(|cx| AskpassDialog::new(prompt.clone(), window, cx));
+                cx.subscribe_in(&dialog, window, |shell, _, event: &AskpassEvent, window, cx| match event {
+                    AskpassEvent::Answered { id, answer, remember } => {
+                        shell.askpass_queue.drop_prompt(*id);
+                        let consumed = ide_gpui_shell::overlays::askpass::route_answer(
+                            shell.askpass_server.as_ref(),
+                            *id,
+                            Some(answer.clone()),
+                            *remember,
+                        );
+                        let _ = consumed;
+                        if shell.askpass_queue.head().is_none() {
+                            shell.askpass_dialog = None;
+                            shell.focus_editor_after_overlay(window, cx);
+                        }
+                        shell.refresh_askpass(window, cx);
+                    }
+                    AskpassEvent::Cancelled { id } => {
+                        shell.askpass_queue.drop_prompt(*id);
+                        ide_gpui_shell::overlays::askpass::route_answer(
+                            shell.askpass_server.as_ref(),
+                            *id,
+                            None,
+                            false,
+                        );
+                        if shell.askpass_queue.head().is_none() {
+                            shell.askpass_dialog = None;
+                            shell.focus_editor_after_overlay(window, cx);
+                        }
+                        shell.refresh_askpass(window, cx);
+                    }
+                })
+                .detach();
+                self.askpass_dialog = Some(dialog);
+            }
+            (Some(_), Some(_)) => {}
+        }
+        cx.notify();
+    }
+
+    /// workspace.create / workspace.manage (WorkspaceDialog.tsx): the
+    /// workspace dialog. Host work (save, discovery) runs through the
+    /// shell's host hop in the Save arm; the create defaults follow the TS
+    /// dialog's (name "Workspace", location beside the project root).
+    fn open_workspace_dialog(
+        &mut self,
+        mode: ide_gpui_shell::overlays::workspace_dialog::WorkspaceMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::overlays::workspace_dialog::{WorkspaceDialog, WorkspaceDialogEvent, WorkspaceMode};
+        if self.workspace_dialog.is_some() {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        // The defaults: the open project's root and, for create, its parent
+        // as the workspace location (WorkspaceDialog.tsx:30-33). ProjectInfo
+        // carries the workspace; project() is a sync host read.
+        let project = host.project(ide_gpui::platform::window::WindowRegistry::MAIN).ok().map(|project| {
+            let info = ide_host::ops::project::info(&project);
+            (info.root.0.clone(), info.workspace.clone())
+        });
+        let (default_name, default_location, projects) = match (&project, mode) {
+            (Some((root, workspace)), WorkspaceMode::Manage) => (
+                workspace.as_ref().map(|w| w.name.clone()).unwrap_or_else(|| "Workspace".to_string()),
+                root.to_string_lossy().into_owned(),
+                workspace.as_ref().map(|w| w.projects.clone()).unwrap_or_default(),
+            ),
+            (Some((root, _)), WorkspaceMode::Create) => (
+                "Workspace".to_string(),
+                root.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| root.clone()).to_string_lossy().into_owned(),
+                vec![root.clone()],
+            ),
+            (None, _) => ("Workspace".to_string(), String::new(), Vec::new()),
+        };
+        let dialog = cx.new(|cx| WorkspaceDialog::new(mode, default_name, default_location, projects, window, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &WorkspaceDialogEvent, window, cx| match event {
+            WorkspaceDialogEvent::Save { name, location, projects } => {
+                shell.save_workspace(name.clone(), location.clone(), projects.clone(), window, cx);
+            }
+            WorkspaceDialogEvent::Cancelled => {
+                shell.workspace_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        let dialog_ref = dialog.clone();
+        self.workspace_dialog = Some(dialog);
+        dialog_ref.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+        cx.notify();
+    }
+
+    /// The Save arm of the workspace dialog (`save`, WorkspaceDialog.tsx:82):
+    /// create writes the workspace folder and reopens, manage saves through
+    /// `save_workspace`; both run on the host's blocking pool.
+    fn save_workspace(
+        &mut self,
+        name: String,
+        location: std::path::PathBuf,
+        projects: Vec<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let main = ide_gpui::platform::window::WindowRegistry::MAIN.to_string();
+        let Some(dialog) = self.workspace_dialog.clone() else { return };
+        dialog.update(cx, |dialog, cx| dialog.set_busy(true, cx));
+        let blocking_host = host.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = blocking_host
+                .blocking({
+                    let blocking_host = blocking_host.clone();
+                    move || {
+                        ide_workspace::workspace::Workspace::save(&location, &name, projects.clone(), true)?;
+                        let canonical = dunce::canonicalize(&location)?;
+                        ide_host::ops::project::save_workspace(&blocking_host, &main, &name, projects)?;
+                        Ok::<_, ide_core::IdeError>(canonical)
+                    }
+                })
+                .await;
+            let _ = this.update_in(cx, |shell, window, cx| {
+                shell.workspace_dialog = None;
+                match result {
+                    Ok(_root) => {
+                        // The created workspace opens as the project; the
+                        // shell's project reload stays with the host's
+                        // project tracking (record_recent handles it).
+                    }
+                    Err(e) => {
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.message, None);
+                        shell.refresh_notifications(cx);
+                    }
+                }
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The CLI sign-in dialog (CliSignInDialog.tsx): the agent's (or gh's)
+    /// login flow in an IDE-managed PTY; the drain owns the host spawn
+    /// (`agent_login_spawn` / `agent_gh_login_spawn`) and writes typed
+    /// keys back through `term_write`. Completed refreshes the agent's
+    /// status (the shell's agents registry listens to the same host state
+    /// on its next read).
+    fn open_cli_sign_in(
+        &mut self,
+        target: ide_gpui_shell::overlays::cli_sign_in::SignInTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_agent::AgentLoginEvent;
+        use ide_gpui_shell::overlays::cli_sign_in::{CliSignInDialog, CliSignInEvent};
+        if self.cli_sign_in_dialog.is_some() {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let request = ide_gpui::platform::ipc::next_request_id();
+        let stream = ide_gpui::platform::ipc::Stream::new(cx, request);
+        let events: Arc<Mutex<Vec<AgentLoginEvent>>> = Arc::default();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let handler_events = events.clone();
+        let handler_wake = wake.clone();
+        let subscription = stream.subscribe(Arc::new(move |value: &serde_json::Value| {
+            let Ok(event) = serde_json::from_value::<AgentLoginEvent>(value.clone()) else { return };
+            handler_events.lock().unwrap().push(event);
+            handler_wake.notify_one();
+        }));
+        let channel = stream.ops_channel::<AgentLoginEvent>();
+        let dialog = cx.new(|cx| CliSignInDialog::new(target.clone(), window, cx));
+        // The spawn runs on the host runtime; its TerminalInfo (or an
+        // error) reports through the queue as a failed phase.
+        let spawn_events = events.clone();
+        let spawn_wake = wake.clone();
+        runtime.spawn(async move {
+            let _subscription = subscription;
+            let result = match &target {
+                ide_gpui_shell::overlays::cli_sign_in::SignInTarget::Agent { id, .. } => {
+                    ide_host::ops::agent::agent_login_spawn(
+                        &host,
+                        ide_gpui::platform::window::WindowRegistry::MAIN,
+                        id.clone(),
+                        80,
+                        24,
+                        channel,
+                    )
+                    .await
+                }
+                ide_gpui_shell::overlays::cli_sign_in::SignInTarget::Gh => {
+                    ide_host::ops::agent::agent_gh_login_spawn(
+                        &host,
+                        ide_gpui::platform::window::WindowRegistry::MAIN,
+                        80,
+                        24,
+                        channel,
+                    )
+                    .await
+                }
+            };
+            if let Err(e) = result {
+                spawn_events.lock().unwrap().push(AgentLoginEvent::Output { data: format!("\n{}\n", e.message) });
+                spawn_wake.notify_one();
+            }
+        });
+        // The drain loop folds streamed events into the dialog.
+        let drain_wake = wake.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                drain_wake.notified().await;
+                let batch: Vec<_> = events.lock().unwrap().drain(..).collect();
+                let _ = this.update_in(cx, |shell, _window, cx| {
+                    let Some(dialog) = shell.cli_sign_in_dialog.clone() else { return };
+                    dialog.update(cx, |dialog, cx| {
+                        for event in &batch {
+                            dialog.apply_event(event, cx);
+                        }
+                    });
+                });
+            }
+        })
+        .detach();
+        cx.subscribe_in(&dialog, window, |shell, _, event: &CliSignInEvent, window, cx| match event {
+            CliSignInEvent::Completed => {
+                shell.cli_sign_in_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            CliSignInEvent::Closed => {
+                shell.cli_sign_in_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+        self.cli_sign_in_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// app.whatsNew (whats-new/index.ts:21): the What's New dialog; the
+    /// shell has no manifest reader, so the notes stay the honest notice.
+    fn open_whatsnew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::whatsnew::{WhatsNewDialog, WhatsNewEvent};
+        if self.whatsnew_dialog.is_some() {
+            return;
+        }
+        let version = env!("CARGO_PKG_VERSION").to_string();
+        let dialog = cx.new(|cx| WhatsNewDialog::new(version, None, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &WhatsNewEvent, window, cx| match event {
+            WhatsNewEvent::OpenReleasePage(url) => {
+                shell.open_external_url(url, cx);
+            }
+            WhatsNewEvent::Closed => {
+                shell.whatsnew_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.whatsnew_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// remote.connect (remote-dev/index.ts:129): the Connect dialog; the
+    /// flow itself is desktop-only, the dialog is the honest notice with
+    /// the configured hosts listed.
+    fn open_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::connect::{ConnectDialog, ConnectEvent, SshConfigView};
+        if self.connect_dialog.is_some() {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let main = ide_gpui::platform::window::WindowRegistry::MAIN;
+        let blocking_host = host.clone();
+        let configs = cx.background_spawn(async move {
+            blocking_host
+                .blocking({
+                    let blocking_host = blocking_host.clone();
+                    move || {
+                        Ok(blocking_host
+                            .project(main)
+                            .map(|project| ide_host::ops::project::info(&project).settings.ssh.configs)
+                            .unwrap_or_default())
+                    }
+                })
+                .await
+                .unwrap_or_default()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let configs = configs.await;
+            let views = configs
+                .into_iter()
+                .map(|c| SshConfigView { id: c.id.clone(), label: ssh_config_label(&c) })
+                .collect::<Vec<_>>();
+            let _ = this.update_in(cx, |shell, window, cx| {
+                if shell.connect_dialog.is_some() {
+                    return;
+                }
+                let dialog = cx.new(|cx| ConnectDialog::new(views, cx));
+                cx.subscribe_in(&dialog, window, |shell, _, _: &ConnectEvent, window, cx| {
+                    shell.connect_dialog = None;
+                    shell.focus_editor_after_overlay(window, cx);
+                    cx.notify();
+                })
+                .detach();
+                shell.connect_dialog = Some(dialog);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// vcs.push with more than one Git root (remoteUi.tsx showPushDialog's
@@ -10643,6 +11092,11 @@ impl Shell {
             "revisionChooser" => self.revision_chooser.is_some(),
             "localHistoryPrompt" => self.put_label_dialog.is_some(),
             "aboutDialog" => self.about_dialog.is_some(),
+            "askpassDialog" => self.askpass_dialog.is_some(),
+            "cliSignInDialog" => self.cli_sign_in_dialog.is_some(),
+            "workspaceDialog" => self.workspace_dialog.is_some(),
+            "whatsNewDialog" => self.whatsnew_dialog.is_some(),
+            "connectDialog" => self.connect_dialog.is_some(),
             "multiPushDialog" => self.multi_push_dialog.is_some(),
             "pathFilterDialog" => self.path_filter_dialog.is_some(),
             "dateRangeDialog" => self.date_range_dialog.is_some(),
@@ -11849,9 +12303,26 @@ fn shell_usages_element(shell: &Shell, _cx: &App) -> gpui_kit::AnyElement {
     }
 }
 
-/// The directory compare's text listing (DirectoryCompare.tsx's table,
-/// one line per differing entry): "<status>  <path>" with the localized
-/// status word, equal entries left out like the reference's filter.
+/// `user@host:port` with what is known (the name when the host is empty)
+/// (`sshLabel`, remoteSettings.ts:275).
+fn ssh_config_label(c: &ide_core::remote_settings::SshConfiguration) -> String {
+    let host = c.host.trim();
+    if host.is_empty() {
+        return c.name.clone();
+    }
+    let mut label = String::new();
+    let user = c.user.trim();
+    if !user.is_empty() {
+        label.push_str(user);
+        label.push('@');
+    }
+    label.push_str(host);
+    if let Some(port) = c.port {
+        label.push_str(&format!(":{port}"));
+    }
+    label
+}
+
 fn directory_compare_listing(cx: &gpui_kit::gpui::App, entries: &[ide_vfs::DirectoryCompareEntry]) -> String {
     use ide_vfs::DirectoryCompareStatus;
     let t = i18n::text_catalogs(cx);
@@ -11979,6 +12450,21 @@ impl Shell {
                 }
             }
             A::OpenAboutDialog => self.open_about(window, cx),
+            A::OpenWorkspaceCreate => self.open_workspace_dialog(
+                ide_gpui_shell::overlays::workspace_dialog::WorkspaceMode::Create,
+                window,
+                cx,
+            ),
+            A::OpenWorkspaceManage => self.open_workspace_dialog(
+                ide_gpui_shell::overlays::workspace_dialog::WorkspaceMode::Manage,
+                window,
+                cx,
+            ),
+            A::OpenConnectDialog => self.open_connect(window, cx),
+            A::OpenWhatsNew => self.open_whatsnew(window, cx),
+            A::OpenGhSignIn => {
+                self.open_cli_sign_in(ide_gpui_shell::overlays::cli_sign_in::SignInTarget::Gh, window, cx)
+            }
             A::OpenMultiPushDialog => self.open_multi_push(window, cx),
             A::OpenPathFilterDialog => self.open_path_filter(window, cx),
             A::OpenDateRangeDialog => self.open_date_range(window, cx),
@@ -15265,6 +15751,23 @@ impl Render for Shell {
                 self.about_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
+                self.askpass_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.cli_sign_in_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.workspace_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.whatsnew_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.connect_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
                 self.multi_push_dialog
                     .clone()
                     .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
@@ -16096,6 +16599,8 @@ fn main() {
                         chrome_maximize_focus: cx.focus_handle(),
                         chrome_options_focus: cx.focus_handle(),
                         goto_dialog: None,
+                        _askpass_events: None,
+                        _askpass_done_events: None,
                         refactor_dialog: None,
             usages: None,
             hierarchy_dialog: None,
@@ -16124,6 +16629,13 @@ fn main() {
                         review_dialog: None,
                         new_popup: None,
                         about_dialog: None,
+                        askpass_dialog: None,
+                        askpass_queue: ide_gpui_shell::overlays::askpass::AskpassQueue::default(),
+                        askpass_server: None,
+                        cli_sign_in_dialog: None,
+                        workspace_dialog: None,
+                        whatsnew_dialog: None,
+                        connect_dialog: None,
                         multi_push_dialog: None,
                         path_filter_dialog: None,
                         date_range_dialog: None,
@@ -16998,6 +17510,13 @@ mod tests {
             review_dialog: None,
             new_popup: None,
             about_dialog: None,
+            askpass_dialog: None,
+            askpass_queue: ide_gpui_shell::overlays::askpass::AskpassQueue::default(),
+            askpass_server: None,
+            cli_sign_in_dialog: None,
+            workspace_dialog: None,
+            whatsnew_dialog: None,
+            connect_dialog: None,
             multi_push_dialog: None,
             path_filter_dialog: None,
             date_range_dialog: None,
@@ -17074,6 +17593,8 @@ mod tests {
             // alive (drop = unsubscribe), and no test emits debug events.
             _debug_events: None,
             _notify_events: None,
+            _askpass_events: None,
+            _askpass_done_events: None,
         }
     }
 

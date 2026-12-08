@@ -10,6 +10,7 @@
 
 use crate::tabbable;
 use crate::theme::IslandsTheme;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
@@ -63,9 +64,26 @@ pub fn preview(entry: &ClipboardEntry) -> String {
 pub enum PasteHistoryEvent {
     /// Enter or click: insert this entry at the caret.
     Picked(ClipboardEntry),
+    /// The Paste-as-Plain-Text footer button: insert without formatting
+    /// (`submit(undefined, "plain")`, PasteHistoryDialog.tsx:185).
+    PickedPlain(ClipboardEntry),
     /// Escape or close. A removed entry still reports Picked-free close;
     /// the shell re-syncs the ring from `entries_snapshot`.
     Closed,
+}
+
+/// How a pick inserts: formatted or plain (`PasteMode`,
+/// PasteHistoryDialog.tsx:37).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasteMode {
+    Normal,
+    Plain,
+}
+
+const BUTTON_HEIGHT: f32 = 26.0;
+
+fn i18n_placeholder(cx: &gpui_kit::App) -> SharedString {
+    ide_gpui::platform::i18n::text_catalogs(cx).tx("Filter clipboard history", &[]).to_string().into()
 }
 
 const PANEL_WIDTH: f32 = 420.0;
@@ -75,15 +93,34 @@ const ROW_HEIGHT: f32 = 28.0;
 pub struct PasteHistoryDialog {
     entries: Vec<ClipboardEntry>,
     selected: usize,
+    /// The toolbar filter's text (`query`, PasteHistoryDialog.tsx:99).
+    query: String,
+    filter: gpui_kit::gpui::Entity<InputState>,
     focus_handle: FocusHandle,
     close_focus_handle: FocusHandle,
+    delete_focus_handle: FocusHandle,
 }
 
 impl EventEmitter<PasteHistoryEvent> for PasteHistoryDialog {}
 
 impl PasteHistoryDialog {
-    pub fn new(entries: Vec<ClipboardEntry>, cx: &mut Context<Self>) -> Self {
-        Self { entries, selected: 0, focus_handle: cx.focus_handle(), close_focus_handle: tabbable(cx) }
+    pub fn new(entries: Vec<ClipboardEntry>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(i18n_placeholder(cx)));
+        cx.subscribe(&filter, |this, _, _: &InputEvent, cx| {
+            this.query = this.filter.read(cx).value().to_string();
+            this.selected = 0;
+            cx.notify();
+        })
+        .detach();
+        Self {
+            entries,
+            selected: 0,
+            query: String::new(),
+            filter,
+            focus_handle: cx.focus_handle(),
+            close_focus_handle: tabbable(cx),
+            delete_focus_handle: tabbable(cx),
+        }
     }
 
     /// The current ring after in-dialog removes, for the shell to sync
@@ -93,21 +130,48 @@ impl PasteHistoryDialog {
     }
 
     fn pick(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self.entries.get(self.selected).cloned() {
+        self.pick_mode(PasteMode::Normal, cx);
+    }
+
+    /// Pastes the selected entry: `Normal` keeps formatting, `Plain`
+    /// strips it (`submit`, PasteHistoryDialog.tsx:105).
+    fn pick_mode(&mut self, mode: PasteMode, cx: &mut Context<Self>) {
+        if let Some(entry) = self.visible_entries().get(self.selected).cloned() {
             cx.stop_propagation();
-            cx.emit(PasteHistoryEvent::Picked(entry));
+            if mode == PasteMode::Plain {
+                cx.emit(PasteHistoryEvent::PickedPlain(entry));
+            } else {
+                cx.emit(PasteHistoryEvent::Picked(entry));
+            }
         }
     }
 
     fn remove_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.visible_index(self.selected) else { return };
         if self.entries.is_empty() {
             return;
         }
-        self.entries.remove(self.selected);
-        if self.selected >= self.entries.len() {
-            self.selected = self.entries.len().saturating_sub(1);
+        self.entries.remove(index);
+        if self.selected >= self.visible_entries().len() {
+            self.selected = self.selected.saturating_sub(1);
         }
         cx.notify();
+    }
+
+    /// The rows after the filter: case-insensitive substring
+    /// (`.filter(text …includes(query…))`, PasteHistoryDialog.tsx:99).
+    fn visible_entries(&self) -> Vec<ClipboardEntry> {
+        if self.query.is_empty() {
+            return self.entries.clone();
+        }
+        let needle = self.query.to_lowercase();
+        self.entries.iter().filter(|entry| entry.text.to_lowercase().contains(&needle)).cloned().collect()
+    }
+
+    fn visible_index(&self, visible: usize) -> Option<usize> {
+        let visible_entries = self.visible_entries();
+        let entry = visible_entries.get(visible)?;
+        self.entries.iter().position(|candidate| candidate.text == entry.text && candidate.linewise == entry.linewise)
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -144,6 +208,11 @@ impl PasteHistoryDialog {
         let handle = self.focus_handle.clone();
         window.focus(&handle, cx);
     }
+
+    /// Focuses the toolbar filter (`data-autofocus`, PasteHistoryDialog.tsx:214).
+    pub fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |state, cx| state.focus(window, cx));
+    }
 }
 
 impl Render for PasteHistoryDialog {
@@ -153,10 +222,20 @@ impl Render for PasteHistoryDialog {
         let typography = IslandsTheme::TYPOGRAPHY;
         let tx = ide_gpui::platform::i18n::text_catalogs(cx);
         let close_focus = self.close_focus_handle.clone();
+        let delete_focus = self.delete_focus_handle.clone();
+        let filter = self.filter.clone();
+        let entries = self.visible_entries();
+        let selected = self.selected;
+        let has_selection = !entries.is_empty();
 
-        let list = if self.entries.is_empty() {
+        let empty_label = if self.entries.is_empty() {
+            tx.tx("Nothing to paste: the clipboard history is empty", &[]).to_string()
+        } else {
+            tx.tx("No matches", &[]).to_string()
+        };
+        let list = if entries.is_empty() {
             div().id("paste-history-empty").flex().flex_1().items_center().justify_center().child(
-                Label::new(tx.tx("No entries in the clipboard history", &[]))
+                Label::new(empty_label)
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_ui))
                     .text_color(theme.ink_faint()),
@@ -169,8 +248,8 @@ impl Render for PasteHistoryDialog {
                 .h(px(LIST_HEIGHT))
                 .overflow_y_scroll()
                 .px(px(spacing.two))
-                .children(self.entries.iter().enumerate().map(|(index, entry)| {
-                    let selected = index == self.selected;
+                .children(entries.iter().enumerate().map(|(index, entry)| {
+                    let is_selected = index == selected;
                     let text = preview(entry);
                     div()
                         .id(SharedString::from(format!("paste-history-row-{index}")))
@@ -179,25 +258,70 @@ impl Render for PasteHistoryDialog {
                         .h(px(ROW_HEIGHT))
                         .px(px(spacing.two))
                         .rounded(px(IslandsTheme::RADIUS.toolbar_button))
-                        .when(selected, |s| s.bg(theme.palette.bg_stripe_hover))
-                        .when(!selected, |s| s.hover(|s| s.bg(theme.palette.bg_tree_hover)))
+                        .when(is_selected, |s| s.bg(theme.palette.bg_stripe_hover))
+                        .when(!is_selected, |s| s.hover(|s| s.bg(theme.palette.bg_tree_hover)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                             this.selected = index;
                             cx.notify();
-                            let entry = this.entries.get(index).cloned();
-                            if let Some(entry) = entry {
-                                cx.stop_propagation();
-                                cx.emit(PasteHistoryEvent::Picked(entry));
-                            }
+                            this.pick(_window, cx);
                         }))
                         .child(
                             Label::new(text)
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_ui))
-                                .text_color(if selected { theme.ink() } else { theme.ink_secondary() }),
+                                .text_color(if is_selected { theme.ink() } else { theme.ink_secondary() }),
                         )
                 }))
         };
+
+        // The toolbar: Delete next to the filter (`toolbar`,
+        // PasteHistoryDialog.tsx:206-216).
+        let delete_label = tx.tx("Delete", &[]).to_string();
+        let delete_disabled = entries.is_empty();
+        let toolbar = div()
+            .id("paste-history-toolbar")
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .py(px(spacing.one))
+            .child(
+                div()
+                    .id("paste-history-delete")
+                    .role(Role::Button)
+                    .aria_label(delete_label.clone())
+                    .track_focus(&delete_focus)
+                    .tab_index(0)
+                    .h(px(BUTTON_HEIGHT))
+                    .px(px(spacing.two))
+                    .flex()
+                    .items_center()
+                    .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                    .text_color(if delete_disabled { theme.ink_faint() } else { theme.ink_secondary() })
+                    .when(!delete_disabled, |s| s.hover(|s| s.bg(theme.palette.bg_tree_hover)))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        if !delete_disabled {
+                            this.remove_selected(cx);
+                        }
+                    }))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _window, cx| {
+                        if !delete_disabled && matches!(event.keystroke.key.as_ref(), "enter" | "space") {
+                            cx.stop_propagation();
+                            this.remove_selected(cx);
+                        }
+                    }))
+                    .child(Label::new(delete_label).font_family(typography.font_ui).text_size(px(typography.fs_ui))),
+            )
+            .child(
+                div().id("paste-history-filter-wrap").flex_1().child(
+                    Input::new(&filter)
+                        .h(px(BUTTON_HEIGHT))
+                        .bordered(true)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui)),
+                ),
+            );
 
         let panel = div()
             .id("paste-history-panel")
@@ -258,7 +382,105 @@ impl Render for PasteHistoryDialog {
                             ),
                     ),
             )
-            .child(list);
+            .child(toolbar)
+            .child(list)
+            .child(
+                div()
+                    .id("paste-history-footer")
+                    .flex()
+                    .justify_end()
+                    .gap(px(spacing.one))
+                    .px(px(spacing.two))
+                    .py(px(spacing.two))
+                    .border_t_1()
+                    .border_color(theme.hairline())
+                    .child(
+                        div()
+                            .id("paste-history-paste")
+                            .role(Role::Button)
+                            .aria_label(tx.tx("Paste", &[]).to_string())
+                            .tab_index(0)
+                            .h(px(BUTTON_HEIGHT))
+                            .px(px(spacing.two))
+                            .flex()
+                            .items_center()
+                            .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .bg(theme.accent())
+                            .text_color(theme.palette.fg_on_accent)
+                            .when(!has_selection, |s| s.opacity(0.5))
+                            .hover(|s| s.opacity(0.9))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.pick(window, cx);
+                            }))
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                                if matches!(event.keystroke.key.as_ref(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    this.pick(window, cx);
+                                }
+                            }))
+                            .child(Label::new(tx.tx("Paste", &[]))),
+                    )
+                    .child(
+                        div()
+                            .id("paste-history-paste-plain")
+                            .role(Role::Button)
+                            .aria_label(tx.tx("Paste as Plain Text", &[]).to_string())
+                            .tab_index(0)
+                            .h(px(BUTTON_HEIGHT))
+                            .px(px(spacing.two))
+                            .flex()
+                            .items_center()
+                            .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .bg(theme.palette.bg_tree_hover)
+                            .text_color(theme.ink())
+                            .when(!has_selection, |s| s.opacity(0.5))
+                            .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.pick_mode(PasteMode::Plain, cx);
+                            }))
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                                if matches!(event.keystroke.key.as_ref(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    this.pick_mode(PasteMode::Plain, cx);
+                                }
+                            }))
+                            .child(Label::new(tx.tx("Paste as Plain Text", &[]))),
+                    )
+                    .child(
+                        div()
+                            .id("paste-history-cancel")
+                            .role(Role::Button)
+                            .aria_label(tx.tx("Cancel", &[]).to_string())
+                            .tab_index(0)
+                            .h(px(BUTTON_HEIGHT))
+                            .px(px(spacing.two))
+                            .flex()
+                            .items_center()
+                            .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .bg(theme.palette.bg_tree_hover)
+                            .text_color(theme.ink())
+                            .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                cx.emit(PasteHistoryEvent::Closed);
+                            }))
+                            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_ref(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    cx.emit(PasteHistoryEvent::Closed);
+                                }
+                            }))
+                            .child(Label::new(tx.tx("Cancel", &[]))),
+                    ),
+            );
 
         div()
             .id("paste-history-overlay")
