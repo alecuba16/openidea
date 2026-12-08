@@ -115,6 +115,8 @@ it.each([false, true])("preserves scroll ownership when a diagram finishes (away
     fireEvent.scroll(scroller);
   }
   // The draw lands after the last streamed chunk: the viewport must follow it.
+  // Uncached diagrams yield to a paint frame before mermaid.render runs, so wait for it.
+  await waitFor(() => expect(typeof draw).toBe("function"));
   await act(async () => draw());
   await waitFor(() => expect(block).toHaveAttribute("data-mermaid-state", "ok"));
   expect(scroller.scrollTop).toBe(away ? 588 : 1000);
