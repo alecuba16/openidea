@@ -455,4 +455,8 @@ impl crate::input::InputExtras for super::EditorExtras {
             !self.lsp.code_action_providers.is_empty(),
         )
     }
+
+    fn inlay_hints(&self) -> &[crate::input::InlayHintRow] {
+        &self.inlay_hints
+    }
 }

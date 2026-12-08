@@ -7,7 +7,7 @@
 /// - Telling a spacer row from a row that holds text
 use std::ops::Range;
 
-use gpui::Hsla;
+use gpui::{Hsla, SharedString};
 
 use crate::input::Spacer;
 
@@ -23,6 +23,8 @@ pub(super) struct SpacerRows {
     pub(super) above: bool,
     pub(super) rows: usize,
     pub(super) background: Option<Hsla>,
+    /// Hint text painted on the run's first row, with its ink color.
+    pub(super) text: Option<(SharedString, Hsla)>,
     /// How many spacer rows the runs before this one hold.
     rows_before: usize,
 }
@@ -81,6 +83,7 @@ impl SpacerMap {
                     above: spacer.is_above(),
                     rows: spacer.rows(),
                     background: spacer.background(),
+                    text: spacer.text().map(|(label, color)| (label.clone(), *color)),
                     rows_before: 0,
                 })
             })

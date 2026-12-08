@@ -592,6 +592,26 @@ fn place_spacer_backgrounds(
         .collect()
 }
 
+/// Where the spacer runs that carry hint text are painted: their top
+/// relative to the content origin, the label and its ink. The same
+/// ghost-line shift as the backgrounds applies.
+fn place_spacer_texts(
+    layout: &LastLayout,
+    rows: Vec<(usize, SharedString, Hsla)>,
+    ghost_end: Option<usize>,
+) -> Vec<(Pixels, SharedString, Hsla)> {
+    let ghost_height = layout.ghost_lines.map_or(px(0.), |(_, height)| height);
+    rows.into_iter()
+        .map(|(row, label, color)| {
+            let mut top = layout.display_row_y(row);
+            if ghost_end.is_some_and(|end| row >= end) {
+                top += ghost_height;
+            }
+            (top, label, color)
+        })
+        .collect()
+}
+
 fn editor_gutter_bounds(
     input_bounds: Bounds<Pixels>,
     line_number_width: Pixels,
@@ -3550,6 +3570,11 @@ pub(super) struct PrepaintState {
     /// (top, height, color) of the spacer rows that have a background, top
     /// relative to the content origin.
     spacer_backgrounds: Vec<(Pixels, Pixels, Hsla)>,
+    /// (top, label, ink) of the spacer runs that carry hint text (code lens
+    /// rows), top relative to the content origin.
+    spacer_texts: Vec<(Pixels, SharedString, Hsla)>,
+    /// The inlay hint labels of the visible lines (painted at the line end).
+    inlay_hints: Vec<crate::input::InlayHintRow>,
     // Inline completion rendering data
     /// Shaped ghost lines to paint after cursor row (completion lines 2+)
     ghost_lines: Vec<ShapedLine>,
@@ -3908,6 +3933,18 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     .collect(),
                 _ => Vec::new(),
             };
+        // The hint texts of the spacer runs: their run's first display row,
+        // the label and its ink. Placed with the backgrounds below.
+        let spacer_text_rows: Vec<(usize, SharedString, Hsla)> =
+            match (visible_buffer_lines.first(), visible_buffer_lines.last()) {
+                (Some(&first), Some(&last)) => {
+                    state.display_map.spacer_texts(first..last + 1).collect()
+                }
+                _ => Vec::new(),
+            };
+        // The inlay hint labels: the shell sets them per buffer line, the
+        // paint loop matches them against the visible lines.
+        let inlay_hints = state.extras.inlay_hints().to_vec();
         let visible_start_offset = state.text.line_start_offset(visible_range.start);
         let visible_end_offset = state
             .text
@@ -4264,6 +4301,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         });
         let spacer_backgrounds =
             place_spacer_backgrounds(&last_layout, spacer_background_rows, ghost_end);
+        let spacer_texts = place_spacer_texts(&last_layout, spacer_text_rows, ghost_end);
         // Completion/code-action menus position at the active caret.
         last_layout.cursor_bounds = cursor_infos
             .iter()
@@ -4535,6 +4573,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             line_decoration_layout,
             overlay_rows,
             spacer_backgrounds,
+            spacer_texts,
+            inlay_hints,
             ghost_first_line,
             ghost_lines,
             ghost_lines_height,
@@ -4618,6 +4658,36 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 ),
                 color,
             ));
+        }
+
+        // The spacer runs' hint texts (code lens rows): painted on the code
+        // area after the row backgrounds, with the editor's own font and
+        // size, one row tall at the run's first row. The labels are shell
+        // text (the lens titles), so they skip the highlight pipeline.
+        {
+            let text_style = window.text_style();
+            let font_size = text_style.font_size.to_pixels(window.rem_size());
+            for &(top, ref label, ink) in &prepaint.spacer_texts {
+                let run = [TextRun {
+                    len: label.len(),
+                    font: text_style.font(),
+                    color: if disabled { ink.opacity(0.5) } else { ink },
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }];
+                let shaped = window
+                    .text_system()
+                    .shape_line(label.clone(), font_size, &run, None);
+                let _ = shaped.paint(
+                    point(origin.x, origin.y + top),
+                    font_size,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
         }
 
         for background in std::mem::take(&mut prepaint.folded_lines.backgrounds) {
@@ -4774,6 +4844,45 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     window,
                     cx,
                 );
+                // The line's inlay hint label, painted past its end so the
+                // caret and selections pass it by. Lines with no hint show
+                // nothing.
+                if let Ok(idx) = prepaint
+                    .inlay_hints
+                    .binary_search_by_key(&row, |hint| hint.line)
+                {
+                    let hint = &prepaint.inlay_hints[idx];
+                    let line_width = line
+                        .wrapped_lines
+                        .last()
+                        .map_or(px(0.), |wrapped| wrapped.width);
+                    let text_style = window.text_style();
+                    let font_size = text_style.font_size.to_pixels(window.rem_size());
+                    let run = [TextRun {
+                        len: hint.label.len(),
+                        font: text_style.font(),
+                        color: if disabled {
+                            hint.color.opacity(0.5)
+                        } else {
+                            hint.color
+                        },
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }];
+                    let shaped =
+                        window
+                            .text_system()
+                            .shape_line(hint.label.clone(), font_size, &run, None);
+                    let _ = shaped.paint(
+                        point(p.x + line_width + px(12.), line_y),
+                        font_size,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
                 if Some(row) == prepaint.current_row {
                     cursor_row_y = Some(line_y);
                 }
@@ -6223,17 +6332,12 @@ mod tests {
                     };
                     let numbers_width = line_number_column_width(&layout, true);
                     let digit = numbers_width / 3.;
-                    let number = from_text(
-                        input_bounds.left() + line_number_x(&layout, true, digit),
-                        digit,
-                    );
+                    let number = from_text(input_bounds.left() + line_number_x(&layout, true, digit), digit);
                     let icon = *icons.borrow().first().expect("a fold icon is laid out");
                     let icon = from_text(icon.left(), icon.size.width);
                     let icon_inset = (FOLD_ICON_HITBOX_WIDTH - FOLD_ICON_WIDTH).half();
 
-                    let gutter_icon = *painted_gutter_icons(window)
-                        .first()
-                        .expect("a gutter icon is painted");
+                    let gutter_icon = *painted_gutter_icons(window).first().expect("a gutter icon is painted");
                     let gutter_icon_width = gutter_icon.size.width;
                     let gutter_icon = from_text(gutter_icon.left(), gutter_icon_width);
                     let slot = layout.gutter_icon_width;
@@ -6245,18 +6349,11 @@ mod tests {
                         GutterColumn::Icons => slot,
                         GutterColumn::Decorations => px(0.),
                     };
-                    let number_from_text =
-                        inset_from_text(&order, GutterColumn::LineNumbers, width);
-                    let icon_from_text =
-                        inset_from_text(&order, GutterColumn::FoldIcons, width) + icon_inset;
-                    let numbers_inside =
-                        number_from_text < inset_from_text(&order, GutterColumn::Icons, width);
+                    let number_from_text = inset_from_text(&order, GutterColumn::LineNumbers, width);
+                    let icon_from_text = inset_from_text(&order, GutterColumn::FoldIcons, width) + icon_inset;
+                    let numbers_inside = number_from_text < inset_from_text(&order, GutterColumn::Icons, width);
                     let gutter_icon_from_text = inset_from_text(&order, GutterColumn::Icons, width)
-                        + if numbers_inside {
-                            slot - gutter_icon_width
-                        } else {
-                            px(0.)
-                        };
+                        + if numbers_inside { slot - gutter_icon_width } else { px(0.) };
                     assert!(
                         (gutter_icon - gutter_icon_from_text).abs() <= px(1.),
                         "{side:?} gutter, {order:?}: the gutter icon is {gutter_icon:?} from the text"
@@ -9619,7 +9716,7 @@ mod tests {
                     top: px(2.),
                     right: px(3.),
                     bottom: px(5.),
-                    left: px(7.),
+                    left: px(7.)
                 },
                 Side::Left,
             ),
@@ -9634,7 +9731,7 @@ mod tests {
                     top: px(2.),
                     right: px(3.),
                     bottom: px(5.),
-                    left: px(7.),
+                    left: px(7.)
                 },
                 Side::Right,
             ),

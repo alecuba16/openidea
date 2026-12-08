@@ -152,8 +152,8 @@ pub use highlighting::{
 pub use indent::TabSize;
 pub use input::{Input, InputState};
 pub use kind::{
-    EditorExtras, EditorMode, InputExtras, InputMode, InputModeKind, MultiLineMode, TextareaExtras,
-    TextareaMode,
+    EditorExtras, EditorMode, InlayHintRow, InputExtras, InputMode, InputModeKind, MultiLineMode,
+    TextareaExtras, TextareaMode,
 };
 pub(crate) use language::EditorLanguage;
 pub use language::{LanguageProvider, set_language_config, set_language_provider};
@@ -176,7 +176,7 @@ pub use native::set_text_content_type;
 pub use native::{NativeMenu, NativeMenuItem};
 pub use rope_ext::{InputEdit, Point, RopeExt, RopeLines};
 pub use ropey::Rope;
-pub use search::{SearchMatcher, SearchSession};
+pub use search::{SearchMatcher, SearchMode, SearchSession};
 pub use spacers::{Spacer, SpacerProvider};
 pub use spelling::{CorrectSpelling, LearnSpelling, Misspelling, SpellChecker};
 pub use state::*;

@@ -1,6 +1,6 @@
 use std::{ops::Range, rc::Rc};
 
-use gpui::{App, Context, Hsla};
+use gpui::{App, Context, Hsla, SharedString};
 
 use super::{EditorMode, InputBaseState};
 
@@ -10,12 +10,17 @@ use super::{EditorMode, InputBaseState};
 /// on it, and line decorations, selections and search matches pass it by.
 /// Two editors shown side by side pad their shorter lines with spacers, so that
 /// lines paired across them start level however each one wraps.
+///
+/// A spacer with [`Spacer::with_text`] additionally paints one line of hint
+/// text on its first row (a code lens), still outside the text's offset
+/// space: the caret and selections keep passing it by.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spacer {
     line: usize,
     rows: usize,
     above: bool,
     background: Option<Hsla>,
+    text: Option<(SharedString, Hsla)>,
 }
 
 impl Spacer {
@@ -27,6 +32,7 @@ impl Spacer {
             rows,
             above: false,
             background: None,
+            text: None,
         }
     }
 
@@ -64,6 +70,19 @@ impl Spacer {
         self.background = Some(color);
         self
     }
+
+    /// The hint text painted on the first row, with its ink color, if any.
+    pub fn text(&self) -> Option<(&SharedString, &Hsla)> {
+        self.text.as_ref().map(|(label, color)| (label, color))
+    }
+
+    /// Paint `label` on the first row of the spacer (a code lens row). The
+    /// text paints with the editor's font at its font size, `color` its ink;
+    /// it never joins the buffer's offsets.
+    pub fn with_text(mut self, label: impl Into<SharedString>, color: Hsla) -> Self {
+        self.text = Some((label.into(), color));
+        self
+    }
 }
 
 /// Supplies the spacers of an editor.
@@ -76,6 +95,25 @@ impl Spacer {
 pub trait SpacerProvider {
     /// Return the spacers of the buffer lines within `lines`.
     fn spacers(&self, lines: Range<usize>, cx: &App) -> Vec<Spacer>;
+}
+
+impl InputBaseState<EditorMode> {
+    /// Set the hint labels painted at the end of their lines (inlay hints).
+    ///
+    /// Each row holds the zero-based buffer line its label belongs to; a line
+    /// with no row shows nothing. The labels paint outside the text's offset
+    /// space: the caret and selections pass them by.
+    pub fn set_inlay_hints(
+        &mut self,
+        hints: Vec<crate::input::InlayHintRow>,
+        cx: &mut Context<Self>,
+    ) {
+        // The paint loop binary-searches by line, so keep the rows ordered.
+        let mut hints = hints;
+        hints.sort_by_key(|hint| hint.line);
+        self.extras.inlay_hints = hints;
+        cx.notify();
+    }
 }
 
 impl InputBaseState<EditorMode> {

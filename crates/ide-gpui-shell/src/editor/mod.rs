@@ -15,6 +15,7 @@ pub mod hover;
 #[cfg(test)]
 pub mod ime;
 pub mod large_file;
+pub mod lens;
 pub mod merge;
 pub mod merge_toolbar;
 pub mod motions;
@@ -38,8 +39,9 @@ use gpui_kit::Focusable;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
     Editor, EditorState, GutterColumn, GutterStyle, InputEdit, InputEditsEvent, InputEvent, InputHitArea,
-    LineDecoration, LineDecorationCollection, LineDecorationProvider, Position, RangeDecoration,
-    RangeDecorationCollection, Rope, RopeExt, TextDecoration, TextDecorationCollection,
+    LineDecoration, LineDecorationCollection, LineDecorationProvider, OverviewRulerDecoration,
+    OverviewRulerDecorationCollection, OverviewRulerLane, Position, RangeDecoration, RangeDecorationCollection, Rope,
+    RopeExt, SearchMode, TextDecoration, TextDecorationCollection,
 };
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
@@ -861,6 +863,15 @@ pub struct EditorPane {
     /// The in-flight line-hunks fetch (gutter.ts HunkFetcher's ticket: a
     /// new fetch replaces the Task, which cancels the old one).
     _change_fetch: Option<Task<()>>,
+    /// lens.rs: the fetched code lens answer's spacer provider (None while
+    /// no answer landed) and the in-flight lens fetch (Task drop cancels).
+    _lens_fetch: Option<Task<()>>,
+    /// The in-flight inlay-hints fetch (inlay.ts's debounced refresh; a
+    /// newer edit replaces the Task and its answer is dropped).
+    _inlay_fetch: Option<Task<()>>,
+    /// The scrollbar overview marks' collection (scrollbar.ts's overview
+    /// lanes: find matches Left, diagnostics Center, VCS hunks Right).
+    overview_collection: Option<OverviewRulerDecorationCollection>,
     /// The fetch generation: a stale answer's fold checks this before
     /// swapping the shared vector (HunkFetcher's seq ticket).
     change_generation: u64,
@@ -1221,6 +1232,9 @@ impl EditorPane {
             change_hunks: Rc::new(RefCell::new(Vec::new())),
             change_collection: None,
             _change_fetch: None,
+            _lens_fetch: None,
+            _inlay_fetch: None,
+            overview_collection: None,
             change_generation: 0,
             _stage_lines: None,
             line_diff_popup: None,
@@ -1446,6 +1460,11 @@ impl EditorPane {
                 // focus ran against a Loading pane (no kit editor, a no-op);
                 // the pane takes focus the moment it is ready.
                 editor.read(cx).focus_handle(cx).clone().focus(window, cx);
+                // scrollbar.ts: the overview marks' collection. Created
+                // empty; the swap sites below push the lane marks (find
+                // matches, diagnostics, VCS hunks).
+                let overview_collection =
+                    editor.update(cx, |state, cx| state.create_overview_ruler_decorations_collection(Vec::new(), cx));
                 let doc_id = doc.id;
                 let merge_blocks = merge::parse_conflicts(&doc.text);
                 self.state = PaneState::Ready { doc, editor };
@@ -1460,6 +1479,13 @@ impl EditorPane {
                 self.execution_washes = Some(execution_washes);
                 self.execution_frames = Some(execution_frames);
                 self.diagnostics_collection = Some(diagnostics_collection);
+                self.overview_collection = Some(overview_collection);
+                // codeLens.ts: the first lens fetch (the answer installs the
+                // spacer provider whole, later fetches replace it).
+                self.refresh_lenses(cx);
+                // inlay.ts: the first inlay-hints fetch for the whole buffer.
+                self.refresh_inlay_hints(cx);
+                self.refresh_overview_marks(cx);
                 // Bookmarks may exist from an earlier session of this file
                 // (the shared list is global): paint the marks now
                 // (bookmarks/gutter.ts's create-time build).
@@ -1539,6 +1565,12 @@ impl EditorPane {
         self.schedule_fold_refresh(cx);
         self.schedule_outline_refresh(cx);
         self.paint_rainbow(cx);
+        // codeLens.ts/inlay.ts update: the lens and hint answers describe
+        // the pre-edit text, so every edit batch re-asks (async, the Task
+        // replacement cancels an older in-flight answer).
+        self.refresh_lenses(cx);
+        self.refresh_inlay_hints(cx);
+        self.refresh_overview_marks(cx);
         // gutter.ts HunkFetcher.update: an edit re-asks after the debounce;
         // the shell re-fetches immediately (the fetch is async and the
         // generation guard drops stale answers).
@@ -1585,6 +1617,8 @@ impl EditorPane {
             };
             collection.set(diagnostics_render::text_decorations(&theme, &entries), cx);
         }
+        // scrollbar.ts: the diagnostics lane repaints from the same batch.
+        self.refresh_overview_marks(cx);
         cx.notify();
     }
 
@@ -2055,6 +2089,148 @@ impl EditorPane {
                 cx.notify();
             });
         }));
+        // scrollbar.ts: the hunk lane repaints from the fresh vector too.
+        self.refresh_overview_marks(cx);
+    }
+
+    /// codeLens.ts's refresh: the server's code lenses (resolved titles)
+    /// fetched through the host runtime, errors map to no lenses. The
+    /// answer installs the spacer provider whole (the kit paints the
+    /// rows); a newer fetch's Task drop cancels an older one in flight.
+    /// The code_vision settings gate mirrors the TS editorPrefs().inlay
+    /// read: off shows no lens rows at all.
+    pub fn refresh_lenses(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, editor } = &self.state else { return };
+        let settings = ide_host::ops::project::settings_get(&self.host, WindowRegistry::MAIN);
+        if !settings.editor.inlay.code_vision
+            || settings.editor.inlay.disabled_languages.contains(&doc.language.to_string())
+            || !settings.editor.inlay_hints
+        {
+            editor.update(cx, |state, cx| state.set_spacer_provider(None, cx));
+            return;
+        }
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let doc_id = doc.id;
+        let editor = editor.clone();
+        let ink = ide_gpui::platform::theme::theme(cx).palette.fg_muted;
+        self._lens_fetch = Some(cx.spawn(async move |this, cx| {
+            let inner = host.clone();
+            let lenses = runtime
+                .spawn(async move { ide_host::ops::lsp::lsp_code_lens(&inner, WindowRegistry::MAIN, doc_id).await })
+                .await
+                .ok()
+                .and_then(|result| result.ok())
+                .unwrap_or_default();
+            let _ = this.update(cx, |_pane: &mut EditorPane, cx| {
+                lens::apply_lenses(&editor, &lenses, ink, cx);
+            });
+        }));
+    }
+
+    /// inlay.ts's refresh: the visible range's inlay hints (the whole
+    /// buffer here, the shell keeps one fetch per document) painted at
+    /// their line ends. Errors map to no hints; the kinds gate mirrors
+    /// the TS editorPrefs().inlay switches (types/parameters/other/closing).
+    pub fn refresh_inlay_hints(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, editor } = &self.state else { return };
+        let settings = ide_host::ops::project::settings_get(&self.host, WindowRegistry::MAIN);
+        let inlay = settings.editor.inlay.clone();
+        if !settings.editor.inlay_hints || inlay.disabled_languages.contains(&doc.language.to_string()) {
+            editor.update(cx, |state, cx| state.set_inlay_hints(Vec::new(), cx));
+            return;
+        }
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let doc_id = doc.id;
+        let ink = ide_gpui::platform::theme::theme(cx).palette.fg_muted;
+        self._inlay_fetch = Some(cx.spawn(async move |this, cx| {
+            let inner = host.clone();
+            let hints = runtime
+                .spawn(async move {
+                    ide_host::ops::lsp::lsp_inlay_hints(
+                        &inner,
+                        WindowRegistry::MAIN,
+                        doc_id,
+                        ide_core::Range::new(ide_core::Pos::new(0, 0), ide_core::Pos::new(u32::MAX / 4, 0)),
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|_| Ok(Vec::new()))
+                .unwrap_or_default();
+            let kinds_on = |kind: &ide_lsp::types::InlayKind| match kind {
+                ide_lsp::types::InlayKind::Type => inlay.types,
+                ide_lsp::types::InlayKind::Parameter => inlay.parameters,
+                ide_lsp::types::InlayKind::Other => inlay.other,
+                ide_lsp::types::InlayKind::ClosingLabel => inlay.closing_labels,
+            };
+            let hints: Vec<_> = hints.into_iter().filter(|hint| kinds_on(&hint.kind)).collect();
+            let _ = this.update(cx, |pane: &mut EditorPane, cx| {
+                let rows = lens::inlay_rows(&hints, ink);
+                let editor = match &pane.state {
+                    PaneState::Ready { editor, .. } => editor.clone(),
+                    _ => return,
+                };
+                editor.update(cx, |state, cx| state.set_inlay_hints(rows, cx));
+            });
+        }));
+    }
+
+    /// scrollbar.ts's overview lanes: find matches Left, diagnostics Center,
+    /// VCS change hunks Right, set whole on the pane's collection from the
+    /// pane's own sources (the kit normalizes the byte ranges).
+    pub fn refresh_overview_marks(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, doc, .. } = &self.state else { return };
+        let Some(collection) = &self.overview_collection else { return };
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
+        let mut marks = Vec::new();
+        // Find matches (docSearch.ts's scrollbar marks). The engine's
+        // matched ranges are UTF-8 byte offsets already.
+        {
+            let matches = editor.read(cx).search_session().matcher.matched_ranges();
+            for range in matches.iter() {
+                marks.push(
+                    OverviewRulerDecoration::new(range.clone())
+                        .with_lane(OverviewRulerLane::Left)
+                        .with_color(theme.palette.accent),
+                );
+            }
+        }
+        // Diagnostics (diagnostics.ts's scrollbar marks, the gutter's
+        // severity colors), lines mapped to byte offsets over the text.
+        let line_starts: Vec<usize> = {
+            let mut starts = vec![0usize];
+            for (offset, byte) in doc.text.bytes().enumerate() {
+                if byte == b'\n' {
+                    starts.push(offset + 1);
+                }
+            }
+            starts
+        };
+        let line_offset = |line: usize| line_starts.get(line).copied().unwrap_or(doc.text.len());
+        for diagnostic in self.diagnostics_by_source.values().flatten() {
+            let start = line_offset(diagnostic.range.start.line as usize);
+            let end = (line_offset(diagnostic.range.end.line as usize) + 1).min(doc.text.len());
+            if let Some(color) = crate::gutter::mark_color(&theme, diagnostic.severity) {
+                marks.push(
+                    OverviewRulerDecoration::new(start..end.max(start))
+                        .with_lane(OverviewRulerLane::Center)
+                        .with_color(color),
+                );
+            }
+        }
+        // VCS hunks (gutter.ts's scrollbar marks, the change lane).
+        for hunk in self.change_hunks.borrow().iter() {
+            let start = line_offset(hunk.start as usize);
+            let end = line_offset((hunk.start + hunk.lines) as usize);
+            marks.push(
+                OverviewRulerDecoration::new(start..end.max(start))
+                    .with_lane(OverviewRulerLane::Right)
+                    .with_color(theme.palette.fg_editor),
+            );
+        }
+        collection.set(marks, cx);
     }
 
     /// The change-marker hunks the gutter provider would paint right now
@@ -3657,6 +3833,8 @@ impl EditorPane {
             }
         });
         self.ensure_find_strip(window, cx);
+        // scrollbar.ts: the find lane repaints from the seeded matches.
+        self.refresh_overview_marks(cx);
         // seedFind fills the bar's own field too (FindBar.tsx:245-250), so
         // the field and the engine query never disagree on open.
         let engine_query = self.find_snapshot(cx).0;
@@ -3691,6 +3869,9 @@ impl EditorPane {
                             state.set_search_query(query, case_insensitive, cx);
                         });
                     }
+                    // scrollbar.ts: the find lane repaints from the fresh
+                    // matches.
+                    pane.refresh_overview_marks(cx);
                 }
             })
             .detach();
@@ -3792,6 +3973,44 @@ impl EditorPane {
                 state.set_search_query(query, case_insensitive, cx);
             });
         }
+        // scrollbar.ts: the find lane repaints from the fresh matches.
+        self.refresh_overview_marks(cx);
+        cx.notify();
+    }
+
+    /// FindBar.tsx:687-694 whole-word toggle (".*"): the engine's
+    /// whole-word mode, the session keeps the flag with the query.
+    fn toggle_whole_word(&mut self, cx: &mut Context<Self>) {
+        if let PaneState::Ready { editor, .. } = &self.state {
+            editor.update(cx, |state, cx| {
+                let session = state.search_session();
+                let mode =
+                    if session.mode == SearchMode::WholeWord { SearchMode::Literal } else { SearchMode::WholeWord };
+                let query = session.query.clone();
+                let case_insensitive = session.case_insensitive;
+                state.set_search_query_with(query, case_insensitive, mode, cx);
+            });
+        }
+        // scrollbar.ts: the find lane repaints from the fresh matches.
+        self.refresh_overview_marks(cx);
+        cx.notify();
+    }
+
+    /// FindBar.tsx:695-703 regex toggle (".*"): the engine's regex mode
+    /// with validation, an invalid pattern keeps the previous matches
+    /// and the strip paints the error.
+    fn toggle_regex(&mut self, cx: &mut Context<Self>) {
+        if let PaneState::Ready { editor, .. } = &self.state {
+            editor.update(cx, |state, cx| {
+                let session = state.search_session();
+                let mode = if session.mode == SearchMode::Regex { SearchMode::Literal } else { SearchMode::Regex };
+                let query = session.query.clone();
+                let case_insensitive = session.case_insensitive;
+                state.set_search_query_with(query, case_insensitive, mode, cx);
+            });
+        }
+        // scrollbar.ts: the find lane repaints from the fresh matches.
+        self.refresh_overview_marks(cx);
         cx.notify();
     }
 
@@ -3835,16 +4054,24 @@ impl EditorPane {
     /// The session state the strip paints from: query, replace row, case
     /// mode, match count, current index (matcher.current_match_index,
     /// search.rs:365-367).
-    fn find_snapshot(&self, cx: &App) -> (String, bool, bool, usize, Option<usize>) {
+    fn find_snapshot(&self, cx: &App) -> (String, bool, bool, SearchMode, Option<String>, usize, Option<usize>) {
         let PaneState::Ready { editor, .. } = &self.state else {
-            return (String::new(), false, true, 0, None);
+            return (String::new(), false, true, SearchMode::Literal, None, 0, None);
         };
         let state = editor.read(cx);
         let session = state.search_session();
         let matcher = &session.matcher;
         let total = matcher.matched_ranges().len();
         let current = (total > 0).then_some(matcher.current_match_index());
-        (session.query.clone(), session.replace_mode, session.case_insensitive, total, current)
+        (
+            session.query.clone(),
+            session.replace_mode,
+            session.case_insensitive,
+            session.mode,
+            session.regex_error.clone(),
+            total,
+            current,
+        )
     }
 
     fn replace_mode(&self, cx: &App) -> bool {

@@ -6,7 +6,7 @@
 /// - Automatic projection updates on text/layout changes
 use std::ops::Range;
 
-use gpui::{App, Font, Pixels};
+use gpui::{App, Font, Pixels, SharedString};
 use ropey::Rope;
 
 use super::fold_map::FoldMap;
@@ -238,6 +238,20 @@ impl DisplayMap {
         self.spacer_map
             .runs_beside(lines)
             .filter_map(|(start, run)| Some((start..start + run.rows, run.background?)))
+    }
+
+    /// The hint texts of the spacer runs beside the buffer lines within
+    /// `lines`: the display row of each run's first row, the text and its ink.
+    pub(crate) fn spacer_texts(
+        &self,
+        lines: Range<usize>,
+    ) -> impl Iterator<Item = (usize, SharedString, gpui::Hsla)> + '_ {
+        self.spacer_map
+            .runs_beside(lines)
+            .filter_map(|(start, run)| {
+                let (label, color) = run.text.clone()?;
+                Some((start, label, color))
+            })
     }
 
     /// The display row of text nearest a display row: the row itself when it
