@@ -347,10 +347,24 @@ _browser slots), dialogs_render, panels (working copies format check
   (monkey/lizard drafting leftovers, no receiver anywhere) — removed,
   9dec2f8b6. Remaining acceptable failures: pre-existing zh
   '#{n}: {name}' i18n pair.
-  NEXT: full-workspace battery (running, quiet machine) decides the
-  agent_automations verdict; then round-4 fresh 3-reviewer quorum
-  certifies 230/230 before any next-area ruling (USER decides:
-  editor 262 ids, run 188, database 73, debugger 69).
+  NEXT: round-4 quorum FOLDED (2026-12-08): all three fresh reviewers
+  (elephant D, rhino E, hippo F) returned FAIL, denominator 230 confirmed
+  three ways. Cross-validated missing set: 40 ids across nine blocks
+  (controls 5, log/actions 3, staging 6, staged comparisons 4, hunk
+  inclusion 2, shelf rows 8, patch rows 9, contribution/overlay 2,
+  resolveConflicts broken chain 1 — user-visible, the OPERATIONS row
+  silently drops). Ruling R1 rejected the mod.rs:1268 row-only deviation
+  (its stash-rows precedent is false: stash row ids are registered at
+  mod.rs:1178). Fold: fold-round4.md; fix lane building in
+  ../round4fix (40 ids), then round-5 fresh quorum certifies 230/230
+  before any next-area ruling (USER decides: editor 262 ids, run 188,
+  database 73, debugger 69).
+  FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
+  9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
+  attributable to the round-3 range: agent_automations pair (fails on
+  clean base too, squid-verified), ide-sdk virtualenv test
+  (deterministic, fails in isolation, ide-sdk untouched by our range),
+  fork_session flaky (passed on the quiet rerun). CLIPPY_EXIT=0.
   KNOWN CATALOG DEBT (pre-existing at HEAD, verified by receiver sweep
   2026-12-07): 66 en / 5 zh tx-receivers missing catalog keys
   (stash/breakpoints/agents lanes — e.g. 'Pop Stash', 'View
