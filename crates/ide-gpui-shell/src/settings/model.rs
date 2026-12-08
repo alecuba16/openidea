@@ -26,6 +26,16 @@ pub enum PageId {
     Java,
     JavaScriptRuntime,
     Go,
+    /// Agents › Memory (MemoryPage, the TS settings surface's page).
+    AgentsMemory,
+    /// Agents › Skills (SkillsPage).
+    AgentsSkills,
+    /// Agents › Automations (AutomationsPane).
+    AgentsAutomations,
+    /// Agents › Registry (RegistryPage, the custom agents list).
+    AgentRegistry,
+    /// Agents › Plugins (PluginsPage).
+    AgentPlugins,
 }
 
 impl PageId {
@@ -44,7 +54,27 @@ impl PageId {
             Self::Java => "Java",
             Self::JavaScriptRuntime => "JavaScript Runtime",
             Self::Go => "Go",
+            Self::AgentsMemory => "Agent Memory",
+            Self::AgentsSkills => "Agent Skills",
+            Self::AgentsAutomations => "Automations",
+            Self::AgentRegistry => "Agent Registry",
+            Self::AgentPlugins => "Agent Plugins",
         }
+    }
+
+    /// True when a page renders its own surface (like Keymap), so the
+    /// settings window mounts its entity instead of row inputs.
+    pub fn is_self_rendered(self) -> bool {
+        matches!(
+            self,
+            Self::Keymap
+                | Self::FileTypes
+                | Self::AgentsMemory
+                | Self::AgentsSkills
+                | Self::AgentsAutomations
+                | Self::AgentRegistry
+                | Self::AgentPlugins
+        )
     }
 }
 
@@ -65,6 +95,11 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::Java, "Java"),
         (PageId::JavaScriptRuntime, "JavaScript Runtime"),
         (PageId::Go, "Go"),
+        (PageId::AgentsMemory, "Agent Memory"),
+        (PageId::AgentsSkills, "Agent Skills"),
+        (PageId::AgentsAutomations, "Automations"),
+        (PageId::AgentRegistry, "Agent Registry"),
+        (PageId::AgentPlugins, "Agent Plugins"),
     ]
 }
 
@@ -489,6 +524,11 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
         PageId::Java => java_rows(),
         PageId::JavaScriptRuntime => node_rows(),
         PageId::Go => go_rows(),
+        PageId::AgentsMemory
+        | PageId::AgentsSkills
+        | PageId::AgentsAutomations
+        | PageId::AgentRegistry
+        | PageId::AgentPlugins => vec![],
     }
 }
 
@@ -1003,8 +1043,8 @@ mod tests {
         let all = page_list();
         assert_eq!(
             all.len(),
-            13,
-            "Appearance, Behavior, Keymap, Editor, File Types, Version Control, Terminal, Database, MCP Server, Python, Java, JavaScript Runtime, Go"
+            18,
+            "Appearance, Behavior, Keymap, Editor, File Types, Version Control, Terminal, Database, MCP Server, Python, Java, JavaScript Runtime, Go, plus the five agents pages"
         );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::Behavior, "Behavior"));
@@ -1015,6 +1055,11 @@ mod tests {
         assert_eq!(all[10], (PageId::Java, "Java"));
         assert_eq!(all[11], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
         assert_eq!(all[12], (PageId::Go, "Go"));
+        assert_eq!(all[13], (PageId::AgentsMemory, "Agent Memory"));
+        assert_eq!(all[14], (PageId::AgentsSkills, "Agent Skills"));
+        assert_eq!(all[15], (PageId::AgentsAutomations, "Automations"));
+        assert_eq!(all[16], (PageId::AgentRegistry, "Agent Registry"));
+        assert_eq!(all[17], (PageId::AgentPlugins, "Agent Plugins"));
 
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
@@ -1037,8 +1082,9 @@ mod tests {
         assert!(terminal_rows().iter().all(|row| row.scope == SettingsScope::Project));
         assert!(database_rows().iter().all(|row| row.scope == SettingsScope::Global));
         for page in page_list().into_iter().map(|(id, _)| id) {
-            // The Keymap and File Types pages own a custom body, not rows.
-            if page == PageId::Keymap || page == PageId::FileTypes {
+            // The Keymap, File Types and agents pages own a custom body,
+            // not rows.
+            if page.is_self_rendered() {
                 assert!(active_page_rows(page).is_empty(), "{} has no settings rows", page.title());
                 continue;
             }

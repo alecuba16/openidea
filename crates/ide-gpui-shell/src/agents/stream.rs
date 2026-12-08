@@ -407,7 +407,15 @@ impl ConversationStore {
 /// wires the shell diff/ open).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamEvent {
-    OpenDiff { task: String, path: String },
+    OpenDiff {
+        task: String,
+        path: String,
+    },
+    /// The composer's Changes entry (AgentsView's session toolbar): the
+    /// shell opens the task's `agent-changes` tab.
+    OpenChanges {
+        task: String,
+    },
 }
 
 impl EventEmitter<StreamEvent> for SessionStream {}
@@ -935,7 +943,7 @@ impl SessionStream {
         let spacing = IslandsTheme::SPACING;
         let tx = i18n::text_catalogs(cx);
         match entry {
-            AgentEntry::User { text, .. } => div()
+            AgentEntry::User { text, images, .. } => div()
                 .id("entry-user")
                 .flex()
                 .flex_col()
@@ -959,6 +967,35 @@ impl SessionStream {
                                 .font_family(typography.font_ui),
                         ),
                 )
+                // The image strip (ImageStrip.tsx): one chip per attached
+                // image, name and type; the pixels stay on the host side.
+                .when(!images.is_empty(), |row| {
+                    let mut strip = div().id("entry-user-images").flex().flex_wrap().gap(px(spacing.one));
+                    for (i, image) in images.iter().enumerate() {
+                        let label = image
+                            .name
+                            .clone()
+                            .unwrap_or_else(|| format!("Image #{}", image.inline_number.unwrap_or(i as u32 + 1)));
+                        strip = strip.child(
+                            div()
+                                .id(("entry-user-image", i as u64))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .h(px(22.0))
+                                .px(px(spacing.one))
+                                .rounded(px(IslandsTheme::RADIUS.control))
+                                .bg(theme.palette.bg_tab_hover)
+                                .child(
+                                    Label::new(format!("{} · {}", label, image.mime_type))
+                                        .text_size(px(typography.fs_tiny))
+                                        .text_color(theme.ink_secondary())
+                                        .font_family(typography.font_ui),
+                                ),
+                        );
+                    }
+                    row.child(strip)
+                })
                 .into_any_element(),
             AgentEntry::Agent { text } => div()
                 .id("entry-agent")
@@ -1283,6 +1320,28 @@ impl SessionStream {
             );
         }
         row.child(
+            div()
+                .id("composer-changes")
+                .role(Role::Button)
+                .flex_none()
+                .h(px(24.0))
+                .px(px(spacing.one))
+                .flex()
+                .items_center()
+                .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                .text_color(theme.ink_muted())
+                .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                .on_click(cx.listener(|pane, _e: &ClickEvent, _window, cx| {
+                    cx.emit(StreamEvent::OpenChanges { task: pane.input.task.clone() });
+                }))
+                .child(
+                    Label::new(tx.tx("Changes", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                ),
+        )
+        .child(
             div()
                 .id("composer-input-wrap")
                 .flex_1()

@@ -1139,6 +1139,36 @@ impl FindToolWindow {
                     ),
             );
         }
+        // Rerun (FindToolWindow.tsx:509-518's per-tab Rerun arm, this
+        // pane's single search): re-runs the current pattern and toggles
+        // once a search finished; hidden while one runs (Cancel owns it).
+        if self.running.is_none() && self.results.outcome.is_some() && !self.pattern(cx).trim().is_empty() {
+            row = row.child(
+                div()
+                    .id("rerun-search")
+                    .role(Role::Button)
+                    .aria_label(i18n::text_catalogs(cx).tx("Rerun", &[]))
+                    .h(px(SUMMARY_HEIGHT))
+                    .px(px(spacing.two))
+                    .flex()
+                    .items_center()
+                    .rounded(px(radius))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(|find, _: &ClickEvent, window, cx| find.run_search(window, cx)))
+                    .on_key_down(cx.listener(|find, event: &KeyDownEvent, window, cx| {
+                        if key_activates(event) {
+                            find.run_search(window, cx);
+                        }
+                    }))
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("Rerun", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            );
+        }
         row
     }
 

@@ -77,6 +77,13 @@ pub struct SettingsWindow {
     /// The File Types page entity, mounted while that page is selected
     /// (custom body, same mounting rule as the Keymap page).
     file_types_page: Option<gpui_kit::Entity<file_types_page::FileTypesPage>>,
+    /// The agents pages' entities, mounted while their page is selected
+    /// (the agents/* models own their editing state, Keymap's mounting rule).
+    memory_page: Option<gpui_kit::Entity<crate::agents::memory::MemoryPage>>,
+    skills_page: Option<gpui_kit::Entity<crate::agents::skills::SkillsPage>>,
+    automations_page: Option<gpui_kit::Entity<crate::agents::automations::AutomationsPane>>,
+    registry_page: Option<gpui_kit::Entity<crate::agents::registry::RegistryPage>>,
+    plugins_page: Option<gpui_kit::Entity<crate::agents::registry::PluginsPage>>,
     focus_handle: FocusHandle,
     close_focus_handle: FocusHandle,
     /// Tracks the settings page list scroll for its themed scrollbar.
@@ -105,6 +112,11 @@ impl SettingsWindow {
             error: None,
             keymap_page: None,
             file_types_page: None,
+            memory_page: None,
+            skills_page: None,
+            automations_page: None,
+            registry_page: None,
+            plugins_page: None,
             focus_handle: cx.focus_handle(),
             // The close button is a DOM control, a tab stop in the reference
             // (DialogButtons' Cancel, SettingsDialog.tsx:440); the page list
@@ -149,6 +161,53 @@ impl SettingsWindow {
             })
             .detach();
             Some(page)
+        } else {
+            None
+        };
+        // The agents pages mount their entity the same way; their events
+        // are self-contained (the pages own their host ops).
+        self.memory_page = if self.page == PageId::AgentsMemory {
+            Some(cx.new(|cx| {
+                let mut page = crate::agents::memory::MemoryPage::new(window, cx);
+                page.fetch(cx);
+                page
+            }))
+        } else {
+            None
+        };
+        self.skills_page = if self.page == PageId::AgentsSkills {
+            Some(cx.new(|cx| {
+                let mut page = crate::agents::skills::SkillsPage::new(window, cx);
+                page.fetch(cx);
+                page
+            }))
+        } else {
+            None
+        };
+        self.automations_page = if self.page == PageId::AgentsAutomations {
+            Some(cx.new(|cx| {
+                let mut pane = crate::agents::automations::AutomationsPane::new(window, cx);
+                pane.fetch(cx);
+                pane
+            }))
+        } else {
+            None
+        };
+        self.registry_page = if self.page == PageId::AgentRegistry {
+            Some(cx.new(|cx| {
+                let mut page = crate::agents::registry::RegistryPage::new(window, cx);
+                page.fetch(cx);
+                page
+            }))
+        } else {
+            None
+        };
+        self.plugins_page = if self.page == PageId::AgentPlugins {
+            Some(cx.new(|cx| {
+                let mut page = crate::agents::registry::PluginsPage::new(window, cx);
+                page.fetch(cx);
+                page
+            }))
         } else {
             None
         };
@@ -627,15 +686,21 @@ impl Render for SettingsWindow {
                                             .text_size(px(typography.fs_ui))
                                             .text_color(theme.ink()),
                                     )
-                                    .children(if self.page == PageId::Keymap || self.page == PageId::FileTypes {
-                                        // The Keymap and File Types pages render their
-                                        // own island; the row list is empty for them.
+                                    .children(if self.page.is_self_rendered() {
+                                        // Self-rendered pages (Keymap, File Types,
+                                        // the agents pages) render their own
+                                        // island; the row list is empty for them.
                                         Vec::new()
                                     } else {
                                         (0..self.rows.len()).map(|idx| self.row(idx, cx)).collect()
                                     })
                                     .children(self.keymap_page.iter().cloned())
-                                    .children(self.file_types_page.iter().cloned()),
+                                    .children(self.file_types_page.iter().cloned())
+                                    .children(self.memory_page.iter().cloned())
+                                    .children(self.skills_page.iter().cloned())
+                                    .children(self.automations_page.iter().cloned())
+                                    .children(self.registry_page.iter().cloned())
+                                    .children(self.plugins_page.iter().cloned()),
                             )
                             // Themed scrollbar over the content page, same
                             // global metrics (styles/global.css:280-299).

@@ -11,6 +11,9 @@ use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::Host;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// A catalog lookup of one text key (i18n's `tx`).
+pub type TxFn<'a> = &'a dyn Fn(&str, &[(&str, &str)]) -> String;
 use std::sync::Arc;
 
 /// TableEditor.tsx:45 `PAGE_SIZES`, the page size selector's options.
@@ -747,6 +750,20 @@ impl TableDataEditor {
     /// page holds everything.
     pub fn single_page(&self) -> bool {
         self.state.offset == 0 && !self.page.as_ref().is_some_and(|p| p.has_more)
+    }
+
+    /// The pager's range text (TableEditor.tsx:352-358 over `pageWindow`):
+    /// "first-last of total" in the catalog's shape.
+    pub fn page_window_text(&self, t: TxFn) -> String {
+        if self.single_page() {
+            return String::new();
+        }
+        let w = self.page_window();
+        let total = w.total.map(|n| n.to_string()).unwrap_or_else(|| format!("{}+", w.last + 1));
+        t(
+            "{first}-{last} of {total}",
+            &[("first", &w.first.to_string()), ("last", &w.last.to_string()), ("total", &total)],
+        )
     }
 
     /// The grid's editing hook for this editor's pending state,

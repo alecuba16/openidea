@@ -3,7 +3,9 @@
 
 pub mod console;
 pub mod data;
+pub mod data_view;
 pub mod diagram;
+pub mod diagram_view;
 pub mod drivers;
 pub mod grid;
 pub mod model;
