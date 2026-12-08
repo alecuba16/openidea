@@ -12627,7 +12627,20 @@ fn main() {
             let bounds = Bounds::centered(None, size(px(uitest_size.0), px(uitest_size.1)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions { title: Some("OpenIDEA".into()), ..Default::default() }),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("OpenIDEA".into()),
+                    // TS ships titleBarStyle "Overlay" (tauri.conf.json): the
+                    // native chrome is transparent and the 40px strip the
+                    // shell renders is the titlebar, in the theme's frame
+                    // colour. The kit maps this to
+                    // setTitlebarAppearsTransparent + FullSizeContentView and
+                    // hides the native title; AppKit still owns dragging and
+                    // the traffic lights stay native (app_owns_titlebar_drag
+                    // stays false). Without it the system titlebar paints its
+                    // own white background in dark mode.
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
                 ..Default::default()
             };
 
