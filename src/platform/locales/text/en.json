@@ -7176,5 +7176,19 @@
   "Soft": "Soft",
   "Mixed": "Mixed",
   "Hard": "Hard",
-  "Keep": "Keep"
+  "Keep": "Keep",
+  "Update Project…": "Update Project…",
+  "Stashes…": "Stashes…",
+  "Maximize": "Maximize",
+  "Restore Size": "Restore Size",
+  "Move To": "Move To",
+  "View Mode": "View Mode",
+  "Variables": "Variables",
+  "Watches": "Watches",
+  "Debug views": "Debug views",
+  "Pause Program": "Pause Program",
+  "Mute Breakpoints": "Mute Breakpoints",
+  "Execute Selection": "Execute Selection",
+  "Add to Watches": "Add to Watches",
+  "No frames": "No frames"
 }
