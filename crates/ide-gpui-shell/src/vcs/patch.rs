@@ -583,6 +583,15 @@ impl PatchOverlay {
         self.open_apply(ApplySource::Text(text), window, cx);
     }
 
+    /// vcs.patch.* row targets (patches.tsx:712-861, the Apply form's
+    /// mapping menu): the preview's first checked row — apply_selected's
+    /// first entry when a selection stands, else the first preview row
+    /// (None = the apply form is not up / has no rows).
+    pub fn mapping_target(&self) -> Option<String> {
+        let selected = self.apply_selected.as_ref().filter(|s| !s.is_empty());
+        selected.and_then(|s| s.first().cloned()).or_else(|| self.preview.first().map(|row| row.file.path.clone()))
+    }
+
     pub fn uitest_toggle_preview_file(&mut self, path: &str, cx: &mut Context<Self>) {
         match &mut self.apply_selected {
             Some(selected) => {

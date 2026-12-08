@@ -10601,7 +10601,480 @@ impl Shell {
                 self.apply_zoom(next, cx);
             }
             A::ResetZoom => self.apply_zoom(100, cx),
+            // ---- Round-4 VCS parity arms ----
+            // vcs.merge.abort / vcs.cherryPick.continue / .abort /
+            // vcs.revert.continue / .abort (historyActions.tsx:336-368,
+            // controlOperation): open the merge overlay's banner and run
+            // the control against the stopped op of that kind; the honest
+            // notice when nothing of that kind is stopped.
+            A::VcsControl { continue_op, expected } => {
+                self.open_merge(ide_gpui_shell::vcs::merge::MergeAction::OpenMerge, window, cx);
+                let Some(overlay) = self.merge_overlay.clone() else { return };
+                let ran = overlay.update(cx, |overlay, cx| {
+                    overlay.uitest_show_banner(cx);
+                    overlay.run_expected_control(continue_op, expected, cx)
+                });
+                if !ran {
+                    let note = if continue_op {
+                        format!(
+                            "{} {}",
+                            i18n::text_catalogs(cx).tx("No", &[]),
+                            i18n::text_catalogs(cx).tx(expected, &[])
+                        )
+                    } else {
+                        format!(
+                            "{} {} {}",
+                            i18n::text_catalogs(cx).tx("No", &[]),
+                            i18n::text_catalogs(cx).tx(expected, &[]),
+                            i18n::text_catalogs(cx).tx("in progress", &[])
+                        )
+                    };
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Info, &note, None);
+                    self.refresh_notifications(cx);
+                }
+            }
+            // vcs.log.refresh (historyActions.tsx:412, refreshLogView): the
+            // Git Log pane's reload (fresh + branch panes).
+            A::RefreshGitLog => {
+                if let ShellState::Ready { history, .. } = &self.state {
+                    let history = history.clone();
+                    history.update(cx, |history, cx| history.refresh_public(cx));
+                }
+            }
+            // vcs.log.compareBranchTrees (logPaneActions.ts:135): the
+            // active branch-comparison tab's Show Branch Diff — the
+            // mounted editor runs its own load; the honest notice when
+            // no comparison tab is active.
+            A::CompareBranchTrees => {
+                let ShellState::Ready { tabs, branch_comparisons, .. } = &self.state else { return };
+                let active = tabs.entries().iter().find(|entry| entry.active);
+                let Some(entity) = active.and_then(|entry| branch_comparisons.get(&entry.path)) else {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Info,
+                        &i18n::text_catalogs(cx).tx("Open a branch comparison first", &[]),
+                        None,
+                    );
+                    self.refresh_notifications(cx);
+                    return;
+                };
+                entity.update(cx, |editor, cx| editor.show_branch_diff(cx));
+            }
+            // vcs.runCommitChecks (actions.tsx:484, checkCommitChanges):
+            // the before-commit checks on the panel's checked rows — the
+            // same pipeline the commit press runs, results in the checks
+            // strip (checkCommitChanges never commits on its own).
+            A::RunCommitChecks => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    let vcs = vcs.clone();
+                    vcs.update(cx, |vcs, cx| vcs.run_commit_checks_standalone(window, cx));
+                }
+            }
+            // vcs.stageAllTracked (actions.tsx:788, bulkStagePaths with
+            // includeUntracked false): vcs_stage over every row with an
+            // unstaged side that is not untracked.
+            A::StageAllTracked => {
+                let paths = if let ShellState::Ready { vcs, .. } = &self.state {
+                    vcs.read(cx)
+                        .rows()
+                        .into_iter()
+                        .filter(|row| {
+                            row.unstaged.is_some() && row.unstaged != Some(ide_gpui_shell::vcs::ChangeKind::Untracked)
+                        })
+                        .map(|row| row.path)
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+                self.run_vcs_stage(paths, window, cx);
+            }
+            // vcs.stageWithoutContent (actions.tsx:832, addToVcsTargets:
+            // untracked rows only): `vcs_stage_without_content` over the
+            // checked untracked rows, else the selected row when it is
+            // untracked (the row-scope ruling's fallback).
+            A::StageWithoutContent => {
+                let paths = if let ShellState::Ready { vcs, .. } = &self.state {
+                    let rows = vcs.read(cx).rows();
+                    let checked = vcs.read(cx).checked_paths();
+                    let from_checked: Vec<_> = rows
+                        .iter()
+                        .filter(|row| {
+                            checked.contains(&row.path)
+                                && (row.unstaged == Some(ide_gpui_shell::vcs::ChangeKind::Untracked)
+                                    || row.staged == Some(ide_gpui_shell::vcs::ChangeKind::Untracked))
+                        })
+                        .map(|row| row.path.clone())
+                        .collect();
+                    if from_checked.is_empty() {
+                        vcs.read(cx)
+                            .selected_row()
+                            .filter(|row| {
+                                row.unstaged == Some(ide_gpui_shell::vcs::ChangeKind::Untracked)
+                                    || row.staged == Some(ide_gpui_shell::vcs::ChangeKind::Untracked)
+                            })
+                            .map(|row| vec![row.path.clone()])
+                            .unwrap_or_default()
+                    } else {
+                        from_checked
+                    }
+                } else {
+                    Vec::new()
+                };
+                let host = ipc::host(cx);
+                cx.spawn_in(window, async move |this, cx| {
+                    let result =
+                        ide_host::ops::vcs::vcs_stage_without_content(&host, WindowRegistry::MAIN, paths).await;
+                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                        if let Err(e) = result {
+                            ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None);
+                        }
+                        if let ShellState::Ready { vcs, .. } = &shell.state {
+                            vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                        }
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            // vcs.stashSilently (actions.tsx:1556, stashSilently): one
+            // `vcs_stash_push` over the repo's tracked changes (tracked
+            // only, no keep-index), then the refresh.
+            A::StashSilently => {
+                let paths = if let ShellState::Ready { vcs, .. } = &self.state {
+                    vcs.read(cx)
+                        .rows()
+                        .into_iter()
+                        .filter(|row| {
+                            row.unstaged.is_some() && row.unstaged != Some(ide_gpui_shell::vcs::ChangeKind::Untracked)
+                        })
+                        .map(|row| row.path)
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+                if paths.is_empty() {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Info,
+                        &i18n::text_catalogs(cx).tx("Nothing to stash", &[]),
+                        None,
+                    );
+                    self.refresh_notifications(cx);
+                    return;
+                }
+                let host = ipc::host(cx);
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = ide_host::ops::vcs::vcs_stash_push(
+                        &host,
+                        WindowRegistry::MAIN,
+                        None,
+                        None,
+                        false,
+                        false,
+                        Some(paths),
+                    )
+                    .await;
+                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                        match result {
+                            Ok(()) => {
+                                ide_gpui_shell::notifications::notify(
+                                    NotificationLevel::Info,
+                                    &i18n::text_catalogs(cx).tx("Changes stashed", &[]),
+                                    None,
+                                );
+                            }
+                            Err(e) => {
+                                ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None);
+                            }
+                        }
+                        if let ShellState::Ready { vcs, .. } = &shell.state {
+                            vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                        }
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            // vcs.rollbackUnstaged (actions.tsx:840, unstagedRollbackFiles
+            // → showRollbackDialog("unstaged")): the confirm dialog on the
+            // unstaged-only rows of the checked selection.
+            A::RollbackUnstaged => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    let vcs = vcs.clone();
+                    vcs.update(cx, |vcs, cx| vcs.open_rollback_unstaged(cx));
+                }
+            }
+            // vcs.toggleStagedRepositories (actions.tsx:766, hidden): the
+            // multi-root excluded-repos set — the shell's panel is
+            // single-root (no groupByRepo surface), nothing honest runs
+            // here; the gap is declared at the registration.
+            A::ToggleStagedRepositories => {}
+            // vcs.toggleIgnoredFiles (actions.tsx:754): the ignored-files
+            // visibility — the shell's Changes groups never list ignored
+            // rows (vcs_ignored_files has no fold-in surface), nothing
+            // honest runs here; the gap is declared at the registration.
+            A::ToggleIgnoredFiles => {}
+            // vcs.compareStagedWithLocal / compareStagedWithHead
+            // (StagedEditor.tsx:47-48, stagingVersions' mappings): the
+            // staged row's index text vs the working copy / HEAD, opened
+            // as a titled compare pair. Row scope: the selected staged row,
+            // else the first checked row.
+            A::CompareStagedWithLocal | A::CompareStagedWithHead => {
+                let with_head = matches!(action, A::CompareStagedWithHead);
+                self.run_staged_comparison(with_head, window, cx);
+            }
+            // vcs.showThreeSideDiff / compareThreeVersions
+            // (StagedEditor.tsx:315 / :49): the three-pane diff view
+            // (ThreePaneDiff.tsx) — the shell's diff view is two-pane, so
+            // the honest stand-in pair opens (staged vs local for
+            // showThreeSideDiff, staged vs HEAD for compareThreeVersions),
+            // declared in the report.
+            A::ShowThreeSideDiff => self.run_staged_comparison(false, window, cx),
+            A::CompareThreeVersions => self.run_staged_comparison(true, window, cx),
+            // vcs.includeSelectedLinesInCommit / excludeSelectedLinesFromCommit
+            // (compare.tsx:193-194, hidden): partial staging of the diff
+            // view's selected lines — the shell has no hunk-granular stage
+            // surface (the diff view carries no selection pipe to
+            // vcs_stage), nothing honest runs here; the gap is declared at
+            // the registration.
+            A::IncludeSelectedLinesInCommit(_) => {}
+            // vcs.shelf.* (historyActions.tsx:788-870): the Shelf overlay's
+            // selected-row operations. The palette arm lands on the list
+            // (open_shelf refreshes an up overlay, mounts one otherwise);
+            // the row-driven ids (delete/rename) need a selected row and
+            // say so when none stands (the stash-row pattern).
+            A::ShelfDelete => {
+                self.open_shelf(false, window, cx);
+                if let Some(overlay) = self.shelf_overlay.clone() {
+                    let asked = overlay.update(cx, |overlay, cx| overlay.ask_delete_selected(cx));
+                    if !asked {
+                        self.note_select_shelf_row(cx);
+                    }
+                }
+            }
+            A::ShelfRename => {
+                self.open_shelf(false, window, cx);
+                if let Some(overlay) = self.shelf_overlay.clone() {
+                    let opened = overlay.update(cx, |overlay, cx| overlay.open_rename_selected(window, cx));
+                    if !opened {
+                        self.note_select_shelf_row(cx);
+                    }
+                }
+            }
+            A::ShelfRefresh => {
+                self.open_shelf(false, window, cx);
+            }
+            A::ShelfShowDiff | A::ShelfCompareLocal => {
+                let local = matches!(action, A::ShelfCompareLocal);
+                self.open_shelf(false, window, cx);
+                if let Some(overlay) = self.shelf_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.show_diff(local, false, cx));
+                }
+            }
+            A::ShelfCreatePatch => {
+                self.open_shelf(false, window, cx);
+                if let Some(overlay) = self.shelf_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.create_patch(cx));
+                }
+            }
+            A::ShelfCopyPatch => {
+                self.open_shelf(false, window, cx);
+                if let Some(overlay) = self.shelf_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.copy_patch(cx));
+                }
+            }
+            A::ShelfImportPatches => {
+                self.open_shelf(false, window, cx);
+                if let Some(overlay) = self.shelf_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.import_patches(window, cx));
+                }
+            }
+            // vcs.patch.* (historyActions.tsx:899 + patches.tsx:712-861):
+            // the Apply form's per-row mapping menu. The palette arm lands
+            // on the Patch overlay's apply form when it is up (opening the
+            // create form would be a different flow, so no mount happens
+            // without one); the first checked preview row stands in for
+            // the menu's row argument.
+            A::PatchShowDiff
+            | A::PatchBrowseDirectory
+            | A::PatchSelectBase
+            | A::PatchMapDirectory
+            | A::PatchStripDirectory
+            | A::PatchStripAllDirectories
+            | A::PatchRestoreDirectory
+            | A::PatchRestoreAllDirectories
+            | A::PatchResetMapping => {
+                let Some(overlay) = self.patch_overlay.clone() else {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Info,
+                        &i18n::text_catalogs(cx).tx("Open the patch list first", &[]),
+                        None,
+                    );
+                    self.refresh_notifications(cx);
+                    return;
+                };
+                let Some(path) = overlay.update(cx, |overlay, _cx| overlay.mapping_target()) else {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Info,
+                        &i18n::text_catalogs(cx).tx("Select a patch file first", &[]),
+                        None,
+                    );
+                    self.refresh_notifications(cx);
+                    return;
+                };
+                overlay.update(cx, |overlay, cx| match action {
+                    // Show Diff (showPatchDiff): the row's pair through the
+                    // preview's mapped sides — the honest minimum here is
+                    // the overlay's own preview (no separate diff dialog
+                    // exists), the row's diff stays in the form.
+                    A::PatchShowDiff => {}
+                    A::PatchBrowseDirectory => overlay.map_directory(&path, window, cx),
+                    A::PatchSelectBase => overlay.select_base_file(&path, window, cx),
+                    A::PatchMapDirectory => overlay.map_directory(&path, window, cx),
+                    A::PatchStripDirectory => {
+                        overlay.adjust_strip(std::slice::from_ref(&path), Some(1), false, false, false, cx)
+                    }
+                    A::PatchStripAllDirectories => {
+                        overlay.adjust_strip(std::slice::from_ref(&path), None, true, false, false, cx)
+                    }
+                    A::PatchRestoreDirectory => {
+                        overlay.adjust_strip(std::slice::from_ref(&path), Some(-1), false, false, false, cx)
+                    }
+                    A::PatchRestoreAllDirectories => {
+                        overlay.adjust_strip(std::slice::from_ref(&path), None, false, true, false, cx)
+                    }
+                    A::PatchResetMapping => {
+                        overlay.adjust_strip(std::slice::from_ref(&path), None, false, false, true, cx)
+                    }
+                    _ => {}
+                });
+            }
+            // vcs.resolveConflicts (actions.tsx:1658, showConflictsDialog):
+            // the conflicts view. The shell's conflicts surface is the
+            // merge overlay's stopped-operation banner; the reference's
+            // honest "No merge conflicts" info fires when no conflicted
+            // rows stand.
+            A::ResolveConflicts => {
+                let conflicted = if let ShellState::Ready { vcs, .. } = &self.state {
+                    vcs.read(cx)
+                        .rows()
+                        .into_iter()
+                        .any(|row| row.effective_kind() == Some(ide_gpui_shell::vcs::ChangeKind::Conflicted))
+                } else {
+                    false
+                };
+                if !conflicted {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Info,
+                        &i18n::text_catalogs(cx).tx("No merge conflicts", &[]),
+                        None,
+                    );
+                    self.refresh_notifications(cx);
+                    return;
+                }
+                self.open_merge(ide_gpui_shell::vcs::merge::MergeAction::OpenMerge, window, cx);
+                if let Some(overlay) = self.merge_overlay.clone() {
+                    overlay.update(cx, |overlay, cx| overlay.uitest_show_banner(cx));
+                }
+            }
+            // vcs.changeMarkers (actions.tsx:794) / vcs.dialogs
+            // (actions.tsx:788): the TS run (marks/dialogs generators) is a
+            // no-op that exists for registration parity; the shell keeps
+            // them the same way (spec run = no-op, drain = no-op), the
+            // gap is declared at the registration.
+            A::ChangeMarkers | A::VcsDialogs => {}
         }
+    }
+
+    /// vcs.stageAllTracked's stage run (vcs_stage + refresh), the same
+    /// shape run_stage_all uses but callable with an explicit path set.
+    fn run_vcs_stage(&mut self, paths: Vec<std::path::PathBuf>, _window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let result = ide_host::ops::vcs::vcs_stage(&host, WindowRegistry::MAIN, paths).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                if let Err(e) = result {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None);
+                }
+                if let ShellState::Ready { vcs, .. } = &shell.state {
+                    vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// vcs.compareStagedWithLocal / compareStagedWithHead / the three-side
+    /// pair stand-ins (StagedEditor.tsx): the staged row's index text vs
+    /// the working copy (with_head false) or HEAD (with_head true), opened
+    /// as a titled compare. Row scope: the selected staged row, else the
+    /// first checked row (the staged siblings' rule).
+    fn run_staged_comparison(&mut self, with_head: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let path = if let ShellState::Ready { vcs, .. } = &self.state {
+            vcs.read(cx)
+                .selected_row()
+                .filter(|row| row.staged.is_some())
+                .map(|row| row.path.clone())
+                .or_else(|| vcs.read(cx).checked_paths().into_iter().next())
+        } else {
+            None
+        };
+        let Some(path) = path else {
+            tracing::trace!("vcs staged comparison: no staged row selected or checked");
+            return;
+        };
+        let host = ipc::host(cx);
+        let title = format!(
+            "{} ({})",
+            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            if with_head { "Staged <-> HEAD" } else { "Staged <-> Local" }
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let staged = ide_host::ops::vcs::vcs_staged_text(&host, WindowRegistry::MAIN, path.clone()).await;
+            let other = if with_head {
+                ide_host::ops::vcs::vcs_file_at(&host, WindowRegistry::MAIN, path.clone(), Some("HEAD".to_string()))
+                    .await
+            } else {
+                ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, path.clone()).await.map(Some)
+            };
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match (staged, other) {
+                (Ok(Some(staged)), Ok(Some(other))) => {
+                    let input = DiffInput::compare_texts_titled(staged.text, other, None, title);
+                    shell.open_diff_input(input, window, cx);
+                }
+                (Ok(None), _) => {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Info,
+                        &i18n::text_catalogs(cx).tx("Nothing staged for this file", &[]),
+                        None,
+                    );
+                    shell.refresh_notifications(cx);
+                }
+                (Err(e), _) | (_, Err(e)) => {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None);
+                    shell.refresh_notifications(cx);
+                }
+                (Ok(Some(_)), Ok(None)) => {
+                    tracing::trace!("vcs staged comparison: the other side has no text");
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The shelf row ids' honest no-selection note (the stash-row
+    /// pattern's "Select a stash first" shape).
+    fn note_select_shelf_row(&mut self, cx: &mut Context<Self>) {
+        ide_gpui_shell::notifications::notify(
+            NotificationLevel::Info,
+            &i18n::text_catalogs(cx).tx("Select a shelf entry first", &[]),
+            None,
+        );
+        self.refresh_notifications(cx);
     }
 
     /// The Ready editor pane when one exists — key arms only ever ran on a

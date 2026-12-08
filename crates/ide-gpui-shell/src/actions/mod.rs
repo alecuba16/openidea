@@ -617,6 +617,99 @@ pub enum ShellAction {
     /// StagedEditor.tsx:304, staged sibling): the path's staged index text
     /// vs the working text (stagingVersions' "local" mapping).
     CompareWithStagedVersion,
+    /// vcs.merge.abort / vcs.cherryPick.continue / vcs.cherryPick.abort /
+    /// vcs.revert.continue / vcs.revert.abort (historyActions.tsx:336-368):
+    /// controlOperation over the stopped op — the banner's run_control
+    /// on the merge overlay, one drain arm per (control, expected) pair.
+    VcsControl {
+        continue_op: bool,
+        expected: &'static str,
+    },
+    /// vcs.log.refresh (historyActions.tsx:412, Meta+R preset): reload
+    /// the Git Log pane.
+    RefreshGitLog,
+    /// vcs.log.compareBranchTrees (logPaneActions.ts:135, hidden arg
+    /// action): the branch comparison tab's Show Branch Diff — the
+    /// mounted BranchComparisonEditor for the active tab runs it.
+    CompareBranchTrees,
+    /// vcs.runCommitChecks (actions.tsx:484): the before-commit checks on
+    /// the panel's checked rows, results in the checks strip.
+    RunCommitChecks,
+    /// vcs.stageAllTracked (actions.tsx:788): vcs_stage over every row
+    /// with an unstaged side that is not untracked (bulkStagePaths with
+    /// includeUntracked false).
+    StageAllTracked,
+    /// vcs.stageWithoutContent (actions.tsx:832): `vcs_stage_without_content`
+    /// over the checked selection.
+    StageWithoutContent,
+    /// vcs.stashSilently (actions.tsx:1556): `vcs_stash_push` over the
+    /// repo's tracked changes, no dialog.
+    StashSilently,
+    /// vcs.rollbackUnstaged (actions.tsx:840): the rollback confirm on the
+    /// unstaged-only rows of the checked selection (unstagedRollbackFiles).
+    RollbackUnstaged,
+    /// vcs.toggleStagedRepositories (actions.tsx:766, hidden toggle): the
+    /// multi-root excluded-repos set is a declared gap (the panel is
+    /// single-root), registered inert.
+    ToggleStagedRepositories,
+    /// vcs.toggleIgnoredFiles (actions.tsx:754, toggle): the ignored-files
+    /// visibility is a declared gap (vcs_ignored_files rows never join the
+    /// Changes groups), registered inert.
+    ToggleIgnoredFiles,
+    /// vcs.showThreeSideDiff (StagedEditor.tsx:315): the staged row's
+    /// three-side chain — the shell's diff view is two-pane, the first
+    /// staged-vs-local pair opens instead (declared in the report).
+    ShowThreeSideDiff,
+    /// vcs.compareStagedWithLocal (StagedEditor.tsx:47): the staged index
+    /// text vs the working text (stagingVersions' "local" mapping).
+    CompareStagedWithLocal,
+    /// vcs.compareStagedWithHead (StagedEditor.tsx:48): the staged index
+    /// text vs HEAD's text (stagingVersions' "head" mapping).
+    CompareStagedWithHead,
+    /// vcs.compareThreeVersions (StagedEditor.tsx:49): the three-version
+    /// compare — the two-pane diff view opens the staged-vs-HEAD pair
+    /// (declared in the report).
+    CompareThreeVersions,
+    /// vcs.includeSelectedLinesInCommit / vcs.excludeSelectedLinesFromCommit
+    /// (compare.tsx:193-194, hidden): partial staging of the selected lines
+    /// is a declared gap (no hunk-granular stage surface), registered inert.
+    IncludeSelectedLinesInCommit(bool),
+    /// vcs.shelf.* rows (historyActions.tsx:788-870): the Shelf overlay's
+    /// selected-row operations; the palette arm opens the overlay when it
+    /// is not up (the stash-row pattern).
+    ShelfDelete,
+    ShelfRename,
+    ShelfRefresh,
+    ShelfShowDiff,
+    ShelfCompareLocal,
+    ShelfCreatePatch,
+    ShelfCopyPatch,
+    ShelfImportPatches,
+    /// vcs.patch.* rows (historyActions.tsx:899 + patches.tsx:712-861):
+    /// the Apply form's per-row mapping menu over the preview's first
+    /// checked row (the row menu's selection stand-in).
+    PatchShowDiff,
+    PatchBrowseDirectory,
+    PatchSelectBase,
+    PatchMapDirectory,
+    PatchStripDirectory,
+    PatchStripAllDirectories,
+    PatchRestoreDirectory,
+    PatchRestoreAllDirectories,
+    PatchResetMapping,
+    /// vcs.changeMarkers (index.ts:234 editor contribution): the change-
+    /// markers gutter provider — always mounted per pane (editor/mod.rs's
+    /// change_hunks collection), registered inert like vcs.marks (no
+    /// toggle surface exists).
+    ChangeMarkers,
+    /// vcs.dialogs (index.ts:457 overlay): the imperative VCS dialog host
+    /// — the shell mounts each dialog itself (merge/rollback/rebase), no
+    /// host component exists, registered inert.
+    VcsDialogs,
+    /// vcs.resolveConflicts (actions.tsx:1658): open the stopped-operation
+    /// banner — the shell's conflicts surface; the honest notice when no
+    /// conflicted rows stand.
+    ResolveConflicts,
     /// vcs.showStashes (Show Stashes, actions.tsx:1623, residue A): the
     /// Stashes overlay list (palette twin of vcs.unstash).
     ShowStashes,
@@ -1265,8 +1358,7 @@ fn install_vcs(cx: &App) {
     register(cx, spec("vcs.applyPatch", "Apply Patch…", Some("vcsAvailable"), None, ShellAction::OpenApplyPatch));
     // The palette-class ids historyActions.tsx carries (when: VCS): the
     // changelist set, the silent shelf pair, unshelve, the clipboard
-    // patch pair. Row-only ids (vcs.shelf.*, vcs.patch.*) stay
-    // unregistered — the stash rows set that precedent.
+    // patch pair.
     register(
         cx,
         spec(
@@ -1299,6 +1391,157 @@ fn install_vcs(cx: &App) {
             ShellAction::ShelfShowDiffNewTab,
         ),
     );
+    // Round-4: the staging family (staging.ts:23-27, ignoredFiles.ts:6,
+    // actions.tsx:754-845/1556). stageAllTracked / stageWithoutContent /
+    // stashSilently / rollbackUnstaged run on the panel's rows and
+    // checked selection; the two toggles are hidden arg/toggle rows in TS
+    // whose multi-root excluded-repos set and ignored-files visibility
+    // the single-root panel does not carry — registered inert with the
+    // gap stated at the drain.
+    register(
+        cx,
+        spec("vcs.stageAllTracked", "Stage All Tracked", Some("vcsAvailable"), None, ShellAction::StageAllTracked),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.stageWithoutContent",
+            "Stage Without Content",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::StageWithoutContent,
+        ),
+    );
+    register(cx, spec("vcs.stashSilently", "Stash Silently", Some("vcsAvailable"), None, ShellAction::StashSilently));
+    register(
+        cx,
+        spec(
+            "vcs.rollbackUnstaged",
+            "Rollback Unstaged Changes",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::RollbackUnstaged,
+        ),
+    );
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.toggleStagedRepositories".into(),
+            title: "Toggle Repository Inclusion".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            when: Some("vcsAvailable".into()),
+            run: Some(Box::new(move |_| push(ShellAction::ToggleStagedRepositories))),
+            ..Default::default()
+        },
+    );
+    register(
+        cx,
+        spec(
+            "vcs.toggleIgnoredFiles",
+            "Show Ignored Files",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::ToggleIgnoredFiles,
+        ),
+    );
+    // Round-4: the shelf row family (historyActions.tsx:788-870).
+    // delete/rename are hidden arg rows in TS (the shelf list's rows
+    // drive them), registered like the stash rows — the palette arm
+    // lands on the Shelf overlay and the selected row carries the
+    // argument (R1). rename keeps its preset bindings (F2/Shift+F6),
+    // dead until now. refresh/showDiff/compareLocal/createPatch/
+    // copyPatch/importPatches are palette rows.
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.shelf.delete".into(),
+            title: "Delete Shelved Changes".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            run: Some(Box::new(move |_| push(ShellAction::ShelfDelete))),
+            ..Default::default()
+        },
+    );
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.shelf.rename".into(),
+            title: "Rename Shelved Changes…".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            keymap: true,
+            run: Some(Box::new(move |_| push(ShellAction::ShelfRename))),
+            ..Default::default()
+        },
+    );
+    register(cx, spec("vcs.shelf.refresh", "Refresh Shelf", Some("vcsAvailable"), None, ShellAction::ShelfRefresh));
+    register(
+        cx,
+        spec("vcs.shelf.showDiff", "Show Shelved Diff", Some("vcsAvailable"), None, ShellAction::ShelfShowDiff),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.shelf.compareLocal",
+            "Compare Shelved Changes with Local",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::ShelfCompareLocal,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.shelf.createPatch",
+            "Create Patch from Shelved Changes…",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::ShelfCreatePatch,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.shelf.copyPatch",
+            "Copy as Patch to Clipboard",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::ShelfCopyPatch,
+        ),
+    );
+    register(
+        cx,
+        spec("vcs.shelf.importPatches", "Import Patches…", Some("vcsAvailable"), None, ShellAction::ShelfImportPatches),
+    );
+    // Round-4: the patch row family (historyActions.tsx:899 +
+    // patches.tsx:712-861). All hidden arg rows in TS (the Apply form's
+    // mapping menu drives them); registered like the stash rows — the
+    // drain lands on the Patch overlay's apply form and its first
+    // checked preview row stands in for the menu's row argument.
+    for (id, title, action) in [
+        ("vcs.patch.showDiff", "Show Diff", ShellAction::PatchShowDiff),
+        ("vcs.patch.browseDirectory", "Choose Directory…", ShellAction::PatchBrowseDirectory),
+        ("vcs.patch.selectBase", "Select Base File…", ShellAction::PatchSelectBase),
+        ("vcs.patch.mapDirectory", "Map Directory…", ShellAction::PatchMapDirectory),
+        ("vcs.patch.stripDirectory", "Remove Leading Directory", ShellAction::PatchStripDirectory),
+        ("vcs.patch.stripAllDirectories", "Remove All Leading Directories", ShellAction::PatchStripAllDirectories),
+        ("vcs.patch.restoreDirectory", "Restore Leading Directory", ShellAction::PatchRestoreDirectory),
+        ("vcs.patch.restoreAllDirectories", "Restore All Leading Directories", ShellAction::PatchRestoreAllDirectories),
+        ("vcs.patch.resetMapping", "Reset Path Mapping", ShellAction::PatchResetMapping),
+    ] {
+        register(
+            cx,
+            ActionSpec {
+                id: id.into(),
+                title: title.into(),
+                category: Some("Git".into()),
+                hidden: true,
+                run: Some(Box::new(move |_| push(action.clone()))),
+                ..Default::default()
+            },
+        );
+    }
     register(
         cx,
         spec("vcs.changelist.new", "New Changelist…", Some("vcsAvailable"), None, ShellAction::OpenChangelistNew),
@@ -1398,6 +1641,75 @@ fn install_vcs(cx: &App) {
             ShellAction::CompareWithStagedVersion,
         ),
     );
+    // Round-4: the staged-editor comparison family (StagedEditor.tsx:41-43/315,
+    // stagingVersions.ts:7). compareStagedWithLocal/Head read the staged
+    // index text against the working copy / HEAD through the same host
+    // reads the staged siblings use (row scope: the selected staged row,
+    // else the first checked row). showThreeSideDiff and
+    // compareThreeVersions need the three-pane diff view
+    // (ThreePaneDiff.tsx), which the shell's two-pane diff view is not —
+    // the two-sided pair opens instead, declared in the report.
+    register(
+        cx,
+        spec(
+            "vcs.compareStagedWithLocal",
+            "Compare with Local Version",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::CompareStagedWithLocal,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.compareStagedWithHead",
+            "Compare with HEAD",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::CompareStagedWithHead,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.showThreeSideDiff",
+            "Show Three-Side Diff",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::ShowThreeSideDiff,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.compareThreeVersions",
+            "Compare Three Versions",
+            Some("vcsAvailable"),
+            None,
+            ShellAction::CompareThreeVersions,
+        ),
+    );
+    // Round-4: the hunk-inclusion pair (hunkInclusion.ts:89-90, hidden in
+    // compare.tsx:193-194): partial staging of the diff view's selected
+    // lines. The shell has no hunk-granular stage surface (the editor's
+    // stage_lines works on gutter hunks, the diff view has no selection
+    // pipe), so both register inert — the gap is stated here.
+    for (id, title, include) in [
+        ("vcs.includeSelectedLinesInCommit", "Include Selected Lines in Commit", true),
+        ("vcs.excludeSelectedLinesFromCommit", "Exclude Selected Lines from Commit", false),
+    ] {
+        register(
+            cx,
+            ActionSpec {
+                id: id.into(),
+                title: title.into(),
+                category: Some("Git".into()),
+                hidden: true,
+                run: Some(Box::new(move |_| push(ShellAction::IncludeSelectedLinesInCommit(include)))),
+                ..Default::default()
+            },
+        );
+    }
     register(
         cx,
         spec("vcs.revertResolved", "Revert Resolved Changes", Some("vcsAvailable"), None, ShellAction::RevertResolved),
@@ -1427,6 +1739,48 @@ fn install_vcs(cx: &App) {
             run: Some(Box::new(|_| {})),
             ..Default::default()
         },
+    );
+    // vcs.changeMarkers (index.ts:234, editor contribution): the change
+    // markers + blame slot + inline blame bundle. The shell mounts the
+    // change-marks collection per pane (editor/mod.rs's change_hunks) and
+    // the blame strip always-on; there is no per-pane toggle surface to
+    // run, so the id registers inert like vcs.marks (the marks pattern,
+    // declared on the report).
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.changeMarkers".into(),
+            title: "Change Markers".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
+    );
+    // vcs.dialogs (index.ts:457, overlay): the imperative VCS dialog host
+    // (openDialog's stack). The shell mounts each dialog on its own
+    // surface (merge/rollback/rebase overlays), no host component exists
+    // to toggle — registered inert, the gap stated here.
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.dialogs".into(),
+            title: "VCS Dialogs".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
+    );
+    // vcs.resolveConflicts (actions.tsx:1658, showConflictsDialog): the
+    // stopped operation's conflicts view. The shell's conflicts surface
+    // is the merge overlay's banner (the Conflicts group rows and the
+    // Resolve/Continue/Abort controls); OPERATIONS lists the id, so this
+    // registration un-drops the Resolve Conflicts row. No conflicts:
+    // the reference's honest "No merge conflicts" info.
+    register(
+        cx,
+        spec("vcs.resolveConflicts", "Resolve Conflicts…", Some("vcsAvailable"), None, ShellAction::ResolveConflicts),
     );
     // vcs.fetch / vcs.push / vcs.pull (actions.tsx:685/574/599, when VCS):
     // the remote overlay — Fetch runs at once, Push… / Pull… open their
@@ -1467,6 +1821,24 @@ fn install_vcs(cx: &App) {
     );
     register(cx, spec("vcs.rebase.skip", "Skip Commit", Some("vcsAvailable"), None, ShellAction::RebaseSkip));
     register(cx, spec("vcs.rebase.abort", "Abort Rebase", Some("vcsAvailable"), None, ShellAction::RebaseAbort));
+    // Round-4: the merge/cherry-pick/revert control family
+    // (historyActions.tsx:336-368, titles verbatim from ide-host
+    // menu.rs:738/840-843). The banner's run_control is the same op
+    // (controlOperation), so the drain opens the merge overlay's banner
+    // view and runs the control against the stopped operation; the
+    // honest notice fires when nothing of that kind is stopped (the TS
+    // `vcsOperation == …` clause needs a context key the shell does not
+    // publish yet, the plain vcsAvailable gate keeps the no-selection
+    // path honest like the rebase rows above).
+    for (id, title, continue_op, expected) in [
+        ("vcs.merge.abort", "Abort Merge", false, "merge"),
+        ("vcs.cherryPick.continue", "Continue Cherry-Pick", true, "cherry-pick"),
+        ("vcs.cherryPick.abort", "Abort Cherry-Pick", false, "cherry-pick"),
+        ("vcs.revert.continue", "Continue Revert", true, "revert"),
+        ("vcs.revert.abort", "Abort Revert", false, "revert"),
+    ] {
+        register(cx, spec(id, title, Some("vcsAvailable"), None, ShellAction::VcsControl { continue_op, expected }));
+    }
     // Round-2: tags / worktrees / remotes / clone (historyActions.tsx:372,
     // actions.tsx:635-674, worktreeInclude.ts). vcs.deleteTag /
     // vcs.pushTag / vcs.mergeTag are arg-driven and hidden in TS; their
@@ -1840,6 +2212,40 @@ fn install_vcs(cx: &App) {
     for (id, title, action) in log_specs {
         register(cx, spec(id, title, Some("vcsAvailable"), None, ShellAction::HistoryRowAction(action)));
     }
+    // vcs.log.compareBranchTrees (logPaneActions.ts:135, hidden arg
+    // action): the branch comparison tab's Show Branch Diff — the mounted
+    // BranchComparisonEditor of the active comparison tab runs it; the
+    // honest notice when no comparison tab is active.
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.log.compareBranchTrees".into(),
+            title: "Show Branch Diff".into(),
+            category: Some("Git Log".into()),
+            hidden: true,
+            run: Some(Box::new(move |_| push(ShellAction::CompareBranchTrees))),
+            ..Default::default()
+        },
+    );
+    // vcs.log.refresh (historyActions.tsx:412, Meta+R preset): reload the
+    // Git Log pane — the preset binding resolves now (R3).
+    register(
+        cx,
+        spec(
+            "vcs.log.refresh",
+            "Refresh",
+            Some("vcsAvailable || projectOpen || vcsLogFocus"),
+            Some("(vcsAvailable || projectOpen) && (activeToolWindow == git || vcsLogFocus)"),
+            ShellAction::RefreshGitLog,
+        ),
+    );
+    // vcs.runCommitChecks (actions.tsx:484, arg "current" only): the
+    // before-commit checks on the panel's checked rows, results land in
+    // the checks strip like the commit pipeline's own run.
+    register(
+        cx,
+        spec("vcs.runCommitChecks", "Run Commit Checks", Some("vcsAvailable"), None, ShellAction::RunCommitChecks),
+    );
     // vcs.log.* depth family (slice 12, logPaneActions.ts +
     // historyActions.tsx:298-700): the option toggles, toolbar, Branches
     // pane and changed-file ids; commit-scope entries run on the history

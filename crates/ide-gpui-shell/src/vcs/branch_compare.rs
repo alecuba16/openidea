@@ -183,7 +183,7 @@ impl BranchComparisonEditor {
     /// changed files between the two tips (`vcs_diff_revisions`), listed
     /// under the panes; a row opens the file's compare (the FileDiff
     /// event).
-    fn show_branch_diff(&mut self, cx: &mut Context<Self>) {
+    pub fn show_branch_diff(&mut self, cx: &mut Context<Self>) {
         if self._files.is_some() {
             return;
         }
