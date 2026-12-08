@@ -449,6 +449,11 @@ pub struct VcsToolWindow {
     theme: IslandsTheme,
     state: VcsState,
     branch: Option<BranchState>,
+    /// BranchInfo.operation and ahead/behind of the primary repository
+    /// (the widget row beside the branch name, BranchWidget.tsx).
+    operation: Option<String>,
+    ahead: u32,
+    behind: u32,
     /// Drain task while a status load runs; holds it so it is not dropped.
     _load: Option<Task<()>>,
     /// The VcsChanged subscription; `onIdeEvent` of ipc.ts.
@@ -608,6 +613,9 @@ impl VcsToolWindow {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: VcsState::Loading,
             branch: None,
+            operation: None,
+            ahead: 0,
+            behind: 0,
             _load: None,
             _events: None,
             _drain: None,
@@ -709,12 +717,28 @@ impl VcsToolWindow {
         let load = cx.spawn(async move |this, cx| {
             // The banner's data rides the same refresh cycle
             // (store.ts:376-384 refresh loop), never a per-frame call.
+            // The full BranchInfo (operation, ahead/behind) feeds the
+            // titlebar widgets beside the branch name the header shows.
+            let info = {
+                let host_for_info = host.clone();
+                let runtime = host_for_info.runtime.clone();
+                runtime
+                    .spawn(async move {
+                        ide_host::ops::vcs::vcs_branch_info(&host_for_info, WindowRegistry::MAIN, None).await
+                    })
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+            };
             let (state, branch, unavailable) =
                 tokio::join!(load_changes(&host), collect_branch(&host), unavailable::load_unavailable_roots(&host));
             let state = state.unwrap_or_else(|e| VcsState::Failed(e.to_string()));
             let _ = this.update(cx, |vcs: &mut VcsToolWindow, cx| {
                 vcs.state = state;
                 vcs.branch = branch;
+                vcs.operation = info.as_ref().and_then(|i| i.operation.clone());
+                vcs.ahead = info.as_ref().map(|i| i.ahead).unwrap_or(0);
+                vcs.behind = info.as_ref().map(|i| i.behind).unwrap_or(0);
                 vcs.unavailable_roots = unavailable;
                 let rows = match &vcs.state {
                     VcsState::Loaded(groups) => groups.total_files(),
@@ -785,6 +809,32 @@ impl VcsToolWindow {
     /// a fake loaded state.
     pub fn repository_present(&self) -> bool {
         matches!(self.state, VcsState::Loaded(_) | VcsState::Failed(_)) && self.unavailable_roots.is_empty()
+    }
+
+    /// The current branch of the primary repository (collect_branch's
+    /// answer); the titlebar BranchWidget and the header read it.
+    pub fn branch(&self) -> Option<&BranchState> {
+        self.branch.as_ref()
+    }
+
+    /// The stopped operation in progress (BranchInfo.operation through
+    /// operations.tsx inProgress): rebase, merge, cherry-pick, revert or am.
+    pub fn in_progress_operation(&self) -> Option<&str> {
+        self.operation.as_deref().and_then(|op| match op {
+            "rebase" | "merge" | "cherry-pick" | "revert" | "am" => Some(op),
+            _ => None,
+        })
+    }
+
+    /// The conflicted rows count (MergeRebaseWidget's conflicts gate).
+    pub fn conflicted_count(&self) -> usize {
+        self.rows().iter().filter(|row| row.effective_kind() == Some(ChangeKind::Conflicted)).count()
+    }
+
+    /// The primary repository's ahead/behind against its upstream
+    /// (BranchWidget.tsx summarizeBranchSync's counts).
+    pub fn ahead_behind(&self) -> (u32, u32) {
+        (self.ahead, self.behind)
     }
 
     /// The unreachable mapped repositories (the uitest assert's data).

@@ -32,6 +32,7 @@ ide-terminal = { path = "../ide-terminal" }
 ide-vcs = { path = "../ide-vcs" }
 ide-github = { path = "../ide-github" }
 regex.workspace = true
+ide-tools = { path = "../ide-tools" }
 serde.workspace = true
 dunce.workspace = true
 similar = { version = "2.7", default-features = false }

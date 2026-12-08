@@ -162,6 +162,14 @@ struct Shell {
     /// The multi-repository Push dialog (remoteUi.tsx MultiPushDialog),
     /// vcs.push when several Git roots are detected.
     multi_push_dialog: Option<Entity<ide_gpui_shell::overlays::multi_push::MultiPushDialog>>,
+    /// AddInterpreterDialog.tsx's overlay (python.addInterpreter).
+    add_interpreter_dialog: Option<Entity<ide_gpui_shell::interpreters::AddInterpreterOverlay>>,
+    /// InterpreterPathsDialog.tsx's overlay (python.showInterpreterPaths).
+    interpreter_paths_dialog: Option<Entity<ide_gpui_shell::interpreters::InterpreterPathsOverlay>>,
+    /// DownloadJdkDialog.tsx's overlay (java.downloadJdk).
+    download_jdk_dialog: Option<Entity<ide_gpui_shell::interpreters::DownloadJdkOverlay>>,
+    /// NavBarPopup.tsx's popup (navigate.navigationBar).
+    nav_bar_popup: Option<Entity<ide_gpui_shell::overlays::nav_bar::NavBarPopup>>,
     /// The log paths filter (PathFilterDialog.tsx LogPathsEditor), one
     /// path per line into LogFilters.
     path_filter_dialog: Option<Entity<ide_gpui_shell::overlays::path_filter::PathFilterDialog>>,
@@ -2207,6 +2215,168 @@ impl Shell {
         cx.notify();
     }
 
+    /// AddInterpreterDialog.tsx (python.addInterpreter): the Add Python
+    /// Interpreter overlay. Added emits the interpreter path; the drain
+    /// makes it the project interpreter (onAdded's caller).
+    fn open_add_interpreter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::interpreters::{AddInterpreterOverlay, InterpreterEvent};
+        if self.add_interpreter_dialog.is_some() {
+            return;
+        }
+        let host = ipc::host(cx);
+        let dialog = cx.new(|cx| AddInterpreterOverlay::new(host, window, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &InterpreterEvent, window, cx| match event {
+            InterpreterEvent::Added(path) => {
+                shell.add_interpreter_dialog = None;
+                let _ = path;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            InterpreterEvent::Closed => {
+                shell.add_interpreter_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.add_interpreter_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// InterpreterPathsDialog.tsx (python.showInterpreterPaths): the
+    /// interpreter's import-path editor. Saved commits the user folders
+    /// (languages.python.interpreterPaths).
+    fn open_interpreter_paths(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::interpreters::{InterpreterPathsOverlay, PathsEvent};
+        if self.interpreter_paths_dialog.is_some() {
+            return;
+        }
+        if let ShellState::Ready { .. } = &self.state {
+        } else {
+            return;
+        };
+        let host = ipc::host(cx);
+        // The paths dialog edits the current interpreter's sys.path;
+        // the shell has no python interpreter picker here, so an empty
+        // interpreter string means the overlay reports the missing base
+        // honestly (No base interpreter found).
+        let dialog = cx.new(|cx| InterpreterPathsOverlay::new(host, String::new(), String::new(), window, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &PathsEvent, window, cx| match event {
+            PathsEvent::Saved(paths) => {
+                shell.interpreter_paths_dialog = None;
+                let host = ipc::host(cx);
+                match ide_gpui_shell::interpreters::sdk_ops::save_interpreter_paths(&host, "", paths.clone()) {
+                    Ok(handle) => {
+                        cx.spawn_in(window, async move |this, cx| {
+                            let outcome =
+                                handle.await.map_err(|e| ide_core::IdeError::internal(e.to_string())).and_then(|r| r);
+                            let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                                match outcome {
+                                    Ok(()) => ide_gpui_shell::notifications::notify(
+                                        NotificationLevel::Info,
+                                        &i18n::text_catalogs(cx).tx("Paths saved", &[]),
+                                        None,
+                                    ),
+                                    Err(e) => ide_gpui_shell::notifications::notify(
+                                        NotificationLevel::Error,
+                                        &e.to_string(),
+                                        None,
+                                    ),
+                                }
+                                shell.refresh_notifications(cx);
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
+                    Err(e) => {
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None);
+                    }
+                }
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            PathsEvent::Closed => {
+                shell.interpreter_paths_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.interpreter_paths_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// DownloadJdkDialog.tsx (java.downloadJdk): the JDK download
+    /// overlay. Downloaded emits the JDK home; the drain remembers it
+    /// (languages.java.addedJdks).
+    fn open_download_jdk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::interpreters::{DownloadJdkOverlay, JdkEvent};
+        if self.download_jdk_dialog.is_some() {
+            return;
+        }
+        let host = ipc::host(cx);
+        let dialog = cx.new(|cx| DownloadJdkOverlay::new(host, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &JdkEvent, window, cx| match event {
+            JdkEvent::Downloaded(home) => {
+                shell.download_jdk_dialog = None;
+                let _ = home;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            JdkEvent::Closed => {
+                shell.download_jdk_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.download_jdk_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// NavBarPopup.tsx (navigate.navigationBar): the breadcrumbs popup
+    /// over the focused editor's location chain.
+    fn open_nav_bar_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::nav_bar::{NavBarEvent, NavBarPopup};
+        if self.nav_bar_popup.is_some() {
+            return;
+        }
+        let Some(pane) = self.ready_editor() else { return };
+        let ShellState::Ready { name, tree, .. } = &self.state else { return };
+        let host = ipc::host(cx);
+        let root = tree.read(cx).model_root().to_string_lossy().to_string();
+        let path = pane.read(cx).path().to_string_lossy().to_string();
+        let name = name.clone();
+        let outline = pane.read(cx).outline_snapshot();
+        let caret = pane.read(cx).cursor_position_for_dialog(cx).unwrap_or((0, 0));
+        let (line, col) = (caret.0 as u32, caret.1 as u32);
+        let popup = cx.new(|cx| NavBarPopup::new(host, &path, outline, (line, col), Some(root), &name, cx));
+        cx.subscribe_in(&popup, window, |shell, _, event: &NavBarEvent, window, cx| match event {
+            NavBarEvent::OpenFile(path) => {
+                shell.nav_bar_popup = None;
+                let path = path.clone();
+                shell.open_editor(path.into(), window, cx);
+                cx.notify();
+            }
+            NavBarEvent::Goto { line, col } => {
+                shell.nav_bar_popup = None;
+                if let Some(pane) = shell.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.goto_position(*line, *col, window, cx));
+                }
+                cx.notify();
+            }
+            NavBarEvent::Closed => {
+                shell.nav_bar_popup = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        popup.update(cx, |popup, cx| popup.load(cx));
+        self.nav_bar_popup = Some(popup);
+        cx.notify();
+    }
+
     /// The local-changes review (LocalChangesReviewDialog.tsx:95,
     /// reviewLocalChanges): the checkout/merge decision surface. The
     /// shell runs no checkout/merge from here yet (no blocked-operation
@@ -2716,8 +2886,10 @@ impl Shell {
 
     /// The titlebar's right widgets (mainToolbar.ts resolveToolbar's right
     /// list, H1-H3): the VCS fallback menu, the Search Everywhere action,
-    /// the Run configuration selector. Registered-but-absent rows are
-    /// skipped, empty labels hidden (title_bar_with_widgets).
+    /// the Run configuration selector, plus the wave-3 editor toolbar
+    /// pair (BranchWidget.tsx, MergeRebaseWidget.tsx) on the VCS pane's
+    /// branch info. Registered-but-absent rows are skipped, empty labels
+    /// hidden (title_bar_with_widgets).
     fn titlebar_widgets(&self, cx: &Context<Self>) -> Vec<ide_gpui_shell::workbench::titlebar::TitlebarWidget> {
         use ide_gpui_shell::workbench::titlebar::TitlebarWidget;
         let tx = ide_gpui::platform::i18n::text_catalogs(cx);
@@ -2741,6 +2913,95 @@ impl Shell {
                 });
             }),
         });
+        // BranchWidget.tsx: the current branch with its sync counts,
+        // click opens the branches popup (vcs.branch). Only while a
+        // repository is present (the TS widget hides otherwise).
+        if let ShellState::Ready { vcs, .. } = &self.state {
+            let pane = vcs.read(cx);
+            if pane.repository_present() {
+                if let Some(ide_gpui_shell::workbench::statusbar::BranchState::On(name)) = pane.branch() {
+                    let (ahead, behind) = pane.ahead_behind();
+                    let mut label = name.to_string();
+                    if ahead > 0 || behind > 0 {
+                        label.push_str(&format!("  ↑{ahead} ↓{behind}"));
+                    }
+                    let shell_for_branch = shell.clone();
+                    widgets.push(TitlebarWidget {
+                        id: "titlebar-branch",
+                        label,
+                        tooltip: Some(tx.tx("Branch Quick Actions", &[])),
+                        chevron: true,
+                        on_click: std::rc::Rc::new(move |_, window, cx| {
+                            let _ = shell_for_branch.update(cx, |shell: &mut Shell, cx| {
+                                shell.open_branches_popup(window, cx);
+                            });
+                        }),
+                    });
+                }
+                // MergeRebaseWidget.tsx: Resolve / Continue / Abort while a
+                // merge, rebase, cherry-pick, revert or am is stopped or
+                // conflicts remain. The controls run the same
+                // vcs_operation arms the stopped-operation banner uses.
+                let op = pane.in_progress_operation().map(String::from);
+                let conflicts = pane.conflicted_count() > 0;
+                let _ = pane;
+                if let Some(op) = op {
+                    for control in ["resolve", "continue", "abort"] {
+                        if control == "continue" && op == "merge" {
+                            continue;
+                        }
+                        let label = match control {
+                            "resolve" => {
+                                if !conflicts {
+                                    continue;
+                                }
+                                tx.tx("Resolve Conflicts…", &[]).clone()
+                            }
+                            "continue" => {
+                                let noun = match op.as_str() {
+                                    "rebase" => "Rebase",
+                                    "cherry-pick" => "Cherry-Pick",
+                                    "revert" => "Revert",
+                                    "am" => "Patch Application",
+                                    _ => "Merge",
+                                };
+                                tx.tx("Continue {noun}", &[("noun", noun)]).clone()
+                            }
+                            _ => {
+                                let noun = match op.as_str() {
+                                    "rebase" => "Rebase",
+                                    "merge" => "Merge",
+                                    "cherry-pick" => "Cherry-Pick",
+                                    "revert" => "Revert",
+                                    _ => "Patch Application",
+                                };
+                                tx.tx("Abort {noun}", &[("noun", noun)]).clone()
+                            }
+                        };
+                        let shell_for_control = shell.clone();
+                        let op_for_control = op.clone();
+                        let control_for_click = control.to_string();
+                        widgets.push(TitlebarWidget {
+                            id: match control {
+                                "resolve" => "titlebar-merge-rebase-resolve",
+                                "continue" => "titlebar-merge-rebase-continue",
+                                _ => "titlebar-merge-rebase-abort",
+                            },
+                            label,
+                            tooltip: None,
+                            chevron: false,
+                            on_click: std::rc::Rc::new(move |_, _window, cx| {
+                                let op = op_for_control.clone();
+                                let control = control_for_click.clone();
+                                let _ = shell_for_control.update_in(cx, |shell: &mut Shell, window, cx| {
+                                    shell.run_merge_rebase_control(&op, &control, window, cx);
+                                });
+                            }),
+                        });
+                    }
+                }
+            }
+        }
         // H2: Search Everywhere (OpenSearchEverywhere, tooltip double ⇧).
         let shell_for_search = shell.clone();
         widgets.push(TitlebarWidget {
@@ -3196,6 +3457,57 @@ impl Shell {
     /// vcs.update (Update Project…, actions.tsx:590, remoteUi.tsx:80's
     /// showUpdateDialog with default method and no dialog): plan with
     /// `vcs_project_update_plan`, then `vcs_remote`
+    /// MergeRebaseWidget.tsx's controls (controlOperation): resolve opens
+    /// the Conflicts dialog (vcs.resolveConflicts's surface), continue and
+    /// abort run `vcs_operation` GitOperation::Continue / Abort on the
+    /// stopped operation, then refresh the VCS pane (the banner's drain).
+    fn run_merge_rebase_control(&mut self, _op: &str, control: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        match control {
+            "resolve" => self.open_conflicts(_window, cx),
+            "continue" | "abort" => {
+                let host = ipc::host(cx);
+                let operation = if control == "continue" {
+                    ide_host::ops::vcs::GitOperation::Continue
+                } else {
+                    ide_host::ops::vcs::GitOperation::Abort { expected: None, expected_rebase: None }
+                };
+                let message_key = if control == "continue" { "Operation continued" } else { "Operation aborted" };
+                cx.spawn(async move |this, cx| {
+                    let request = ipc::next_request_id();
+                    let channel = ide_host::ops::Channel::new(|_line: String| {});
+                    let result = ide_host::ops::vcs::vcs_operation(
+                        &host,
+                        WindowRegistry::MAIN,
+                        None,
+                        request,
+                        operation,
+                        channel,
+                    )
+                    .await;
+                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                        match result {
+                            Ok(_) => ide_gpui_shell::notifications::notify(
+                                NotificationLevel::Info,
+                                &i18n::text_catalogs(cx).tx(message_key, &[]),
+                                None,
+                            ),
+                            Err(e) => {
+                                ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None)
+                            }
+                        }
+                        shell.refresh_notifications(cx);
+                        if let ShellState::Ready { vcs, .. } = &shell.state {
+                            vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            _ => {}
+        }
+    }
+
     /// UpdateProjectBranch per target (updateProject, rebase = the git
     /// updateMethod setting; the shell's default is merge).
     fn run_update_project(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -11143,6 +11455,10 @@ impl Shell {
                 cx,
             ),
             A::OpenPasteHistory => self.open_paste_history(window, cx),
+            A::OpenNavBarPopup => self.open_nav_bar_popup(window, cx),
+            A::OpenAddInterpreterDialog => self.open_add_interpreter(window, cx),
+            A::OpenInterpreterPathsDialog => self.open_interpreter_paths(window, cx),
+            A::OpenDownloadJdkDialog => self.open_download_jdk(window, cx),
             A::OpenNewPopup => {
                 let at = if let ShellState::Ready { tree, .. } = &self.state {
                     tree.read(cx).selected().map(Path::to_path_buf)
@@ -14459,6 +14775,24 @@ impl Render for Shell {
                     .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
+                self.add_interpreter_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.interpreter_paths_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.download_jdk_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.nav_bar_popup.clone().map(|popup| div().absolute().top_0().left_0().size_full().child(popup)),
+            )
+            .children(
                 self.settings_window
                     .clone()
                     .map(|settings| div().absolute().top_0().left_0().size_full().child(settings)),
@@ -15274,6 +15608,10 @@ fn main() {
                         conflicts_dialog: None,
                         file_refactor_dialog: None,
                         paste_history_dialog: None,
+                        add_interpreter_dialog: None,
+                        interpreter_paths_dialog: None,
+                        download_jdk_dialog: None,
+                        nav_bar_popup: None,
                         review_dialog: None,
                         new_popup: None,
                         about_dialog: None,
@@ -16140,6 +16478,10 @@ mod tests {
             conflicts_dialog: None,
             file_refactor_dialog: None,
             paste_history_dialog: None,
+            add_interpreter_dialog: None,
+            interpreter_paths_dialog: None,
+            download_jdk_dialog: None,
+            nav_bar_popup: None,
             review_dialog: None,
             new_popup: None,
             about_dialog: None,

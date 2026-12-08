@@ -8,6 +8,7 @@ pub mod date_range;
 pub mod file_refactor;
 pub mod local_changes_review;
 pub mod multi_push;
+pub mod nav_bar;
 pub mod new_popup;
 pub mod paste_history;
 pub mod path_filter;
