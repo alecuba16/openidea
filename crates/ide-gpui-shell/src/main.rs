@@ -5325,7 +5325,10 @@ impl Shell {
                     cx.notify();
                 }
                 ide_gpui_shell::vcs::clone::CloneEvent::Failed { message } => {
-                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                    // cloneFinished's error arm (clone.tsx:212): the title
+                    // catalogs, the body carries the raw error.
+                    let title = ide_gpui::platform::i18n::text_catalogs(cx).tx("Clone failed", &[]).to_string();
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(message.clone()));
                     shell.refresh_notifications(cx);
                     cx.notify();
                 }
@@ -13452,6 +13455,17 @@ impl Shell {
             A::CloseTab => self.close_active_tab(window, cx),
             A::NextTab => self.cycle_tab(1, window, cx),
             A::PrevTab => self.cycle_tab(-1, window, cx),
+            // editor.goToTab1-9 / editor.goToLastTab: activate the strip
+            // position (goToTab, actions.ts:971-976).
+            A::GoToTab(position) => {
+                let next = match &mut self.state {
+                    ShellState::Ready { tabs, .. } => tabs.activate_at(position),
+                    _ => None,
+                };
+                if let Some(next) = next {
+                    self.open_editor(next, window, cx);
+                }
+            }
             A::OpenSearchEverywhere => self.open_search_everywhere(window, cx),
             A::OpenSearchEverywhereOn(category) => {
                 if self.search_everywhere.is_none() {

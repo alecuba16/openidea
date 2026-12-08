@@ -7337,5 +7337,21 @@
   "Resolve…": "Resolve…",
   "Usages": "Usages",
   "new remote branch": "new remote branch",
-  "Cannot access the clipboard": "Cannot access the clipboard"
+  "Cannot access the clipboard": "Cannot access the clipboard",
+  "Select Tab 1": "Select Tab 1",
+  "Select Tab 2": "Select Tab 2",
+  "Select Tab 3": "Select Tab 3",
+  "Select Tab 4": "Select Tab 4",
+  "Select Tab 5": "Select Tab 5",
+  "Select Tab 6": "Select Tab 6",
+  "Select Tab 7": "Select Tab 7",
+  "Select Tab 8": "Select Tab 8",
+  "Select Tab 9": "Select Tab 9",
+  "Select Last Tab": "Select Last Tab",
+  "Worked {duration}": "Worked {duration}",
+  "1 other action": "1 other action",
+  "{count} other actions": "{count} other actions",
+  "{done}/{total} steps": "{done}/{total} steps",
+  "Clone failed": "Clone failed",
+  "Move to a New File…": "Move to a New File…"
 }
