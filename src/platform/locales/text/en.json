@@ -7264,5 +7264,8 @@
   "No TODO items found": "No TODO items found",
   "Search settings": "Search settings",
   "Settings scope": "Settings scope",
-  "No settings found": "No settings found"
+  "No settings found": "No settings found",
+  "Today": "Today",
+  "Yesterday": "Yesterday",
+  "Cannot open file": "Cannot open file"
 }

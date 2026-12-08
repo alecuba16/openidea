@@ -219,7 +219,12 @@ pub(crate) fn render_strip(
     // color drives bg (rendered at 20% mix, transparent here for the
     // idle ghost), foreground the ink, hover the hover bg.
     let icon_variant = |cx: &App| {
-        ButtonCustomVariant::new(cx).color(p.danger.alpha(0.)).foreground(p.fg_muted).hover(p.bg_toolbar_hover)
+        ButtonCustomVariant::new(cx)
+            .color(p.danger.alpha(0.))
+            .foreground(p.fg_muted)
+            .hover_foreground(p.fg_strong)
+            .hover(p.bg_toolbar_hover)
+            .active(p.bg_toolbar_pressed)
     };
 
     // Input.module.css .framed (:23-34) + .searchField (:52-58): the pill

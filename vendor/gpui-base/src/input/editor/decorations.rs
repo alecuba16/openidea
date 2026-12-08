@@ -1,7 +1,7 @@
 use crate::input::{EditorMode, InputModeKind, TextareaExtras};
 use std::{collections::BTreeMap, ops::Range};
 
-use gpui::{App, Context, HighlightStyle, Hsla, Pixels, WeakEntity};
+use gpui::{App, Context, HighlightStyle, Hsla, Pixels, SharedString, WeakEntity};
 use ropey::Rope;
 use sum_tree::Bias;
 
@@ -118,6 +118,82 @@ impl GutterDecoration {
     pub fn with_folded_color(mut self, color: Hsla) -> Self {
         self.folded_color = Some(color);
         self
+    }
+}
+
+/// A per-row text label painted in the gutter's annotation lane, left of the
+/// line numbers: CodeMirror's blame "annotate" column. The label carries its
+/// own ink, and `background` tints the whole row of the lane.
+///
+/// The row is a zero-based buffer row, not a tracked range: annotations follow
+/// their subject, not edits, so the owner re-sets the collection after a doc
+/// change the way CodeMirror's gutter re-asks its marker field.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct GutterAnnotation {
+    row: usize,
+    label: SharedString,
+    ink: Option<Hsla>,
+    background: Option<Hsla>,
+}
+
+impl GutterAnnotation {
+    /// An empty annotation for `row`, which reserves its lane without ink.
+    pub fn new(row: usize) -> Self {
+        Self { row, label: "".into(), ink: None, background: None }
+    }
+
+    /// The zero-based buffer row.
+    pub fn row(&self) -> usize {
+        self.row
+    }
+
+    /// The label text; empty paints nothing.
+    pub fn label(&self) -> &SharedString {
+        &self.label
+    }
+
+    /// The application ink override, or `None` for the editor fallback.
+    pub fn ink(&self) -> Option<Hsla> {
+        self.ink
+    }
+
+    /// The row's lane background tint, or `None`.
+    pub fn background(&self) -> Option<Hsla> {
+        self.background
+    }
+
+    /// Set the label text.
+    pub fn with_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    /// Set the ink instead of the editor fallback.
+    pub fn with_ink(mut self, ink: Hsla) -> Self {
+        self.ink = Some(ink);
+        self
+    }
+
+    /// Set the row's lane background tint.
+    pub fn with_background(mut self, background: Hsla) -> Self {
+        self.background = Some(background);
+        self
+    }
+}
+
+/// The whole annotation lane of one editor, set at once after the underlying
+/// data changes. A plain slot, not an id-keyed collection: the lane paints one
+/// subject (the blame), so one owner replaces it whole.
+#[derive(Clone, Debug, Default)]
+pub struct GutterAnnotations {
+    pub(crate) rows: Vec<GutterAnnotation>,
+}
+
+impl GutterAnnotations {
+    /// The rows painted, in order; the lane is hidden while empty.
+    pub fn rows(&self) -> &[GutterAnnotation] {
+        &self.rows
     }
 }
 
@@ -1035,6 +1111,16 @@ impl InputBaseState<EditorMode> {
             self.extras.gutter_decorations_width = width;
             cx.notify();
         }
+    }
+
+    /// Replace the whole gutter annotation lane, left of the line numbers.
+    ///
+    /// Rows are zero-based buffer rows; an empty vec hides the lane and frees
+    /// its width. The lane is skipped while line numbers are hidden. Labels
+    /// are re-shaped every frame, so a theme or font change repaints them.
+    pub fn set_gutter_annotations(&mut self, rows: Vec<GutterAnnotation>, cx: &mut Context<Self>) {
+        self.extras.gutter_annotations.rows = rows;
+        cx.notify();
     }
 }
 
