@@ -30,7 +30,11 @@ binding in `history/mod.rs` that fish's lane introduced (found by merged clippy)
 - Tip `d6d42d1e9` (W4-10+3+7): `mergedW4-3+7+10-{fmt,clippy}.log` EXIT=0;
   `mergedW4-3+7+10-nextest.log` 10024/10027, 3 failures = known environmental
   set (agent_automations pair, ide-sdk virtualenv; both pass isolated).
-- Tip `471d18b95` (W4-4): `mergedW4-4-{fmt,clippy,nextest}.log`.
+- Tip `471d18b95` (W4-4): `mergedW4-4-{fmt,clippy,nextest}.log` fmt EXIT=0,
+  clippy EXIT=0, battery 10025/10030, 5 failures all environmental
+  (agent_automations pair, ide-sdk virtualenv known; ide-svn timeout test and
+  ide-host phpstan test load flakes, both EXIT=0 isolated in
+  `mergedW4-4-recheck-{svn,phpstan}.log`).
 
 ## Locale ledger
 
