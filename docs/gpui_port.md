@@ -416,6 +416,35 @@ _browser slots), dialogs_render, panels (working copies format check
   Reports recheck-{s,t,u}.md under editor-parity-quorum evidence
   dir. Protocol repeats: basis -> ruling -> fix rounds -> fresh
   quorum until certified. 30-min cadence armed.
+  EDITOR BASIS FOLDED (2026-12-08): denominator RULED 122
+  user-invocable editor.* action ids (fold-basis.md). Census spread
+  S 138 / T 118 / U 124 reconciled by source-verified evidence: ox
+  matrix consensus 122, union 127, five disputed ids ruled OUT (2
+  LSP client commands triggerParameterHints/triggerSuggest, 3
+  settings/status keys renderDocComments/breadcrumbs/stickyLines).
+  Basis: 15 REGISTERED, 107 MISSING (86 preset-bound dead bindings
+  resolving to ExecuteError::NotFound per dispatch.rs:563-565, 21
+  no-trace), 1 SURFACE-WITHOUT-ID (editor.gotoLine overlay id,
+  navigate.gotoLine carries the chain), 0 BROKEN CHAIN. Save parity
+  rides file.save (no editor.save* id in TS). Extra findings for the
+  fix lane: motions.rs gesture helpers and completion.rs
+  accept_command ported-but-unwired. Fix list missing-107.txt.
+  EDITOR FIX LANE 1 LANDED (2026-12-08): builder pig registered all
+  107 missing ids in worktree editorfix1, lane commit 44a11bf7f,
+  merged cb1a6e8e5. Split: 55 real chains (kit motion dispatch
+  editor.up/down/left/right plus WithSelection twins, line/text
+  start/end, page motions, cloneCaretAbove/Below, scroll family,
+  matchBrace, swapSelectionBoundaries, selectLine, toggleSoftWrap,
+  toggleWhitespaces, font zoom family, copy family, tab close
+  family via tabs.rs), 52 hidden inert with honest group notices
+  (marks precedent, addOrRemoveCaret style at mod.rs:1726). Drain
+  arms in main.rs, dispatch in editor/motions.rs:126-157. Lane
+  gates green (fmt 0, clippy 0, shell nextest 1483/1483). Merged
+  tree gates: fmt 0, clippy 0 (only known authors-manifest warning),
+  full battery no-fail-fast 9912/9916 passed, 4 failed all
+  pre-existing (agent_automations pair plus scheduled_runs, both
+  failing in pre-session a1-nav logs too, ide-sdk virtualenv). Shell
+  suite fully green. Round-2 quorum V/W/X vs cb1a6e8e5 PENDING.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
