@@ -646,6 +646,27 @@ _browser slots), dialogs_render, panels (working copies format check
   certified by fresh unanimous quorums. Cadence cancelled. Next:
   UX/UI parity reviewer round (USER directive, design staged at
   uxui-parity-round/round-design.md).
+  UX/UI PARITY ROUND DELIVERED (2026-12-08, fold at
+  uxui-parity-round/fold-round.md): NOT unanimous — UXC PASS
+  (LOOP REFUTED idle 0.4-0.7%, LEAK REFUTED footprint 141MB
+  flat, UTF-16 fix holds, no exit-134), UXA PASS with findings
+  (token layer byte-clean 769/804 exact, both themes runtime
+  byte-exact, layout ok; white native titlebar in dark theme
+  main.rs:12628-12631, stray blank 500x500 window at launch
+  confirmed twice), UXB FAIL with 4 adjudicated classes: F2
+  Escape cannot close goto/settings dialogs (weak EDITOR_WHEN on
+  editor.inlineCompletion.dismiss, actions/mod.rs:1344), F3 bare
+  Enter globally consumed by ungated editor.pasteHistory.paste
+  (:1891), F4 55 preset-bound ids via ungated hidden_spec swallow
+  keys in wrong contexts (our dbfix rows follow the pre-existing
+  ungated pattern; db.rename Shift+F6, db.goToDdl Cmd+B), F4b SE
+  page keys modifier-blind (search_everywhere/mod.rs:1156).
+  F1 scope gap: 94 keymap-bound TS actions unregistered, silently
+  dead shortcuts (dispatch.rs:174) — outside the five certified
+  areas, waves-plan backlog (list: uxb-keymap-unregistered.md).
+  Parity scoreboard UNCHANGED: every certified id resolves; the
+  defects are key-gating and windowing, which id-parity did not
+  measure. Fix lanes vs report-only: USER decision next.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
