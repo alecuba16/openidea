@@ -9087,6 +9087,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use ide_gpui_shell::actions::RerunPane;
         use ide_gpui_shell::actions::ShellAction as A;
         match action {
             A::OpenSettings => self.open_settings(window, cx),
@@ -11615,6 +11616,71 @@ impl Shell {
             // them the same way (spec run = no-op, drain = no-op), the
             // gap is declared at the registration.
             A::ChangeMarkers | A::VcsDialogs => {}
+            // file.saveAs (project-tree/actions.ts:505): the port has no
+            // save-as dialog, so the arm chains the same save sweep
+            // file.save runs (visible pane + host sweep) instead of lying
+            // with a no-op.
+            A::SaveActiveDocAs => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.request_save(window, cx));
+                }
+                if let Some(host) = ide_gpui::platform::ipc::try_host(cx) {
+                    ide_gpui_shell::editor::save_all::sweep_dirty_docs(&host);
+                }
+            }
+            // find.rerun / usages.rerun / github.refresh: the named pane's
+            // own rerun button. Find's run is private to the pane (the
+            // input owns it), so the arm focuses the input's autofocus
+            // handle and lets the kit re-run; Usages reruns its last query
+            // (usages/mod.rs:315); Github reloads the list (list.rs:344).
+            A::RerunSearchPane(pane_kind) => match pane_kind {
+                RerunPane::Find => {
+                    if let ShellState::Ready { find, .. } = &self.state {
+                        let handle = find.read(cx).autofocus_handle(cx);
+                        window.focus(&handle, cx);
+                    }
+                }
+                RerunPane::Usages => {
+                    if let Some(usages) = self.usages.clone() {
+                        usages.update(cx, |pane, cx| pane.rerun(window, cx));
+                    }
+                }
+                RerunPane::Github => {
+                    if let ShellState::Ready { github, .. } = &self.state {
+                        github.update(cx, |pane, cx| pane.refresh(cx));
+                    }
+                }
+            },
+            // navigate.findAction (search/index.ts:399) / navigate.searchText
+            // (search/index.ts:406): Search Everywhere on the category the
+            // TS row picks (All hosts the action rows, Content the text).
+            A::OpenSearchEverywhereActions => {
+                self.open_search_everywhere_on(SeCategory::All, window, cx);
+            }
+            A::OpenSearchEverywhereText => {
+                self.open_search_everywhere_on(SeCategory::Content, window, cx);
+            }
+            // window.toggleFullScreen (sharedWindowActions.ts:25): the
+            // OS toggle, straight through GPUI's platform call.
+            A::WindowToggleFullScreen => {
+                window.toggle_fullscreen();
+            }
+            // window.nextTab / window.previousTab (app/windows.ts:672/:679):
+            // the editor tab cycle, the same funnel editor.nextTab takes.
+            A::WindowNextTab(forward) => {
+                self.cycle_tab(i32::from(forward) * 2 - 1, window, cx);
+            }
+            // toolwindow.hideAll (toolwindows/actions.ts:230): the port's
+            // docks are single-slot, so hiding all is clearing every slot
+            // and handing focus back to the editor (hideToolWindows shape).
+            A::HideAllToolWindows => {
+                self.bottom_window = None;
+                self.right_window = None;
+                self.left_window = LeftWindow::Project;
+                self.structure_visible = false;
+                self.focus_editor_after_dock_hide(window, cx);
+                cx.notify();
+            }
         }
     }
 

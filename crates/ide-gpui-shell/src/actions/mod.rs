@@ -857,9 +857,41 @@ pub enum ShellAction {
     /// db.toggleInEditorResults (index.ts:469): the settings toggle the
     /// console toolbar reads.
     DbToggleInEditorResults,
+    /// file.saveAs (project-tree/actions.ts:505): Save All with a path
+    /// pick; the port has no save-as dialog, the closest honest behavior
+    /// is the save sweep.
+    SaveActiveDocAs,
+    /// find.rerun (search/index.ts:472) / usages.rerun (code-insight/index.ts:163)
+    /// / github.refresh (index.ts:221): rerun the active search of the
+    /// pane the id names, resolved at the drain.
+    RerunSearchPane(RerunPane),
+    /// navigate.findAction (search/index.ts:399): Search Everywhere on the
+    /// actions category.
+    OpenSearchEverywhereActions,
+    /// navigate.searchText (search/index.ts:406): Search Everywhere on the
+    /// text category.
+    OpenSearchEverywhereText,
+    /// window.toggleFullScreen (sharedWindowActions.ts:25): the OS
+    /// fullscreen toggle on this window.
+    WindowToggleFullScreen,
+    /// window.nextTab / window.previousTab (windows.ts:672/:679): cycle
+    /// editor tabs, the same route editor.nextTab/prevTab take.
+    WindowNextTab(bool),
+    /// toolwindow.hideAll (toolwindows/actions.ts:230): hide every docked
+    /// tool window, the port's single-slot docks to None.
+    HideAllToolWindows,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
+
+/// Which rerunning pane a `RerunSearchPane` targets (find.rerun /
+/// usages.rerun / github.refresh, one id each).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RerunPane {
+    Find,
+    Usages,
+    Github,
+}
 
 /// Queue an intent from a `run` handler. One keystroke dispatches at a
 /// time, so the lock is uncontended; poisoned means a handler panicked
@@ -962,6 +994,7 @@ pub fn install(cx: &mut App) {
     install_agents(cx);
     install_database(cx);
     install_view(cx);
+    install_f1_registry(cx);
 }
 
 /// The toolwindow.* family, the settings row and the run config chooser
@@ -4138,6 +4171,443 @@ fn install_view(cx: &App) {
     register(cx, spec("view.zoomIn", "Zoom In IDE", None, None, ShellAction::ZoomIn));
     register(cx, spec("view.zoomOut", "Zoom Out IDE", None, None, ShellAction::ZoomOut));
     register(cx, spec("view.resetZoom", "Reset IDE Zoom", None, None, ShellAction::ResetZoom));
+}
+
+/// The F1 census: 94 intellij-macos-bound ids that TS registers in src/
+/// but the shell registry lacked, so their preset keystrokes resolved to
+/// nothing (UXB's keymap-unregistered finding). Source of truth per id is
+/// the TS registration site cited on the row: `when`/`keyWhen` verbatim
+/// (helper-built registrations expand their helper's template). Rows with
+/// a shell behavior chain via spec + ShellAction (drain arm in main.rs);
+/// the rest register hidden and inert, the notice names the surface the
+/// shell lacks. Unpublished context keys evaluate false
+/// (WhenExpr::evaluate), so a gate the port never publishes reads false
+/// and the binding passes through instead of swallowing the key.
+fn install_f1_registry(cx: &App) {
+    // agents.sendToAgent (agents/index.ts:515): the @-reference pickup; no
+    // agent-message surface exists in the shell to reference into.
+    register(cx, hidden_spec_when("agents.sendToAgent", "Send to Agent", "projectOpen"));
+    // agents.taskSwitcher (taskActions.ts:379): the task-switcher overlay;
+    // the port has no overlay chooser (only one agent task context).
+    register(cx, hidden_spec("agents.taskSwitcher", "Task Switcher"));
+    // analyze.inspectFile (analysis/index.ts:71): the inspections dialog.
+    register(cx, hidden_spec_when("analyze.inspectFile", "Inspect Current File", "projectOpen && textEditorActive"));
+    // build.* (build/index.ts:81/:101/:115/:130/:143, WHEN :33): the
+    // shell has no build-run integration (no Build pane), the gap is
+    // declared here.
+    for (id, title) in [
+        ("build.buildProject", "Build Project"),
+        ("build.buildModule", "Build Module"),
+        ("build.compileFile", "Recompile"),
+        ("build.rebuildProject", "Rebuild Project"),
+        ("build.buildArtifacts", "Build Artifacts"),
+    ] {
+        register(cx, hidden_spec_when(id, title, "projectOpen && !build.running"));
+    }
+    // code.insertLiveTemplate / surroundWith / surroundWithLiveTemplate
+    // (templates/index.ts:190/:201/:214, EDITOR_WHEN :36): the live-template
+    // engine has no shell surface (no template registry).
+    for (id, title) in [
+        ("code.insertLiveTemplate", "Insert Live Template…"),
+        ("code.surroundWith", "Surround With…"),
+        ("code.surroundWithLiveTemplate", "Surround with Live Template…"),
+    ] {
+        register(
+            cx,
+            hidden_spec_when(id, title, "textEditorActive && !editorReadOnly && (editorFocus || !toolWindowFocus)"),
+        );
+    }
+    // code.cycleCase (core/actions.ts:1535 via edit, diffText :909-913).
+    register(
+        cx,
+        hidden_spec_when(
+            "code.cycleCase",
+            "Cycle Identifier Case",
+            "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus || diffEditorFocus || embeddedEditorFocus",
+        ),
+    );
+    // code.optimizeImports (lsp/actions.ts:443 via editorAction :274-282,
+    // EDITOR_WHEN lsp/actions.ts:51): the organize-imports LSP call.
+    register(cx, hidden_spec_when("code.optimizeImports", "Optimize Imports", EDITOR_WHEN));
+    // code.deleteLine (core/actions.ts:1066 via edit).
+    register(
+        cx,
+        hidden_spec_when(
+            "code.deleteLine",
+            "Delete Line",
+            "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus || diffEditorFocus || embeddedEditorFocus",
+        ),
+    );
+    // code.saveAsLiveTemplate (templates/index.ts:227).
+    register(
+        cx,
+        hidden_spec_when(
+            "code.saveAsLiveTemplate",
+            "Save as Live Template…",
+            "textEditorActive && editorHasSelection && (editorFocus || !toolWindowFocus)",
+        ),
+    );
+    // code.reformat (lsp/actions.ts:382 via editorAction).
+    register(cx, hidden_spec_when("code.reformat", "Reformat Code", EDITOR_WHEN));
+    // code.copyAsPlainText / copyAsRichText (core/actions.ts:1168/:1173
+    // via caret, diffText :909-913): the rich/plain clipboard variants.
+    for (id, title) in [("code.copyAsPlainText", "Copy as Plain Text"), ("code.copyAsRichText", "Copy as Rich Text")] {
+        register(
+            cx,
+            hidden_spec_when(
+                id,
+                title,
+                "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus || diffEditorFocus || embeddedEditorFocus",
+            ),
+        );
+    }
+    // code.commentLine (core/actions.ts:1062 via edit): Meta+/ re-enters
+    // the kit through the gate, as the other text motions do.
+    register(
+        cx,
+        hidden_spec_when(
+            "code.commentLine",
+            "Comment with Line Comment",
+            "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus || diffEditorFocus || embeddedEditorFocus",
+        ),
+    );
+    // coverage.manageReports (coverage/index.ts:67): the coverage report
+    // manager overlay; no coverage surface exists in the shell.
+    register(cx, hidden_spec_when("coverage.manageReports", "Manage Coverage Reports…", "projectOpen"));
+    // file.projectStructure (settings/index.ts:100): the Project Structure
+    // dialog; the port has no module/facet model to structure.
+    register(cx, hidden_spec("file.projectStructure", "Project Structure…"));
+    // file.saveAs (project-tree/actions.ts:505): Save All with a path pick;
+    // the port has no save-as dialog, the drain chains the save sweep
+    // (the same honesty as SaveActiveDoc's arm).
+    register(cx, spec("file.saveAs", "Save As…", Some("textEditorActive"), None, ShellAction::SaveActiveDocAs));
+    // file.reloadFromDisk (core/actions.ts:1598): the revert-from-disk
+    // flow needs the host file-watch diff the port does not own.
+    register(cx, hidden_spec_when("file.reloadFromDisk", "Reload from Disk", "projectOpen"));
+    // find.rerun (search/index.ts:472): the Find pane's rerun button.
+    register(
+        cx,
+        spec(
+            "find.rerun",
+            "Rerun Search",
+            Some("projectOpen && activeToolWindow == 'find'"),
+            None,
+            ShellAction::RerunSearchPane(RerunPane::Find),
+        ),
+    );
+    // find.popup.* (search/index.ts:512-523): keys of the Find in Files
+    // popup; findPopupOpen never publishes in the port (no find popup),
+    // so the gates read false and the chords pass through.
+    for (id, title) in [
+        ("find.popup.nextResult", "Next Result"),
+        ("find.popup.previousResult", "Previous Result"),
+        ("find.popup.openResult", "Open Result"),
+        ("find.popup.recentSearches", "Recent Searches"),
+    ] {
+        register(cx, hidden_spec_when(id, title, "findPopupOpen"));
+    }
+    // find.recentUsages (code-insight/index.ts:154): the recent-usage
+    // searches popup; the port's usages pane keeps no history.
+    register(cx, hidden_spec_when("find.recentUsages", "Recent Find Usages", "projectOpen"));
+    // find.replaceInPath (search/index.ts:500): the Replace in Files
+    // popup; the port's find strip owns replace-in-file only.
+    register(cx, hidden_spec_when("find.replaceInPath", "Replace in Files…", "projectOpen"));
+    // github.pullRequest.toggleViewed (github/index.ts:337, CONNECTED
+    // :36, handlerContextKey toolwindow/handlers.ts:30).
+    register(
+        cx,
+        hidden_spec_when(
+            "github.pullRequest.toggleViewed",
+            "Toggle viewed/not viewed state",
+            "projectOpen && githubConnected && (github.toggleViewed || githubReviewDiff)",
+        ),
+    );
+    // github.pullRequest.timeline.refresh (github/index.ts:274).
+    register(
+        cx,
+        hidden_spec_gated(
+            "github.pullRequest.timeline.refresh",
+            "Refresh Timeline",
+            "projectOpen && githubConnected && githubTimelineActive",
+            "editorAreaFocus",
+        ),
+    );
+    // github.refresh (github/index.ts:221): the Pull Requests pane's
+    // reload, the same route the pane's own activation runs.
+    register(
+        cx,
+        spec(
+            "github.refresh",
+            "Refresh Pull Requests List",
+            Some("projectOpen"),
+            Some("activeToolWindow == 'pullRequests' && githubPrTab == 'list'"),
+            ShellAction::RerunSearchPane(RerunPane::Github),
+        ),
+    );
+    // github.pullRequest.refresh (github/index.ts:265).
+    register(
+        cx,
+        hidden_spec_gated(
+            "github.pullRequest.refresh",
+            "Refresh Pull Request",
+            "projectOpen && githubConnected",
+            "activeToolWindow == 'pullRequests' && githubPrTab == 'pr'",
+        ),
+    );
+    // github.issue.refresh (github/index.ts:107).
+    register(
+        cx,
+        hidden_spec_gated(
+            "github.issue.refresh",
+            "Refresh Issues List",
+            "projectOpen",
+            "activeToolWindow == 'githubIssues'",
+        ),
+    );
+    // graphql.runQuery (graphql/index.ts:110): the GraphQL client.
+    register(cx, hidden_spec_when("graphql.runQuery", "Execute GraphQL", "editorTextFocus && editorLangId == graphql"));
+    // http.runAll / http.runRequest (http-client/index.ts:272/:237): the
+    // HTTP client's request runner.
+    register(cx, hidden_spec_when("http.runAll", "Run All HTTP Requests in File", "editorLangId == http"));
+    register(
+        cx,
+        hidden_spec_when("http.runRequest", "Run HTTP Request at Caret", "editorTextFocus && editorLangId == http"),
+    );
+    // image.* (viewers/index.ts:54-62 image helper): imageViewerFocus
+    // never publishes (no image viewer in the port), the chords pass
+    // through.
+    for (id, title) in [
+        ("image.zoomIn", "Zoom In"),
+        ("image.zoomOut", "Zoom Out"),
+        ("image.actualSize", "Actual Size"),
+        ("image.fitToWindow", "Fit Zoom to Window"),
+        ("image.toggleChessboard", "Show Chessboard"),
+    ] {
+        register(cx, hidden_spec_gated(id, title, "imageViewerActive", "imageViewerFocus"));
+    }
+    // markdown.editorOnly / editorAndPreview / previewOnly (viewers/index.ts:101-107
+    // mode helper): the markdown preview split; no preview surface in the
+    // port.
+    for (id, title) in [
+        ("markdown.editorOnly", "Editor Only"),
+        ("markdown.editorAndPreview", "Editor and Preview"),
+        ("markdown.previewOnly", "Preview Only"),
+    ] {
+        register(cx, hidden_spec_when(id, title, "textEditorActive"));
+    }
+    // markdown.preview.*FontSize (previewFontActions.ts:7-21): the focused
+    // preview's zoom keys; markdownPreviewFocus never publishes.
+    register(
+        cx,
+        hidden_spec_gated(
+            "markdown.preview.increaseFontSize",
+            "Increase Preview Font Size",
+            "markdownPreviewFocus",
+            "markdownPreviewFocus",
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_gated(
+            "markdown.preview.decreaseFontSize",
+            "Decrease Preview Font Size",
+            "markdownPreviewFocus",
+            "markdownPreviewFocus",
+        ),
+    );
+    // navigate.superMethod (navigation/index.ts:312 via editorAction,
+    // EDITOR_WHEN navigation/index.ts:32).
+    register(cx, hidden_spec_when("navigate.superMethod", "Super Method", EDITOR_WHEN));
+    // navigate.implementation (lsp/actions.ts:477 gotoAction).
+    register(cx, hidden_spec_when("navigate.implementation", "Go to Implementation(s)", EDITOR_WHEN));
+    // navigate.findAction (search/index.ts:399): the actions palette; the
+    // drain chains SE on its All tab, which hosts the action rows.
+    register(cx, spec("navigate.findAction", "Find Action…", None, None, ShellAction::OpenSearchEverywhereActions));
+    // navigate.navigationBar (core/actions.ts:1790): the breadcrumbs popup;
+    // the port renders a static breadcrumb strip with no popup.
+    register(
+        cx,
+        ActionSpec {
+            key_when: Some("!popupOpen".into()),
+            ..hidden_spec_when("navigate.navigationBar", "Jump to Navigation Bar", "projectOpen")
+        },
+    );
+    // navigate.toggleBookmark1 (search/index.ts:608-615 digit loop): the
+    // mnemonic bookmark rows; the port's bookmarks carry no mnemonics.
+    register(cx, hidden_spec_when("navigate.toggleBookmark1", "Toggle Bookmark 1", "projectOpen && textEditorActive"));
+    // navigate.toggleBookmarkWithMnemonic (search/index.ts:596).
+    register(
+        cx,
+        hidden_spec_when(
+            "navigate.toggleBookmarkWithMnemonic",
+            "Toggle Bookmark with Mnemonic",
+            "projectOpen && textEditorActive",
+        ),
+    );
+    // navigate.selectIn (project-tree/actions.ts:272, OPEN :72): the Select
+    // In popup; no popup chooser in the port.
+    register(cx, hidden_spec_when("navigate.selectIn", "Select In…", "projectOpen"));
+    // navigate.showFilePath (project-tree/actions.ts:520).
+    register(cx, hidden_spec_when("navigate.showFilePath", "File Path", "projectOpen"));
+    // navigate.searchText (search/index.ts:406): SE on the Text tab.
+    register(
+        cx,
+        spec(
+            "navigate.searchText",
+            "Search Text Everywhere",
+            Some("projectOpen"),
+            None,
+            ShellAction::OpenSearchEverywhereText,
+        ),
+    );
+    // notebook.runCellInsertBelow (notebook/runCell.ts:98): no insert-below
+    // behavior on the port's notebook runner.
+    register(cx, hidden_spec("notebook.runCellInsertBelow", "Run Cell and Insert Below"));
+    // python.console.executeSelection (python-console/index.ts:34).
+    register(
+        cx,
+        hidden_spec_gated(
+            "python.console.executeSelection",
+            "Execute Selection in Python Console",
+            "editorLangId == python",
+            "editorTextFocus",
+        ),
+    );
+    // refactor.extractVariable (lsp/actions.ts:528 via editorAction).
+    register(cx, hidden_spec_when("refactor.extractVariable", "Introduce Variable…", EDITOR_WHEN));
+    // services.addService (services/index.ts:157, PROJECT :69, view focus
+    // ServicesTree.tsx:48): no Services view exists in the port.
+    register(cx, hidden_spec_gated("services.addService", "Add Service", "projectOpen", "servicesViewFocus"));
+    // settings.copyPath (settings/actions.ts:34): the settings dialog's
+    // copy-path; settingsOpen publishes only while the port's settings
+    // overlay is open, which has no such row.
+    register(cx, hidden_spec_when("settings.copyPath", "Copy Settings Path", "settingsOpen"));
+    // terminal.runHighlightedCommand (terminal/index.ts:385): the smart
+    // command runner; terminalCommandRecognised never publishes.
+    register(
+        cx,
+        hidden_spec_gated(
+            "terminal.runHighlightedCommand",
+            "Run Highlighted Command Using IDE",
+            "terminalFocus",
+            "terminalCommandRecognised",
+        ),
+    );
+    // toolwindow.services (contributions.ts SERVICES_WINDOW, registered
+    // from the tool-window table like the family in install_toolwindows,
+    // toolwindows/actions.ts:193): no Services view exists in the port.
+    register(cx, hidden_spec("toolwindow.services", "Services"));
+    // toolwindow.hideAll (toolwindows/actions.ts:230): the port's docks are
+    // single-slot, hiding them all is the honest equivalent.
+    register(cx, spec("toolwindow.hideAll", "Hide All Tool Windows", None, None, ShellAction::HideAllToolWindows));
+    // toolwindow.hideActive (toolwindows/actions.ts:246).
+    register(cx, hidden_spec_when("toolwindow.hideActive", "Hide Active Tool Window", "projectOpen && !popupOpen"));
+    // toolwindow.maximize (toolwindows/actions.ts:308).
+    register(cx, hidden_spec_when("toolwindow.maximize", "Maximize Tool Window", "toolWindowFocus"));
+    // usages.rerun (code-insight/index.ts:163): the Usages pane's rerun.
+    register(
+        cx,
+        spec(
+            "usages.rerun",
+            "Rerun Find Usages",
+            Some("projectOpen && activeToolWindow == 'usages'"),
+            None,
+            ShellAction::RerunSearchPane(RerunPane::Usages),
+        ),
+    );
+    // web.openInBrowser (web/index.ts:101): the built-in web server; no
+    // preview server surface in the port.
+    register(
+        cx,
+        hidden_spec_gated(
+            "web.openInBrowser",
+            "Open in Browser",
+            "projectOpen",
+            "textEditorActive && editorLangId == html",
+        ),
+    );
+    // window.next / window.previous (sharedWindowActions.ts:13/:19): the
+    // OS window cycler; the GPUI port owns one window, there is no cycle
+    // order to walk.
+    register(cx, hidden_spec("window.next", "Next Window"));
+    register(cx, hidden_spec("window.previous", "Previous Window"));
+    // window.nextTab / window.previousTab (app/windows.ts:672/:679,
+    // windowGrouped :675-676 never publishes in the port, so the chords
+    // pass through): the editor tab cycle, the same behavior the port's
+    // editor.nextTab/prevTab already chain.
+    register(
+        cx,
+        spec("window.nextTab", "Next Project Tab", Some("windowGrouped"), None, ShellAction::WindowNextTab(true)),
+    );
+    register(
+        cx,
+        spec(
+            "window.previousTab",
+            "Previous Project Tab",
+            Some("windowGrouped"),
+            None,
+            ShellAction::WindowNextTab(false),
+        ),
+    );
+    // window.toggleFullScreen (sharedWindowActions.ts:25): the OS toggle,
+    // reached through GPUI's Window::toggle_fullscreen.
+    register(
+        cx,
+        spec("window.toggleFullScreen", "Toggle Full Screen", None, None, ShellAction::WindowToggleFullScreen),
+    );
+    // project.* (project-tree/actions.ts, FOCUS :71, OPEN :72): the tree
+    // pane's own key surface. The port's tree pane handles its keystrokes
+    // directly with no action registry rows; these rows carry the TS gates
+    // verbatim so the bindings resolve through the registry (gate false
+    // without projectViewFocus passes the key to the focused pane).
+    // Row groups by TS registration site:
+    // :386 quickPreview, :390-391 gates.
+    register(cx, hidden_spec_gated("project.quickPreview", "Quick Preview", "projectViewFocus", "!popupOpen"));
+    // :400 openInRightSplit.
+    register(cx, hidden_spec_when("project.openInRightSplit", "Open in Right Split", "projectViewFocus"));
+    // :410-416 rename, :433-438 move.
+    register(
+        cx,
+        ActionSpec {
+            key_when: Some("projectViewFocus".into()),
+            ..hidden_spec_when("project.rename", "Rename File…", "projectOpen")
+        },
+    );
+    register(cx, hidden_spec_when("project.move", "Move File…", "projectViewFocus"));
+    // :452-458 delete, :491-496 copyElement.
+    register(cx, hidden_spec_gated("project.delete", "Delete…", "projectViewFocus", "!popupOpen"));
+    register(cx, hidden_spec_gated("project.copyElement", "Copy…", "projectOpen", "projectViewFocus || editorFocus"));
+    // :531-533 cut/paste/copy single-line rows.
+    register(cx, hidden_spec_when("project.cut", "Cut", "projectViewFocus"));
+    register(cx, hidden_spec_when("project.paste", "Paste", "projectViewFocus"));
+    register(cx, hidden_spec_when("project.copy", "Copy", "projectViewFocus"));
+    // :545-548 copyPath family (helper :228-236).
+    register(
+        cx,
+        hidden_spec_gated(
+            "project.copyAbsolutePath",
+            "Copy Absolute Path",
+            "projectOpen || textEditorActive",
+            "projectViewFocus",
+        ),
+    );
+    // :621-628 findUsages.
+    register(cx, hidden_spec_when("project.findUsages", "Find Usages of File", "projectViewFocus"));
+    // :632-637 reformatCode, :640-644 optimizeImports, :651-657 compareWith
+    // (hidden rows in TS).
+    register(cx, hidden_spec_when("project.reformatCode", "Reformat Code", "projectViewFocus"));
+    register(cx, hidden_spec_when("project.optimizeImports", "Optimize Imports in File", "projectViewFocus"));
+    register(cx, hidden_spec_gated("project.compareWith", "Compare With…", "projectViewFocus", "projectViewFocus"));
+    // :677-682 reloadFromDisk.
+    register(cx, hidden_spec_gated("project.reloadFromDisk", "Reload from Disk", "projectOpen", "projectViewFocus"));
+    // :687-692 expandAll, :727-732 collapseAll (keyWhen FOCUS gates the
+    // shared Meta+= / Meta+- chords to the tree).
+    register(cx, hidden_spec_gated("project.expandAll", "Expand All", "projectOpen", "projectViewFocus"));
+    register(cx, hidden_spec_gated("project.collapseAll", "Collapse All", "projectOpen", "projectViewFocus"));
+    // :301-307 selectOpenedFile, :336-343 newInThisDirectory, :373-382 open.
+    register(cx, hidden_spec_when("project.selectOpenedFile", "Select Opened File", "projectOpen"));
+    register(cx, hidden_spec_when("project.newInThisDirectory", "New in This Directory…", "projectOpen"));
+    register(cx, hidden_spec_when("project.open", "Jump to Source", "projectViewFocus"));
 }
 
 #[cfg(test)]
