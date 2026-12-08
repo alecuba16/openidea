@@ -8,9 +8,14 @@
 
 use crate::find::{ROW_HEIGHT, SearchOutcome, SearchResults, build_query};
 use crate::theme::IslandsTheme;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::{Selectable as _, Sizable};
+use gpui_kit::gpui::Anchor;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::gpui::{App, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString};
 use gpui_kit::prelude::*;
@@ -131,14 +136,18 @@ impl Render for SeResizeGhost {
 /// the timeout's expiry is checked per key event, no wall clock in tests.
 const DOUBLE_SHIFT_WINDOW: Duration = Duration::from_millis(700);
 
-/// What the overlay tells the shell about; both close it, Accepted also
-/// routes the open like FindToolWindowEvent::OpenFile does.
+/// What the overlay tells the shell about; the first three close it,
+/// Accepted also routes the open like FindToolWindowEvent::OpenFile does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SearchEverywhereEvent {
     /// Enter on a selected match, 0-based position for goto_position.
     Accepted { path: PathBuf, line: u32, col: u32 },
     /// Escape or the scrim.
     Closed,
+    /// The header's "Open in Find Tool Window" (SearchEverywhere.tsx:736-743
+    /// find.inPath with the query): the shell fills the Find tool window's
+    /// query and opens it, the overlay closes itself after emitting.
+    OpenInFind { query: String },
 }
 
 impl EventEmitter<SearchEverywhereEvent> for SearchEverywhereOverlay {}
@@ -192,6 +201,23 @@ pub fn search_query(pattern: &str) -> ide_search::SearchQuery {
 /// (SearchQuery::include/exclude, ide-search lib.rs:42-45).
 pub fn search_query_with_masks(pattern: &str, mask: &str) -> ide_search::SearchQuery {
     let mut query = build_query(pattern, false, false, false);
+    let (include, exclude) = text_masks(mask);
+    query.include = include;
+    query.exclude = exclude;
+    query
+}
+
+/// The text-tab query with the header toggles and the mask applied,
+/// SearchEverywhere.tsx:783-803 textOptions riding the search request
+/// (setTextSearchOption -> store find popup options -> req).
+pub fn search_query_with_flags(
+    pattern: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    is_regex: bool,
+    mask: &str,
+) -> ide_search::SearchQuery {
+    let mut query = build_query(pattern, case_sensitive, whole_word, is_regex);
     let (include, exclude) = text_masks(mask);
     query.include = include;
     query.exclude = exclude;
@@ -303,6 +329,12 @@ pub struct SearchEverywhereOverlay {
     /// The funnel filters, FilterPopup.tsx's state; masking is applied at
     /// fold time like the reference's controller does (filters.ts:159-165).
     filters: SeFilters,
+    /// Text-tab query flags, SearchEverywhere.tsx's textOptions
+    /// (caseSensitive / wholeWord / isRegex toggles, store.ts find popup
+    /// options). They ride the search query like the Find tool window's.
+    text_case_sensitive: bool,
+    text_whole_word: bool,
+    text_is_regex: bool,
     /// The field is empty, SearchEverywhere.tsx's empty-query state: only the
     /// Files group renders, fed by nav::recent_files.
     recents_mode: bool,
@@ -315,6 +347,10 @@ pub struct SearchEverywhereOverlay {
     _files_drain: Option<Task<()>>,
     _symbols_drain: Option<Task<()>>,
     _preview_drain: Option<Task<()>>,
+    /// Position in the history list while ⌥↑/⌥↓ browse it, -1 the typed
+    /// draft (SearchEverywhere.tsx:186-187 history ref: pos + draft).
+    history_pos: i32,
+    history_draft: String,
     focus_handle: FocusHandle,
 }
 
@@ -546,6 +582,33 @@ pub fn kind_label(kind: SymbolKind) -> &'static str {
     }
 }
 
+/// Every SymbolKind, for the funnel's kind label -> kind lookup; unknown
+/// kinds (the enum is #[non_exhaustive]-style open at the vendor edge) map
+/// to nothing toggleable.
+pub const ALL_SYMBOL_KINDS: [SymbolKind; 21] = [
+    SymbolKind::File,
+    SymbolKind::Module,
+    SymbolKind::Namespace,
+    SymbolKind::Package,
+    SymbolKind::Class,
+    SymbolKind::Interface,
+    SymbolKind::Struct,
+    SymbolKind::Enum,
+    SymbolKind::EnumMember,
+    SymbolKind::Trait,
+    SymbolKind::Function,
+    SymbolKind::Method,
+    SymbolKind::Constructor,
+    SymbolKind::Field,
+    SymbolKind::Property,
+    SymbolKind::Variable,
+    SymbolKind::Constant,
+    SymbolKind::TypeParameter,
+    SymbolKind::TypeAlias,
+    SymbolKind::Widget,
+    SymbolKind::Unknown,
+];
+
 /// Per-tab result filters, the reference filters.ts SeFilters port: excluded
 /// extension-based file types on Files, excluded symbol kinds on Symbols, an
 /// include mask on the Text tab. Stored as exclusions so new types show by default
@@ -561,6 +624,32 @@ pub struct SeFilters {
     /// Comma-separated include globs (`*.rs, !*.test.*`), empty = every file,
     /// Text tab (filters.ts:16-17, model.ts:39).
     pub text_mask: String,
+}
+
+/// The Text tab's query flags, SearchEverywhere.tsx:783-803 textOptions
+/// (Match Case / Words / Regex): each rides the search query itself, the
+/// same SearchQuery fields the Find tool window sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeTextFlag {
+    CaseSensitive,
+    WholeWord,
+    Regex,
+}
+
+/// The SE search history, store.ts searchHistory / pushSearchHistory
+/// (openidea.search.everywhereHistory.v1, newest first, MAX_HISTORY 50).
+/// The reference persists per project through the host's JSON store; the
+/// shell has no such host key (Settings::set rejects unknown keys), so the
+/// port keeps the process-global list - a declared degradation: the history
+/// lives for the session, not across restarts.
+pub fn se_search_history() -> Vec<String> {
+    crate::editor::find_strip::search_history("search-everywhere")
+}
+
+/// pushSearchHistory (store.ts:172-175): trim, drop the older duplicate,
+/// front, cap.
+pub fn se_remember_search(query: &str) {
+    crate::editor::find_strip::remember_search("search-everywhere", query);
 }
 
 /// Whether a filter is on, filterActive's port (filters.ts:47-59).
@@ -783,12 +872,17 @@ impl SearchEverywhereOverlay {
             preview_running: false,
             category: SeCategory::All,
             filters: SeFilters::default(),
+            text_case_sensitive: false,
+            text_whole_word: false,
+            text_is_regex: false,
             recents_mode: true,
             _recents_drain: None,
             _text_drain: None,
             _files_drain: None,
             _symbols_drain: None,
             _preview_drain: None,
+            history_pos: -1,
+            history_draft: String::new(),
             focus_handle: cx.focus_handle(),
         };
         // Repaint when the global Theme swaps (the React CSS-variable swap).
@@ -806,14 +900,37 @@ impl SearchEverywhereOverlay {
 
     /// Non-empty queries start a search, SearchEverywhere.tsx's live query
     /// run; an emptied field flips to the reference's empty-query state: only
-    /// recent files listed under Files, everything else cleared.
+    /// recent files listed under Files, everything else cleared. Typing also
+    /// resets the history browse position (setQuery, SearchEverywhere.tsx:349).
     fn on_query_change(&mut self, cx: &mut Context<Self>) {
         let pattern = self.pattern(cx);
+        self.history_pos = -1;
         if pattern.trim().is_empty() {
             self.show_recents(cx);
             return;
         }
         self.run_search(&pattern, cx);
+    }
+
+    /// ⌥↑/⌥↓ walk the history list over the input, SearchEverywhere.tsx:355-366
+    /// browseHistory: -1 is the typed draft, each step fills the field from
+    /// the list, back at -1 the draft returns.
+    fn browse_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let history = se_search_history();
+        let max: i32 = history.len() as i32 - 1;
+        let next = if forward { (self.history_pos + 1).min(max) } else { (self.history_pos - 1).max(-1) };
+        if next == self.history_pos {
+            return;
+        }
+        if self.history_pos < 0 {
+            self.history_draft = self.pattern(cx);
+        }
+        self.history_pos = next;
+        let value = if next < 0 { self.history_draft.clone() } else { history[next as usize].clone() };
+        self.query_input.update(cx, |state, cx| state.set_value(value, window, cx));
+        // set_value emits no Change event; drive the run by hand like the
+        // reference's setState does.
+        self.on_query_change(cx);
     }
 
     /// The emptied query's state, SearchEverywhere.tsx's `recent` section:
@@ -868,7 +985,13 @@ impl SearchEverywhereOverlay {
         self.running = Some(request);
         cx.notify();
 
-        let query = search_query_with_masks(pattern, &self.filters.text_mask);
+        let query = search_query_with_flags(
+            pattern,
+            self.text_case_sensitive,
+            self.text_whole_word,
+            self.text_is_regex,
+            &self.filters.text_mask,
+        );
         let queue: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
         let search = crate::find::spawn_search(cx, request, query, queue.clone());
         let drain = cx.spawn(async move |this, cx| {
@@ -1065,6 +1188,12 @@ impl SearchEverywhereOverlay {
     fn accept(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let visible = self.visible_rows();
         let Some(row) = visible.get(self.selected) else { return };
+        // A query that found something goes to the history, pushSearchHistory
+        // on accept (store.ts:172-175).
+        let pattern = self.pattern(cx);
+        if !pattern.trim().is_empty() {
+            se_remember_search(&pattern);
+        }
         let event = match row {
             FlatRow::Header(_) => return,
             FlatRow::File(row) => SearchEverywhereEvent::Accepted { path: row.path.clone(), line: 0, col: 0 },
@@ -1111,6 +1240,94 @@ impl SearchEverywhereOverlay {
         self.run_search(&pattern, cx);
     }
 
+    /// One text-tab query flag flip, SearchEverywhere.tsx:783-803
+    /// setTextSearchOption: the flag rides the next search run.
+    pub fn set_text_flag(&mut self, flag: SeTextFlag, on: bool, cx: &mut Context<Self>) {
+        match flag {
+            SeTextFlag::CaseSensitive => self.text_case_sensitive = on,
+            SeTextFlag::WholeWord => self.text_whole_word = on,
+            SeTextFlag::Regex => self.text_is_regex = on,
+        }
+        let pattern = self.pattern(cx);
+        if !pattern.trim().is_empty() {
+            self.run_search(&pattern, cx);
+        }
+        cx.notify();
+    }
+
+    /// The text-tab flag states, for the header's checked toggles.
+    pub fn text_flags(&self) -> (bool, bool, bool) {
+        (self.text_case_sensitive, self.text_whole_word, self.text_is_regex)
+    }
+
+    /// The funnel's toggleable keys over the current tab's results,
+    /// FilterPopup.tsx's list: extensions on Files and Content, symbol kinds
+    /// on Symbols; All and empty results offer nothing to filter. Sorted
+    /// for a stable menu, each with its kept state.
+    fn filter_menu_entries(&self) -> Vec<(String, bool)> {
+        let mut keys: Vec<String> = match self.category {
+            SeCategory::All => Vec::new(),
+            SeCategory::Files | SeCategory::Content => self
+                .file_rows
+                .as_ref()
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| row.rel_path.rsplit('.').next().unwrap_or("").to_ascii_lowercase())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+            SeCategory::Symbols => self
+                .symbol_rows
+                .as_ref()
+                .map(|rows| rows.iter().map(|row| kind_label(row.kind).to_owned()).collect::<Vec<_>>())
+                .unwrap_or_default(),
+        };
+        keys.sort();
+        keys.dedup();
+        keys.into_iter()
+            .map(|key| {
+                let kept = match self.category {
+                    SeCategory::Files | SeCategory::Content => {
+                        passes_file_filter(&self.filters, std::path::Path::new(&format!("x.{key}")))
+                    }
+                    _ => true,
+                };
+                (key, kept)
+            })
+            .collect()
+    }
+
+    /// One funnel entry flipped, FilterPopup.tsx's checkbox toggle: extend
+    /// the exclusion list (or drop from it) and re-fold, the same path
+    /// set_filters rides.
+    fn toggle_filter_key(&mut self, key: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        let mut filters = self.filters.clone();
+        match self.category {
+            SeCategory::Files | SeCategory::Content => {
+                if let Some(pos) = filters.files.iter().position(|k| k == key) {
+                    filters.files.remove(pos);
+                } else {
+                    filters.files.push(key.to_ascii_lowercase());
+                }
+            }
+            SeCategory::Symbols => {
+                let kind = ALL_SYMBOL_KINDS.iter().copied().find(|k| kind_label(*k) == key);
+                match kind {
+                    Some(kind) => {
+                        if let Some(pos) = filters.symbols.iter().position(|k| *k == kind) {
+                            filters.symbols.remove(pos);
+                        } else {
+                            filters.symbols.push(kind);
+                        }
+                    }
+                    None => return,
+                }
+            }
+            SeCategory::All => return,
+        }
+        self.set_filters(filters, cx);
+    }
+
     /// The shell's preselect hook, the reference's `showSearchEverywhere(tab)`
     /// entry point: cmd+shift+O opens the dialog already on Files
     /// (navigate.gotoFile), called right after spawn so the first render is
@@ -1135,6 +1352,31 @@ impl SearchEverywhereOverlay {
             // the overlay already closed.
             cx.stop_propagation();
             cx.emit(SearchEverywhereEvent::Closed);
+            return;
+        }
+        // ⌥↑/⌥↓: history browse, SearchEverywhere.tsx:355-366; the chord
+        // rides the same up/down keys as selection, so it must consume first.
+        if event.keystroke.modifiers.alt && !event.keystroke.modifiers.control {
+            if key == "up" {
+                self.browse_history(false, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if key == "down" {
+                self.browse_history(true, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
+        // ⌘Enter on Content: open in Find tool window, the hint's binding
+        // (SearchEverywhere.tsx meta+enter keymap, find.inPath with the query).
+        if platform && key == "enter" && self.category == SeCategory::Content {
+            let pattern = self.pattern(cx);
+            if !pattern.trim().is_empty() {
+                cx.stop_propagation();
+                se_remember_search(&pattern);
+                cx.emit(SearchEverywhereEvent::OpenInFind { query: pattern });
+            }
             return;
         }
         // cmd+Up/Down: group jump, the reference's section-to-section hop.
@@ -1289,11 +1531,13 @@ impl SearchEverywhereOverlay {
     /// open in Find tool window" with the Meta+Enter binding formatted like
     /// formatBinding (keymap.ts SYMBOLS, macOS ⌘ + Enter ↵), Files/Symbols ->
     /// no hint. The legend line the port carried has no TS counterpart.
-    fn input_row(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn input_row(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
+        let p = &theme.palette;
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let tx = i18n::text_catalogs(cx);
+        let query_input = self.query_input.clone();
         let input = Input::new(&self.query_input)
             .h(px(INPUT_HEIGHT))
             .flex_1()
@@ -1302,6 +1546,132 @@ impl SearchEverywhereOverlay {
             .font_family(typography.font_ui)
             .text_size(px(typography.fs_ui))
             .aria_label(tx.tx("Search query", &[]));
+        // Button.module.css .iconButton tokens, the find strip's icon_variant
+        // (find_strip.rs:295): idle ink --fg-muted, hover --toolbar-hover.
+        let icon_variant =
+            ButtonCustomVariant::new(cx).color(p.danger.alpha(0.)).foreground(p.fg_muted).hover(p.bg_toolbar_hover);
+        // The reference's header controls, one row inside the field's row
+        // (SearchEverywhere.tsx:720-760 renders them beside the SearchField,
+        // a 28px tall cluster; the port keeps the find strip's xsmall compact
+        // buttons for the same 28px rail).
+        let history_label = tx.tx("Search history", &[]);
+        let history_button = Button::new("se-history")
+            .icon(IconName::ChevronDown)
+            .accessibility_label(history_label.clone())
+            .tooltip(history_label.clone())
+            .xsmall()
+            .compact()
+            .custom(icon_variant)
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _window, cx| {
+                let tx = i18n::text_catalogs(cx);
+                let recent = tx.tx("Recent Searches", &[]);
+                let none = tx.tx("No recent searches", &[]);
+                let entries = se_search_history();
+                let mut menu = menu.label(recent);
+                if entries.is_empty() {
+                    menu = menu.item(PopupMenuItem::new(none).disabled(true));
+                }
+                for entry in entries {
+                    let input = query_input.clone();
+                    let value = entry.clone();
+                    menu = menu.item(PopupMenuItem::new(entry).on_click(move |_, window, cx| {
+                        input.update(cx, |state, cx| state.set_value(value.clone(), window, cx));
+                    }));
+                }
+                menu
+            });
+        // The funnel, FilterPopup.tsx's toggle list: the current tab's
+        // results carry the toggleable keys (extensions on Files/Content,
+        // symbol kinds on Symbols), excluding one is the reference's
+        // checked-off state. Checked = kept, unchecked = filtered out.
+        let filter_label = tx.tx("Filter", &[]);
+        let rows_snapshot: Vec<(String, bool)> = self.filter_menu_entries();
+        let entity = cx.entity();
+        let filter_button = Button::new("se-filter")
+            .icon(IconName::Funnel)
+            .accessibility_label(filter_label.clone())
+            .tooltip(filter_label)
+            .xsmall()
+            .compact()
+            .custom(icon_variant)
+            .when(filter_active(&self.filters, self.category), |b| b.selected(true).toggled(true))
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _window, cx| {
+                let tx = i18n::text_catalogs(cx);
+                let mut menu = menu.label(tx.tx("Filter", &[]));
+                if rows_snapshot.is_empty() {
+                    menu = menu.item(PopupMenuItem::new(tx.tx("No results to filter", &[])).disabled(true));
+                }
+                for (key, kept) in rows_snapshot.iter() {
+                    let key = key.clone();
+                    menu = menu.item(PopupMenuItem::new(key.clone()).checked(*kept).on_click({
+                        let entity = entity.clone();
+                        let key = key.clone();
+                        move |_, window, cx| {
+                            entity.update(cx, |this, cx| this.toggle_filter_key(&key, window, cx));
+                        }
+                    }));
+                }
+                menu
+            });
+        let (case_pressed, word_pressed, regex_pressed) = self.text_flags();
+        let (case_flag, word_flag, regex_flag) = (SeTextFlag::CaseSensitive, SeTextFlag::WholeWord, SeTextFlag::Regex);
+        let case_label = tx.tx("Match Case", &[]);
+        let case_toggle = Button::new("se-case")
+            .icon(IconName::CaseSensitive)
+            .accessibility_label(case_label.clone())
+            .tooltip(case_label)
+            .xsmall()
+            .compact()
+            .custom(icon_variant.active(p.accent.opacity(0.15)))
+            .selected(case_pressed)
+            .toggled(case_pressed)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_text_flag(case_flag, !this.text_flags().0, cx);
+            }));
+        let word_label = tx.tx("Words", &[]);
+        let word_toggle = Button::new("se-word")
+            .icon(IconName::WholeWord)
+            .accessibility_label(word_label.clone())
+            .tooltip(word_label)
+            .xsmall()
+            .compact()
+            .custom(icon_variant.active(p.accent.opacity(0.15)))
+            .selected(word_pressed)
+            .toggled(word_pressed)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_text_flag(word_flag, !this.text_flags().1, cx);
+            }));
+        let regex_label = tx.tx("Regex", &[]);
+        let regex_toggle = Button::new("se-regex")
+            .icon(IconName::Regex)
+            .accessibility_label(regex_label.clone())
+            .tooltip(regex_label)
+            .xsmall()
+            .compact()
+            .custom(icon_variant.active(p.accent.opacity(0.15)))
+            .selected(regex_pressed)
+            .toggled(regex_pressed)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_text_flag(regex_flag, !this.text_flags().2, cx);
+            }));
+        // "Open in Find Tool Window", SearchEverywhere.tsx:736-743: hands the
+        // query to the Find tool window and closes. Emits OpenInFind; the
+        // shell fills the tool window's query and shows it, this overlay
+        // closes itself on the event like the reference's meta+enter path.
+        let open_find_label = tx.tx("Open in Find Tool Window", &[]);
+        let open_find_button = Button::new("se-open-find")
+            .icon(IconName::ExternalLink)
+            .accessibility_label(open_find_label.clone())
+            .tooltip(open_find_label)
+            .xsmall()
+            .compact()
+            .custom(icon_variant)
+            .on_click(cx.listener(|this, _, _, cx| {
+                let query = this.pattern(cx);
+                if !query.trim().is_empty() {
+                    cx.emit(SearchEverywhereEvent::OpenInFind { query });
+                }
+            }));
         let hint = match self.category {
             SeCategory::All => Some(tx.tx("Type / to see commands", &[])),
             SeCategory::Content => {
@@ -1329,6 +1699,20 @@ impl SearchEverywhereOverlay {
                         .text_color(theme.ink_secondary()),
                 )
             })
+            .child(
+                div()
+                    .id("se-input-buttons")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.half))
+                    .child(case_toggle)
+                    .child(word_toggle)
+                    .child(regex_toggle)
+                    .child(history_button)
+                    .child(filter_button)
+                    .child(open_find_button),
+            )
     }
 
     /// The 30px hint footer, the port's own chrome the TS dialog lacks (its
@@ -1887,6 +2271,15 @@ impl Render for SearchEverywhereOverlay {
             // workbench behind it (IDEA dialogs are separate windows);
             // `transparentBackdrop` in SearchEverywhere.tsx keeps that.
             .bg(gpui_kit::gpui::transparent_black())
+            // Click-outside dismiss, Dialog.tsx:543-548's transparent backdrop
+            // closing on click: a full-size sibling below the panel takes the
+            // press and closes; the panel stops it (children paint later, so
+            // the panel's own press never reaches the sibling).
+            .child(div().id("se-backdrop").absolute().size_full().on_mouse_down(MouseButton::Left, {
+                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                    cx.emit(SearchEverywhereEvent::Closed);
+                })
+            }))
             .child(self.panel(pos, cx))
     }
 }
@@ -1897,7 +2290,8 @@ mod tests {
         DoubleShift, FileRow, FlatRow, PANEL_MIN_HEIGHT, PANEL_MIN_WIDTH, SeBand, SeCategory, SeFilters, SeResizeDrag,
         SearchRow, SymbolRow, build_flat_rows, build_recents_rows, collect_rows, filter_active, filter_rows,
         fold_events, fold_file_matches, fold_recent_files, fold_symbol_matches, group_jump, kind_label, page_move,
-        passes_file_filter, passes_symbol_filter, preview_lines, search_query, search_query_with_masks, text_masks,
+        passes_file_filter, passes_symbol_filter, preview_lines, search_query, search_query_with_flags,
+        search_query_with_masks, text_masks,
     };
     use crate::find::SearchOutcome;
     use crate::find::SearchResults;
@@ -2276,6 +2670,20 @@ mod tests {
         let query = search_query_with_masks("alpha", "*.rs, !target/*");
         assert_eq!(query.include, vec!["*.rs".to_owned()]);
         assert_eq!(query.exclude, vec!["target/*".to_owned()]);
+    }
+
+    #[test]
+    fn flagged_query_carries_the_text_tab_toggles_and_mask() {
+        // SearchEverywhere.tsx:783-803 textOptions ride the request; each
+        // toggle maps to the same SearchQuery fields the Find window sets.
+        let query = search_query_with_flags("alpha", true, true, true, "*.rs, !target/*");
+        assert!(query.case_sensitive);
+        assert!(query.whole_word);
+        assert!(query.is_regex);
+        assert_eq!(query.include, vec!["*.rs".to_owned()]);
+        assert_eq!(query.exclude, vec!["target/*".to_owned()]);
+        let plain = search_query_with_flags("alpha", false, false, false, "");
+        assert!(!plain.case_sensitive && !plain.whole_word && !plain.is_regex);
     }
 
     #[test]

@@ -13167,5 +13167,6 @@
   "Python executable or virtualenv folder:": "Python 可执行文件或 virtualenv 目录：",
   "Target: {path}": "目标：{path}",
   "Add a folder…": "添加文件夹…",
-  "No settings found": "未找到设置"
+  "No settings found": "未找到设置",
+  "Split editors are not available yet": "拆分编辑器尚不可用"
 }

@@ -3159,6 +3159,18 @@ impl Shell {
                 shell.focus_editor_after_overlay(window, cx);
                 cx.notify();
             }
+            SearchEverywhereEvent::OpenInFind { query } => {
+                // find.inPath with the query (SearchEverywhere.tsx:736-743):
+                // the Find tool window takes the pattern and opens, the
+                // overlay closes itself like the meta+enter path does.
+                if let ShellState::Ready { find, .. } = &mut shell.state {
+                    find.update(cx, |find, cx| find.open_with_query(query, window, cx));
+                }
+                shell.show_bottom_window(BottomWindow::Find, window, cx);
+                shell.search_everywhere = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
         })
         .detach();
         overlay.update(cx, |overlay, cx| {
@@ -11185,12 +11197,37 @@ impl Shell {
                             .ok();
                         }
                     }))
-                    // Split family: the shell has one pane (wave 2), so the
-                    // entries register disabled - present in the menu, no
-                    // dead promise.
+                    // Split family: the shell has one pane (wave 2), so
+                    // the entries fire nothing but the honest notice instead
+                    // of the disabled gray - the reference's menu items act,
+                    // the port's closest honest shape is the inert notice.
                     .separator()
-                    .item(PopupMenuItem::new(split_right).disabled(true))
-                    .item(PopupMenuItem::new(split_down).disabled(true))
+                    .item(PopupMenuItem::new(split_right).on_click({
+                        let weak = menu_weak.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |_, cx| {
+                                ide_gpui_shell::notifications::notify(
+                                    NotificationLevel::Info,
+                                    &i18n::text_catalogs(cx).tx("Split editors are not available yet", &[]),
+                                    None,
+                                );
+                            })
+                            .ok();
+                        }
+                    }))
+                    .item(PopupMenuItem::new(split_down).on_click({
+                        let weak = menu_weak.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |_, cx| {
+                                ide_gpui_shell::notifications::notify(
+                                    NotificationLevel::Info,
+                                    &i18n::text_catalogs(cx).tx("Split editors are not available yet", &[]),
+                                    None,
+                                );
+                            })
+                            .ok();
+                        }
+                    }))
                 }
             }));
         }

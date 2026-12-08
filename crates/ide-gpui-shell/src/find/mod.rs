@@ -753,6 +753,14 @@ impl FindToolWindow {
         cx.notify();
     }
 
+    /// The SE header's "Open in Find Tool Window" (SearchEverywhere.tsx:736-743
+    /// find.inPath with the query): fill the pattern field and run, the shell
+    /// shows the window right after.
+    pub fn open_with_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.query_input.update(cx, |state, cx| state.set_value(query.to_string(), window, cx));
+        self.run_search(window, cx);
+    }
+
     /// The active scope, for the header's scope line.
     pub fn scope(&self) -> Option<&SearchScope> {
         self.scope.as_ref()
