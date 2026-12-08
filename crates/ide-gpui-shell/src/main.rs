@@ -21,6 +21,7 @@ use ide_gpui_shell::agents::model;
 use ide_gpui_shell::agents::rollback;
 use ide_gpui_shell::agents::session::canned_agent_session;
 use ide_gpui_shell::agents::stream::{SessionStream, canned_session_entries, session_stream};
+use ide_gpui_shell::database::console::{ConsoleModel, RunOutcome};
 use ide_gpui_shell::database::results::ResultsModel;
 use ide_gpui_shell::database::tree::{DatabaseTree, database_tree};
 use ide_gpui_shell::debugger;
@@ -58,6 +59,7 @@ use ide_gpui_shell::welcome::{
 use ide_gpui_shell::workbench::statusbar::{self, StatusData};
 use ide_gpui_shell::workbench::{stripes, titlebar};
 use ide_host::Host;
+use ide_host::ops::db::{ExecutionEvent, StatementOutcome};
 use ide_host::ops::project::settings_get_global;
 
 /// The shell side of slice 12 (log-depth): the HistoryToolWindowEvent
@@ -214,6 +216,10 @@ struct Shell {
     branch_popup: Option<Entity<ide_gpui_shell::vcs::branches::BranchPopupOverlay>>,
     /// The branch-list load while `vcs_branches` runs, so it is not dropped.
     _branch_load: Option<Task<()>>,
+    /// The db.execute / db.executeScript run's event drain (console.tsx
+    /// `executeRange`): the stream queue folds into the editor pane and
+    /// the results model; dropping it ends the drain.
+    _db_console_run: Option<Task<()>>,
     /// The open Stashes overlay (vcs.stash / vcs.unstash, A6-1): the stash
     /// list, Stash Changes dialog, Unstash dialog and the typed confirms.
     stashes_overlay: Option<Entity<ide_gpui_shell::vcs::stashes::StashesOverlay>>,
@@ -10416,6 +10422,236 @@ impl Shell {
             A::ActivateAgents => self.activate_right_window(window, cx),
             A::ActivateGithubPullRequests => self.activate_left_window(LeftWindow::Github, window, cx),
             A::ActivateDatabase => self.activate_left_window(LeftWindow::Database, window, cx),
+            // The Database verb rows (B7): every tree action resolves the
+            // pane's selected node, the drain shape of TS's arg-driven
+            // rows (treeActions.ts); the pane's helpers gate per node
+            // kind the way the menu builders do.
+            A::DbRefresh => {
+                if let ShellState::Ready { database, .. } = &self.state {
+                    database.update(cx, |pane, cx| pane.refresh_selected(cx));
+                }
+            }
+            A::DbNewDatabase => {
+                if let ShellState::Ready { database, .. } = &self.state {
+                    database.update(cx, |pane, cx| pane.new_database_selected(window, cx));
+                }
+            }
+            A::DbDrop => {
+                if let ShellState::Ready { database, .. } = &self.state {
+                    database.update(cx, |pane, cx| pane.drop_selected(window, cx));
+                }
+            }
+            A::DbGoToDdl => {
+                if let ShellState::Ready { database, .. } = &self.state {
+                    database.update(cx, |pane, cx| pane.go_to_ddl_selected(window, cx));
+                }
+            }
+            A::DbDdlToClipboard => {
+                if let ShellState::Ready { database, .. } = &self.state {
+                    database.update(cx, |pane, cx| pane.ddl_to_clipboard_selected(cx));
+                }
+            }
+            A::DbDdlToConsole => {
+                if let ShellState::Ready { database, .. } = &self.state {
+                    database.update(cx, |pane, cx| pane.ddl_to_console_selected(cx));
+                }
+            }
+            A::DbExpandAll => {
+                if let ShellState::Ready { database, .. } = &self.state {
+                    database.update(cx, |pane, cx| pane.expand_all(cx));
+                }
+            }
+            A::DbCollapseAll => {
+                if let ShellState::Ready { database, .. } = &self.state {
+                    database.update(cx, |pane, cx| pane.collapse_all(cx));
+                }
+            }
+            // db.execute / db.executeScript (index.ts:453/:485): the
+            // bound console's run — the editor's selection (or whole
+            // file for the script) through `db_statements`, the stream
+            // folded into the pane's execution marks and the results
+            // model. The bound-console gate is the pane's `console_target`
+            // (the when-clause's editorLangId half never publishes in the
+            // shell, so the bound console is what the run honestly needs).
+            A::DbExecute { script } => {
+                let Some(pane) = self.ready_editor() else { return };
+                let Some(bar_target) = pane.read(cx).console_target().map(str::to_owned) else {
+                    return;
+                };
+                let Some(editor) = pane.read(cx).kit_editor().cloned() else { return };
+                let path = pane.read(cx).path().to_path_buf();
+                let manual = pane.read(cx).console_manual();
+                let host = ipc::host(cx).clone();
+                let (text, from, to) = editor.update(cx, |state, _cx| {
+                    let rope = state.text().clone();
+                    // The kit speaks UTF-8 bytes; db_statements' from/to
+                    // are UTF-16 offsets (ide-core::text semantics). The
+                    // script shape passes the whole file (0..len).
+                    let len = rope.offset_to_offset_utf16(rope.len());
+                    let range = if script { 0..rope.len() } else { state.selected_range() };
+                    let from = if script { 0 } else { rope.offset_to_offset_utf16(range.start) };
+                    let to = if script { len } else { rope.offset_to_offset_utf16(range.end) };
+                    (rope.to_string(), from as u32, to as u32)
+                });
+                pane.update(cx, |pane, cx| pane.bind_execution(cx));
+                pane.update(cx, |pane, cx| pane.console_running(true, cx));
+                self._db_console_run = Some(cx.spawn(async move |this, cx| {
+                    let runtime = host.runtime.clone();
+                    let stmt_host = host.clone();
+                    let stmt_target = bar_target.clone();
+                    let statements = runtime
+                        .spawn(async move {
+                            ide_gpui_shell::database::console::statements(stmt_host, &stmt_target, &text, from, to)
+                                .await
+                        })
+                        .await;
+                    // JoinError then IdeResult: two layers.
+                    let Ok(statements) = statements else { return };
+                    let Ok(statements) = statements else { return };
+                    if statements.is_empty() {
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.db_execution_end(&pane, cx);
+                        });
+                        return;
+                    }
+                    let spans: Vec<(u32, u32)> = statements.iter().map(|s| (s.from, s.to)).collect();
+                    let mut model = ConsoleModel::new(path.to_string_lossy().into_owned());
+                    model.source = Some(bar_target.clone());
+                    model.manual = manual;
+                    let Some((_request, stream)) = cx.update(|cx| {
+                        ide_gpui_shell::database::console::execute_stream(cx, host.clone(), &model, statements)
+                    }) else {
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.db_execution_end(&pane, cx);
+                        });
+                        return;
+                    };
+                    let queue = stream.queue();
+                    let token = Shell::db_run_token();
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.db_execution_start(&pane, token, spans.clone(), cx);
+                    });
+                    // The stream's Done event ends the loop; the queue's
+                    // order is the run's order (EventQueue's contract).
+                    loop {
+                        let events = queue.take();
+                        if events.is_empty() {
+                            cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                            continue;
+                        }
+                        for event in events {
+                            match event {
+                                ExecutionEvent::Started { index } => {
+                                    let active = Some((index as usize, token));
+                                    let _ = this.update(cx, |shell, cx| {
+                                        shell.db_execution_active(&pane, active, cx);
+                                    });
+                                }
+                                ExecutionEvent::Completed { index, outcome } => {
+                                    let _ = this.update(cx, |shell, cx| {
+                                        shell.db_execution_fold(
+                                            &pane,
+                                            index as usize,
+                                            outcome,
+                                            path.clone(),
+                                            &bar_target,
+                                            token,
+                                            cx,
+                                        );
+                                    });
+                                }
+                                ExecutionEvent::Done { .. } => {
+                                    let _ = this.update(cx, |shell, cx| {
+                                        shell.db_execution_end(&pane, cx);
+                                    });
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }));
+            }
+            // db.explainPlan (index.ts:525): the caret's statement through
+            // the same explain plumbing the console toolbar's button takes
+            // (ConsoleExplainRequested), the plan folded into the results
+            // model as a plan tab.
+            A::DbExplainPlan => {
+                let Some(pane) = self.ready_editor() else { return };
+                let Some(bar_target) = pane.read(cx).console_target().map(str::to_owned) else {
+                    return;
+                };
+                if !pane.read(cx).console_explain_ready() {
+                    return;
+                }
+                let Some(editor) = pane.read(cx).kit_editor().cloned() else { return };
+                let (text, from, to) = editor.update(cx, |state, _cx| {
+                    let rope = state.text().clone();
+                    let range = state.selected_range();
+                    let from = rope.offset_to_offset_utf16(range.start);
+                    let to = rope.offset_to_offset_utf16(range.end);
+                    (rope.to_string(), from as u32, to as u32)
+                });
+                let path = pane.read(cx).path().to_path_buf();
+                let manual = pane.read(cx).console_manual();
+                let host = ipc::host(cx).clone();
+                cx.spawn(async move |this, cx| {
+                    let runtime = host.runtime.clone();
+                    let stmt_host = host.clone();
+                    let stmt_target = bar_target.clone();
+                    let statements = runtime
+                        .spawn(async move {
+                            ide_gpui_shell::database::console::statements(stmt_host, &stmt_target, &text, from, to)
+                                .await
+                        })
+                        .await;
+                    let Ok(statements) = statements else { return };
+                    let Ok(statements) = statements else { return };
+                    let Some(statement) = statements.into_iter().next() else { return };
+                    let statement_text = statement.text.clone();
+                    let path_str = path.to_string_lossy().into_owned();
+                    let plan = runtime
+                        .spawn(async move {
+                            ide_gpui_shell::database::console::explain(
+                                host,
+                                bar_target,
+                                statement_text,
+                                None,
+                                Some(path_str),
+                                Some(manual),
+                            )
+                            .await
+                        })
+                        .await;
+                    let Ok(plan) = plan else { return };
+                    let Ok(plan) = plan else { return };
+                    let _ = this.update(cx, |this, cx| {
+                        let t = |key: &str, params: &[(&str, &str)]| i18n::text_catalogs(cx).tx(key, params);
+                        let model = this
+                            .database_results
+                            .entry(path.clone())
+                            .or_insert_with(ide_gpui_shell::database::results::ResultsModel::plan_only);
+                        model.show_plan(
+                            &path.to_string_lossy(),
+                            pane.read(cx).console_target().unwrap_or_default(),
+                            statement,
+                            None,
+                            plan,
+                            true,
+                            &t,
+                        );
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            // db.toggleInEditorResults (index.ts:469): the console
+            // toolbar's settings toggle (editor/mod.rs), a no-op without
+            // a bound console.
+            A::DbToggleInEditorResults => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.toggle_in_editor_results(cx));
+                }
+            }
             // agents.openTaskInEditor (index.ts:195, the row button's
             // action): the pane's selected task mounts its session tab
             // through the same funnel the strip click takes.
@@ -11477,6 +11713,67 @@ impl Shell {
     /// live editor, and the drain keeps that honesty for dispatch intents.
     fn ready_editor(&self) -> Option<Entity<EditorPane>> {
         if let ShellState::Ready { editor: Some(pane), .. } = &self.state { Some(pane.clone()) } else { None }
+    }
+
+    /// db.execute's run token (executionMarks.ts:455 `token`): a fresh
+    /// counter per drain so a late event from a superseded run cannot
+    /// paint onto the new one; also the results tab's run number
+    /// (store.ts:2215).
+    fn db_run_token() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn db_execution_start(
+        &mut self,
+        pane: &Entity<EditorPane>,
+        token: u64,
+        spans: Vec<(u32, u32)>,
+        cx: &mut Context<Self>,
+    ) {
+        pane.update(cx, |pane, cx| pane.execution_start(token, spans, cx));
+    }
+
+    /// One run's active statement moved (Started): the pane's update pass.
+    fn db_execution_active(&mut self, pane: &Entity<EditorPane>, active: Option<(usize, u64)>, cx: &mut Context<Self>) {
+        pane.update(cx, |pane, cx| pane.execution_update(active, Vec::new(), |msg| msg.to_string(), cx));
+    }
+
+    /// One statement's outcome (Completed): the pane's marks and the
+    /// results model's tab fold, the same split TS keeps between
+    /// executionMarks' publish and ResultsView's tab. `token` doubles as
+    /// the run number the tab titles read (store.ts:2215).
+    #[allow(clippy::too_many_arguments)]
+    fn db_execution_fold(
+        &mut self,
+        pane: &Entity<EditorPane>,
+        index: usize,
+        outcome: StatementOutcome,
+        path: PathBuf,
+        source_id: &str,
+        token: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let run_outcome = RunOutcome { index, error: outcome.error.clone(), ms: None };
+        pane.update(cx, |pane, cx| {
+            pane.execution_update(None, vec![run_outcome], |msg| msg.to_string(), cx);
+        });
+        if let ShellState::Ready { .. } = &self.state {
+            let t = |key: &str, params: &[(&str, &str)]| i18n::text_catalogs(cx).tx(key, params);
+            let model = self.database_results.entry(path.clone()).or_default();
+            let page_size = ide_gpui_shell::database::console::DEFAULT_MAX_ROWS;
+            model.outcome(token, index, &path.to_string_lossy(), source_id, None, page_size, outcome, &t);
+        }
+    }
+
+    /// The run finished (Done or an empty statement list): the pane's
+    /// end pass and the toolbar's running flag clear.
+    fn db_execution_end(&mut self, pane: &Entity<EditorPane>, cx: &mut Context<Self>) {
+        pane.update(cx, |pane, cx| {
+            pane.execution_end(cx);
+            pane.console_running(false, cx);
+        });
     }
 
     /// Creates the Usages pane on first use (a project may open without it;
@@ -12646,6 +12943,7 @@ fn main() {
                         _revision_chooser_load: None,
                         branch_popup: None,
                         _branch_load: None,
+                        _db_console_run: None,
                         stashes_overlay: None,
                         shelf_overlay: None,
                         svn_overlay: None,
@@ -13445,6 +13743,7 @@ mod tests {
             _revision_chooser_load: None,
             branch_popup: None,
             _branch_load: None,
+            _db_console_run: None,
             stashes_overlay: None,
             shelf_overlay: None,
             svn_overlay: None,

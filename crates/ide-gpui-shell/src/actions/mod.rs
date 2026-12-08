@@ -825,6 +825,33 @@ pub enum ShellAction {
     /// file tabs (the port has no read-only tab state, the pinned filter
     /// keeps TS's pinned protection).
     CloseUnpinnedTabs,
+    /// db.refresh on the Database tree's selection (treeActions.ts:392).
+    DbRefresh,
+    /// db.newDatabase on the selected source (treeActions.ts:544).
+    DbNewDatabase,
+    /// db.drop on the selected database node (treeActions.ts:496).
+    DbDrop,
+    /// db.goToDdl on the selected table (treeActions.ts:456).
+    DbGoToDdl,
+    /// db.ddlToClipboard on the selected table (treeActions.ts:704).
+    DbDdlToClipboard,
+    /// db.ddlToConsole on the selected table (treeActions.ts:715).
+    DbDdlToConsole,
+    /// db.expandAll / db.collapseAll (treeActions.ts:831/:837).
+    DbExpandAll,
+    DbCollapseAll,
+    /// db.execute / db.executeScript (index.ts:453/:485): the console
+    /// run over the editor's selection (or whole file for the script
+    /// shape; both land as one statement list).
+    DbExecute {
+        script: bool,
+    },
+    /// db.explainPlan (index.ts:525): the caret's statement through the
+    /// db-side explain plumbing.
+    DbExplainPlan,
+    /// db.toggleInEditorResults (index.ts:469): the settings toggle the
+    /// console toolbar reads.
+    DbToggleInEditorResults,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -918,6 +945,7 @@ pub fn install(cx: &mut App) {
     install_debug(cx);
     install_notebook(cx);
     install_agents(cx);
+    install_database(cx);
     install_view(cx);
 }
 
@@ -3809,9 +3837,205 @@ fn install_agents(cx: &App) {
     register(cx, spec("agents.rollBackToMessage", "Roll Back to Here", None, None, ShellAction::RollBackToMessage));
 }
 
-/// view.* rows (appearanceRuntime.ts zoomActions :162-192): the IDE zoom
-/// family over the persisted `appearance.zoom`. Titles are the TS literals;
-/// the preset bindings already ship (view.zoomIn ⌃⌘= etc. per preset).
+/// The db.* family beyond db.showToolWindow (registered in
+/// install_debug's github rows there for historical layout). The REAL
+/// chains re-route the Database tree's menu behaviors through the
+/// action id: the drain resolves the tree's selected node (or runs the
+/// editor-side console execution), mirroring TS's arg-driven rows with
+/// the tree's own selection standing in for the node arg. The hidden
+/// inert rows keep their preset bindings resolving; each notice names
+/// the surface the shell lacks.
+fn install_database(cx: &App) {
+    // The SQL editor rows (index.ts:453/:485/:525, when
+    // `editorTextFocus && editorLangId == "sql"` verbatim; editorLangId
+    // never publishes in the shell, so the clause only ever matches on
+    // editorTextFocus — the drain's own bound-console gate is the honest
+    // bound). db.executeScript runs the whole file; db.execute the
+    // selection or the caret's statement.
+    let sql_when = "editorTextFocus && editorLangId == sql";
+    register(
+        cx,
+        spec("db.execute", "Execute SQL Statement", Some(sql_when), None, ShellAction::DbExecute { script: false }),
+    );
+    register(
+        cx,
+        spec("db.executeScript", "Execute SQL Script", Some(sql_when), None, ShellAction::DbExecute { script: true }),
+    );
+    register(cx, spec("db.explainPlan", "Explain Plan", Some(sql_when), None, ShellAction::DbExplainPlan));
+    // db.toggleInEditorResults (index.ts:469): no TS when-clause; the
+    // console toolbar's own toggle (editor/mod.rs), a no-op without a
+    // bound console like TS's guarded run.
+    register(
+        cx,
+        spec("db.toggleInEditorResults", "In-Editor Results", None, None, ShellAction::DbToggleInEditorResults),
+    );
+    // The tree rows the shell's Database window implements on its
+    // selected node (treeActions.ts); db.showToolWindow's projectOpen
+    // gate applies, the pane resolves the selection. db.new / db.new
+    // ▸ Database land as db.newDatabase's own row; db.drop keeps TS's
+    // database-node-only shape.
+    register(cx, spec("db.refresh", "Refresh", Some("projectOpen"), None, ShellAction::DbRefresh));
+    register(cx, spec("db.newDatabase", "Database…", Some("projectOpen"), None, ShellAction::DbNewDatabase));
+    register(cx, spec("db.drop", "Drop…", Some("projectOpen"), None, ShellAction::DbDrop));
+    register(cx, spec("db.goToDdl", "Go to DDL", Some("projectOpen"), None, ShellAction::DbGoToDdl));
+    register(
+        cx,
+        spec(
+            "db.ddlToClipboard",
+            "Generate DDL to Clipboard",
+            Some("projectOpen"),
+            None,
+            ShellAction::DbDdlToClipboard,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "db.ddlToConsole",
+            "Generate DDL to Query Console",
+            Some("projectOpen"),
+            None,
+            ShellAction::DbDdlToConsole,
+        ),
+    );
+    register(cx, spec("db.expandAll", "Expand All", Some("projectOpen"), None, ShellAction::DbExpandAll));
+    register(cx, spec("db.collapseAll", "Collapse All", Some("projectOpen"), None, ShellAction::DbCollapseAll));
+
+    // The tree dialog family (treeActions.ts): the shell's Database tree
+    // renders only the New/Drop Database dialogs; every other TS dialog
+    // (properties, introspect picker, rename, truncate, modify table,
+    // schema compare, import, dump/restore, quick doc, edit data, SQL
+    // scripts) has no Rust surface. inert family per the editorfix
+    // precedent.
+    for (id, title) in [
+        ("db.properties", "Data Source Properties…"),
+        ("db.introspect", "Introspect All Databases"),
+        ("db.jumpToConsole", "Jump to Query Console…"),
+        ("db.editData", "Edit Data"),
+        ("db.quickDoc", "Quick Documentation"),
+        ("db.rename", "Rename…"),
+        ("db.truncate", "Truncate…"),
+        ("db.modifyTable", "Modify Table…"),
+        ("db.newSchema", "Schema…"),
+        ("db.newTable", "Table"),
+        ("db.newColumn", "Column"),
+        ("db.compareSchemas", "Compare Structure…"),
+        ("db.importData", "Import Data from File…"),
+        ("db.dumpWithPgDump", "Export with 'pg_dump'…"),
+        ("db.dumpWithMysqldump", "Export with 'mysqldump'…"),
+        ("db.restoreWithPgRestore", "Restore with 'pg_restore'/'psql'…"),
+        ("db.restoreWithMysql", "Restore with 'mysql'…"),
+        ("db.copyReference", "Copy Reference"),
+        ("db.duplicateSource", "Duplicate"),
+        ("db.runSqlScript", "Run SQL Script…"),
+        ("db.sqlScript", "SQL Script Template"),
+        ("db.goToReferencedTable", "Go to Referenced Table"),
+        ("db.selectOpened", "Select Opened File"),
+        ("db.newSourceFolder", "New Data Source Folder…"),
+        ("db.renameSourceFolder", "Rename Data Source Folder…"),
+        ("db.deleteSourceFolder", "Delete Data Source Folder…"),
+    ] {
+        register(cx, hidden_spec(id, title));
+    }
+
+    // The source/console chooser rows (index.ts and treeActions.ts):
+    // openConsole/newConsole/queryWorkspace/queryHistory need the
+    // console-file and console-session surfaces (no shell equivalent of
+    // openInput { kind: "db-workspace" } or the history dialog), new /
+    // newDataSource need the source dialog, disconnect has no tree-menu
+    // entry in the port and pluginConnect is plugin-arg-driven.
+    for (id, title) in [
+        ("db.disconnect", "Deactivate"),
+        ("db.new", "New…"),
+        ("db.newDataSource", "New Data Source…"),
+        ("db.newConsole", "New Query Console"),
+        ("db.openConsole", "Query Console"),
+        ("db.pluginConnect", "Connect Plugin Data Source"),
+        ("db.queryWorkspace", "Query Workspace"),
+        ("db.queryHistory", "Browse Query History"),
+    ] {
+        register(cx, hidden_spec(id, title));
+    }
+
+    // The cell-grid rows (cellActions.ts, keyWhen dbCellGridFocus): the
+    // results grid renders only inside TS's DataView; the shell has no
+    // focused-cell grid surface, so the keyWhen key never publishes.
+    for (id, title) in [
+        ("db.toggleBooleanCell", "Toggle Boolean Cell"),
+        ("db.setCellNull", "Set NULL"),
+        ("db.setCellDefault", "Set DEFAULT"),
+        ("db.localFilter", "Local Filter"),
+        ("db.editCell", "Edit Cell"),
+        ("db.copyAggregationResult", "Copy Aggregation Result"),
+        ("db.copyAsTsv", "Copy as TSV"),
+        ("db.copyAsCsv", "Copy as CSV"),
+        ("db.copyAsOneRow", "Copy as One-Row"),
+        ("db.copyWithHeader", "Copy with Header"),
+        ("db.copyRowsAsTsv", "Copy Rows as TSV"),
+        ("db.copyRowsAsCsv", "Copy Rows as CSV"),
+    ] {
+        register(cx, hidden_spec(id, title));
+    }
+
+    // The JSON value-editor rows (valueEditorActions.ts, when
+    // dbJsonValueFocus family): no shell value-editor surface.
+    for (id, title) in
+        [("db.reformatValue", "Reformat"), ("db.findInValue", "Find"), ("db.openValueWindow", "Open in Window")]
+    {
+        register(cx, hidden_spec(id, title));
+    }
+
+    // The result-tab rows (resultTabActions.ts, keyWhen
+    // `dbResultsFocus && !popupOpen`): ResultsModel holds the tabs but
+    // no results pane renders in the shell, so dbResultsFocus never
+    // publishes and no drain target exists.
+    for (id, title) in [
+        ("db.closeResultTab", "Close"),
+        ("db.closeOtherResultTabs", "Close Others"),
+        ("db.closeAllResultTabs", "Close All"),
+        ("db.closeAllButPinnedResultTabs", "Close All but Pinned"),
+        ("db.pinResultTab", "Pin / Unpin Tab"),
+        ("db.renameResultTab", "Rename Tab"),
+        ("db.nextResultTab", "Select Next Tab"),
+        ("db.previousResultTab", "Select Previous Tab"),
+    ] {
+        register(cx, hidden_spec(id, title));
+    }
+
+    // The table-editor rows (index.ts:530 TABLE_COMMANDS, keyWhen
+    // dbTableEditorFocus): no table-data editor surface in the shell
+    // (data.rs's TableViewState is model-only).
+    for (id, title) in [
+        ("db.reloadPage", "Reload Page"),
+        ("db.firstPage", "First Page"),
+        ("db.previousPage", "Previous Page"),
+        ("db.nextPage", "Next Page"),
+        ("db.lastPage", "Last Page"),
+        ("db.addRow", "Add Row"),
+        ("db.deleteRows", "Delete Rows"),
+        ("db.restoreRows", "Restore Rows"),
+        ("db.revertSelected", "Revert Selected"),
+        ("db.exportData", "Export Data"),
+        ("db.goToColumn", "Go to Column"),
+        ("db.submitChanges", "Submit"),
+        ("db.revertChanges", "Revert"),
+    ] {
+        register(cx, hidden_spec(id, title));
+    }
+
+    // The diagram rows (treeActions.ts:757/:765): diagram.rs holds the
+    // layout math, no diagram view mounts in the shell.
+    register(cx, hidden_spec("db.showDiagram", "Show Diagram"));
+    register(cx, hidden_spec("db.showDiagramPopup", "Show Diagram Popup"));
+
+    // The tree display toggles (treeActions.ts:812/:817): the settings
+    // keys the TS toggles write exist db-side, but the shell's tree has
+    // no preference surface reading them, so the toggle would flip a
+    // setting nothing renders from.
+    register(cx, hidden_spec("db.separateProceduresAndFunctions", "Separate Procedures and Functions"));
+    register(cx, hidden_spec("db.showTableComments", "Show Table Comments"));
+}
+
 fn install_view(cx: &App) {
     register(cx, spec("view.zoomIn", "Zoom In IDE", None, None, ShellAction::ZoomIn));
     register(cx, spec("view.zoomOut", "Zoom Out IDE", None, None, ShellAction::ZoomOut));
