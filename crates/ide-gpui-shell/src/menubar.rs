@@ -20,6 +20,7 @@
 //! recent-items fold, the same list `menu_model` serves.
 
 use gpui_kit::gpui::{App, Menu, MenuItem, OsAction, SystemMenuType};
+use ide_gpui::platform::i18n::{self, TextCatalogs};
 use ide_host::menu::{self, Entry, MenuNode, Native, RecentItem};
 use ide_workspace::RecentProjects;
 
@@ -50,23 +51,31 @@ pub fn install(cx: &mut App, config_dir: &std::path::Path) {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let config = menu::MenuConfig::default();
     let recent_items = menu::recent_items(&recent, &[], home.as_deref());
-    cx.set_menus(spec.iter().map(|entry| match entry {
-        Entry::Submenu { label, children, .. } => {
-            Menu::new(*label).items(children.iter().filter_map(|child| entry_item(child, &recent_items, &config)))
+    let catalogs = i18n::text_catalogs(cx);
+    cx.set_menus(spec.iter().map(|entry| {
+        match entry {
+            Entry::Submenu { label, children, .. } => Menu::new(catalogs.tx(label, &[]))
+                .items(children.iter().filter_map(|child| entry_item(child, &recent_items, &config, catalogs))),
+            // The top level is submenus only in every spec (menu.rs `spec`).
+            _ => Menu::new(""),
         }
-        // The top level is submenus only in every spec (menu.rs `spec`).
-        _ => Menu::new(""),
     }));
 }
 
 /// Folds one spec entry into a native menu item. `None` drops the row (no
 /// dynamic items configured yet: those slots render empty rather than
 /// faking rows; the placeholder "No Recent Projects" is skipped too).
-fn entry_item(entry: &Entry, recent: &[RecentItem], config: &menu::MenuConfig) -> Option<MenuItem> {
+fn entry_item(
+    entry: &Entry,
+    recent: &[RecentItem],
+    config: &menu::MenuConfig,
+    catalogs: &TextCatalogs,
+) -> Option<MenuItem> {
+    let tx = |label: &str| catalogs.tx(label, &[]);
     match entry {
         Entry::Separator => Some(MenuItem::separator()),
-        Entry::Native(native) => Some(native_item(*native)),
-        Entry::Action { id, label, .. } => Some(action_item(id, None, label, false)),
+        Entry::Native(native) => Some(native_item(*native, catalogs)),
+        Entry::Action { id, label, .. } => Some(action_item(id, None, &tx(label), false)),
         Entry::RecentProjects => {
             // The model's fold (menu.rs model: RecentProjects expands
             // inline into placeholder headers + one action row per recent);
@@ -74,19 +83,21 @@ fn entry_item(entry: &Entry, recent: &[RecentItem], config: &menu::MenuConfig) -
             // matches what `menu_model` serves, then wrap in the submenu
             // the spec placed it in.
             let model = recent_fold(recent, config);
-            let items = model.iter().filter_map(model_item).collect::<Vec<_>>();
-            Some(MenuItem::submenu(Menu::new("Open Recent").items(items)))
+            let items = model.iter().filter_map(|node| model_item(node, catalogs)).collect::<Vec<_>>();
+            Some(MenuItem::submenu(Menu::new(tx("Open Recent")).items(items)))
         }
         Entry::Dynamic(_) => None,
         Entry::Submenu { label, children, .. } => {
-            let items = children.iter().filter_map(|child| entry_item(child, recent, config)).collect::<Vec<_>>();
-            Some(MenuItem::submenu(Menu::new(*label).items(items)))
+            let items =
+                children.iter().filter_map(|child| entry_item(child, recent, config, catalogs)).collect::<Vec<_>>();
+            Some(MenuItem::submenu(Menu::new(tx(label)).items(items)))
         }
     }
 }
 
 /// One model node (the Recent-projects fold) as a native item.
-fn model_item(node: &MenuNode) -> Option<MenuItem> {
+fn model_item(node: &MenuNode, catalogs: &TextCatalogs) -> Option<MenuItem> {
+    let tx = |label: &str| catalogs.tx(label, &[]);
     match node {
         MenuNode::Separator => Some(MenuItem::separator()),
         // Section headers and "No Recent Projects": no native header row
@@ -96,8 +107,8 @@ fn model_item(node: &MenuNode) -> Option<MenuItem> {
             Some(action_item(id, arg.as_deref(), label, checked.unwrap_or_default()))
         }
         MenuNode::Submenu { label, children, .. } => {
-            let items = children.iter().filter_map(model_item).collect::<Vec<_>>();
-            Some(MenuItem::submenu(Menu::new(label).items(items)))
+            let items = children.iter().filter_map(|node| model_item(node, catalogs)).collect::<Vec<_>>();
+            Some(MenuItem::submenu(Menu::new(tx(label)).items(items)))
         }
     }
 }
@@ -111,8 +122,8 @@ fn recent_fold(recent: &[RecentItem], config: &menu::MenuConfig) -> Vec<MenuNode
 /// An OS-owned row: the macOS impl maps the `OsAction` to the real
 /// selector (`sel!(cut:)` etc., platform.rs:372-382), so the system owns
 /// undo/cut/copy/paste/selectAll; the action itself never runs.
-fn native_item(native: Native) -> MenuItem {
-    let label = native.default_label();
+fn native_item(native: Native, catalogs: &TextCatalogs) -> MenuItem {
+    let label = catalogs.tx(native.default_label(), &[]);
     match native {
         Native::Undo => MenuItem::os_action(label, NoActionCarrier, OsAction::Undo),
         Native::Redo => MenuItem::os_action(label, NoActionCarrier, OsAction::Redo),
@@ -164,6 +175,12 @@ fn hidden_entries() -> menu::MenuConfig {
 mod tests {
     use super::*;
 
+    fn catalogs() -> TextCatalogs {
+        // The same fallback path as init's failure branch: tx returns the
+        // source text, so label assertions hold in English.
+        TextCatalogs::for_tests()
+    }
+
     #[test]
     fn hidden_entries_hide_git_menu_when_integration_is_off() {
         let config = hidden_entries();
@@ -213,9 +230,13 @@ mod tests {
 
     #[test]
     fn native_edit_rows_map_to_os_actions() {
-        let MenuItem::Action { os_action, .. } = native_item(Native::Cut) else { panic!("not an action row") };
+        let MenuItem::Action { os_action, .. } = native_item(Native::Cut, &catalogs()) else {
+            panic!("not an action row")
+        };
         assert!(matches!(os_action, Some(OsAction::Cut)));
-        let MenuItem::Action { os_action, .. } = native_item(Native::SelectAll) else { panic!("not an action row") };
+        let MenuItem::Action { os_action, .. } = native_item(Native::SelectAll, &catalogs()) else {
+            panic!("not an action row")
+        };
         assert!(matches!(os_action, Some(OsAction::SelectAll)));
     }
 
@@ -232,7 +253,7 @@ mod tests {
             })
             .expect("edit menu");
         let items: Vec<MenuItem> =
-            edit.iter().filter_map(|c| entry_item(c, &[], &menu::MenuConfig::default())).collect();
+            edit.iter().filter_map(|c| entry_item(c, &[], &menu::MenuConfig::default(), &catalogs())).collect();
         let labels: Vec<String> = items
             .iter()
             .filter_map(|i| match i {
@@ -251,6 +272,23 @@ mod tests {
     #[test]
     fn placeholders_are_dropped_not_faked() {
         let node = MenuNode::Placeholder { id: "recent.none".into(), label: "No Recent Projects".into() };
-        assert!(model_item(&node).is_none());
+        assert!(model_item(&node, &catalogs()).is_none());
+    }
+
+    #[test]
+    fn labels_route_through_the_catalog() {
+        let catalogs = TextCatalogs::for_tests_with(&[
+            ("File", "\u{6587}\u{4ef6}"),
+            ("Open Recent", "\u{6253}\u{5f00}\u{8fd1}\u{671f}\u{9879}\u{76ee}"),
+            ("Find…", "\u{67e5}\u{627e}…"),
+        ]);
+        let entry = menu::sub("file", "File", vec![menu::act("find.inFile", "Find…"), Entry::RecentProjects]);
+        let item = entry_item(&entry, &[], &menu::MenuConfig::default(), &catalogs).unwrap();
+        let MenuItem::Submenu(sub) = &item else { panic!("not a submenu") };
+        assert_eq!(sub.name.to_string(), "\u{6587}\u{4ef6}");
+        let MenuItem::Action { name, .. } = &sub.items[0] else { panic!("not an action row") };
+        assert_eq!(name.to_string(), "\u{67e5}\u{627e}…");
+        let MenuItem::Submenu(open_recent) = &sub.items[1] else { panic!("no open recent submenu") };
+        assert_eq!(open_recent.name.to_string(), "\u{6253}\u{5f00}\u{8fd1}\u{671f}\u{9879}\u{76ee}");
     }
 }
