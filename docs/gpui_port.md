@@ -596,6 +596,42 @@ _browser slots), dialogs_render, panels (working copies format check
   lane (hedgehog) diagnosing, read-only. USER directive: UX/UI
   parity reviewer round AFTER Database certification closes the
   scoreboard.
+  CPU BUG DIAGNOSED + FIXED (2026-12-08, c3f49b0b1): USER report
+  "binary build for rust gui takes 800% cpu and dies". Lane
+  cpu-bug hunter (hedgehog, read-only) reproduced the DEATH: exit
+  134, panic todo/mod.rs:118 `end byte index 145 is not a char
+  boundary; it is inside '内'` plus panic-in-panic abort — items_from_matches
+  byte-sliced lm.text with lm.ranges, which are UTF-16 columns
+  (ide-search lib.rs:195, the AGENTS.md IPC convention), a CJK
+  comment TODO match landed mid-char. CPU SPIN REFUTED: peak 400.7%
+  at 00:01 startup transient only, 0.9% idle at 2:13; sample stacks
+  show startup work, no loop. MEMORY LEAK REFUTED: leaks 37424KB /
+  176828 nodes, no leak blocks, footprint 130M, RSS flat. USER
+  profiling-tools expansion delivered to the lane mid-run
+  (MallocStackLogging run, leaks/heap/vmmap/footprint, sample,
+  spindump): macOS built-ins sufficed, no Rust profiler deps
+  needed. Sibling sweep clean (find has its own to_char conversion,
+  terminal uses encode_utf16 round-trip). Fix (coordinator, inline):
+  new utf16_to_char helper + conversion before all three slices,
+  col stays UTF-16 (IPC-correct). Regression test with CJK line
+  fails pre-fix (EXIT=101), passes post-fix (6/6, EXIT=0); runtime
+  survival verified (same worktree scan that killed it pre-fix,
+  0.3% CPU idle, clean kill); fmt 0, clippy 0. Full battery:
+  fail-fast run stopped early on the pre-existing agent_automations
+  pair; no-fail-fast verdict logged below.
+  MERGED-TREE BATTERY (no-fail-fast, after dbfix merge 3c6398478):
+  9917 run, 9914 passed, 3 failed — the same known pre-existing set
+  only (agent_automations pair, ide-sdk virtualenv); the long_lines
+  flake from the fix-gate run did not recur. Merged-tree fmt 0,
+  clippy 0.
+  DBFIX LANE LANDED (57d95a35a, merged as 3c6398478): registered all
+  86 MISSING db.* ids (12 REAL chains wired into shell database
+  module behaviors — db.refresh→DatabaseTree::refresh_selected,
+  db.newDatabase, db.drop, tree.rs helpers — 74 INERT with honest
+  notices). Lane gates: nextest 1483/1483, fmt 0, clippy 0; verified
+  at source per-id (86/86 registry grep, drain arms + notices spot
+  checks). Diff 618 insertions, 3 files (actions/mod.rs, tree.rs,
+  main.rs). Round-2 quorum HH/II/JJ next.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
