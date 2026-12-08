@@ -1032,6 +1032,9 @@ impl Shell {
             .ok();
         })
         .detach();
+        // Refresh the native menu bar after a project opens (items can
+        // depend on project presence and the settings read).
+        ide_gpui_shell::menubar::install(cx, &app_base_dir().join("config"));
         self.state = ShellState::Ready {
             name,
             tree,
@@ -12690,6 +12693,11 @@ fn main() {
             );
             ide_gpui_shell::actions::install(cx);
             ide_gpui::platform::key_adapter::enable(cx);
+            // The native macOS menu bar: backend menu spec through gpui's
+            // set_menus (AppKit owns the bar on macOS; the in-window row the
+            // TS build renders is web-only). Reinstalled after a project
+            // opens (construct_ready) so project-dependent rows refresh.
+            ide_gpui_shell::menubar::install(cx, &app_base_dir().join("config"));
             let bounds = Bounds::centered(None, size(px(uitest_size.0), px(uitest_size.1)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -13136,6 +13144,32 @@ fn main() {
                     shell
                 });
                 *slot_clone.lock().unwrap() = Some(shell.clone());
+                // Native menu bar item picks (gpui's set_menus dispatch,
+                // the App::on_action global listener): run the menuModel id
+                // through the action registry — the same path a keymap
+                // binding takes — then notify the Shell. The notify is the
+                // dispatcher wake's twin (key_adapter::set_wake above): a
+                // dispatched action may only enqueue an intent (the drain
+                // runs at render), and nothing else guarantees that render.
+                {
+                    let shell_for_menu = shell.downgrade();
+                    cx.on_action::<ide_gpui_shell::menubar::MenuAction>(
+                        move |action: &ide_gpui_shell::menubar::MenuAction, cx: &mut App| {
+                            let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot())
+                                .unwrap_or_default();
+                            if let Err(e) = ide_gpui::platform::actions::execute_action(cx, &action.id, &ctx) {
+                                ide_gpui_shell::notifications::notify(
+                                    ide_gpui_shell::notifications::NotificationLevel::Error,
+                                    &ide_gpui::platform::i18n::text_catalogs(cx).tx("Command failed", &[]),
+                                    Some(e.to_string()),
+                                );
+                            }
+                            if let Some(shell) = shell_for_menu.upgrade() {
+                                shell.update(cx, |_, cx| cx.notify());
+                            }
+                        },
+                    );
+                }
                 // The dispatcher's post-execution wake (key_adapter::set_wake):
                 // a dispatched action may only enqueue an intent (the drain
                 // runs at render), and nothing else guarantees that render —

@@ -11,6 +11,7 @@ pub mod github;
 pub mod gutter;
 pub mod hierarchy;
 pub mod history;
+pub mod menubar;
 pub mod navigation;
 pub mod notifications;
 pub mod problems;
