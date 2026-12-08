@@ -67,6 +67,8 @@ pub enum SvnAction {
 pub enum SvnEvent {
     /// An op succeeded: refresh and show the notice.
     Done { title: String },
+    /// An op finished with conflicts: show the warning notice.
+    Conflicts { title: String },
     /// An op failed: show the error notice.
     Failed { message: String },
     /// A file needs opening (the browser's preview of a picked file).
@@ -446,6 +448,18 @@ impl SvnOverlay {
                 this.busy = false;
                 this._op = None;
                 match result {
+                    Ok(res) if res.conflicted > 0 => {
+                        // svnWcOps.tsx:359-371: the warning notice with the
+                        // Resolve action, not the info notice.
+                        let t = i18n::text_catalogs(cx);
+                        this.error = None;
+                        cx.emit(SvnEvent::Conflicts {
+                            title: t.tx(
+                                "Update finished with {conflicted} conflicts",
+                                &[("conflicted", res.conflicted.to_string().as_str())],
+                            ),
+                        });
+                    }
                     Ok(res) => {
                         let t = i18n::text_catalogs(cx);
                         let title = match res.revision {
@@ -719,8 +733,8 @@ impl SvnOverlay {
                     Ok(res) if res.conflicted > 0 => {
                         this.error = None;
                         let t = i18n::text_catalogs(cx);
-                        cx.emit(SvnEvent::Failed {
-                            message: t.tx(
+                        cx.emit(SvnEvent::Conflicts {
+                            title: t.tx(
                                 "Merge finished with {conflicted} conflicts",
                                 &[("conflicted", res.conflicted.to_string().as_str())],
                             ),

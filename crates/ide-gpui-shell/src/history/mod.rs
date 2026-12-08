@@ -1292,7 +1292,16 @@ impl HistoryToolWindow {
                                         ),
                                 );
                             } else {
-                                col = col.child(div().id(("history-files", idx)).flex().flex_col().children(files))
+                                col = col.child(
+                                    div()
+                                        .id(("history-files", idx))
+                                        .flex()
+                                        .flex_col()
+                                        // svnIncoming.tsx:465's List aria: the
+                                        // expanded commit's file list.
+                                        .aria_label(i18n::text_catalogs(cx).tx("Changed files", &[]))
+                                        .children(files),
+                                )
                             }
                         }
                         col

@@ -986,6 +986,9 @@ impl SessionStream {
                                 .px(px(spacing.one))
                                 .rounded(px(IslandsTheme::RADIUS.control))
                                 .bg(theme.palette.bg_tab_hover)
+                                // ImageStrip.tsx:37: the alt text falls back
+                                // to "Image" when no name rides the entry.
+                                .aria_label(if image.name.is_some() { label.clone() } else { tx.tx("Image", &[]) })
                                 .child(
                                     Label::new(format!("{} · {}", label, image.mime_type))
                                         .text_size(px(typography.fs_tiny))

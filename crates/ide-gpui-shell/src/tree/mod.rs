@@ -1299,6 +1299,17 @@ impl ProjectTree {
                     .text_size(px(typography.fs_ui))
                     .text_color(theme.ink_faint()),
             )
+            // Spinner.tsx's role=status live region: the row announces
+            // itself without a second visible text.
+            .child(
+                gpui_kit::component::live_region::LiveRegion::new(
+                    ("loading-live", idx),
+                    i18n::text_catalogs(cx).tx("Loading", &[]),
+                )
+                .absolute()
+                .size_0()
+                .overflow_hidden(),
+            )
     }
 
     /// Error row under a dir whose listing failed, danger ink (the port has
@@ -1750,6 +1761,16 @@ impl Render for ProjectTree {
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_ui))
                         .text_color(theme.palette.fg_subtle),
+                )
+                // Spinner.tsx's role=status live region (the root load).
+                .child(
+                    gpui_kit::component::live_region::LiveRegion::new(
+                        "tree-loading-live",
+                        i18n::text_catalogs(cx).tx("Loading", &[]),
+                    )
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden(),
                 )
                 .into_any_element()
         } else {

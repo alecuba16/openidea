@@ -4349,6 +4349,23 @@ impl Shell {
                         shell.refresh_notifications(cx);
                         cx.notify();
                     }
+                    SvnEvent::Conflicts { title } => {
+                        // svnWcOps.tsx:359-371 / svnMerge.tsx:345-358: the
+                        // warning notice; the reference's Resolve action
+                        // rides the React balloon, the shell's balloons
+                        // carry no actions, so the body names the action.
+                        if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                            vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                        }
+                        let t = i18n::text_catalogs(cx);
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Warning,
+                            title,
+                            Some(t.tx("Resolve Conflicts…", &[])),
+                        );
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                    }
                     SvnEvent::Failed { message } => {
                         ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
                         shell.refresh_notifications(cx);
@@ -7792,6 +7809,9 @@ impl Shell {
                     // and params, rendered through the catalogs at the
                     // update so the title follows the active locale.
                     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    // Absent sides carry the reference's text labels
+                    // (diffInput.ts:340-352); the keys ride the title so
+                    // the update's tx renders them in the active locale.
                     let left_label = parent
                         .as_ref()
                         .map(|p| p.chars().take(8).collect::<String>())
@@ -7810,8 +7830,15 @@ impl Shell {
             this.update_in(cx, move |shell, window, cx| {
                 match input {
                     Some((before, after, title_key, title_params)) => {
+                        let t = i18n::text_catalogs(cx);
                         let borrowed: Vec<(&str, &str)> = title_params.iter().map(|(n, v)| (*n, v.as_str())).collect();
-                        let title = i18n::text_catalogs(cx).tx(title_key, &borrowed);
+                        let title = t.tx(title_key, &borrowed);
+                        // The absent-side keys ride the params as written;
+                        // translate them here so the title follows the
+                        // active locale (diffInput.ts:340-352).
+                        let title = title
+                            .replace("(does not exist)", &t.tx("(does not exist)", &[]))
+                            .replace("(deleted)", &t.tx("(deleted)", &[]));
                         shell.open_diff_input(DiffInput::compare_texts_titled(before, after, None, title), window, cx);
                     }
                     // Both op paths return Err when the read fails; the

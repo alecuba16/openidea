@@ -7320,5 +7320,16 @@
   "Log": "Log",
   "Local Changes": "Local Changes",
   "The Git console opens as an overlay in this build": "The Git console opens as an overlay in this build",
-  "The Worktrees list opens as an overlay in this build": "The Worktrees list opens as an overlay in this build"
+  "The Worktrees list opens as an overlay in this build": "The Worktrees list opens as an overlay in this build",
+  "(does not exist)": "(does not exist)",
+  "(deleted)": "(deleted)",
+  "Changed files": "Changed files",
+  "Custom colour": "Custom colour",
+  "Image": "Image",
+  "Loading": "Loading",
+  "Resize": "Resize",
+  "Resolve…": "Resolve…",
+  "Usages": "Usages",
+  "new remote branch": "new remote branch",
+  "Cannot access the clipboard": "Cannot access the clipboard"
 }

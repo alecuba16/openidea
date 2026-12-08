@@ -490,6 +490,15 @@ impl UsagesToolWindow {
                     .text_color(theme.ink())
                     .truncate(),
             );
+        } else {
+            // usageTabLabel's symbol-less tab (UsagesView.tsx:78-80).
+            row = row.child(
+                Label::new(i18n::text_catalogs(cx).tx("Usages", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink())
+                    .truncate(),
+            );
         }
         row = row.child(
             div()

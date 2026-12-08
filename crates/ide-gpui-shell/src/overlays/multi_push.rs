@@ -319,13 +319,16 @@ impl Render for MultiPushDialog {
                     .on_click(cx.listener(move |this, _: &bool, _, cx| {
                         this.toggle(&root, cx);
                     }));
-                let label_line = if let Some(error) = error {
+                let label_line = if let Some(ref error) = error {
                     format!("{name}: {error}")
                 } else if outgoing > 0 {
                     format!("{name} ({head} → {destination}): {outgoing}")
                 } else {
                     format!("{name} ({head} → {destination})")
                 };
+                // remoteUi.tsx:920-923: a destination without an upstream
+                // gets the "new remote branch" note after the target.
+                let no_upstream = error.is_none() && row.upstream.is_none();
                 rows.push(
                     div()
                         .id(SharedString::from(format!("multi-push-row-{}", row.name)))
@@ -341,6 +344,14 @@ impl Render for MultiPushDialog {
                                 .text_size(px(typography.fs_ui))
                                 .text_color(if has_error { theme.danger() } else { theme.ink() }),
                         )
+                        .when(no_upstream, |row| {
+                            row.child(
+                                Label::new(tx.tx("new remote branch", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink_muted()),
+                            )
+                        })
                         .into_any_element(),
                 );
             }
