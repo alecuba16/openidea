@@ -12,7 +12,7 @@ use gpui_kit::{
     ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ide_gpui::platform::i18n;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// Row height, the problems pane's --h-row rhythm.
 pub const ROW_HEIGHT: f32 = 24.0;
@@ -25,11 +25,24 @@ pub enum NotificationLevel {
     Error,
 }
 
+/// One notification action (notificationStore.ts's `actions` rows): the
+/// label shown in the balloon and the closure its click runs.
+pub struct NotificationAction {
+    pub label: String,
+    pub run: std::sync::Arc<dyn Fn() + Send + Sync>,
+}
+
+impl std::fmt::Debug for NotificationAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NotificationAction").field("label", &self.label).finish()
+    }
+}
+
 /// One notification, notificationStore.ts IdeNotification minus the
-/// React-only pieces (per-notification actions; the balloon's hover/blur
-/// clock pause is a port gap): level, title, body, read state, balloon
-/// visibility, a stable id.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// React-only pieces (the balloon's hover/blur clock pause is a port
+/// gap): level, title, body, read state, balloon visibility, a stable id,
+/// the notification's own actions and its group for Don't Show Again.
+#[derive(Clone, Debug)]
 pub struct Notification {
     pub id: u64,
     pub level: NotificationLevel,
@@ -39,6 +52,13 @@ pub struct Notification {
     /// Whether the balloon stack still shows it (dismissBalloon flips it
     /// false; the history row keeps living in the store).
     pub balloon: bool,
+    /// The notification's own action buttons (Notify's actions, sorted
+    /// before Don't Show Again; empty = none).
+    pub actions: Vec<Arc<NotificationAction>>,
+    /// The group a Don't Show Again turns off (Notify's group).
+    pub group: String,
+    /// canSuppress: errors always show, so they never offer it.
+    pub suppress_group_action: bool,
 }
 
 /// The queued store the shell owns; tool windows and error sites push into
@@ -62,7 +82,16 @@ impl NotificationStore {
     /// Items cap at MAX_ITEMS: the oldest beyond the cap drop from the tail,
     /// so an unread one falling off decrements the badge (accepted: the
     /// notificationStore.ts list never grows without bound).
-    pub fn push(&mut self, level: NotificationLevel, title: String, body: Option<String>) -> Notification {
+    /// The notification the push returns, for callers that want its id.
+    pub fn push(
+        &mut self,
+        level: NotificationLevel,
+        title: String,
+        body: Option<String>,
+        actions: Vec<Arc<NotificationAction>>,
+        group: String,
+        suppress_group_action: bool,
+    ) -> Notification {
         self.next_id += 1;
         let notification = Notification {
             id: self.next_id,
@@ -71,6 +100,9 @@ impl NotificationStore {
             body,
             read: level != NotificationLevel::Error,
             balloon: true,
+            actions,
+            group,
+            suppress_group_action,
         };
         self.items.insert(0, notification.clone());
         self.items.truncate(Self::MAX_ITEMS);
@@ -134,9 +166,76 @@ pub fn store_unread_count() -> usize {
     global_store().lock().map(|store| store.unread_count()).unwrap_or(0)
 }
 
+/// The group ids notificationStore.ts NOTIFICATION_GROUPS lists; a
+/// notify without one lands in "system" like the TS default.
+pub const DEFAULT_GROUP: &str = "system";
+
 /// Pushes into the global store; the error-site one-liner.
 pub fn notify(level: NotificationLevel, title: &str, body: Option<String>) {
-    let _ = global_store().lock().map(|mut store| store.push(level, title.to_string(), body));
+    notify_grouped(level, title, body, Vec::new(), DEFAULT_GROUP, true);
+}
+
+/// Push with actions and a group (NotificationService.notify): the
+/// actions render in the balloon, the group feeds Don't Show Again.
+pub fn notify_grouped(
+    level: NotificationLevel,
+    title: &str,
+    body: Option<String>,
+    actions: Vec<Arc<NotificationAction>>,
+    group: &str,
+    suppress_group_action: bool,
+) {
+    let _ = global_store()
+        .lock()
+        .map(|mut store| store.push(level, title.to_string(), body, actions, group.to_string(), suppress_group_action));
+}
+
+/// canSuppress (notificationStore.ts:64): the notification offers Don't
+/// Show Again unless it says not to, is an error, or the group's balloons
+/// are already off.
+pub fn can_suppress(n: &Notification, host: &std::sync::Arc<ide_host::Host>) -> bool {
+    n.suppress_group_action && n.level != NotificationLevel::Error && !group_suppressed(&n.group, host)
+}
+
+/// The group's `display: "none"` (notificationPrefs over
+/// notifications.groups, the settings map settings_set writes).
+fn group_suppressed(group: &str, host: &std::sync::Arc<ide_host::Host>) -> bool {
+    use ide_host::ops::project::settings_get_global;
+    settings_get_global(host).notifications.groups.get(group).is_some_and(|g| g.display == "none")
+}
+
+/// suppressGroup (notificationStore.ts:80-89): the group's balloons turn
+/// off (display "none" keeps the log true), the live balloons of that
+/// group drop from the stack. The whole map is replaced on write, the
+/// same convention the statusbar widget map uses.
+pub fn suppress_group(group: &str, host: std::sync::Arc<ide_host::Host>) {
+    use ide_host::ops::project::{settings_get_global, settings_set};
+    use ide_workspace::settings::SettingsScope;
+    let group = group.to_string();
+    let runtime = host.runtime.clone();
+    let write_host = host.clone();
+    runtime.spawn_blocking(move || {
+        let mut settings = settings_get_global(&write_host);
+        let entry = settings.notifications.groups.entry(group.clone()).or_default();
+        entry.display = "none".to_string();
+        entry.log = true;
+        let raw = serde_json::to_string(&settings.notifications.groups).unwrap_or_else(|_| "{}".to_string());
+        let _ = settings_set(
+            &write_host,
+            ide_gpui::platform::window::WindowRegistry::MAIN,
+            SettingsScope::Global,
+            "notifications.groups".to_string(),
+            raw,
+        );
+        // The store's live balloons of the group drop; the history rows stay.
+        let _ = global_store().lock().map(|mut store| {
+            for item in &mut store.items {
+                if item.group == group && item.balloon {
+                    item.balloon = false;
+                }
+            }
+        });
+    });
 }
 
 /// IDEA fades balloons out after 10 s; errors are sticky (as IDEA's error
@@ -253,6 +352,19 @@ impl BalloonStack {
             NotificationLevel::Error => theme.danger(),
         };
         let close_label = i18n::text_catalogs(cx).tx("Close", &[]);
+        // notificationActions (Notifications.tsx:47-53): the notification's
+        // own rows, then Don't Show Again for its group; a click dismisses
+        // the balloon first, then runs (the TS balloon's run wrapper).
+        let host = ide_gpui::platform::ipc::host(cx);
+        let mut action_rows: Vec<(String, std::sync::Arc<dyn Fn() + Send + Sync>)> =
+            item.actions.iter().map(|a| (a.label.clone(), a.run.clone())).collect();
+        if can_suppress(item, &host) {
+            let group = item.group.clone();
+            action_rows.push((
+                i18n::text_catalogs(cx).tx("Don't Show Again", &[]).to_string(),
+                std::sync::Arc::new(move || suppress_group(&group, host.clone())),
+            ));
+        }
         let hovered = cx.listener(move |stack: &mut BalloonStack, hovered: &bool, _, cx| {
             // Notifications.tsx:67-69: the balloon's own hover state pauses
             // its fade clock; leaving re-arms it via refresh.
@@ -291,6 +403,7 @@ impl BalloonStack {
                     .flex()
                     .flex_col()
                     .min_w_0()
+                    .flex_1()
                     .child(
                         Label::new(item.title.clone())
                             .font_family(typography.font_ui)
@@ -302,6 +415,50 @@ impl BalloonStack {
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small))
                             .text_color(theme.ink_muted())
+                    }))
+                    // The action row (Notifications.tsx:88-90, Toast's
+                    // actions): each button dismisses the balloon then runs.
+                    .children((!action_rows.is_empty()).then(|| {
+                        div()
+                            .id(("notification-balloon-actions", index))
+                            .flex()
+                            .flex_wrap()
+                            .mt(px(spacing.one_half))
+                            .gap(px(spacing.one))
+                            .children(
+                                action_rows
+                                    .iter()
+                                    .map(|(label, run)| {
+                                        let run = run.clone();
+                                        let label = label.clone();
+                                        div()
+                                            .id(("notification-balloon-action", index))
+                                            .role(gpui_kit::gpui::accesskit::Role::Button)
+                                            .tab_index(0)
+                                            .flex_none()
+                                            .h(px(20.0))
+                                            .px(px(spacing.one + spacing.half))
+                                            .flex()
+                                            .items_center()
+                                            .rounded(px(IslandsTheme::RADIUS.small))
+                                            .bg(theme.palette.bg_stripe_hover)
+                                            .hover(|s| s.bg(theme.palette.bg_stripe_selected))
+                                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                                let _ =
+                                                    global_store().lock().map(|mut store| store.dismiss_balloon(id));
+                                                this.shown.retain(|shown| *shown != id);
+                                                this.refresh(window, cx);
+                                                run();
+                                            }))
+                                            .child(
+                                                Label::new(label)
+                                                    .font_family(typography.font_ui)
+                                                    .text_size(px(typography.fs_small))
+                                                    .text_color(theme.ink_secondary()),
+                                            )
+                                    })
+                                    .collect::<Vec<_>>(),
+                            )
                     })),
             )
             .child(
@@ -662,8 +819,15 @@ mod tests {
     #[test]
     fn push_assigns_ids_newest_first() {
         let mut store = NotificationStore::new();
-        store.push(NotificationLevel::Info, "one".into(), None);
-        store.push(NotificationLevel::Error, "two".into(), Some("boom".into()));
+        store.push(NotificationLevel::Info, "one".into(), None, Vec::new(), DEFAULT_GROUP.to_string(), true);
+        store.push(
+            NotificationLevel::Error,
+            "two".into(),
+            Some("boom".into()),
+            Vec::new(),
+            DEFAULT_GROUP.to_string(),
+            true,
+        );
         let items = store.items();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].title, "two");
@@ -674,17 +838,17 @@ mod tests {
     #[test]
     fn errors_start_unread_others_read() {
         let mut store = NotificationStore::new();
-        store.push(NotificationLevel::Info, "info".into(), None);
-        store.push(NotificationLevel::Error, "err".into(), None);
-        store.push(NotificationLevel::Warning, "warn".into(), None);
+        store.push(NotificationLevel::Info, "info".into(), None, Vec::new(), DEFAULT_GROUP.to_string(), true);
+        store.push(NotificationLevel::Error, "err".into(), None, Vec::new(), DEFAULT_GROUP.to_string(), true);
+        store.push(NotificationLevel::Warning, "warn".into(), None, Vec::new(), DEFAULT_GROUP.to_string(), true);
         assert_eq!(store.unread_count(), 1);
     }
 
     #[test]
     fn mark_read_and_mark_all() {
         let mut store = NotificationStore::new();
-        let a = store.push(NotificationLevel::Error, "a".into(), None).id;
-        store.push(NotificationLevel::Error, "b".into(), None);
+        let a = store.push(NotificationLevel::Error, "a".into(), None, Vec::new(), DEFAULT_GROUP.to_string(), true).id;
+        store.push(NotificationLevel::Error, "b".into(), None, Vec::new(), DEFAULT_GROUP.to_string(), true);
         store.mark_read(a);
         assert_eq!(store.unread_count(), 1);
         store.mark_all_read();
@@ -694,8 +858,8 @@ mod tests {
     #[test]
     fn dismiss_removes_only_that_item() {
         let mut store = NotificationStore::new();
-        let a = store.push(NotificationLevel::Info, "a".into(), None).id;
-        store.push(NotificationLevel::Info, "b".into(), None);
+        let a = store.push(NotificationLevel::Info, "a".into(), None, Vec::new(), DEFAULT_GROUP.to_string(), true).id;
+        store.push(NotificationLevel::Info, "b".into(), None, Vec::new(), DEFAULT_GROUP.to_string(), true);
         store.dismiss(a);
         let items = store.items();
         assert_eq!(items.len(), 1);
@@ -705,7 +869,7 @@ mod tests {
     #[test]
     fn clear_empties_the_store() {
         let mut store = NotificationStore::new();
-        store.push(NotificationLevel::Error, "a".into(), None);
+        store.push(NotificationLevel::Error, "a".into(), None, Vec::new(), DEFAULT_GROUP.to_string(), true);
         store.clear();
         assert!(store.items().is_empty());
         assert_eq!(store.unread_count(), 0);
@@ -715,7 +879,7 @@ mod tests {
     fn push_beyond_cap_keeps_newest_200() {
         let mut store = NotificationStore::new();
         for i in 0..250 {
-            store.push(NotificationLevel::Info, format!("note {i}"), None);
+            store.push(NotificationLevel::Info, format!("note {i}"), None, Vec::new(), DEFAULT_GROUP.to_string(), true);
         }
         let items = store.items();
         assert_eq!(items.len(), NotificationStore::MAX_ITEMS);
@@ -736,7 +900,7 @@ mod tests {
     fn balloon_items_cap_at_three_newest_first() {
         let mut store = NotificationStore::new();
         for i in 0..5 {
-            store.push(NotificationLevel::Info, format!("note {i}"), None);
+            store.push(NotificationLevel::Info, format!("note {i}"), None, Vec::new(), DEFAULT_GROUP.to_string(), true);
         }
         let balloons = store.balloon_items();
         assert_eq!(balloons.len(), BalloonStack::MAX_BALLOONS);
@@ -747,9 +911,40 @@ mod tests {
     #[test]
     fn dismiss_balloon_hides_it_but_keeps_the_history_row() {
         let mut store = NotificationStore::new();
-        let id = store.push(NotificationLevel::Warning, "warn".into(), None).id;
+        let id =
+            store.push(NotificationLevel::Warning, "warn".into(), None, Vec::new(), DEFAULT_GROUP.to_string(), true).id;
         store.dismiss_balloon(id);
         assert!(store.balloon_items().is_empty());
         assert_eq!(store.items().len(), 1);
+    }
+
+    #[test]
+    fn push_keeps_the_actions_and_group() {
+        let mut store = NotificationStore::new();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        let action = NotificationAction {
+            label: "Retry".to_string(),
+            run: std::sync::Arc::new(move || {
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }),
+        };
+        store.push(NotificationLevel::Warning, "w".into(), None, vec![Arc::new(action)], "run".to_string(), false);
+        let item = &store.items()[0];
+        assert_eq!(item.actions.len(), 1);
+        assert_eq!(item.actions[0].label, "Retry");
+        assert_eq!(item.group, "run");
+        assert!(!item.suppress_group_action);
+        (item.actions[0].run)();
+        assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn default_notify_lands_in_the_system_group_with_no_actions() {
+        notify(NotificationLevel::Info, "plain", None);
+        let store = global_store().lock().unwrap();
+        let item = store.items().iter().find(|n| n.title == "plain").unwrap();
+        assert_eq!(item.group, DEFAULT_GROUP);
+        assert!(item.actions.is_empty());
     }
 }
