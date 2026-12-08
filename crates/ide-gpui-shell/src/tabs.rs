@@ -25,6 +25,10 @@ pub enum TabKind {
     /// An agent task's Changes tab (`agent-changes`, AgentsView.tsx's
     /// Changes toolbar entry): the task id is the tab's data.
     AgentChanges { task: String },
+    /// The New Task tab (`agent-home`, model.ts:10): the home editor kind
+    /// port; its key is fixed (`agent:new`, model.ts:11), so the kind carries
+    /// no data.
+    AgentHome,
 }
 
 impl TabKind {
@@ -34,6 +38,7 @@ impl TabKind {
     pub const LOCAL_HISTORY_SCHEME: &'static str = "localhistory://";
     pub const BRANCH_COMPARISON_SCHEME: &'static str = "branchcomparison://";
     pub const AGENT_CHANGES_SCHEME: &'static str = "agentchanges://";
+    pub const AGENT_HOME_SCHEME: &'static str = "agenthome://new";
 
     /// The kind a tab key encodes. `sessionKey` is `agent:{task}`
     /// (agents/model.ts:36) but that collides with the tab-key grammar
@@ -66,6 +71,9 @@ impl TabKind {
         {
             return Some(TabKind::AgentChanges { task: task.to_owned() });
         }
+        if s == Self::AGENT_HOME_SCHEME {
+            return Some(TabKind::AgentHome);
+        }
         None
     }
 
@@ -87,6 +95,7 @@ impl TabKind {
                 )))
             }
             TabKind::AgentChanges { task } => Some(PathBuf::from(format!("{}{task}", Self::AGENT_CHANGES_SCHEME))),
+            TabKind::AgentHome => Some(PathBuf::from(Self::AGENT_HOME_SCHEME)),
         }
     }
 }
@@ -171,6 +180,10 @@ pub fn tab_label(entry: &TabEntry) -> String {
     }
     if let Some(task) = s.strip_prefix(TabKind::AGENT_CHANGES_SCHEME) {
         return if task.is_empty() { "Changes".to_owned() } else { format!("Changes: {task}") };
+    }
+    if s == TabKind::AGENT_HOME_SCHEME {
+        // model.ts homeTitle: the tab reads "New Task".
+        return "New Task".to_owned();
     }
     entry
         .path
@@ -982,6 +995,16 @@ mod tests {
         assert_eq!(TabKind::from_path(&p("agents://session/")), None);
         assert_eq!(TabKind::from_path(&p("github://timeline/x")), None);
         assert_eq!(TabKind::from_path(&p("github://timeline/12a")), None);
+    }
+
+    #[test]
+    fn agent_home_round_trips_and_titles() {
+        let home = TabKind::AgentHome;
+        let path = home.to_path().unwrap();
+        assert_eq!(TabKind::from_path(&path), Some(home));
+        assert_eq!(tab_label(&TabEntry { path, active: true, preview: false, pinned: false }), "New Task");
+        // Only the fixed key matches; anything else is not the home tab.
+        assert_eq!(TabKind::from_path(&p("agenthome://other")), None);
     }
 
     #[test]
