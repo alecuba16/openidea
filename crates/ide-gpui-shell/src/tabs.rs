@@ -205,6 +205,14 @@ pub struct TabsList {
     entries: Vec<TabEntry>,
 }
 
+/// The goToTab position argument (actions.ts `tabAt`): a strip index or
+/// the last tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabPosition {
+    Index(usize),
+    Last,
+}
+
 impl TabsList {
     pub fn new() -> Self {
         Self { entries: Vec::new() }
@@ -402,6 +410,20 @@ impl TabsList {
         self.clear_active();
         self.entries[idx].active = true;
         Some(self.entries[idx].path.clone())
+    }
+
+    /// editor.goToTab1-9 / editor.goToLastTab (actions.ts `tabAt`/`goToTab`):
+    /// activate the tab at `position`, `None` when out of range. A pinned
+    /// or preview tab counts like any other; the position is strip order.
+    pub fn activate_at(&mut self, position: TabPosition) -> Option<PathBuf> {
+        let at = match position {
+            TabPosition::Index(at) => at,
+            TabPosition::Last => self.entries.len().checked_sub(1)?,
+        };
+        self.entries.get_mut(at)?;
+        self.clear_active();
+        self.entries[at].active = true;
+        Some(self.entries[at].path.clone())
     }
 
     /// closeOthers (tabs.ts:289-293): every unpinned tab except `keep`
@@ -733,6 +755,24 @@ mod tests {
         single.open(p("only.rs"));
         assert_eq!(single.cycle(1), None);
         assert!(single.entries()[0].active, "selection untouched");
+    }
+
+    #[test]
+    fn activate_at_selects_strip_position_and_last() {
+        // goToTab (actions.ts:971-976): the strip position activates, out of
+        // range stays quiet.
+        let mut tabs = TabsList::new();
+        tabs.open(p("a.rs"));
+        tabs.open(p("b.rs"));
+        tabs.open(p("c.rs"));
+        assert_eq!(tabs.activate_at(TabPosition::Index(2)), Some(p("c.rs")));
+        assert!(tabs.entries()[2].active);
+        assert!(!tabs.entries()[0].active, "the previous active one clears");
+        assert_eq!(tabs.activate_at(TabPosition::Last), Some(p("c.rs")));
+        assert_eq!(tabs.activate_at(TabPosition::Index(9)), None);
+        let mut empty = TabsList::new();
+        assert_eq!(empty.activate_at(TabPosition::Last), None);
+        assert_eq!(empty.activate_at(TabPosition::Index(0)), None);
     }
 
     // --- preview -----------------------------------------------------------

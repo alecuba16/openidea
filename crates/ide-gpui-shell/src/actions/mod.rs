@@ -127,6 +127,9 @@ pub enum ShellAction {
     CloseTab,
     NextTab,
     PrevTab,
+    /// editor.goToTab1-9 / editor.goToLastTab (actions.ts:2001-2016): the
+    /// strip position the drain activates.
+    GoToTab(crate::tabs::TabPosition),
     OpenSearchEverywhere,
     OpenSearchEverywhereOn(SeCategory),
     RequestGotoLineDialog,
@@ -1293,6 +1296,45 @@ fn install_navigate(cx: &App) {
     );
     register(cx, spec("editor.nextTab", "Select Next Tab", Some(TABS_WHEN), None, ShellAction::NextTab));
     register(cx, spec("editor.prevTab", "Select Previous Tab", Some(TABS_WHEN), None, ShellAction::PrevTab));
+    // The "select the tab at position N" rows (actions.ts GO_TO_TAB_TITLES
+    // :207-217 mapped over ids editor.goToTab1-9 :2001-2007, plus the
+    // Alt+0-style editor.goToLastTab :2010-2016). vscode presets bind
+    // Ctrl+1-9/0 through the same ids.
+    for (i, title) in [
+        "Select Tab 1",
+        "Select Tab 2",
+        "Select Tab 3",
+        "Select Tab 4",
+        "Select Tab 5",
+        "Select Tab 6",
+        "Select Tab 7",
+        "Select Tab 8",
+        "Select Tab 9",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        register(
+            cx,
+            spec(
+                &format!("editor.goToTab{}", i + 1),
+                title,
+                Some(TABS_WHEN),
+                None,
+                ShellAction::GoToTab(crate::tabs::TabPosition::Index(i)),
+            ),
+        );
+    }
+    register(
+        cx,
+        spec(
+            "editor.goToLastTab",
+            "Select Last Tab",
+            Some(TABS_WHEN),
+            None,
+            ShellAction::GoToTab(crate::tabs::TabPosition::Last),
+        ),
+    );
     // The tab-depth rows (actions.ts:1824/:1834/:1869/:1883). closeOther /
     // closeAll / pin are palette-only in TS (the tab context menu owns
     // them); presets bind reopenClosedTab on netbeans only (:3051).

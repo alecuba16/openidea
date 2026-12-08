@@ -271,6 +271,19 @@ fn utf16_len(text: &str) -> u32 {
     text.chars().map(|c| c.len_utf16() as u32).sum()
 }
 
+/// `moveDestinationRows` (javaMove.ts:334-352): one destination's label.
+/// A newFile destination carries its own cataloged label; field and
+/// parameter destinations take the `{targetType} {name}` pair.
+pub fn move_destination_label(d: &ide_lsp::types::MoveDestination) -> String {
+    if d.kind == "newFile" {
+        return "Move to a New File…".to_owned();
+    }
+    if d.kind == "field" || d.kind == "parameter" {
+        return format!("{} {}", d.target_type, d.name);
+    }
+    if d.detail.is_empty() { d.name.clone() } else { format!("{} ({})", d.name, d.detail) }
+}
+
 /// `moveProblem` (pythonMove.ts:57): why the Python move cannot submit.
 pub fn python_move_problem(source: &str, destination: &str, count: usize) -> Option<&'static str> {
     if count == 0 {
@@ -2515,9 +2528,8 @@ impl Render for JavaMoveDialog {
                     .destinations
                     .iter()
                     .map(|d| {
-                        let label =
-                            if d.detail.is_empty() { d.name.clone() } else { format!("{} ({})", d.name, d.detail) };
-                        (label, true)
+                        let label = move_destination_label(d);
+                        (text_catalogs(cx).tx(&label, &[]), true)
                     })
                     .collect();
                 let selected = self.selected;
@@ -3344,6 +3356,26 @@ mod tests {
         assert_eq!(python_move_problem("a.py", "b.txt", 1), Some("The destination must be a .py file"));
         assert_eq!(python_move_problem("a.py", "a.py", 1), Some("The destination is the file itself"));
         assert_eq!(python_move_problem("a.py", "b.py", 1), None);
+    }
+
+    #[test]
+    fn move_destination_label_kinds() {
+        // moveDestinationRows (javaMove.ts:334-352).
+        let dest = |kind: &str, name: &str, detail: &str, target_type: &str| ide_lsp::types::MoveDestination {
+            kind: kind.to_owned(),
+            id: String::new(),
+            name: name.to_owned(),
+            qualified_name: String::new(),
+            detail: detail.to_owned(),
+            current: false,
+            target_type: target_type.to_owned(),
+            is_field: false,
+        };
+        assert_eq!(move_destination_label(&dest("newFile", "", "", "")), "Move to a New File…");
+        assert_eq!(move_destination_label(&dest("field", "count", "", "int")), "int count");
+        assert_eq!(move_destination_label(&dest("parameter", "other", "", "java.util.List")), "java.util.List other");
+        assert_eq!(move_destination_label(&dest("class", "Foo", "", "")), "Foo");
+        assert_eq!(move_destination_label(&dest("class", "Foo", "com.example", "")), "Foo (com.example)");
     }
 
     #[test]

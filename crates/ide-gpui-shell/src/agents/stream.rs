@@ -224,6 +224,106 @@ pub fn work_parts(s: &WorkSummary) -> Vec<(&'static str, u32)> {
         .collect()
 }
 
+/// `workSummaryText`, ProcessRows.tsx:9-21: the top 2 clauses, capped so
+/// the summary stays scannable; the rest folds into the "other actions"
+/// clause. The strings are the TS catalog keys; counts ride `{count}`.
+pub fn work_summary_keys(s: &WorkSummary) -> Vec<(&'static str, u32)> {
+    let all = work_parts(s);
+    if all.len() > 2 {
+        let rest: u32 = all[2..].iter().map(|&(_, n)| n).sum();
+        let mut top: Vec<(&'static str, u32)> = all[..2].to_vec();
+        top.push((if rest == 1 { "1 other action" } else { "{count} other actions" }, rest));
+        top
+    } else {
+        all
+    }
+}
+
+/// `formatDuration`, conversation.ts:173-180: `12ms`, `3s`, `2m 05s`,
+/// `1h 05m`.
+pub fn format_duration(ms: f64) -> String {
+    if ms < 1000.0 {
+        return format!("{}ms", ms.max(0.0).round() as i64);
+    }
+    let s = (ms / 1000.0).floor() as u64;
+    if s < 60 {
+        return format!("{s}s");
+    }
+    let m = s / 60;
+    if m < 60 {
+        return format!("{m}m {:02}s", s % 60);
+    }
+    format!("{}h {:02}m", m / 60, m % 60)
+}
+
+/// `runDuration`, timeline.ts:126-140: earliest tool/thought start to latest
+/// tool end, in ms; `None` when the run never finished or has no timestamps.
+pub fn run_duration(entries: &[IndexedEntry]) -> Option<f64> {
+    let mut min_start: Option<f64> = None;
+    let mut max_end: Option<f64> = None;
+    for item in entries {
+        match &item.entry {
+            AgentEntry::Tool { started_ms, ended_ms, .. } => {
+                if let Some(start) = started_ms
+                    && min_start.is_none_or(|m| *start < m)
+                {
+                    min_start = Some(*start);
+                }
+                if let Some(end) = ended_ms
+                    && max_end.is_none_or(|m| *end > m)
+                {
+                    max_end = Some(*end);
+                }
+            }
+            AgentEntry::Thought { started_ms, .. } => {
+                if let Some(start) = started_ms
+                    && min_start.is_none_or(|m| *start < m)
+                {
+                    min_start = Some(*start);
+                }
+            }
+            _ => {}
+        }
+    }
+    match (min_start, max_end) {
+        (Some(min), Some(max)) if max >= min => Some(max - min),
+        _ => None,
+    }
+}
+
+/// `runPlans`, Stream.tsx:873-897: the latest plan before each process run
+/// within one turn, as a `{done, total}` pair (completed items over all).
+/// A new user message (not steered) flushes the turn.
+pub fn run_plan_steps(rows: &[ConversationRow]) -> Vec<(usize, (u32, u32))> {
+    let mut out: Vec<(usize, (u32, u32))> = Vec::new();
+    let mut latest: Option<(u32, u32)> = None;
+    let mut pending: Vec<usize> = Vec::new();
+    fn flush(latest: &mut Option<(u32, u32)>, pending: &mut Vec<usize>, out: &mut Vec<(usize, (u32, u32))>) {
+        if let Some(plan) = *latest {
+            for &idx in pending.iter() {
+                out.push((idx, plan));
+            }
+        }
+        *latest = None;
+        pending.clear();
+    }
+    for row in rows {
+        match row {
+            ConversationRow::Entry { entry, .. } => match entry {
+                AgentEntry::User { steered, .. } if !steered => flush(&mut latest, &mut pending, &mut out),
+                AgentEntry::Plan { items } if !items.is_empty() => {
+                    let done = items.iter().filter(|i| i.status == "completed").count() as u32;
+                    latest = Some((done, items.len() as u32));
+                }
+                _ => {}
+            },
+            ConversationRow::Process { index, .. } => pending.push(*index),
+        }
+    }
+    flush(&mut latest, &mut pending, &mut out);
+    out
+}
+
 /// `grown`, model.ts:210: `shown` with `text` (which follows its first `from`
 /// UTF-16 units) added; `None` when `shown` is too short to take it.
 fn grown(shown: &str, from: u32, text: &str) -> Option<String> {
@@ -844,11 +944,18 @@ impl SessionStream {
     }
 
     /// The process summary line: `workSummaryText` (ProcessRows.tsx:9)
-    /// over `work_parts`, joined with " · ".
-    fn process_summary_text(&self, work: &WorkSummary, tool_calls: usize, cx: &Context<Self>) -> String {
+    /// over `work_summary_keys`, with the finished run's `Worked {duration}`
+    /// clause first (ProcessRows.tsx:86) when the run's timestamps close.
+    fn process_summary_text(
+        &self,
+        work: &WorkSummary,
+        tool_calls: usize,
+        entries: &[IndexedEntry],
+        cx: &Context<Self>,
+    ) -> String {
         let tx = i18n::text_catalogs(cx);
         let mut parts: Vec<String> =
-            work_parts(work).iter().map(|(key, count)| tx.tx(key, &[("count", &count.to_string())])).collect();
+            work_summary_keys(work).iter().map(|(key, count)| tx.tx(key, &[("count", &count.to_string())])).collect();
         if parts.is_empty() && tool_calls > 0 {
             parts.push(format!(
                 "{tool_calls} {}",
@@ -858,18 +965,31 @@ impl SessionStream {
         if parts.is_empty() && work.thoughts > 0 {
             parts.push(tx.tx("Reasoning", &[]));
         }
+        if let Some(ms) = run_duration(entries)
+            && ms >= 1000.0
+            && !entries.iter().any(|i| live_tool(&i.entry))
+        {
+            let worked = tx.tx("Worked {duration}", &[("duration", &format_duration(ms))]);
+            parts.insert(0, worked);
+        }
         parts.join(" · ")
     }
 
     /// One folded process run, ProcessRun (ProcessRows.tsx:37): the summary
-    /// line, then its tool and thought entries (ProcessRows.tsx:73-87).
-    fn render_process(&self, entries: &[IndexedEntry], cx: &Context<Self>) -> AnyElement {
+    /// line with its plan-steps pill, then its tool and thought entries
+    /// (ProcessRows.tsx:73-87).
+    fn render_process(
+        &self,
+        entries: &[IndexedEntry],
+        plan_steps: Option<(u32, u32)>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
         let work = summarize_work(entries.iter().map(|i| &i.entry));
         let tool_calls = entries.iter().filter(|i| matches!(i.entry, AgentEntry::Tool { .. })).count();
-        let summary = self.process_summary_text(&work, tool_calls, cx);
+        let summary = self.process_summary_text(&work, tool_calls, entries, cx);
         let tx = i18n::text_catalogs(cx);
         let mut children: Vec<AnyElement> = Vec::new();
         for item in entries {
@@ -921,16 +1041,36 @@ impl SessionStream {
         }
         let body =
             div().id("process-body").flex().flex_col().gap(px(spacing.one)).pl(px(spacing.three)).children(children);
+        // The plan-steps pill (ProcessRows.tsx:99-104): `{done}/{total}
+        // steps` beside the summary when a plan covers this run.
+        let steps_label = plan_steps.filter(|&(_, total)| total > 0).map(|(done, total)| {
+            tx.tx("{done}/{total} steps", &[("done", &done.to_string()), ("total", &total.to_string())])
+        });
         div()
             .id(("process-run", entries.first().map(|e| e.index).unwrap_or(0)))
             .flex()
             .flex_col()
             .gap(px(spacing.one))
             .child(
-                Label::new(summary)
-                    .text_size(px(typography.fs_ui))
-                    .text_color(theme.ink_muted())
-                    .font_family(typography.font_ui),
+                div()
+                    .id("process-summary-row")
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.one))
+                    .child(
+                        Label::new(summary)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink_muted())
+                            .font_family(typography.font_ui),
+                    )
+                    .when_some(steps_label, |row, steps| {
+                        row.child(
+                            Label::new(steps)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_faint())
+                                .font_family(typography.font_ui),
+                        )
+                    }),
             )
             .child(body)
             .into_any_element()
@@ -1195,7 +1335,7 @@ impl SessionStream {
             .into_any_element()
     }
 
-    fn render_row(&self, row: &ConversationRow, cx: &Context<Self>) -> AnyElement {
+    fn render_row(&self, row: &ConversationRow, plan_steps: Option<(u32, u32)>, cx: &Context<Self>) -> AnyElement {
         let spacing = IslandsTheme::SPACING;
         div()
             .id(("stream-row", row.index()))
@@ -1206,7 +1346,7 @@ impl SessionStream {
             .py(px(spacing.one))
             .child(match row {
                 ConversationRow::Entry { entry, .. } => self.render_entry(entry, cx),
-                ConversationRow::Process { entries, .. } => self.render_process(entries, cx),
+                ConversationRow::Process { entries, .. } => self.render_process(entries, plan_steps, cx),
             })
             .into_any_element()
     }
@@ -1244,7 +1384,9 @@ impl Render for SessionStream {
                 )
                 .into_any_element()
         } else {
-            let row_els: Vec<AnyElement> = rows.iter().map(|row| self.render_row(row, cx)).collect();
+            let plan_steps: std::collections::HashMap<usize, (u32, u32)> = run_plan_steps(&rows).into_iter().collect();
+            let row_els: Vec<AnyElement> =
+                rows.iter().map(|row| self.render_row(row, plan_steps.get(&row.index()).copied(), cx)).collect();
             div()
                 .id("stream-body")
                 .track_scroll(&self.scroll)
@@ -1583,6 +1725,79 @@ mod tests {
         assert_eq!(work_parts(&one), vec![("Edited 1 file", 1)]);
         let many = WorkSummary { edited: 3, run: 2, ..Default::default() };
         assert_eq!(work_parts(&many), vec![("Edited {count} files", 3), ("Ran {count} commands", 2)]);
+    }
+
+    #[test]
+    fn work_summary_keys_caps_at_two_and_folds_the_rest() {
+        // workSummaryText (ProcessRows.tsx:9-21): top 2 clauses, the rest
+        // as one "other actions" clause.
+        let few = WorkSummary { edited: 1, run: 1, ..Default::default() };
+        assert_eq!(work_summary_keys(&few), vec![("Edited 1 file", 1), ("Ran 1 command", 1)]);
+        let many = WorkSummary { edited: 2, run: 1, read: 3, ..Default::default() };
+        assert_eq!(
+            work_summary_keys(&many),
+            vec![("Edited {count} files", 2), ("Ran 1 command", 1), ("{count} other actions", 3)]
+        );
+        let rest_one = WorkSummary { edited: 2, run: 3, read: 1, ..Default::default() };
+        assert_eq!(
+            work_summary_keys(&rest_one),
+            vec![("Edited {count} files", 2), ("Ran {count} commands", 3), ("1 other action", 1)]
+        );
+    }
+
+    #[test]
+    fn format_duration_matches_the_ts_shape() {
+        assert_eq!(format_duration(12.0), "12ms");
+        assert_eq!(format_duration(0.0), "0ms");
+        assert_eq!(format_duration(3_400.0), "3s");
+        assert_eq!(format_duration(125_000.0), "2m 05s");
+        assert_eq!(format_duration(3_900_000.0), "1h 05m");
+    }
+
+    #[test]
+    fn run_duration_spans_first_start_to_last_end() {
+        // timeline.ts runDuration: earliest start to latest end.
+        let mut a = tool("t1", "read", Vec::new());
+        let mut b = tool("t2", "execute", Vec::new());
+        if let AgentEntry::Tool { started_ms, ended_ms, .. } = &mut a {
+            *started_ms = Some(1_000.0);
+            *ended_ms = Some(2_000.0);
+        }
+        if let AgentEntry::Tool { started_ms, ended_ms, .. } = &mut b {
+            *started_ms = Some(2_500.0);
+            *ended_ms = Some(4_500.0);
+        }
+        let entries = [IndexedEntry { index: 0, entry: a }, IndexedEntry { index: 1, entry: b }];
+        assert_eq!(run_duration(&entries), Some(3_500.0));
+        assert!(!live_tool(&tool("t3", "read", Vec::new())));
+        let unfinished = [IndexedEntry { index: 0, entry: tool("t4", "read", Vec::new()) }];
+        assert_eq!(run_duration(&unfinished), None, "no end timestamp yet");
+    }
+
+    #[test]
+    fn run_plan_steps_tracks_latest_plan_per_turn() {
+        // runPlans (Stream.tsx:873-897): a plan labels every later process
+        // run of its turn; a new user message flushes.
+        let plan = |statuses: &[&str]| AgentEntry::Plan {
+            items: statuses
+                .iter()
+                .map(|s| ide_agent::AgentPlanItem { content: s.to_string(), status: s.to_string() })
+                .collect(),
+        };
+        let run = |i: usize, e: AgentEntry| ConversationRow::Process {
+            index: i,
+            entries: vec![IndexedEntry { index: i, entry: e }],
+        };
+        let tool_a = tool("t1", "read", Vec::new());
+        let entries = [user("hi"), plan(&["completed", "pending"]), tool_a.clone(), user("again"), tool_a];
+        let rows = vec![
+            ConversationRow::Entry { index: 0, entry: entries[0].clone() },
+            ConversationRow::Entry { index: 1, entry: entries[1].clone() },
+            run(2, entries[2].clone()),
+            ConversationRow::Entry { index: 3, entry: entries[3].clone() },
+            run(4, entries[4].clone()),
+        ];
+        assert_eq!(run_plan_steps(&rows), vec![(2, (1, 2))]);
     }
 
     #[test]
