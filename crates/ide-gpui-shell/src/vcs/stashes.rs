@@ -7,6 +7,7 @@
 //! Branches popup already uses: list on top, the open dialog below, the
 //! same typed confirm family as A5-2/A5-3.
 
+use crate::overlays::dialog_window::{clamp_height, dialog_header, dialog_window};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::checkbox::Checkbox;
@@ -1442,24 +1443,23 @@ impl StashesOverlay {
 impl Render for StashesOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
-        let spacing = IslandsTheme::SPACING;
-        let typography = IslandsTheme::TYPOGRAPHY;
-        let vw = window.bounds().size.width.as_f32();
-        let left = ((vw - PANEL_WIDTH) / 2.0).max(0.0);
         let list_h =
             (self.rows.len() as f32 * ROW_HEIGHT + 64.0).clamp(MIN_LIST_ROWS * ROW_HEIGHT + 64.0, PANEL_MAX_HEIGHT);
         let view = self.view.clone();
         let question = self.question.is_some();
-        let height = if question {
-            160.0
-        } else {
-            match view {
-                StashView::List => list_h,
-                StashView::Create => 260.0,
-                StashView::Unstash => 380.0,
-                StashView::ShowChanges => PANEL_MAX_HEIGHT,
-            }
-        };
+        let height = clamp_height(
+            window,
+            if question {
+                160.0
+            } else {
+                match view {
+                    StashView::List => list_h,
+                    StashView::Create => 260.0,
+                    StashView::Unstash => 380.0,
+                    StashView::ShowChanges => PANEL_MAX_HEIGHT,
+                }
+            },
+        );
         let body = if question {
             self.question_view(cx).into_any_element()
         } else {
@@ -1498,42 +1498,21 @@ impl Render for StashesOverlay {
                 }),
             )
             .bg(theme.frame().opacity(0.5))
-            .child(
-                div().id("stashes-anchor").absolute().left(px(left)).top(px(140.0)).child(
-                    div()
-                        .id("stashes-panel")
-                        .w(px(PANEL_WIDTH))
-                        .h(px(height))
-                        .flex()
-                        .flex_col()
-                        .bg(theme.palette.bg_popup)
-                        .border_1()
-                        .border_color(theme.hairline())
-                        .rounded(px(IslandsTheme::RADIUS.popup))
-                        .overflow_hidden()
-                        .shadow_lg()
-                        .child(
-                            div()
-                                .id("stashes-header")
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_between()
-                                .px(px(spacing.two))
-                                .h(px(32.0))
-                                .border_b_1()
-                                .border_color(theme.hairline())
-                                .child(
-                                    Label::new(title)
-                                        .font_family(typography.font_ui)
-                                        .text_size(px(typography.fs_ui))
-                                        .font_weight(gpui_kit::gpui::FontWeight::SEMIBOLD)
-                                        .text_color(theme.ink()),
-                                ),
-                        )
-                        .child(div().id("stashes-body").flex_1().min_h_0().flex().flex_col().child(body)),
-                ),
-            )
+            .child(dialog_window(
+                &theme,
+                window,
+                "stashes-panel",
+                PANEL_WIDTH,
+                Some(height),
+                div()
+                    .id("stashes-content")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(dialog_header(&theme, "stashes-header", &title))
+                    .child(div().id("stashes-body").flex_1().min_h_0().flex().flex_col().child(body)),
+            ))
     }
 }
 

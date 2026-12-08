@@ -14,6 +14,7 @@
 //! matrix (PullDialog's branch picker): this slice pulls the upstream
 //! with or without rebase.
 
+use crate::overlays::dialog_window::{clamp_height, dialog_header, dialog_window};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::checkbox::Checkbox;
@@ -35,8 +36,9 @@ use std::time::Duration;
 
 use super::ROW_HEIGHT;
 
-/// The overlay's geometry, the Stashes overlay's (A5-4): centred card on
-/// the scrim, no tool-window anchor in the shell yet.
+/// The overlay's geometry, the reference's dialog width (Fetch's Push/Pull
+/// dialog family): the centered window frame clamps it against narrow
+/// windows (Dialog.module.css .dialog max-width).
 pub const PANEL_WIDTH: f32 = 460.0;
 /// The output view's line cap (the run console's buffer discipline).
 const MAX_OUTPUT_LINES: usize = 200;
@@ -1168,14 +1170,15 @@ fn is_push_rejected(message: &str) -> bool {
 impl Render for RemoteOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
-        let vw = window.bounds().size.width.as_f32();
-        let left = ((vw - PANEL_WIDTH) / 2.0).max(0.0);
-        let height = match self.view {
-            RemoteView::Idle => 200.0,
-            RemoteView::Running => 340.0,
-            RemoteView::Push => 360.0,
-            RemoteView::Pull => 220.0,
-        };
+        let height = clamp_height(
+            window,
+            match self.view {
+                RemoteView::Idle => 200.0,
+                RemoteView::Running => 340.0,
+                RemoteView::Push => 360.0,
+                RemoteView::Pull => 220.0,
+            },
+        );
         let body = match self.view {
             RemoteView::Idle => self.idle_view(cx).into_any_element(),
             RemoteView::Running => self.running_view(cx).into_any_element(),
@@ -1200,61 +1203,21 @@ impl Render for RemoteOverlay {
                 }),
             )
             .bg(theme.frame().opacity(0.5))
-            .child(
-                div().id("remote-anchor").absolute().left(px(left)).top(px(140.0)).child(
-                    div()
-                        .id("remote-panel")
-                        .w(px(PANEL_WIDTH))
-                        .h(px(height))
-                        .flex()
-                        .flex_col()
-                        .bg(theme.palette.bg_popup)
-                        .border_1()
-                        .border_color(theme.hairline())
-                        .rounded(px(IslandsTheme::RADIUS.popup))
-                        .overflow_hidden()
-                        .shadow_lg()
-                        .child(
-                            div()
-                                .id("remote-header")
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .px(px(IslandsTheme::SPACING.one_half))
-                                .h(px(ROW_HEIGHT))
-                                .border_b_1()
-                                .border_color(theme.hairline())
-                                .child(
-                                    Label::new(title)
-                                        .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
-                                        .text_size(px(IslandsTheme::TYPOGRAPHY.fs_ui))
-                                        .font_weight(gpui_kit::gpui::FontWeight::SEMIBOLD)
-                                        .text_color(theme.ink()),
-                                )
-                                .child(
-                                    div()
-                                        .id("remote-close")
-                                        .role(Role::Button)
-                                        .tab_index(0)
-                                        .aria_label(i18n_catalog(cx, "Cancel"))
-                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            if this.request.is_some() {
-                                                this.cancel(cx);
-                                            } else {
-                                                cx.emit(RemoteEvent::Closed);
-                                            }
-                                        }))
-                                        .child(
-                                            Label::new("×")
-                                                .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
-                                                .text_size(px(IslandsTheme::TYPOGRAPHY.fs_ui))
-                                                .text_color(theme.ink_secondary()),
-                                        ),
-                                ),
-                        )
-                        .child(body),
-                ),
-            )
+            .child(dialog_window(
+                &theme,
+                window,
+                "remote-panel",
+                PANEL_WIDTH,
+                Some(height),
+                div()
+                    .id("remote-content")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(dialog_header(&theme, "remote-header", &title))
+                    .child(body),
+            ))
     }
 }
 

@@ -9,6 +9,7 @@
 //! the host load (`vcs_worktree_include`) surfaced as the form's note;
 //! the deviation is on the report.
 
+use crate::overlays::dialog_window::{clamp_height, dialog_header, dialog_window};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
@@ -756,22 +757,21 @@ impl WorktreesOverlay {
 impl Render for WorktreesOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
-        let spacing = IslandsTheme::SPACING;
-        let typography = IslandsTheme::TYPOGRAPHY;
-        let vw = window.bounds().size.width.as_f32();
-        let left = ((vw - PANEL_WIDTH) / 2.0).max(0.0);
         let list_h =
             (self.rows.len() as f32 * ROW_HEIGHT + 64.0).clamp(MIN_LIST_ROWS * ROW_HEIGHT + 64.0, PANEL_MAX_HEIGHT);
         let view = self.view.clone();
         let question = self.question.is_some();
-        let height = if question {
-            160.0
-        } else {
-            match view {
-                WorktreeView::List => list_h,
-                WorktreeView::Create => 340.0,
-            }
-        };
+        let height = clamp_height(
+            window,
+            if question {
+                160.0
+            } else {
+                match view {
+                    WorktreeView::List => list_h,
+                    WorktreeView::Create => 340.0,
+                }
+            },
+        );
         let body = if question {
             self.question_view(cx).into_any_element()
         } else {
@@ -803,42 +803,21 @@ impl Render for WorktreesOverlay {
                 }),
             )
             .bg(theme.frame().opacity(0.5))
-            .child(
-                div().id("worktrees-anchor").absolute().left(px(left)).top(px(140.0)).child(
-                    div()
-                        .id("worktrees-panel")
-                        .w(px(PANEL_WIDTH))
-                        .h(px(height))
-                        .flex()
-                        .flex_col()
-                        .bg(theme.palette.bg_popup)
-                        .border_1()
-                        .border_color(theme.hairline())
-                        .rounded(px(IslandsTheme::RADIUS.popup))
-                        .overflow_hidden()
-                        .shadow_lg()
-                        .child(
-                            div()
-                                .id("worktrees-header")
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_between()
-                                .px(px(spacing.two))
-                                .h(px(32.0))
-                                .border_b_1()
-                                .border_color(theme.hairline())
-                                .child(
-                                    Label::new(title)
-                                        .font_family(typography.font_ui)
-                                        .text_size(px(typography.fs_ui))
-                                        .font_weight(gpui_kit::gpui::FontWeight::SEMIBOLD)
-                                        .text_color(theme.ink()),
-                                ),
-                        )
-                        .child(div().id("worktrees-body").flex_1().min_h_0().flex().flex_col().child(body)),
-                ),
-            )
+            .child(dialog_window(
+                &theme,
+                window,
+                "worktrees-panel",
+                PANEL_WIDTH,
+                Some(height),
+                div()
+                    .id("worktrees-content")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(dialog_header(&theme, "worktrees-header", &title))
+                    .child(div().id("worktrees-body").flex_1().min_h_0().flex().flex_col().child(body)),
+            ))
     }
 }
 

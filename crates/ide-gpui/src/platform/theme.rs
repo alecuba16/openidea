@@ -854,8 +854,10 @@ impl Theme {
         kit.colors.secondary = p.bg_control;
         kit.colors.secondary_foreground = p.fg;
         kit.colors.border = p.border;
-        // --bg-field / --border-button: controls' resting surface.
-        kit.colors.input = p.bg_field;
+        // --border-button: the kit's `input` ink is a control frame
+        // (Input/Combobox/Checkbox borders read `theme().input`, the TS
+        // `.framed` box-shadow's --border-button), not a field background.
+        kit.colors.input = p.border_button;
         kit.colors.button = p.bg_control;
         kit.colors.button_foreground = p.fg;
         kit.colors.button_hover = p.bg_control_hover;

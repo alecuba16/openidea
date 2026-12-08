@@ -5,6 +5,7 @@
 pub mod about;
 pub mod conflicts;
 pub mod date_range;
+pub mod dialog_window;
 pub mod file_refactor;
 pub mod local_changes_review;
 pub mod multi_push;
