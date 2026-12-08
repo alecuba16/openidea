@@ -566,6 +566,36 @@ _browser slots), dialogs_render, panels (working copies format check
   database-parity-quorum evidence dir. Protocol repeats: basis ->
   ruling -> fix rounds -> fresh quorum until certified. 30-min
   cadence armed.
+  DATABASE BASIS RULED (2026-12-08): quorum EE/FF/GG (gorilla
+  TS-first, orangutan shell-first, camel keymap-first) all FAIL
+  headline 1/79, 1/86, 1/87. Denominator RULED 87 at source by
+  the coordinator: 69 literal id: "db._" rows PLUS 18 array-driven
+  registrations invisible to literal greps (COPIES 6 copy ids
+  cellActions.ts:44-49 spread at :130; TABLE_COMMANDS 10
+  pagination/row ids index.ts:143-153 spread at :530; direction
+  pair db.nextResultTab/db.previousResultTab resultTabActions.ts:134).
+  Helper-built-id trap confirmed a THIRD time. All three reports'
+  item lists converge on the same 87-id set (EE's 79 and FF's 86
+  headline slips are bookkeeping, items correct). The 73 planning
+  estimate dissolves: 4 database._ surface ids (csv/dialogs/console/
+  mybatis index.ts:272-297) + database.csvLive (csvModes.ts:23) are
+  editor-wrapper/overlay/contribution ids, registration shape =
+  not actions, EXCLUDED (unanimous 3/3 + coordinator
+  source-verified); the 69 literal count undercounted by the 18
+  array ids. REGISTERED 1 (db.showToolWindow: mod.rs:3618 ->
+  main.rs:10418, real, uitest-covered). MISSING 86 (missing-86.txt),
+  BROKEN CHAIN 0, 52 keymap-bound missing resolve to
+  ExecuteError::NotFound (actions.rs:398). Boundary rulings:
+  db.pluginConnect and db.introspect IN (owner = database feature,
+  menu/programmatic consumers); settings keys OUT. Fold:
+  fold-basis.md. Fix lane dbfix1 dispatched (skunk) with real
+  chains from shell database module surfaces (tree.rs:917-1049,
+  objects.rs:361-363, settings model toggleInEditorResults)
+  preferred, inert+honest notice otherwise. Parallel: USER reported
+  the built gpui binary spins ~800% CPU then dies; cpu-bug hunter
+  lane (hedgehog) diagnosing, read-only. USER directive: UX/UI
+  parity reviewer round AFTER Database certification closes the
+  scoreboard.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
