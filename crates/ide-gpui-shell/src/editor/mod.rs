@@ -60,6 +60,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
+use ide_gpui::platform::context::ContextValue;
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 
@@ -871,6 +872,9 @@ pub struct EditorPane {
     /// The last editorTextFocus value published, so render publishes
     /// transitions only (the terminalFocus cache shape, terminal/pane.rs).
     published_focus: bool,
+    /// The last inlineCompletionVisible value published (inlineCompletion.ts:189),
+    /// the same transition cache as published_focus.
+    published_inline_visible: bool,
     /// The breakpoint properties dialog while one is open (S2,
     /// breakpoint_dialog.rs). None = closed. Built on the gutter's
     /// Edit click; the Done/Removed events apply back through the same
@@ -1144,6 +1148,7 @@ impl EditorPane {
             _outline: None,
             _outline_debounce: None,
             published_focus: false,
+            published_inline_visible: false,
             breakpoint_dialog: None,
             execution: None,
             execution_marks: Rc::new(RefCell::new(Vec::new())),
@@ -4043,6 +4048,25 @@ impl Render for EditorPane {
                 self.signature = None;
             }
             self.published_focus = focused;
+        }
+        // inlineCompletionVisible (inlineCompletion.ts:189: the focused view
+        // with a ghost showing; the ghost clears on blur through the same
+        // field). The pane render publishes it for the focused kit editor,
+        // true only while the ghost is up, so the VISIBLE when of the ghost
+        // actions (actions/mod.rs's inline_when) stays honest while the
+        // dialog input holds focus: unknown keys evaluate false and a
+        // stale true can outlive the blur by one frame at most — the same
+        // render-driven shape editorTextFocus uses above.
+        let ghost = focused
+            && match &self.state {
+                PaneState::Ready { editor, .. } => editor.read(cx).showing_inline_completion(),
+                PaneState::Loading | PaneState::Failed(_) => false,
+            };
+        if ghost != self.published_inline_visible {
+            if let Some(live) = ide_gpui::platform::key_adapter::live(cx) {
+                live.set("inlineCompletionVisible", ContextValue::Bool(ghost));
+            }
+            self.published_inline_visible = ghost;
         }
         // EditorArea.tsx has no per-file header strip above the editor: the
         // file name lives on the tab, cursor and dirty state on the status
