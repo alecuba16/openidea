@@ -742,7 +742,8 @@ impl ProblemsToolWindow {
                     .gap(px(spacing.half))
                     .px(px(spacing.two))
                     .rounded(px(IslandsTheme::RADIUS.control))
-                    .when(pressed, |el| el.bg(theme.palette.bg_tree_selected))
+                    .when(pressed, |el| el.bg(theme.palette.bg_toolbar_selected))
+                    .when(pressed, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_selected_hover)))
                     .when(!pressed, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
                     .role(Role::Button)
                     // DOM button => tab stop, and the pressed toggles must

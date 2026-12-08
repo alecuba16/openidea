@@ -1090,7 +1090,7 @@ impl FindToolWindow {
                         find.toggle(toggle, cx);
                     }
                 }))
-                .child(Label::new(toggle.label()).font_family(typography.font_ui).text_size(px(typography.fs_small)));
+                .child(Label::new(toggle.label()).font_family(typography.font_ui).text_size(px(typography.fs_ui)));
             button = if on {
                 button
                     .bg(theme.accent())
@@ -1099,7 +1099,7 @@ impl FindToolWindow {
             } else {
                 button
                     .text_color(theme.ink_muted())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink_secondary()))
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover).text_color(theme.ink_secondary()))
                     .focus_visible(|s| {
                         s.bg(theme.palette.bg_stripe_hover)
                             .text_color(theme.ink())
@@ -1124,7 +1124,7 @@ impl FindToolWindow {
                     .items_center()
                     .rounded(px(radius))
                     .text_color(theme.ink_secondary())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
                     .on_click(cx.listener(|find, _: &ClickEvent, _, cx| find.cancel_search(cx)))
                     .on_key_down(cx.listener(|find, event: &KeyDownEvent, _, cx| {
                         if key_activates(event) {
@@ -1154,7 +1154,7 @@ impl FindToolWindow {
                     .items_center()
                     .rounded(px(radius))
                     .text_color(theme.ink_secondary())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
                     .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
                     .on_click(cx.listener(|find, _: &ClickEvent, window, cx| find.run_search(window, cx)))
                     .on_key_down(cx.listener(|find, event: &KeyDownEvent, window, cx| {
@@ -1243,7 +1243,7 @@ impl FindToolWindow {
                     .items_center()
                     .rounded(px(radius))
                     .text_color(theme.ink_secondary())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
                     .on_click(cx.listener(|find, _: &ClickEvent, _, cx| find.toggle_replace_mode(cx)))
                     .on_key_down(cx.listener(|find, event: &KeyDownEvent, _, cx| {
                         if key_activates(event) {
@@ -1286,7 +1286,7 @@ impl FindToolWindow {
                     find.toggle_preserve_case(cx);
                 }
             }))
-            .child(Label::new("Aa").font_family(typography.font_ui).text_size(px(typography.fs_small)));
+            .child(Label::new("Aa").font_family(typography.font_ui).text_size(px(typography.fs_ui)));
         button = if on {
             button
                 .bg(theme.accent())
@@ -1295,7 +1295,7 @@ impl FindToolWindow {
         } else {
             button
                 .text_color(theme.ink_muted())
-                .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink_secondary()))
+                .hover(|s| s.bg(theme.palette.bg_toolbar_hover).text_color(theme.ink_secondary()))
                 .focus_visible(|s| {
                     s.bg(theme.palette.bg_stripe_hover)
                         .text_color(theme.ink())
@@ -1344,6 +1344,8 @@ impl FindToolWindow {
             .min_h(px(SUMMARY_HEIGHT))
             .px(px(spacing.two))
             .gap(px(spacing.two))
+            .border_t_1()
+            .border_color(theme.hairline())
             // ftw css .summary: fs-ui 13, not the small 12 (FTW.module.css:41).
             .font_family(typography.font_ui)
             .text_size(px(typography.fs_ui));
@@ -1439,7 +1441,7 @@ impl FindToolWindow {
             .gap(px(spacing.one_half))
             .overflow_hidden()
             .when(is_selected, |el| el.bg(theme.palette.bg_stripe_selected))
-            .when(!is_selected, |el| el.hover(|s| s.bg(theme.palette.bg_tree_hover)))
+            .when(!is_selected, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
             // Excluded usages show struck through and dimmed, FTW styles.excluded;
             // replaced ones fade out until the re-search lands.
             .when(excluded || done, |el| el.opacity(0.5))
@@ -1679,7 +1681,7 @@ impl FindToolWindow {
         if disabled {
             button = button.text_color(theme.ink_faint());
         } else {
-            button = button.text_color(theme.ink_secondary()).hover(|s| s.bg(theme.palette.bg_tree_hover));
+            button = button.text_color(theme.ink_secondary()).hover(|s| s.bg(theme.palette.bg_toolbar_hover));
         }
         button
     }

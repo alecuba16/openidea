@@ -7257,5 +7257,7 @@
   "Target: {path}": "Target: {path}",
   "Add a folder…": "Add a folder…",
   "Git branch: {head}": "Git branch: {head}",
-  "Current File": "Current File"
+  "Current File": "Current File",
+  "Scanning for TODO items…": "Scanning for TODO items…",
+  "No TODO items found": "No TODO items found"
 }

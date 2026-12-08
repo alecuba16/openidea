@@ -513,13 +513,17 @@ impl Render for ReviewHook {
         let next_focus = self.focus_handle.clone();
         let approve_focus = self.submit_handle.clone();
         let request_focus = self.submit_handle.clone();
-        let hover_bg = theme.palette.bg_tree_hover;
+        let hover_bg = theme.palette.bg_toolbar_hover;
+        let button_bg = theme.palette.bg_button;
+        let button_border = theme.palette.border_button;
         let ink = theme.ink();
-        let ink_secondary = theme.ink_secondary();
+        let ink_strong = theme.palette.fg_strong;
         let ink_muted = theme.ink_muted();
         let focus_ring = theme.focus_ring();
 
-        // Toolbar.tsx's buttons: label, enabled state, click run.
+        // Toolbar.tsx / ReviewToolbar.tsx: the rail buttons are the reference's
+        // Button size=small chrome (Button.module.css .button/.small/.secondary):
+        // bg --bg-button, 1px --border-button, h 24px, padding 0 10px, fs-ui.
         let button = |id: &'static str, label: String, focus: &FocusHandle, enabled: bool, action: &'static str| {
             div()
                 .id(id)
@@ -530,9 +534,12 @@ impl Render for ReviewHook {
                 .flex()
                 .items_center()
                 .h(px(24.0))
-                .px(px(spacing.two))
+                .px(px(10.0))
                 .rounded(px(radius.control))
-                .text_color(if enabled { ink_secondary } else { ink_muted })
+                .bg(button_bg)
+                .border_1()
+                .border_color(button_border)
+                .text_color(if enabled { ink_strong } else { ink_muted })
                 .hover(move |s| if enabled { s.bg(hover_bg).text_color(ink) } else { s })
                 .focus_visible(move |s| s.border_1().border_color(focus_ring))
                 .on_click(cx.listener(move |hook, _e: &ClickEvent, _window, cx| {
@@ -543,7 +550,7 @@ impl Render for ReviewHook {
                         hook.run_action(action, enabled, cx);
                     }
                 }))
-                .child(Label::new(label).font_family(typography.font_ui).text_size(px(typography.fs_small)))
+                .child(Label::new(label).font_family(typography.font_ui).text_size(px(typography.fs_ui)))
         };
 
         let pane_focus = self.focus_handle.clone();

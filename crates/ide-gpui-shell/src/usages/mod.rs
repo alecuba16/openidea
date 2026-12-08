@@ -361,6 +361,9 @@ impl UsagesToolWindow {
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS.toolbar_button;
+        // The summary strip's --h-row-ish 26px metric (UsagesView.module.css
+        // .summary min-height 26), the rerun button's height.
+        let button_h = 26.0;
         let mut row = div()
             .id("usages-header")
             .flex()
@@ -386,7 +389,7 @@ impl UsagesToolWindow {
                 .aria_label(i18n::text_catalogs(cx).tx("Rerun Find Usages", &[]))
                 .track_focus(&self.rerun_focus_handle)
                 .tab_index(0)
-                .h(px(24.0))
+                .h(px(button_h))
                 .px(px(spacing.two))
                 .flex()
                 .items_center()
