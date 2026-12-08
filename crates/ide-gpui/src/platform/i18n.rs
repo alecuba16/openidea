@@ -342,6 +342,17 @@ impl TextCatalogs {
         Self { dir: std::path::PathBuf::new(), active: RwLock::new(TextCatalog::empty("en")) }
     }
 
+    /// A test catalog with the given entries (the caller's own
+    /// translations), so label routing can be asserted without locale
+    /// files on disk.
+    pub fn for_tests_with(entries: &[(&str, &str)]) -> Self {
+        let mut catalog = TextCatalog::empty("en");
+        for (key, value) in entries {
+            catalog.entries.insert((*key).to_string(), (*value).to_string());
+        }
+        Self { dir: std::path::PathBuf::new(), active: RwLock::new(catalog) }
+    }
+
     /// `setLocale` in i18n.ts: switches the active catalog (loading it from
     /// the same directory); unsupported tags resolve to English.
     pub fn set_locale(&self, setting: Option<&str>, system_language: &str) -> Result<String, CatalogError> {
