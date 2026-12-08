@@ -493,6 +493,37 @@ _browser slots), dialogs_render, panels (working copies format check
   debugger-parity-quorum evidence dir. Protocol repeats: basis ->
   ruling -> fix rounds -> fresh quorum until certified. 30-min
   cadence armed.
+  DEBUGGER BASIS FOLDED (2026-12-08): denominator RULED 69
+  user-invocable debug.* action ids (fold-basis.md). Quorum Y/Z/AA
+  (horse/koala/llama, fresh, three routes) all returned FAIL at 12
+  registered, 0 BROKEN CHAIN; composition adjudicated at source:
+  Y's raw scan is complete (64 literal ids plus 5 helper-built step
+  ids at actions.ts:566/:583 call sites :1114-1118 = 69); the 5
+  hidden bridge ids (mcp* x4, jvmAttachReady) ruled IN (real
+  registerActions entries with programmatic consumers,
+  mcp/requests.ts:68, javaDebug.ts:164, same shape as debug.attach
+  which Y kept in). Notification keys (debug.start, noField,
+  noMethod, unsupported, breakpointNotAllowed, copyValue, watchpoint,
+  hotswap) ruled OUT. Basis: 12 REGISTERED (11 real plus attachUnity
+  inert-honest at main.rs:10171), 57 MISSING (missing-57.txt), 14
+  of them keymap-bound resolving to ExecuteError::NotFound (AA).
+  SURFACE-WITHOUT-ID: session.rs:674 run_to implements
+  runToCursor/forceRunToCursor unregistered; C6-C7 deferral admitted
+  at mod.rs:3253. Debugger module has zero register() calls.
+  DEBUGGER FIX LANE 1 LANDED (2026-12-08): builder sheep registered
+  all 57 missing ids in worktree debugfix1, lane commit 602aba34b,
+  merged 4e53bd312. Split: 22 new real chains (pause via debug
+  service, runToCursor/forceRunToCursor via session run_to,
+  resetFrame, smartStepInto, forceStepOver, step*Instruction,
+  rerun, showExecutionPoint, jumpToSource, reloadChangedClasses,
+  dumpThreads, hotReload/hotRestart, cancelHotSwap, viewBreakpoints,
+  closeTab family via session tabs, showToolWindow), 35 hidden inert
+  with honest group notices (marks precedent). Drain arms in main.rs
+  :10176-10412. AA's 14 keymap-bound ids all resolved. Lane gates
+  green (fmt 0, clippy 0, shell nextest 1483/1483). Merged tree
+  gates: fmt 0, clippy 0, full battery no-fail-fast 9913/9916, 3
+  failed all pre-existing (agent_automations pair, ide-sdk
+  virtualenv). Round-2 quorum BB/CC/DD vs 4e53bd312 PENDING.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
