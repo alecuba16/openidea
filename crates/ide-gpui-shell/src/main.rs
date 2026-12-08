@@ -1,9 +1,11 @@
+use gpui_kit::base::ElementExt;
 use gpui_kit::component::input::RopeExt;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::gpui::{
-    AnyElement, AnyWindowHandle, AsyncApp, ClipboardItem, DragMoveEvent, FocusHandle, FontWeight, Hsla, IntoElement,
-    Pixels, Point, TitlebarOptions, WindowAppearance, WindowBounds, prelude::FluentBuilder, size,
+    AnyElement, AnyWindowHandle, AsyncApp, BoxShadow, ClipboardItem, DragMoveEvent, FocusHandle, FontWeight, Hsla,
+    IntoElement, Pixels, Point, TitlebarOptions, WindowAppearance, WindowBounds, prelude::FluentBuilder, size,
 };
 use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, ParentElement, Render,
@@ -166,6 +168,13 @@ struct Shell {
     /// The tab a reorder drag last hovered, the strip's drop target;
     /// consumed by the strip's on_drop (move_entry final-index semantics).
     drop_target_tab: Option<usize>,
+    /// Tabs.tsx overflow state: the strip's own bounds (on_prepaint of the
+    /// strip container) and each tab's right edge, both window-space, so
+    /// the render after a resize can tell which tabs the strip clipped.
+    strip_bounds: Option<Bounds<Pixels>>,
+    tab_edges: Vec<Option<Pixels>>,
+    /// The overflow dropdown is open (Tabs.tsx's HiddenTabsPopup).
+    overflow_open: bool,
     /// The bottom slot's visible window, `visible.bottom` in the
     /// reference's layout store. None while no bottom window is open
     /// (DEFAULT_VISIBLE, store.ts:41-49); showing a window sets it,
@@ -183,7 +192,7 @@ struct Shell {
     /// The debugger lane's shell-side state: the breakpoint store the
     /// debug.* drain arms and the editor gutter read (debugger/mod.rs).
     /// Behind Arc<Mutex> so every EditorPane holds a clone (open_editor)
-    /// — the DiagnosticsQueue Arc pattern; both users are main-thread and
+    /// the DiagnosticsQueue Arc pattern; both users are main-thread and
     /// lock scopes stay sync-small (never across an await, C5-D1).
     debugger: Arc<Mutex<debugger::DebuggerState>>,
     /// The `"debug"` event subscription keeping the breakpoint drain
@@ -518,7 +527,7 @@ impl Shell {
 
     /// vcs.copyRepositoryPath (copyRepositoryPath.ts:13-22 + :38-51): the
     /// given paths, each relative to the root of its own (innermost)
-    /// repository, one per line, `.` for a repository's own root — the
+    /// repository, one per line, `.` for a repository's own root - the
     /// palette arm passes the commit panel's checked rows, the tree menu
     /// the single clicked row.
     fn run_copy_repository_path(&mut self, paths: Vec<PathBuf>, _window: &mut Window, cx: &mut Context<Self>) {
@@ -538,8 +547,8 @@ impl Shell {
     }
 
     /// vcs.openOnRemote / vcs.copyRemoteLink (openOnRemote.ts:66-85): the
-    /// path's page on its repository's web remote — the upstream remote's
-    /// URL at the upstream tip, else `origin` at HEAD — opened in the
+    /// path's page on its repository's web remote - the upstream remote's
+    /// URL at the upstream tip, else `origin` at HEAD - opened in the
     /// browser or copied. `copy` false opens, true copies.
     fn run_remote_page(&mut self, path: PathBuf, dir: bool, copy: bool, _window: &mut Window, cx: &mut Context<Self>) {
         let host = ide_gpui::platform::ipc::host(cx);
@@ -620,7 +629,7 @@ impl Shell {
 
     /// openProjectDialog (shellActions.ts:20-42, `file.openProject`): the
     /// OS folder picker (one directory), then the picked path through the
-    /// same welcome-open route a recent row takes — trust prompt over
+    /// same welcome-open route a recent row takes - trust prompt over
     /// welcome, decided projects straight through. Over Ready this is a
     /// new project open (the project-switch path). Cancel keeps the
     /// current surface.
@@ -1237,7 +1246,7 @@ impl Shell {
                 debug.read(cx).paused_session().is_some(),
                 debug.read(cx).live_session().is_some(),
                 // agentSessionFocus (sessionFocus.ts:20): the active tab is
-                // a session tab — the port's focused-session surface.
+                // a session tab - the port's focused-session surface.
                 tabs.entries().iter().any(|entry| {
                     entry.active && matches!(TabKind::from_path(&entry.path), Some(TabKind::AgentSession { .. }))
                 }),
@@ -1260,11 +1269,11 @@ impl Shell {
         live.set("debugSessionPaused", ide_gpui::platform::context::ContextValue::Bool(debug_paused));
         live.set("debugCanStop", ide_gpui::platform::context::ContextValue::Bool(debug_can_stop));
         // agentSessionFocus (sessionFocus.ts:20): true when the workbench's
-        // focused session surface is a session tab — the TS publisher rides
+        // focused session surface is a session tab - the TS publisher rides
         // the focused-session store; here the active tab is the session
         // surface, and its stream holds focus after the mount.
         live.set("agentSessionFocus", ide_gpui::platform::context::ContextValue::Bool(agent_session_focus));
-        // githubConnected (state.ts:530-532): the repo's gate is ready — the
+        // githubConnected (state.ts:530-532): the repo's gate is ready - the
         // same read the TS `View Timeline` when-clause gates on.
         live.set("githubConnected", ide_gpui::platform::context::ContextValue::Bool(github_connected));
         // githubReviewDiff (reviewDiff.tsx's mount gate, the
@@ -1950,7 +1959,7 @@ impl Shell {
 
     /// vcs.stash (Stash Changes…, actions.tsx:1548) and vcs.unstash
     /// (Unstash Changes…, actions.tsx:1652, A6-1): load `vcs_stashes` and
-    /// mount the Stashes overlay — `on_create` lands on the Stash Changes
+    /// mount the Stashes overlay - `on_create` lands on the Stash Changes
     /// dialog (the stash form), the plain open on the list. Ops emit the
     /// runOp-style notifications and nudge the Changes window like the
     /// branches popup does; a conflict keeps the entry (git semantics) and
@@ -1972,7 +1981,7 @@ impl Shell {
         }
         let host = ide_gpui::platform::ipc::host(cx);
         // The overlay loads `vcs_stashes` itself (its refresh), so mounting
-        // is synchronous — no shell-side load task to keep alive.
+        // is synchronous - no shell-side load task to keep alive.
         let overlay = cx.new(|cx| ide_gpui_shell::vcs::stashes::StashesOverlay::new(host, window, cx));
         cx.subscribe_in(
             &overlay,
@@ -2060,7 +2069,7 @@ impl Shell {
     /// vcs.unstashAs (Unstash As…, actions.tsx:1640, hidden): the Stashes
     /// overlay's Unstash dialog on the selected row, As new branch
     /// focused. The TS opens its own dialog; the standing ruling keeps the
-    /// palette entry operating on the overlay's selected row — no overlay
+    /// palette entry operating on the overlay's selected row - no overlay
     /// up or no row selected is the honest notice.
     fn run_unstash_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(overlay) = self.stashes_overlay.clone() else {
@@ -2088,7 +2097,7 @@ impl Shell {
     /// Stashes rows drive them): the selected stash row's views. Show
     /// Changes is the overlay's own view; Show Diff and Compare with
     /// Local read the stash's first changed file with `vcs_file_at` —
-    /// stash ref vs parent (showDiff) or local (compareWithLocal) — and
+    /// stash ref vs parent (showDiff) or local (compareWithLocal) - and
     /// open the titled compare (stashDiff.ts's single-file shape).
     fn run_stash_row(&mut self, op: StashRowOp, window: &mut Window, cx: &mut Context<Self>) {
         let stash = self.stashes_overlay.as_ref().and_then(|overlay| overlay.read(cx).selected_stash());
@@ -2543,7 +2552,7 @@ impl Shell {
                     shell.shelf_overlay = None;
                     // TS chains every file of the shelf (shelf.tsx:659); the
                     // shell's diff view opens one pair, so the first file in
-                    // shelf order is shown — declared deviation in the report.
+                    // shelf order is shown - declared deviation in the report.
                     if let Some((_path, before, after)) = pairs.first() {
                         let (before, after) = (before.clone(), after.clone());
                         let input = DiffInput::compare_texts_titled(before, after, None, title.clone());
@@ -2652,7 +2661,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The commit panel's checked rows as strings — svn's focusedPaths
+    /// The commit panel's checked rows as strings - svn's focusedPaths
     /// (actions.tsx passes the same rows to every path-scoped svn id).
     fn svn_focused_paths(&self, cx: &App) -> Vec<String> {
         if let ShellState::Ready { vcs, .. } = &self.state {
@@ -3033,7 +3042,7 @@ impl Shell {
     }
 
     /// vcs.newWorktree / vcs.worktrees (round-2): mount the Worktrees
-    /// overlay — `on_create` lands on the New Worktree form, else the
+    /// overlay - `on_create` lands on the New Worktree form, else the
     /// list.
     fn open_worktrees(&mut self, on_create: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.state, ShellState::Ready { .. }) {
@@ -3091,7 +3100,7 @@ impl Shell {
     }
 
     /// vcs.manageRemotes / vcs.defineRemote (round-2): mount the
-    /// Remotes overlay — `define` straight into the add form
+    /// Remotes overlay - `define` straight into the add form
     /// (showDefineRemote), else the list.
     fn open_remotes(&mut self, define: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.state, ShellState::Ready { .. }) {
@@ -3162,7 +3171,7 @@ impl Shell {
                 ide_gpui_shell::vcs::clone::CloneEvent::Cloned { dir } => {
                     shell.clone_overlay = None;
                     // openCloned (clone.tsx:190): the cloned folder opens
-                    // as the project — the welcome-open route over the
+                    // as the project - the welcome-open route over the
                     // welcome screen, the switch route over Ready.
                     let path = std::path::PathBuf::from(dir.clone());
                     match &shell.state {
@@ -3439,7 +3448,7 @@ impl Shell {
     }
 
     /// vcs.newBranch (New Branch…, BranchWidget.tsx:209): the popup's
-    /// Create form with no source row — straight to the form when the
+    /// Create form with no source row - straight to the form when the
     /// popup is up, else the popup opens on it.
     fn open_new_branch_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(popup) = self.branch_popup.clone() {
@@ -3776,7 +3785,7 @@ impl Shell {
     /// Opens the Run/Debug Configurations editor (run.editConfigs,
     /// EditConfigsDialog.tsx): the draft starts from the run pane's list
     /// with the pane's current pick as the edit target; OK/Apply saves
-    /// through `run_save_configs` (the user-only projection — store.ts:699's
+    /// through `run_save_configs` (the user-only projection - store.ts:699's
     /// trap: detected configs never persist), Cancel writes nothing.
     fn open_edit_configs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.edit_configs.is_some() {
@@ -3984,7 +3993,7 @@ impl Shell {
     ) {
         // The reload keeps the pickers in sync with the save; the launch
         // itself uses the config carried by the event (the reload is
-        // async — reading the pane's list back would race it and miss a
+        // async - reading the pane's list back would race it and miss a
         // just-added config, or run an edited one with stale params).
         self.reload_run_configs(cx);
         if let ShellState::Ready { run, debug: debug_pane, .. } = &self.state {
@@ -3995,7 +4004,7 @@ impl Shell {
                 debug_pane.update(cx, |pane, cx| pane.start(config, root, BTreeMap::new(), window, cx));
             } else {
                 // `run_temporary`: started as-is, never added to the
-                // picker's config list (pane.rs) — the picker gets the
+                // picker's config list (pane.rs) - the picker gets the
                 // saved list from the reload instead.
                 run.update(cx, |pane, cx| pane.run_temporary(config, window, cx));
             }
@@ -4431,7 +4440,7 @@ impl Shell {
                                     .strip_prefix(&root)
                                     .map(|p| p.to_string_lossy().into_owned())
                                     .unwrap_or_else(|_| e.path.0.to_string_lossy().into_owned());
-                                if e.label.is_empty() { rel } else { format!("{rel} — {}", e.label) }
+                                if e.label.is_empty() { rel } else { format!("{rel} - {}", e.label) }
                             };
                             let detail = ide_gpui_shell::history::local::format_time(e.timestamp_ms);
                             rows.push(PickerRow {
@@ -4557,7 +4566,7 @@ impl Shell {
             DiffAction::VcsCompareWithRevision => {
                 // FileRevisionChooser's flow (compareWithFileRevision) rides
                 // the same pick surface over the file's history; the shell
-                // has no per-file history list op wired yet — the branch
+                // has no per-file history list op wired yet - the branch
                 // chooser's scope covers the honest single-file path through
                 // the same revision side, kept as a later round.
                 ide_gpui_shell::notifications::notify(
@@ -4577,7 +4586,7 @@ impl Shell {
 
     /// Compare With… (compare.tsx:311-343): the tree selection's file (a
     /// directory selection is the directory-compare flow, its window a
-    /// later round — notified there) against a picked file; equal paths
+    /// later round - notified there) against a picked file; equal paths
     /// refused like TS. Both texts read through `fs_read_text`, the pair
     /// opened as a titled compare (swappable by construction).
     fn diff_compare_with(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -4628,7 +4637,7 @@ impl Shell {
     /// `fs_compare_directories`): pick the two directories (the path
     /// prompt stands in for the Project view's two-row selection), run the
     /// compare, and show the entries as a titled listing in the diff view
-    /// — the shell's DirectoryCompare table: one path per line with its
+    /// the shell's DirectoryCompare table: one path per line with its
     /// status (left-only / right-only / differs).
     fn diff_compare_directories(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
@@ -5004,7 +5013,7 @@ impl Shell {
     fn show_diff_in_external_tool(&mut self, cx: &mut Context<Self>) {
         let settings = settings_get_global(&ide_gpui::platform::ipc::host(cx)).external_diff;
         if !settings.enabled || settings.path.is_empty() {
-            // The enabled gate (compare.tsx:248-251): silent when off — the
+            // The enabled gate (compare.tsx:248-251): silent when off - the
             // reference never offers the row with the tool unconfigured.
             return;
         }
@@ -5113,7 +5122,7 @@ impl Shell {
 
     /// The special sync (special.ts:125-141 syncSpecial): methods and
     /// fields go to the host in parallel in TS; the port sends them
-    /// sequentially — the host is the same session either way, the lists
+    /// sequentially - the host is the same session either way, the lists
     /// are small, and the fold-back is one lock section. TS sends both
     /// calls unconditionally (the empty list clears on the DAP), so the
     /// port does too. Muted gates `enabled` on the wire shape, not the
@@ -5152,7 +5161,7 @@ impl Shell {
             // The states fold back by list position (special.ts:133-140
             // `m[i]`), line straight from the entry (`b.line ?? 0`): the
             // store is read after the call, so additions and removals
-            // during the round trip cannot skew the zip — TS's fold has
+            // during the round trip cannot skew the zip - TS's fold has
             // the same read-after-await shape.
             if let (Ok(states), Ok(store)) = (states, debugger.lock()) {
                 let entries: Vec<(u64, Option<u32>)> = store.special.methods().iter().map(|m| (m.id, m.line)).collect();
@@ -5280,7 +5289,7 @@ impl Shell {
     /// writes, then syncs the touched lane to the host and folds the
     /// fresh snapshot back. TS debounces each store's sync by 120ms
     /// (store.ts:100, special.ts:120, exceptionClasses.ts:83); the
-    /// port syncs immediately after the event — the write already
+    /// port syncs immediately after the event - the write already
     /// happened, the debounce only coalesces bursts the dialog's
     /// single-commit edits do not produce.
     fn drain_breakpoints_dialog_event(
@@ -5456,7 +5465,7 @@ impl Shell {
     }
 
     /// Applies the drafts of every touched row (commitRef, :535): the row
-    /// kind decides the slot layout — line rows condition/hit/log with
+    /// kind decides the slot layout - line rows condition/hit/log with
     /// `log_eval` gating the log slot (:262-283, :274), special rows
     /// name/condition/hit (:845-857), class rows class name/filters
     /// (ExceptionClassDetail.tsx:72-90). TS writes by id into the store
@@ -5616,7 +5625,7 @@ impl Shell {
             (hook.is_canned(), hook.details.is_none(), hook.revisions.is_none())
         });
         if canned {
-            // The canned pair (uitest): seeded texts, seeded hunks — no
+            // The canned pair (uitest): seeded texts, seeded hunks - no
             // host hop, the diff parses the same way.
             let (before, after) = hook.read(cx).canned_pair().expect("canned hook");
             let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
@@ -5780,7 +5789,7 @@ impl Shell {
     /// Opens one changed file's diff at a commit (logChanges.ts →
     /// commitFileDiffData → openDiff): first parent ↔ commit, both sides
     /// read with vcs_file_at. Root/added files have no left side; deleted
-    /// files have no right side — the reference labels the absent side
+    /// files have no right side - the reference labels the absent side
     /// "(does not exist)"/"(deleted)" (diffInput.ts:337-358).
     #[allow(clippy::too_many_arguments)]
     fn open_commit_file_diff(
@@ -5868,7 +5877,7 @@ impl Shell {
     }
 
     /// The kind-tab mount: openTab over the synthetic path (the strip's
-    /// dedupe and activation), then the entity behind it — an existing
+    /// dedupe and activation), then the entity behind it - an existing
     /// one only re-activates (the map is the mount cache). Sessions and
     /// timelines live in the Ready maps so the render can swap the
     /// editor island for the active kind's surface.
@@ -6074,7 +6083,7 @@ impl Shell {
     /// (controller.ts:1677-1678): the session's input/composer (or the
     /// timeline's column) owns the keystrokes after the mount, the same
     /// refocus the file path takes, so a following `key` verb lands. No
-    /// caret — the kind surfaces have no Ln/Col to report.
+    /// caret - the kind surfaces have no Ln/Col to report.
     fn activate_kind_surface(&mut self, handle: FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
         if let ShellState::Ready { status, .. } = &mut self.state {
             status.caret = None;
@@ -6087,7 +6096,7 @@ impl Shell {
     /// already-open path only activates; its pane is reused when it is the
     /// visible one, otherwise a fresh pane is swapped in. A new path pushes
     /// and shows. A kind path (the `TabKind` schemes) mounts its entity
-    /// instead — every route to a kind tab (the strip, close's neighbour
+    /// instead - every route to a kind tab (the strip, close's neighbour
     /// activation, cycle, the verbs) lands here, so no caller needs to know
     /// the kind grammar.
     fn open_editor(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -6171,6 +6180,60 @@ impl Shell {
         }
     }
 
+    /// editor.closeOtherTabs from the tab menu (closeOthers, tabs.ts:289):
+    /// keep `path` and the pinned ones, activate the survivor when the
+    /// visible file closed.
+    fn close_tab_others(&mut self, path: &PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let (closed, active) = match &mut self.state {
+            ShellState::Ready { tabs, .. } => tabs.close_others(path),
+            _ => return,
+        };
+        self.closed_tabs.record(closed);
+        let visible_changed = if let ShellState::Ready { editor, .. } = &self.state {
+            editor.as_ref().is_some_and(|p| p.read(cx).path() != path)
+        } else {
+            false
+        };
+        if visible_changed {
+            if let Some(next) = active {
+                self.open_editor(next, window, cx);
+            }
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// editor.closeAllTabs from the tab menu: everything closes (pinned
+    /// included, closeEverything), the pane drops.
+    fn close_tab_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = window;
+        let closed = match &mut self.state {
+            ShellState::Ready { tabs, .. } => tabs.close_all(),
+            _ => return,
+        };
+        self.closed_tabs.record(closed);
+        if let ShellState::Ready { editor, status, structure, .. } = &mut self.state {
+            *editor = None;
+            status.caret = None;
+            structure.update(cx, |structure, cx| structure.set_document(None, None, cx));
+        }
+        self.hovered_tab = None;
+        cx.notify();
+    }
+
+    /// editor.closeUnmodifiedTabs from the tab menu: the honest single-pane
+    /// form keeps the active tab (the list carries no per-tab dirty flag,
+    /// the same note close_unmodified itself carries).
+    fn close_tab_unmodified(&mut self, cx: &mut Context<Self>) {
+        let keep = self.ready_editor().map(|pane| pane.read(cx).path().to_path_buf());
+        let closed = match &mut self.state {
+            ShellState::Ready { tabs, .. } => tabs.close_unmodified(keep.as_deref()),
+            _ => return,
+        };
+        self.closed_tabs.record(closed);
+        cx.notify();
+    }
+
     /// editor.nextTab / editor.prevTab (intellij-macos Ctrl+Right/Left,
     /// Meta+Shift+]/[): cycle the active tab, tabs.ts cycleTab wraps modulo
     /// the list length.
@@ -6184,7 +6247,7 @@ impl Shell {
     }
 
     /// The active tab's kind surface: `None` when a file (or nothing) is
-    /// active — the editor pane renders — else the mounted session or
+    /// active - the editor pane renders - else the mounted session or
     /// timeline entity. The render's swap above reads this.
     fn active_kind_surface(&self) -> Option<AnyElement> {
         let ShellState::Ready { tabs, sessions, timelines, local_histories, branch_comparisons, .. } = &self.state
@@ -6291,7 +6354,7 @@ impl Shell {
     }
 
     /// vcs.stagedVersion (StagedEditor.tsx:338): the staged text of the
-    /// active editor file against its worktree copy — the honest shell
+    /// active editor file against its worktree copy - the honest shell
     /// shape of opening the staged version (the reference shows the
     /// staged content alone; the diff keeps both sides visible, one
     /// `vcs.compareStagedWithLocal` step away).
@@ -6470,7 +6533,7 @@ impl Shell {
     }
 
     /// vcs.openDiff (contentTab.ts:207): the active file's diff against
-    /// HEAD — the worktree-side DiffSource the Changes window uses.
+    /// HEAD - the worktree-side DiffSource the Changes window uses.
     fn open_active_file_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.ready_editor() else { return };
         let path = pane.read(cx).path().to_path_buf();
@@ -8042,7 +8105,7 @@ impl Shell {
                 };
                 // merge_summary is Some only while blocks remain; an empty
                 // block list is the port's all-processed state (TS's toolbar
-                // keeps its NOTHING_LEFT readout, MergeEditor.tsx:73 — the
+                // keeps its NOTHING_LEFT readout, MergeEditor.tsx:73 - the
                 // port's reduction drops the toolbar instead), so None
                 // counts as 0 pending, matching every TS-shaped assertion.
                 let got = pane.read(cx).merge_summary().map(|summary| summary.pending).unwrap_or(0);
@@ -8053,7 +8116,7 @@ impl Shell {
                 }
             }
             // C6's launch surface: the same drain the run.debug action
-            // takes (pane.start through held_config), not a new path — the
+            // takes (pane.start through held_config), not a new path - the
             // verb exists so the script needs no live keystroke or focus.
             Action::DebugStart => {
                 let debug = if let ShellState::Ready { debug, .. } = &self.state {
@@ -8120,7 +8183,7 @@ impl Shell {
                     Err(format!("expect_debug_console_lines: expected at least {want} lines, pane carries {got}"))
                 }
             }
-            // The REPL evaluate verb: the input's own submit route — echo,
+            // The REPL evaluate verb: the input's own submit route - echo,
             // history, then the evaluate fold. Same in-shell class as
             // DebugStart (the pane update needs the window).
             Action::DebugEvaluate(expression) => {
@@ -8250,7 +8313,7 @@ impl Shell {
             }
             // The terminal link verbs: feed the pane's grid raw bytes (the
             // PTY output path without a PTY), assert a cell holds a link,
-            // and click one — the click routes to the pane's own
+            // and click one - the click routes to the pane's own
             // handle_mouse_down fold and asserts on the OpenUrl event the
             // subscription intercepts (no OS browser in a uitest run).
             Action::TerminalFeedRaw(text) => {
@@ -8589,7 +8652,7 @@ impl Shell {
     /// Whether the named overlay surface is rendered right now. Shell-owned
     /// overlays are `Option<Entity<..>>` presence reads (they render when
     /// Some); the two kit popovers go through the editor's public accessors
-    /// (gpui-base lsp/overlay.rs:200/209 — completion_menu_state().open,
+    /// (gpui-base lsp/overlay.rs:200/209 - completion_menu_state().open,
     /// hover_popover().is_some). Presence only, no geometry (wave 6b's
     /// dump_ui owns geometry).
     fn uitest_overlay_open(&self, name: &str, cx: &Context<Self>) -> bool {
@@ -8739,8 +8802,8 @@ impl Shell {
     }
 
     /// key/dump_png wait out only a pane stuck in Loading (30s cap, main.rs
-    /// runner loop). With no pane at all — the placeholder after cmd+w
-    /// closed the last tab — there is nothing to wait for: the screen is
+    /// runner loop). With no pane at all - the placeholder after cmd+w
+    /// closed the last tab - there is nothing to wait for: the screen is
     /// dumpable and keys go to whatever holds focus, same semantics as
     /// uitest_caret_settled below.
     fn uitest_screen_ready(&self, cx: &Context<Self>) -> bool {
@@ -8811,7 +8874,9 @@ impl Shell {
             .px(px(spacing.one))
             // Tabs.module.css .scroller: overflow-x auto with the scrollbar
             // hidden (scrollbar-width: none, ::-webkit-scrollbar display none);
-            // the overflow dropdown is a later lane, scrolling is the r9 part.
+            // Tabs.tsx:325-329's overflow flag is the strip's scrollWidth vs
+            // clientWidth, recorded here through on_prepaint: the bounds land
+            // one frame after a resize, the same lag a ResizeObserver gives.
             .overflow_x_scroll()
             .border_b_1()
             .border_color(theme.hairline())
@@ -8827,11 +8892,35 @@ impl Shell {
                     shell.drop_target_tab = None;
                     cx.notify();
                 }
-            }));
+            }))
+            // The strip's own bounds for the overflow math: same
+            // on_prepaint shape as the per-tab edges, one frame lag.
+            .on_prepaint({
+                let weak = cx.entity().downgrade();
+                move |bounds, _window, cx| {
+                    weak.update(cx, |shell, cx| {
+                        if shell.strip_bounds != Some(bounds) {
+                            shell.strip_bounds = Some(bounds);
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
+            });
         for (idx, entry) in tabs.entries().iter().enumerate() {
             let path = entry.path.clone();
             let close_path = entry.path.clone();
             let close_key_path = entry.path.clone();
+            // Tabs.tsx item.modified: the strip reads the pane's dirty flag
+            // (EditorPane::is_dirty, dirty until cmd+s succeeds), the one
+            // tab the list can ask about honestly - a background tab keeps
+            // no pane, so it shows no dot until it becomes visible.
+            let dirty = match &self.state {
+                ShellState::Ready { editor: Some(pane), .. } => {
+                    pane.read(cx).path() == path.as_path() && pane.read(cx).is_dirty()
+                }
+                _ => false,
+            };
             // The strip's label, tab_label (tabs.rs): the file name for
             // files, the kind's own title for kind tabs (agents/index.ts:195
             // "Agent", github/index.ts:349 "Timeline"), stripped of the
@@ -8901,6 +8990,24 @@ impl Shell {
                 .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
                     shell.open_editor(path.clone(), window, cx);
                 }))
+                // The tab's right edge for the overflow math (Tabs.tsx's
+                // hiddenTabs): recorded during prepaint, read on the next
+                // render. The weak update keeps the pane-repaint cycle honest
+                // (a moved bounds is the only change that notifies).
+                .on_prepaint({
+                    let weak = cx.entity().downgrade();
+                    let count = tabs.entries().len();
+                    move |bounds, _window, cx| {
+                        weak.update(cx, |shell, cx| {
+                            if shell.tab_edges.get(idx).copied().flatten() != Some(bounds.right()) {
+                                shell.tab_edges.resize(count, None);
+                                shell.tab_edges[idx] = Some(bounds.right());
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                    }
+                })
                 .child(
                     Label::new(label)
                         .id(("tab-label", idx))
@@ -8939,6 +9046,26 @@ impl Shell {
                             }
                         }))
                         .child(Icon::default().data(PIN_SVG).with_size(px(spacing.four)).text_color(theme.ink_faint())),
+                );
+            }
+            // Tabs.tsx:558-559 `item.modified && !showClose`: the dirty dot
+            // shares the close slot, shown with the same visibility rule as
+            // the X (hover or active). A pinned dirty tab keeps the pin and
+            // shows no dot (Tabs.tsx:446 pinModified is the separate-row
+            // setting's look, not the single strip's).
+            if dirty && close_x_visible(entry.active, self.hovered_tab == Some(idx)) && !entry.pinned {
+                tab = tab.child(
+                    div()
+                        .id(("tab-dirty", idx))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(spacing.four))
+                        .ml(px(spacing.one))
+                        .child(
+                            div().id(("tab-dirty-dot", idx)).size(px(spacing.one)).rounded_full().bg(theme.ink_faint()),
+                        ),
                 );
             }
             // The close X, Tabs.module.css .closeSlot/.close: a 16px slot with
@@ -8992,7 +9119,192 @@ impl Shell {
                         ),
                 );
             }
-            strip = strip.child(tab);
+            // controller.ts tabMenu (2678-2805), the single-pane slice: the
+            // Close family off the list itself, Copy Path / Copy Reference
+            // off the path and the pane, Split entries honest (no splits
+            // yet, disabled). The reference's contributed editorTab groups
+            // wait for the plugin menu-registry lane.
+            let menu_weak = cx.entity().downgrade();
+            let menu_path = entry.path.clone();
+            let menu_pinned = entry.pinned;
+            let menu_many = tabs.entries().len() > 1;
+            strip = strip.child(tab.context_menu({
+                let menu_path = menu_path.clone();
+                move |menu, _window, cx| {
+                    let tx = i18n::text_catalogs(cx);
+                    let path = menu_path.clone();
+                    let close = tx.tx("Close", &[]);
+                    let close_others = tx.tx("Close Other Tabs", &[]);
+                    let close_all = tx.tx("Close All Tabs", &[]);
+                    let close_unmodified = tx.tx("Close Unmodified Tabs", &[]);
+                    let copy_path = tx.tx("Copy Path", &[]);
+                    let copy_ref = tx.tx("Copy Reference", &[]);
+                    let split_right = tx.tx("Split Right", &[]);
+                    let split_down = tx.tx("Split Down", &[]);
+                    let unpin = tx.tx("Unpin Tab", &[]);
+                    let pin = tx.tx("Pin Tab", &[]);
+                    menu.item(PopupMenuItem::new(close).on_click({
+                        let weak = menu_weak.clone();
+                        let path = path.clone();
+                        move |_, window, cx| {
+                            weak.update(cx, |shell, cx| shell.close_tab_at(&path.clone(), window, cx)).ok();
+                        }
+                    }))
+                    .item(PopupMenuItem::new(close_others).disabled(!menu_many).on_click({
+                        let weak = menu_weak.clone();
+                        let path = path.clone();
+                        move |_, window, cx| {
+                            weak.update(cx, |shell, cx| shell.close_tab_others(&path.clone(), window, cx)).ok();
+                        }
+                    }))
+                    .item(PopupMenuItem::new(close_all).on_click({
+                        let weak = menu_weak.clone();
+                        move |_, window, cx| {
+                            weak.update(cx, |shell, cx| shell.close_tab_all(window, cx)).ok();
+                        }
+                    }))
+                    .item(PopupMenuItem::new(close_unmodified).on_click({
+                        let weak = menu_weak.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |shell, cx| shell.close_tab_unmodified(cx)).ok();
+                        }
+                    }))
+                    .separator()
+                    .item(PopupMenuItem::new(copy_path).on_click({
+                        let path = path.clone();
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(
+                                path.to_string_lossy().to_string(),
+                            ));
+                        }
+                    }))
+                    .item(PopupMenuItem::new(copy_ref).on_click({
+                        let weak = menu_weak.clone();
+                        let path = path.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |shell: &mut Shell, cx| {
+                                let pane = shell.ready_editor().filter(|pane| pane.read(cx).path() == path.as_path());
+                                if let Some(pane) = pane {
+                                    pane.update(cx, |pane, cx| pane.copy_reference_at_caret(cx));
+                                }
+                            })
+                            .ok();
+                        }
+                    }))
+                    .separator()
+                    // tabs.ts togglePin via the pin slot's semantics; the
+                    // label flips like Tabs.tsx's "Unpin Tab".
+                    .item(PopupMenuItem::new(if menu_pinned { unpin } else { pin }).on_click({
+                        let weak = menu_weak.clone();
+                        let path = path.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |shell: &mut Shell, cx| {
+                                if let ShellState::Ready { tabs, .. } = &mut shell.state {
+                                    tabs.toggle_pin(&path.clone());
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                        }
+                    }))
+                    // Split family: the shell has one pane (wave 2), so the
+                    // entries register disabled - present in the menu, no
+                    // dead promise.
+                    .separator()
+                    .item(PopupMenuItem::new(split_right).disabled(true))
+                    .item(PopupMenuItem::new(split_down).disabled(true))
+                }
+            }));
+        }
+        // Tabs.tsx:601-633: the overflow chevron shows when the strip clips
+        // (an edge past the strip's right), opens the HiddenTabsPopup listing
+        // the clipped tabs, a click activates. Editor strips list only the
+        // hidden ones (hiddenTabsOnly, Tabs.tsx:163).
+        let clipped: Vec<usize> = match self.strip_bounds {
+            Some(strip_bounds) => self
+                .tab_edges
+                .iter()
+                .enumerate()
+                .filter(|(_, edge)| edge.is_some_and(|right| right > strip_bounds.right()))
+                .map(|(idx, _)| idx)
+                .collect(),
+            None => Vec::new(),
+        };
+        if !clipped.is_empty() {
+            strip = strip.child(
+                div()
+                    .id("tab-overflow")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(spacing.four))
+                    .rounded(px(IslandsTheme::RADIUS.selection))
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                    .on_click(cx.listener(|shell, _: &ClickEvent, _, cx| {
+                        shell.overflow_open = !shell.overflow_open;
+                        cx.notify();
+                    }))
+                    .child(
+                        Label::new("\u{25BE}")
+                            .id("tab-overflow-caret")
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint()),
+                    ),
+            );
+            if self.overflow_open {
+                let mut list = div()
+                    .id("tab-overflow-popup")
+                    .absolute()
+                    .top(px(Self::TAB_HEIGHT))
+                    .right(px(spacing.one))
+                    .w(px(260.0))
+                    .max_h(px(300.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .py(px(spacing.half))
+                    .bg(theme.palette.bg_popup)
+                    .border_1()
+                    .border_color(theme.palette.border_popup)
+                    .rounded(px(IslandsTheme::RADIUS.popup_large))
+                    .shadow(vec![BoxShadow::new(px(0.), px(6.), theme.shadow_popup()).blur_radius(px(20.))]);
+                for idx in clipped {
+                    let Some(entry) = tabs.entries().get(idx) else { continue };
+                    let path = entry.path.clone();
+                    let label = tab_label(entry);
+                    list = list.child(
+                        div()
+                            .id(("tab-overflow-row", idx))
+                            .role(gpui_kit::gpui::accesskit::Role::Button)
+                            .tab_index(0)
+                            .flex()
+                            .items_center()
+                            .gap(px(spacing.one))
+                            .px(px(spacing.two))
+                            .h(px(spacing.four + spacing.one))
+                            .text_color(if entry.active { theme.ink() } else { theme.ink_secondary() })
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                            .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                                shell.overflow_open = false;
+                                shell.open_editor(path.clone(), window, cx);
+                            }))
+                            .child(
+                                Label::new(label)
+                                    .id(("tab-overflow-label", idx))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap(),
+                            ),
+                    );
+                }
+                strip = strip.child(list);
+            }
+            return strip;
         }
         strip
     }
@@ -9079,7 +9391,7 @@ fn directory_compare_listing(cx: &gpui_kit::gpui::App, entries: &[ide_vfs::Direc
 
 impl Shell {
     /// Applies one queued shell action (commit-B intent channel). Every
-    /// variant is a no-op unless the shell is Ready — the honest mirror of
+    /// variant is a no-op unless the shell is Ready - the honest mirror of
     /// the removed key arms, which only ran on the focused shell.
     fn apply_shell_action(
         &mut self,
@@ -9216,7 +9528,7 @@ impl Shell {
             A::OpenStashCreate => self.open_stashes(true, window, cx),
             A::OpenStashList | A::ShowStashes => self.open_stashes(false, window, cx),
             // vcs.rollback (actions.tsx:852, residue tail): the commit
-            // panel's Rollback… on the checked rows — TS acts on the
+            // panel's Rollback… on the checked rows - TS acts on the
             // arbitrary selection, the row-scope ruling falls back to the
             // panel's checked paths (the palette's selection source).
             A::OpenRollback => {
@@ -9270,7 +9582,7 @@ impl Shell {
                 .detach();
             }
             // vcs.mergeRebase (MergeRebaseWidget.tsx, residue tail): the
-            // title bar's Resolve/Continue/Abort widget — the port's
+            // title bar's Resolve/Continue/Abort widget - the port's
             // stopped-operation banner. Opens the merge overlay on the
             // banner view when an op is stopped, else the honest no-op.
             A::OpenMergeRebase => {
@@ -9280,7 +9592,7 @@ impl Shell {
                 }
             }
             // vcs.branch (BranchWidget.tsx:203, residue tail): the title
-            // widget's quick-actions popup — the Branches popup carries
+            // widget's quick-actions popup - the Branches popup carries
             // the quick actions (update/commit/push/sync/new worktree/new
             // branch), so the id opens it.
             A::OpenBranchQuickActions => self.open_branches_popup(window, cx),
@@ -9344,7 +9656,7 @@ impl Shell {
                 .detach();
             }
             // vcs.refresh (actions.tsx:746, residue tail): the panel
-            // header's refreshNow as a palette id — the Changes window's
+            // header's refreshNow as a palette id - the Changes window's
             // refresh plus the stopped-op banner reload, the panel's own
             // global-refresh shape.
             A::RefreshVcsStatus => {
@@ -9353,7 +9665,7 @@ impl Shell {
                 }
             }
             // vcs.worktree.openReview (worktreeReviews.ts:5, residue
-            // tail): the current worktree's PR review — the timeline of
+            // tail): the current worktree's PR review - the timeline of
             // the PR the review hook tracks (the checkout/branch PR).
             A::OpenWorktreeReview => {
                 let number = self.review_hook.as_ref().and_then(|hook| hook.read(cx).state.number);
@@ -9386,7 +9698,7 @@ impl Shell {
             A::OpenShelve => self.open_shelf(true, window, cx),
             // vcs.shelf.showDiffNewTab (historyActions.tsx:829, residue
             // tail): the Shelf overlay's selected row diff in a fresh
-            // diff view — the overlay opens when it is not up yet (the
+            // diff view - the overlay opens when it is not up yet (the
             // stash-row precedent: the palette arm lands on the list and
             // the row action carries the argument).
             A::ShelfShowDiffNewTab => {
@@ -9603,7 +9915,7 @@ impl Shell {
                 // Reverse merge of a history commit's revision
                 // (svnRevertRevision, svn.ts:svn_merge with a negative
                 // range). The shell has no file-history pane yet, so
-                // there is no revision source — declared deviation in
+                // there is no revision source - declared deviation in
                 // the lane report; the merge arm itself is live.
                 ide_gpui_shell::notifications::notify(
                     ide_gpui_shell::notifications::NotificationLevel::Error,
@@ -9756,7 +10068,7 @@ impl Shell {
             A::ShowCurrentRevision | A::ShowCommitInLog => {
                 // actions.tsx:1288/:1306: the history window on HEAD.
                 // The per-file focus (hasFileHistory's pane) and the
-                // per-commit seek are declared deviations — the window
+                // per-commit seek are declared deviations - the window
                 // itself is the surface this architecture has.
                 self.activate_bottom_window(BottomWindow::Git, window, cx);
             }
@@ -9923,7 +10235,7 @@ impl Shell {
                 }
             }
             // editor.inlineCompletion.* (inlineCompletion.ts:317-368): the
-            // kit owns the ghost — trigger runs its debounced schedule at
+            // kit owns the ghost - trigger runs its debounced schedule at
             // the caret, accept/dismiss reach the shell wrappers (vendored
             // hook). acceptWord/next/previous map to the nearest honest
             // behavior for now: acceptWord accepts the whole proposal, the
@@ -9964,7 +10276,7 @@ impl Shell {
                 // file.save is Save All (TS actions.ts:2026-2032): the
                 // visible pane goes through request_save (its buffer is
                 // authoritative even with a DocSync batch still queued), the
-                // host sweeps every other dirty document — inactive tabs
+                // host sweeps every other dirty document - inactive tabs
                 // live in the host.
                 if let Some(pane) = self.ready_editor() {
                     pane.update(cx, |pane, cx| pane.request_save(window, cx));
@@ -10138,7 +10450,7 @@ impl Shell {
                 }
             }
             // The step family (actions.ts:564-577): same target shape as
-            // debug.resume — the paused session's stopped thread, one
+            // debug.resume - the paused session's stopped thread, one
             // debug_step per kind.
             A::DebugStepOver | A::DebugStepInto | A::DebugStepOut => {
                 let kind = match action {
@@ -10158,7 +10470,7 @@ impl Shell {
             }
             // debug.evaluate (actions.ts:1440): TS opens the evaluate
             // dialog on the caret's seed; the port has no dialog yet, so
-            // the action focuses the pane's REPL input — the surface the
+            // the action focuses the pane's REPL input - the surface the
             // uitest drives too.
             A::DebugEvaluate => {
                 let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
@@ -10468,7 +10780,7 @@ impl Shell {
                 }
             }
             // db.execute / db.executeScript (index.ts:453/:485): the
-            // bound console's run — the editor's selection (or whole
+            // bound console's run - the editor's selection (or whole
             // file for the script) through `db_statements`, the stream
             // folded into the pane's execution marks and the results
             // model. The bound-console gate is the pane's `console_target`
@@ -10690,7 +11002,7 @@ impl Shell {
             // github.pullRequest.reviewMode.showDiff (reviewMode/index.ts:150):
             // opens the current file's review diff; the port needs the
             // hook's PR number and an active editor file, none exists yet
-            // (the timeline/uitest paths are the real entries) — the honest
+            // (the timeline/uitest paths are the real entries) - the honest
             // log-trace no-op.
             A::ShowReviewDiff => {
                 if self.review_hook.is_none() {
@@ -10711,7 +11023,7 @@ impl Shell {
             }
             // github.createPullRequest (open.ts:47 openCreatePullRequest):
             // show the Pull Requests window; the New Pull Request tab is the
-            // pane's create tab — the port mounts the CreatePanel tab with
+            // pane's create tab - the port mounts the CreatePanel tab with
             // the pane's tab surface (create.rs), so the drain activates
             // the window and opens the create tab when the pane has one.
             A::CreatePullRequest => {
@@ -10874,7 +11186,7 @@ impl Shell {
                 agents.update(cx, |pane, cx| pane.fork_selected(cx));
             }
             // agents.forkReply (replyActions.ts:137): forkTask(id,
-            // reply.turn + 1) — the last reply's turn + 1 from the open
+            // reply.turn + 1) - the last reply's turn + 1 from the open
             // session's entries (fork_reply_from, list.rs:203).
             A::ForkAgentReply => {
                 let agents = self.ready_agents();
@@ -11002,7 +11314,7 @@ impl Shell {
                 })
                 .detach();
             }
-            // navigate.toggleBookmark (F3): the caret arm — the pane owns the
+            // navigate.toggleBookmark (F3): the caret arm - the pane owns the
             // toggle and the gutter marks (search/index.ts:561-565).
             A::ToggleBookmark => {
                 if let Some(pane) = self.ready_editor() {
@@ -11275,7 +11587,7 @@ impl Shell {
                 }
             }
             // vcs.log.compareBranchTrees (logPaneActions.ts:135): the
-            // active branch-comparison tab's Show Branch Diff — the
+            // active branch-comparison tab's Show Branch Diff - the
             // mounted editor runs its own load; the honest notice when
             // no comparison tab is active.
             A::CompareBranchTrees => {
@@ -11293,7 +11605,7 @@ impl Shell {
                 entity.update(cx, |editor, cx| editor.show_branch_diff(cx));
             }
             // vcs.runCommitChecks (actions.tsx:484, checkCommitChanges):
-            // the before-commit checks on the panel's checked rows — the
+            // the before-commit checks on the panel's checked rows - the
             // same pipeline the commit press runs, results in the checks
             // strip (checkCommitChanges never commits on its own).
             A::RunCommitChecks => {
@@ -11438,12 +11750,12 @@ impl Shell {
                 }
             }
             // vcs.toggleStagedRepositories (actions.tsx:766, hidden): the
-            // multi-root excluded-repos set — the shell's panel is
+            // multi-root excluded-repos set - the shell's panel is
             // single-root (no groupByRepo surface), nothing honest runs
             // here; the gap is declared at the registration.
             A::ToggleStagedRepositories => {}
             // vcs.toggleIgnoredFiles (actions.tsx:754): the ignored-files
-            // visibility — the shell's Changes groups never list ignored
+            // visibility - the shell's Changes groups never list ignored
             // rows (vcs_ignored_files has no fold-in surface), nothing
             // honest runs here; the gap is declared at the registration.
             A::ToggleIgnoredFiles => {}
@@ -11458,7 +11770,7 @@ impl Shell {
             }
             // vcs.showThreeSideDiff / compareThreeVersions
             // (StagedEditor.tsx:315 / :49): the three-pane diff view
-            // (ThreePaneDiff.tsx) — the shell's diff view is two-pane, so
+            // (ThreePaneDiff.tsx) - the shell's diff view is two-pane, so
             // the honest stand-in pair opens (staged vs local for
             // showThreeSideDiff, staged vs HEAD for compareThreeVersions),
             // declared in the report.
@@ -11466,7 +11778,7 @@ impl Shell {
             A::CompareThreeVersions => self.run_staged_comparison(true, window, cx),
             // vcs.includeSelectedLinesInCommit / excludeSelectedLinesFromCommit
             // (compare.tsx:193-194, hidden): partial staging of the diff
-            // view's selected lines — the shell has no hunk-granular stage
+            // view's selected lines - the shell has no hunk-granular stage
             // surface (the diff view carries no selection pipe to
             // vcs_stage), nothing honest runs here; the gap is declared at
             // the registration.
@@ -11557,7 +11869,7 @@ impl Shell {
                 };
                 overlay.update(cx, |overlay, cx| match action {
                     // Show Diff (showPatchDiff): the row's pair through the
-                    // preview's mapped sides — the honest minimum here is
+                    // preview's mapped sides - the honest minimum here is
                     // the overlay's own preview (no separate diff dialog
                     // exists), the row's diff stays in the form.
                     A::PatchShowDiff => {}
@@ -11775,7 +12087,7 @@ impl Shell {
         self.refresh_notifications(cx);
     }
 
-    /// The Ready editor pane when one exists — key arms only ever ran on a
+    /// The Ready editor pane when one exists - key arms only ever ran on a
     /// live editor, and the drain keeps that honesty for dispatch intents.
     fn ready_editor(&self) -> Option<Entity<EditorPane>> {
         if let ShellState::Ready { editor: Some(pane), .. } = &self.state { Some(pane.clone()) } else { None }
@@ -11911,7 +12223,7 @@ impl Render for Shell {
         self.publish_context_keys(window, cx);
         // Commit-B intent channel: RunFn handlers push synchronously on the
         // dispatch thread, and a dispatch already schedules this render, so
-        // the queue holds the intent by the time the body runs — apply it
+        // the queue holds the intent by the time the body runs - apply it
         // before the state match so a fresh intent renders in its own frame.
         for action in ide_gpui_shell::actions::drain() {
             self.apply_shell_action(action, window, cx);
@@ -12243,7 +12555,7 @@ impl Render for Shell {
                     // through the pane (the strip is a pane subtree, its own
                     // esc only fires with strip focus, and editor_type moves
                     // focus to the editor), and the key is claimed either
-                    // way so a stray escape never reads unhandled — the
+                    // way so a stray escape never reads unhandled - the
                     // reference's document never leaks it (run-1 triage:
                     // uitest 02/03/07/12).
                     let pane = match &shell.state {
@@ -12252,7 +12564,7 @@ impl Render for Shell {
                     };
                     if let Some(pane) = pane {
                         pane.update(cx, |pane, cx| {
-                            // signature.ts:406-418: Prec.highest — the
+                            // signature.ts:406-418: Prec.highest - the
                             // parameter-info popup claims Escape before the
                             // in-doc search can.
                             pane.close_signature_if_active(window, cx);
@@ -12271,7 +12583,7 @@ impl Render for Shell {
                 // onKey Escape closes). No diff = the key is not ours. Focus
                 // returns to the open editor pane (EditorPane::focus, the
                 // kit editor's handle), else the tree when no editor is open
-                // — the reference returns to whatever hosted the preview.
+                // - the reference returns to whatever hosted the preview.
                 if k.key == "escape" && shell.diff_view.is_some() {
                     shell.diff_view = None;
                     // The review rail goes with the diff (reviewDiff.tsx
@@ -12750,7 +13062,7 @@ fn main() {
                 // of server.rs init_process_env's set_tools_root call, so a
                 // tools_install-installed codelldb/delve resolves without
                 // the server binary. `tools_dir` is `<app-data>/tools`
-                // (ide-tools lib.rs:148), inlined here — the shell does not
+                // (ide-tools lib.rs:148), inlined here - the shell does not
                 // depend on ide-tools.
                 ide_dap::adapter::set_tools_root(data_dir.join("tools"));
                 // Captured before HostConfig moves `data_dir`; the plugin
@@ -12769,7 +13081,7 @@ fn main() {
                     project_environment: false,
                 }));
                 // The plugin host shares the app-data root (Tauri's adapter:
-                // commands/plugin.rs create_host:72 — the shell's B0 wiring,
+                // commands/plugin.rs create_host:72 - the shell's B0 wiring,
                 // plan 6b). The sink forwards the host-side side effects inline
                 // (LanguagesChanged re-syncs detection/LSP/DAP; the remote-dev
                 // half is Tauri-only); window-scoped events queue in the shell
@@ -12936,7 +13248,7 @@ fn main() {
                     // debug forwarder re-emits IdeEvent::Debug verbatim, so
                     // the tag is "debug" (ipc.rs event_tag). Handler queues;
                     // the drain re-reads the file's verification states on
-                    // the main thread — the problems pane's queue+Notify
+                    // the main thread - the problems pane's queue+Notify
                     // shape (problems/mod.rs:412-427); refresh_states is a
                     // sync host op (ops/debug.rs:662) so it runs in the
                     // update. The Shell is process-lifetime, so the
@@ -12950,8 +13262,8 @@ fn main() {
                     let handler_notify = bp_notify.clone();
                     // The session drain's queue (C6): every Debug event the
                     // pane folds, whole. The bp queue above keeps only the
-                    // BreakpointsChanged paths — its drain refreshes states
-                    // against the store — while this one carries (session,
+                    // BreakpointsChanged paths - its drain refreshes states
+                    // against the store - while this one carries (session,
                     // event) pairs for the pane (state.ts:176's arm: Started,
                     // Stopped, Continued, Output, Terminated…).
                     let dbg_pending: Arc<Mutex<Vec<(DebugSessionId, DebugEvent)>>> = Arc::default();
@@ -13009,6 +13321,9 @@ fn main() {
                         stripe_focus: cx.focus_handle(),
                         hovered_tab: None,
                         drop_target_tab: None,
+                        strip_bounds: None,
+                        tab_edges: Vec::new(),
+                        overflow_open: false,
                         bottom_window: None,
                         left_window: LeftWindow::Project,
                         structure_visible: false,
@@ -13150,7 +13465,7 @@ fn main() {
                         Some(Box::new(move |cx: &mut gpui_kit::App| {
                             // Notify only: the wake runs INSIDE the window's
                             // dispatch update (the capture listener stack),
-                            // so a nested window update would re-enter — the
+                            // so a nested window update would re-enter - the
                             // scheduled render drains the intents instead,
                             // the re-render executeAction's store update
                             // triggers in the reference. uitest's runner
@@ -13221,7 +13536,7 @@ fn main() {
                     // dropped when the script ends.
                     let mut held = ide_gpui_shell::uitest::HeldModifiers::default();
                     for action in actions {
-                        // A10-f1: `wait <ms>` is its own action — a plain
+                        // A10-f1: `wait <ms>` is its own action - a plain
                         // sleep before the next line runs, on top of the 1ms
                         // yield below. The shell never sees it, so no existing
                         // action's semantics move.
@@ -13248,7 +13563,7 @@ fn main() {
                         // the run with a clear error. editor_type keeps the
                         // strict gate (typing needs a live editor, editor:None
                         // errors immediately in dispatch); key/dump_png accept
-                        // the placeholder screen — cmd+w closes the last tab
+                        // the placeholder screen - cmd+w closes the last tab
                         // and the next dump must still capture it.
                         if matches!(action, Action::EditorType(_)) {
                             let mut waited = 0u32;
@@ -13536,7 +13851,7 @@ fn main() {
                                 // (expect_context, expect_status_bar). The live
                                 // app repaints on its own frame clock; here
                                 // nothing else pumps, so force the drain's
-                                // render now — the same forced draw
+                                // render now - the same forced draw
                                 // dump_png does for its stale-frame fix (R9).
                                 // A handled key changed something; an unhandled
                                 // one aborts below, and its pending notify
@@ -13808,6 +14123,9 @@ mod tests {
             stripe_focus: cx.focus_handle(),
             hovered_tab: None,
             drop_target_tab: None,
+            strip_bounds: None,
+            tab_edges: Vec::new(),
+            overflow_open: false,
             bottom_window: None,
             left_window: LeftWindow::Project,
             right_window: None,
