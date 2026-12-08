@@ -11,6 +11,7 @@ use gpui_kit::component::input::{Delete, DeleteToBeginningOfLine};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::gpui::rgba;
@@ -30,6 +31,87 @@ const LIST_MAX_HEIGHT: f32 = 420.0;
 const ROW_HEIGHT: f32 = 32.0;
 /// RecentList pageSize (RecentList.tsx listNavigate call, non-compact).
 const PAGE_SIZE: usize = 6;
+
+/// The app logo (assets/openidea-logo.svg), the welcome brand's 40x40 tile
+/// (WelcomeView.tsx's `logo` img).
+const LOGO_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="tile" x2="85%" y2="100%">
+      <stop stop-color="#2c396d"/>
+      <stop offset=".48" stop-color="#141839"/>
+      <stop offset=".78" stop-color="#0f1339"/>
+      <stop offset="1" stop-color="#191948"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="100%" y2="55%">
+      <stop stop-color="#7889c6"/>
+      <stop offset=".38" stop-color="#585286"/>
+      <stop offset=".72" stop-color="#50308b"/>
+      <stop offset="1" stop-color="#5441af"/>
+    </linearGradient>
+    <linearGradient id="pink" gradientUnits="userSpaceOnUse" x1="232" y1="132" x2="162" y2="322">
+      <stop stop-color="#ff85d6"/>
+      <stop offset=".32" stop-color="#fda2da"/>
+      <stop offset=".7" stop-color="#f9c2f7"/>
+      <stop offset="1" stop-color="#e9dbff"/>
+    </linearGradient>
+    <linearGradient id="violet" gradientUnits="userSpaceOnUse" x1="283" y1="173" x2="351" y2="259">
+      <stop stop-color="#6028e7"/>
+      <stop offset=".42" stop-color="#823bfa"/>
+      <stop offset="1" stop-color="#501cfa"/>
+    </linearGradient>
+    <linearGradient id="cyan" gradientUnits="userSpaceOnUse" x1="196" y1="268" x2="155" y2="341">
+      <stop stop-color="#0076fa"/>
+      <stop offset=".48" stop-color="#34b8fd"/>
+      <stop offset="1" stop-color="#13eff6"/>
+    </linearGradient>
+    <linearGradient id="blue" gradientUnits="userSpaceOnUse" x1="211" y1="381" x2="380" y2="215">
+      <stop stop-color="#41d6fa"/>
+      <stop offset=".26" stop-color="#598bfe"/>
+      <stop offset=".52" stop-color="#8771fa"/>
+      <stop offset=".8" stop-color="#af80fa"/>
+      <stop offset="1" stop-color="#d1b0ff"/>
+    </linearGradient>
+    <radialGradient id="pinkFold" gradientUnits="userSpaceOnUse" cx="325" cy="168" r="70">
+      <stop stop-color="#f6a0ff"/>
+      <stop offset=".56" stop-color="#fa73f0" stop-opacity=".66"/>
+      <stop offset="1" stop-color="#fa73f0" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="blueFold" gradientUnits="userSpaceOnUse" cx="169" cy="346" r="82">
+      <stop stop-color="#29f5ff"/>
+      <stop offset="1" stop-color="#29f5ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="shine">
+      <stop stop-color="white" stop-opacity="0"/>
+      <stop offset=".28" stop-color="white" stop-opacity=".78"/>
+      <stop offset=".75" stop-color="white" stop-opacity=".75"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="soft" x="-.2" y="-.2" width="1.4" height="1.4">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+    <rect id="plate" x="34" y="31" width="444" height="450" rx="124"/>
+    <clipPath id="edge"><use href="#plate"/></clipPath>
+  </defs>
+  <use href="#plate" fill="url(#tile)"/>
+  <g clip-path="url(#edge)" fill="none" stroke="url(#rim)">
+    <use href="#plate" stroke-width="15" opacity=".56" filter="url(#soft)"/>
+    <use href="#plate" stroke-width="3" opacity=".75"/>
+  </g>
+  <path fill="url(#violet)" d="M249 195c31-23 53-34 81-30 24 3 42 18 49 36 11 28-15 48-50 68 5-19-5-34-23-51-19-17-37-25-57-23Z"/>
+  <path fill="url(#cyan)" d="M177 252c-6 19 12 41 33 55 18 12 35 16 51 12-27 24-49 40-78 38-26-1-47-15-55-35-11-28 12-44 49-70Z"/>
+  <defs><path id="pinkFace" d="M129 322c-21-37-9-79 13-112 17-28 43-57 68-71 28-16 54-16 84-5 27 10 52 30 71 50-23-21-51-22-76-11-34 15-78 51-113 80-28 23-56 43-47 69Z"/></defs>
+  <use href="#pinkFace" fill="url(#pink)"/>
+  <use href="#pinkFace" fill="url(#pinkFold)"/>
+  <defs><path id="blueFace" d="M375 196c21 32 11 67-6 98-16 28-38 56-59 72-24 19-50 26-77 21-31-5-61-22-85-43 26 16 48 11 68 2 23-11 73-50 114-82 30-23 55-40 45-68Z"/></defs>
+  <use href="#blueFace" fill="url(#blue)"/>
+  <use href="#blueFace" fill="url(#blueFold)"/>
+  <g fill="none" stroke="url(#shine)" stroke-width="1.5" stroke-linecap="round">
+    <path d="M249 195c26-17 47-29 70-29 18 0 34 6 46 18"/>
+    <path d="M375 196c10 28-15 45-45 68"/>
+    <path d="M148 344c26 16 48 11 68 2 13-6 28-16 45-29"/>
+    <path d="M129 322c-9-26 19-46 47-69"/>
+  </g>
+</svg>"##;
 
 /// One recent entry with the fields the rows show (recent.ts RecentMatch
 /// without the remote halves): the project, its `~`-shortened path and the
@@ -1941,15 +2023,28 @@ impl Render for WelcomePane {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.frame())
-            // Welcome.tsx's minimal TitleBar: the title alone.
+            .bg(theme.island())
+            // Welcome.tsx's minimal TitleBar (.minimal): the title alone on
+            // --bg-elev with a bottom hairline, the window title inset by
+            // --space-2 (TitleBar.module.css .minimal .windowTitle).
             .child(
-                div().id("welcome-titlebar").flex().flex_none().h(px(40.0)).items_center().px(px(spacing.four)).child(
-                    Label::new(tx.tx("Welcome to OpenIDEA", &[]))
-                        .font_family(typography.font_ui)
-                        .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink()),
-                ),
+                div()
+                    .id("welcome-titlebar")
+                    .flex()
+                    .flex_none()
+                    .h(px(40.0))
+                    .items_center()
+                    .bg(theme.raised_paper())
+                    .border_b_1()
+                    .border_color(theme.hairline())
+                    .pl(px(spacing.two))
+                    .child(
+                        Label::new(tx.tx("Welcome to OpenIDEA", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .font_weight(gpui_kit::gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.ink()),
+                    ),
             )
             .child(
                 div()
@@ -1960,7 +2055,8 @@ impl Render for WelcomePane {
                     .px(px(spacing.four))
                     .pb(px(spacing.two))
                     .gap(px(spacing.four))
-                    // WelcomeView.tsx's sidebar: brand, tagline area, nav.
+                    // WelcomeView.tsx's sidebar (Welcome.module.css): brand
+                    // row with the logo, then the tagline, then nav.
                     .child(
                         div()
                             .id("welcome-sidebar")
@@ -1969,22 +2065,42 @@ impl Render for WelcomePane {
                             .flex_col()
                             .gap(px(spacing.one))
                             .child(
+                                // .brand: logo beside the name column,
+                                // --space-1-5 gap.
                                 div()
                                     .id("welcome-brand")
                                     .flex()
-                                    .flex_col()
+                                    .items_center()
+                                    .gap(px(spacing.one_half))
+                                    .child(Icon::default().data(LOGO_SVG).with_size(px(40.0)).text_color(theme.ink()))
                                     .child(
-                                        Label::new(tx.tx("OpenIDEA", &[]))
-                                            .font_family(typography.font_ui)
-                                            .text_size(px(typography.fs_ui))
-                                            .text_color(theme.ink()),
-                                    )
-                                    .children(self.version.clone().map(|v| {
-                                        Label::new(v)
-                                            .font_family(typography.font_ui)
-                                            .text_size(px(typography.fs_small))
-                                            .text_color(theme.ink_faint())
-                                    })),
+                                        div()
+                                            .id("welcome-brand-text")
+                                            .flex()
+                                            .flex_col()
+                                            .min_w_0()
+                                            .justify_center()
+                                            .child(
+                                                Label::new(tx.tx("OpenIDEA", &[]))
+                                                    .font_family(typography.font_ui)
+                                                    .text_size(px(typography.fs_ui))
+                                                    .text_color(theme.ink()),
+                                            )
+                                            .children(self.version.clone().map(|v| {
+                                                // .version: --fg-muted.
+                                                Label::new(v)
+                                                    .font_family(typography.font_ui)
+                                                    .text_size(px(typography.fs_small))
+                                                    .text_color(theme.ink_muted())
+                                            })),
+                                    ),
+                            )
+                            // .tagline: fs-tiny on --fg-muted.
+                            .child(
+                                Label::new(tx.tx("An open-source IDE inspired by IntelliJ IDEA", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_tiny))
+                                    .text_color(theme.ink_muted()),
                             )
                             .child(self.nav(cx)),
                     )
