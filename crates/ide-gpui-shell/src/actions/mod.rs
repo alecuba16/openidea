@@ -1772,6 +1772,38 @@ fn install_vcs(cx: &App) {
             ..Default::default()
         },
     );
+    // vcs.commitChecks (commitSelection.ts:123, editor contribution):
+    // the TS contribution invalidates the commit-check result when an
+    // included file's doc changes. The shell re-runs the checks
+    // pipeline on every commit (vcs::run_commit_checks_standalone),
+    // there is no cached result to invalidate — registered inert, the
+    // gap stated here.
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.commitChecks".into(),
+            title: "Commit Checks".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
+    );
+    // vcs.conflict (conflictBanner.ts:14, editor banner): the per-editor
+    // conflict strip. The shell surfaces conflicts on the merge
+    // overlay's banner and the editor toolbar instead of a per-editor
+    // banner — registered inert, the gap stated here.
+    register(
+        cx,
+        ActionSpec {
+            id: "vcs.conflict".into(),
+            title: "Conflict Banner".into(),
+            category: Some("Git".into()),
+            hidden: true,
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
+    );
     // vcs.resolveConflicts (actions.tsx:1658, showConflictsDialog): the
     // stopped operation's conflicts view. The shell's conflicts surface
     // is the merge overlay's banner (the Conflicts group rows and the
