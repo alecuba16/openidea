@@ -13207,5 +13207,14 @@
   "{count} other actions": "另有 {count} 项操作",
   "{done}/{total} steps": "{done}/{total} 步",
   "Clone failed": "克隆失败",
-  "Move to a New File…": "移动到新文件…"
+  "Move to a New File…": "移动到新文件…",
+  "SSH": "SSH",
+  "OpenIDEA {version}": "OpenIDEA {version}",
+  "Fetching release notes…": "正在获取发行说明…",
+  "There are no release notes for this version.": "此版本没有发行说明。",
+  "Open Release Page": "打开发布页面",
+  "Sign-in exited with code {code}.": "登录已退出，退出码 {code}。",
+  "Remove {name}": "移除 {name}",
+  "No SSH configurations yet.": "还没有 SSH 配置。",
+  "Connecting to a remote host needs the desktop app. Configure hosts under Tools > SSH Configurations.": "连接远程主机需要桌面应用。请在 工具 > SSH 配置 中配置主机。"
 }

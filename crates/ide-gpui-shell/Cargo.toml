@@ -23,6 +23,7 @@ ide-host = { path = "../ide-host" }
 ide-scaffold.workspace = true
 ide-sdk.workspace = true
 ide-agent = { path = "../ide-agent" }
+ide-ssh = { path = "../ide-ssh" }
 ide-run = { path = "../ide-run" }
 ide-language = { path = "../ide-language" }
 ide-text = { path = "../ide-text" }

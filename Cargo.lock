@@ -6695,6 +6695,7 @@ dependencies = [
  "ide-scaffold",
  "ide-sdk",
  "ide-search",
+ "ide-ssh",
  "ide-terminal",
  "ide-text",
  "ide-tools",

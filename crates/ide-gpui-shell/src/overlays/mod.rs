@@ -3,7 +3,10 @@
 //! dialogs follow as they land.
 
 pub mod about;
+pub mod askpass;
+pub mod cli_sign_in;
 pub mod conflicts;
+pub mod connect;
 pub mod date_range;
 pub mod dialog_window;
 pub mod file_refactor;
@@ -14,3 +17,5 @@ pub mod new_popup;
 pub mod paste_history;
 pub mod path_filter;
 pub mod prompt;
+pub mod whatsnew;
+pub mod workspace_dialog;

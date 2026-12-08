@@ -97,6 +97,18 @@ pub enum ShellAction {
     ReviewLocalChanges,
     /// app.about (appActions.ts:101 showAbout): the About dialog.
     OpenAboutDialog,
+    /// workspace.create (windows.ts:476): the New Workspace dialog.
+    OpenWorkspaceCreate,
+    /// workspace.manage (windows.ts:496): the Manage Workspace dialog.
+    OpenWorkspaceManage,
+    /// remote.connect (remote-dev/index.ts:129): the Connect dialog.
+    OpenConnectDialog,
+    /// app.whatsNew (whats-new/index.ts:21): the What's New surface.
+    OpenWhatsNew,
+    /// gh's interactive sign-in (CliSignInDialog with SignInTarget::Gh,
+    /// the GithubConnectionGate's button); hidden until the shell's
+    /// GitHub gate mounts.
+    OpenGhSignIn,
     /// vcs.push with several roots (remoteUi.tsx MultiPushDialog).
     OpenMultiPushDialog,
     /// vcs.filterByPaths (LogFilter's path editor, PathFilterDialog.tsx).
@@ -4916,6 +4928,22 @@ fn install_f1_registry(cx: &App) {
     // from the palette until the menubar grows a Help entry, the TS
     // ships no binding for it.
     register(cx, hidden_chain("app.about", "About OpenIDEA", "", ShellAction::OpenAboutDialog));
+    // workspace.create / workspace.manage (windows.ts:476/:496): the
+    // workspace dialog, create and manage forms; hidden until the shell
+    // grows a File menu entry, the flows also live in the palette.
+    register(cx, hidden_chain("workspace.create", "New Workspace…", "", ShellAction::OpenWorkspaceCreate));
+    register(
+        cx,
+        hidden_chain("workspace.manage", "Manage Workspace…", "workspaceContainer", ShellAction::OpenWorkspaceManage),
+    );
+    // remote.connect (remote-dev/index.ts:129): the Connect dialog, an
+    // inert notice surface until the shell's op layer grows the flow.
+    register(cx, hidden_chain("remote.connect", "Connect to Remote Host…", "", ShellAction::OpenConnectDialog));
+    // app.whatsNew (whats-new/index.ts:21): the What's New dialog.
+    register(cx, hidden_chain("app.whatsNew", "What's New", "", ShellAction::OpenWhatsNew));
+    // gh's interactive sign-in (CliSignInDialog, the GithubConnectionGate
+    // button's flow); hidden until the shell's GitHub gate mounts.
+    register(cx, hidden_chain("github.ghSignIn", "Sign In to GitHub CLI", "", ShellAction::OpenGhSignIn));
     // The log filter dialogs (FilterBar.tsx's Select… entries): the
     // date range form and the paths editor, reached from the history
     // panel's filter bar; hidden until the shell's history filter bar
