@@ -5,6 +5,7 @@
 
 use crate::settings::model::theme_mode_of;
 use crate::theme::IslandsTheme;
+use gpui_kit::Focusable;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Delete, DeleteToBeginningOfLine};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -457,6 +458,10 @@ pub struct WelcomePane {
     /// button is a real <button>; the div carries its own FocusHandle so
     /// Enter/Space land without the input swallowing them).
     open_folder_focus: FocusHandle,
+    /// The more menu (ProjectsPage.tsx:67-77 IconButton + Menu): the popup
+    /// entity and its anchor, the gutter-menu pattern.
+    more_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    more_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// The Customize page's pane, built on first entry (the reference
     /// mounts CustomizePage when the route shows it).
     customize: Option<Entity<CustomizePane>>,
@@ -483,6 +488,13 @@ pub enum WelcomeEvent {
     /// The Projects page's Open button (ProjectsPage.tsx:39-49 runs
     /// `file.openProject`): the shell opens the folder picker.
     OpenFolder,
+    /// The Projects page's Clone Repository button (ProjectsPage.tsx:39-49,
+    /// `vcs.clone`): the shell opens the Clone overlay.
+    OpenClone,
+    /// The more menu's Import Recent Projects from JetBrains IDE… row
+    /// (ProjectsPage.tsx:60-66): the shell picks the recentProjects.xml and
+    /// runs the import.
+    ImportJetBrainsRecents,
     RemoveRecent {
         path: PathBuf,
         name: String,
@@ -1331,6 +1343,13 @@ impl Render for CustomizePane {
 }
 
 impl WelcomePane {
+    /// After an import (or any outside change to the persisted recents):
+    /// reload the rows the Projects page shows.
+    pub fn set_projects(&mut self, projects: Vec<RecentProject>, cx: &mut Context<Self>) {
+        self.projects = projects;
+        cx.notify();
+    }
+
     /// loadRecent's data halves: recentProjects() + appInfo(); the branch
     /// refresh is list_live's job at the caller.
     pub fn new(
@@ -1368,6 +1387,8 @@ impl WelcomePane {
             pending_remove: None,
             config_dir,
             open_folder_focus: cx.focus_handle(),
+            more_menu: None,
+            more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             customize: None,
         };
         pane.focus_input(window, cx);
@@ -1603,10 +1624,121 @@ impl WelcomePane {
             }))
     }
 
+    /// The Projects page's Clone Repository header action
+    /// (ProjectsPage.tsx:39-49's `vcs.clone` row; New Project and Remote
+    /// need actions the shell has not registered, so like the TS list
+    /// they stay hidden rather than dead-promising).
+    fn clone_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let disabled = self.opening.is_some();
+        div()
+            .id("welcome-clone-project")
+            .role(Role::Button)
+            .tab_index(0)
+            .h(px(26.0))
+            .px(px(spacing.two))
+            .flex()
+            .items_center()
+            .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+            .border_1()
+            .border_color(theme.hairline())
+            .text_color(if disabled { theme.ink_faint() } else { theme.ink() })
+            .when(!disabled, |b| {
+                b.hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            })
+            .child(
+                Label::new(i18n::text_catalogs(cx).tx("Clone Repository", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small)),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if this.opening.is_none() {
+                    cx.emit(WelcomeEvent::OpenClone);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.opening.is_none() && matches!(event.keystroke.key.as_ref(), "enter" | "space") {
+                    cx.stop_propagation();
+                    cx.emit(WelcomeEvent::OpenClone);
+                }
+            }))
+    }
+
+    /// The Projects page's more menu opener (ProjectsPage.tsx:67-77): the
+    /// rows the shell can honestly run - Import Recent Projects from
+    /// JetBrains IDE… (New File / Open File need editor-context actions
+    /// the welcome window has no host for).
+    fn more_button(&self, more_label: String, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let open = self.more_menu.is_some();
+        div()
+            .id("welcome-more-actions")
+            .role(Role::Button)
+            .tab_index(0)
+            .aria_label(more_label)
+            .aria_expanded(open)
+            .h(px(26.0))
+            .px(px(spacing.two))
+            .flex()
+            .items_center()
+            .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+            .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            .child(
+                Label::new("\u{22ef}")
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink()),
+            )
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_more_menu(event.position, window, cx);
+                }),
+            )
+    }
+
+    /// Opens the more menu at the button, the gutter-menu pattern
+    /// (PopupMenu::build + dismiss subscription + focus).
+    fn open_more_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let import_label = i18n::text_catalogs(cx).tx("Import Recent Projects from JetBrains IDE…", &[]);
+        let weak = cx.entity().downgrade();
+        let menu = gpui_kit::component::menu::PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            menu.item(gpui_kit::component::menu::PopupMenuItem::new(import_label).on_click(move |_, _, cx| {
+                weak.update(cx, |pane, cx| {
+                    pane.more_menu = None;
+                    cx.emit(WelcomeEvent::ImportJetBrainsRecents);
+                    cx.notify();
+                })
+                .ok();
+            }))
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.more_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.more_menu = Some(menu);
+        self.more_menu_at = position;
+        cx.notify();
+    }
+
     /// The Projects page, ProjectsPage.tsx: search field, the recents list
     /// below (RecentList rows: name + path + branch + when), the landing
     /// texts when empty. Groups are a non-goal of this slice.
-    fn projects_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn projects_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -1716,7 +1848,12 @@ impl WelcomePane {
                     .flex()
                     .items_center()
                     .gap(px(spacing.one))
-                    .child(self.open_folder_button(cx)),
+                    .child(self.open_folder_button(cx))
+                    .child(self.clone_button(cx))
+                    .child({
+                        let more_label = i18n::text_catalogs(cx).tx("More Actions", &[]);
+                        self.more_button(more_label, cx)
+                    }),
             )
             .child(
                 div()
@@ -1739,14 +1876,14 @@ impl WelcomePane {
 }
 
 impl Render for WelcomePane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         // The page builds first: projects_page needs &mut cx, and tx's
         // catalog borrow would overlap it.
         let page = match self.page {
-            WelcomePage::Projects => self.projects_page(cx).into_any_element(),
+            WelcomePage::Projects => self.projects_page(window, cx).into_any_element(),
             // The Customize pane keeps its own entity; the shell subscribes
             // when it builds it (select_page), rendering is direct here.
             WelcomePage::Customize => match &self.customize {
@@ -1815,6 +1952,10 @@ impl Render for WelcomePane {
                     )
                     .child(div().id("welcome-content").flex_1().min_w_0().child(page)),
             )
+            .children(self.more_menu.clone().map(|menu| {
+                let at = self.more_menu_at;
+                div().id("welcome-more-menu").absolute().top(at.y).left(at.x).child(menu)
+            }))
     }
 }
 

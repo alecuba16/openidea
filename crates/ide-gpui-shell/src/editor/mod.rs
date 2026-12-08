@@ -276,6 +276,12 @@ pub struct DocHandle {
     pub base_version: u32,
     pub language: LanguageId,
     pub read_only: bool,
+    /// The document's saved encoding label (DocumentInfo.encoding), the
+    /// status bar's File Encoding widget feed.
+    pub encoding: String,
+    /// The document's line ending (DocumentInfo.line_ending), the status
+    /// bar's Line Separator widget feed.
+    pub line_ending: ide_text::LineEnding,
     /// large_file.rs: false for documents without code insight or editing
     /// (large / too-large banners, document.ts bannerFor), which skip live
     /// sync and the LSP providers.
@@ -291,6 +297,8 @@ impl DocHandle {
             base_version: info.version,
             language: info.language,
             read_only: info.read_only,
+            encoding: info.encoding,
+            line_ending: info.line_ending,
             syncs,
         }
     }
@@ -311,6 +319,31 @@ pub fn kit_language(id: &LanguageId) -> &'static str {
         "javascript" => "javascript",
         "json" | "jsonc" => "json",
         _ => "text",
+    }
+}
+
+/// The status bar's language widget text (StatusItems.tsx's languageName,
+/// the language definition's display name; ids without one keep the id's
+/// own casing, the languageName fallback).
+pub fn language_display(id: &LanguageId) -> String {
+    match id.as_str() {
+        "rust" => "Rust".into(),
+        "typescript" => "TypeScript".into(),
+        "javascript" => "JavaScript".into(),
+        "json" | "jsonc" => "JSON".into(),
+        "markdown" => "Markdown".into(),
+        "python" => "Python".into(),
+        "java" => "Java".into(),
+        "go" => "Go".into(),
+        "toml" => "TOML".into(),
+        "yaml" | "yml" => "YAML".into(),
+        "css" => "CSS".into(),
+        "html" => "HTML".into(),
+        "shell" | "sh" | "bash" => "Shell Script".into(),
+        "sql" => "SQL".into(),
+        "xml" => "XML".into(),
+        "plain" | "text" => "Plain Text".into(),
+        other => other.to_owned(),
     }
 }
 
@@ -1580,6 +1613,18 @@ impl EditorPane {
     pub fn doc_id(&self) -> Option<ide_core::DocId> {
         match &self.state {
             PaneState::Ready { doc, .. } => Some(doc.id),
+            _ => None,
+        }
+    }
+
+    /// The open document's status-bar feed: language name, line ending,
+    /// encoding, read-only. `None` while loading or failed (the widgets
+    /// hide there, useActiveMeta's null).
+    pub fn doc_meta(&self) -> Option<(&LanguageId, ide_text::LineEnding, &str, bool)> {
+        match &self.state {
+            PaneState::Ready { doc, .. } => {
+                Some((&doc.language, doc.line_ending, doc.encoding.as_str(), doc.read_only))
+            }
             _ => None,
         }
     }

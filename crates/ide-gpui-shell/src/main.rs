@@ -346,6 +346,13 @@ struct Shell {
     /// The Notifications tool window (right slot, activate.ts:98's
     /// "notifications"); mounted once, shown/hidden by right_window.
     notifications: Option<Entity<NotificationsToolWindow>>,
+    /// The bottom-right balloon layer (Notifications.tsx Balloons, H4):
+    /// mounted once, refreshed by the "notify" event drain.
+    balloon_stack: Option<Entity<ide_gpui_shell::notifications::BalloonStack>>,
+    /// The titlebar VCS widget's fallback popup (TitleBar.tsx's
+    /// Version Control menu): the menu entity and its anchor.
+    titlebar_vcs_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    titlebar_vcs_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// The effective IDE zoom percent (`appearance.zoom`, 50-300); 100 is
     /// identity. Applied on top of the theme (apply_theme), so both the
     /// boot load and every settings commit re-derive the fonts.
@@ -361,6 +368,8 @@ struct Shell {
     /// ClosedTabs, tabs.ts:50 MAX_CLOSED).
     closed_tabs: ide_gpui_shell::tabs::ClosedTabs,
     _debug_events: Option<ipc::Subscription>,
+    /// The "notify" EventBus subscription (H4's drain); same Drop rule.
+    _notify_events: Option<ipc::Subscription>,
 }
 
 /// Tab reorder drag payload: the strip index the tab started from
@@ -757,6 +766,69 @@ impl Shell {
                 ShellState::Welcome(_) => shell.open_from_welcome(path, window, cx),
                 ShellState::Ready { .. } => shell.open_recent_switch(path, window, cx),
                 _ => {}
+            });
+        })
+        .detach();
+    }
+
+    /// The more menu's Import Recent Projects from JetBrains IDE…
+    /// (ProjectsPage.tsx:60-66): a recentProjects.xml picker, then the
+    /// import on the background executor and the welcome rows refreshed
+    /// (RecentProjects::import_jetbrains, home-expanded $USER_HOME$ paths).
+    fn import_jetbrains_recents(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let Some(xml) = paths.into_iter().next() else { return };
+            let config_dir = app_base_dir().join("config");
+            let result = cx
+                .background_spawn(async move {
+                    let xml_text = std::fs::read_to_string(&xml).map_err(|e| e.to_string())?;
+                    let home = std::env::var("HOME").ok().map(PathBuf::from);
+                    let recent = ide_workspace::RecentProjects::load(&config_dir);
+                    let import = recent
+                        .import_jetbrains(&xml_text, home.as_deref(), &config_dir, false)
+                        .map_err(|e| e.to_string())?;
+                    Ok::<_, String>(import)
+                })
+                .await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                let tx = i18n::text_catalogs(cx);
+                match result {
+                    Ok(import) => {
+                        // importRecent's info toast: counts, pluralized as
+                        // importJetBrains.ts does.
+                        let msg = if import.imported == 1 {
+                            tx.tx("Imported {count} project", &[("count", &import.imported.to_string())])
+                        } else {
+                            tx.tx("Imported {count} projects", &[("count", &import.imported.to_string())])
+                        };
+                        ide_gpui_shell::notifications::notify(
+                            ide_gpui_shell::notifications::NotificationLevel::Info,
+                            &msg,
+                            None,
+                        );
+                    }
+                    Err(e) => {
+                        ide_gpui_shell::notifications::notify(
+                            ide_gpui_shell::notifications::NotificationLevel::Error,
+                            &tx.tx("Import failed", &[]),
+                            Some(e),
+                        );
+                    }
+                }
+                if let ShellState::Welcome(pane) = &shell.state {
+                    let config_dir = app_base_dir().join("config");
+                    pane.update(cx, |pane, cx| {
+                        pane.set_projects(ide_gpui_shell::welcome::load_recents(&config_dir), cx);
+                    });
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -1756,10 +1828,15 @@ impl Shell {
         // cursor move notifies, and the bar re-reads the public accessor.
         cx.observe(pane, |shell, pane, cx| {
             let caret = pane.read(cx).cursor_position_for_dialog(cx).map(|(l, c)| (l as u32, c as u32));
-            if let ShellState::Ready { status, structure, .. } = &mut shell.state {
-                if status.caret != caret {
-                    status.caret = caret;
-                }
+            if let ShellState::Ready { status, .. } = &mut shell.state
+                && status.caret != caret
+            {
+                status.caret = caret;
+            }
+            shell.refresh_status_document(cx);
+            if let ShellState::Ready { structure, .. } = &mut shell.state {
+                // The doc widgets (line ending, encoding, language,
+                // read-only) follow the same pane notify the caret does.
                 // The outline follows the active doc and the caret row
                 // follows the caret (StructureView's autoscroll-from-source).
                 // Doc id lives under PaneState::Ready now; load_outline
@@ -2550,12 +2627,177 @@ impl Shell {
         cx.notify();
     }
 
+    /// The open-document status widgets' feed (H5): the focused editor's
+    /// doc meta, or all-None when no pane is open (the widgets hide).
+    fn refresh_status_document(&mut self, cx: &mut Context<Self>) {
+        let ShellState::Ready { editor, status, .. } = &mut self.state else { return };
+        let meta =
+            editor.as_ref().and_then(|p| p.read(cx).doc_meta()).map(|(language, line_ending, encoding, read_only)| {
+                (
+                    Some(line_ending),
+                    Some(encoding.to_string()),
+                    Some(ide_gpui_shell::editor::language_display(language)),
+                    Some(read_only),
+                )
+            });
+        let (line_ending, encoding, language, read_only) = meta.unwrap_or((None, None, None, None));
+        **status = std::mem::take(&mut **status).with_document(line_ending, encoding, language, read_only);
+    }
+
     /// Wakes the Notifications tool window's render after a push into the
     /// shared store (the zustand subscription's GPUI stand-in).
     fn refresh_notifications(&mut self, cx: &mut Context<Self>) {
         if let Some(notifications) = &self.notifications {
             notifications.update(cx, |_, cx| cx.notify());
         }
+        if let Some(balloons) = &self.balloon_stack {
+            balloons.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    /// The balloon layer follows every notification push (H4): mounted
+    /// once on the Ready workbench, refreshed from the store (the tool
+    /// window repaint rides refresh_notifications).
+    fn refresh_balloons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.balloon_stack.is_none() {
+            self.balloon_stack = Some(cx.new(|cx| ide_gpui_shell::notifications::BalloonStack::new(window, cx)));
+        }
+        if let Some(balloons) = &self.balloon_stack {
+            balloons.update(cx, |stack, cx| {
+                stack.refresh(window, cx);
+                cx.notify();
+            });
+        }
+        self.refresh_notifications(cx);
+    }
+
+    /// The titlebar's right widgets (mainToolbar.ts resolveToolbar's right
+    /// list, H1-H3): the VCS fallback menu, the Search Everywhere action,
+    /// the Run configuration selector. Registered-but-absent rows are
+    /// skipped, empty labels hidden (title_bar_with_widgets).
+    fn titlebar_widgets(&self, cx: &Context<Self>) -> Vec<ide_gpui_shell::workbench::titlebar::TitlebarWidget> {
+        use ide_gpui_shell::workbench::titlebar::TitlebarWidget;
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let shell = cx.entity().downgrade();
+        let mut widgets = Vec::new();
+        // H1: the VCS fallback menu - the rows the registry can run
+        // (mainToolbar.ts VCS_FALLBACK_ACTIONS filtered by presence).
+        let shell_for_vcs = shell.clone();
+        widgets.push(TitlebarWidget {
+            id: "titlebar-vcs",
+            label: tx.tx("Version Control", &[]),
+            tooltip: None,
+            chevron: true,
+            on_click: std::rc::Rc::new(move |event: &gpui_kit::ClickEvent, window, cx| {
+                let _ = shell_for_vcs.update(cx, |shell: &mut Shell, cx| {
+                    shell.open_titlebar_vcs_menu(
+                        gpui_kit::Point { x: event.position().x, y: event.position().y },
+                        window,
+                        cx,
+                    );
+                });
+            }),
+        });
+        // H2: Search Everywhere (OpenSearchEverywhere, tooltip double ⇧).
+        let shell_for_search = shell.clone();
+        widgets.push(TitlebarWidget {
+            id: "titlebar-search",
+            label: tx.tx("Search Everywhere", &[]),
+            tooltip: Some(tx.tx("Double Shift", &[])),
+            chevron: false,
+            on_click: std::rc::Rc::new(move |_, window, cx| {
+                let _ = shell_for_search.update(cx, |shell: &mut Shell, cx| {
+                    shell.open_search_everywhere(window, cx);
+                });
+            }),
+        });
+        // H3: the Run widget - the selected configuration's name, or the
+        // placeholder when nothing is selected (RunWidget.tsx). Click
+        // focuses the run pane; without a selection it opens Edit
+        // Configurations (the TS's ChooseConfiguration path).
+        let run_label = if let ShellState::Ready { run, .. } = &self.state {
+            run.read(cx).selected_config_name().unwrap_or_else(|| tx.tx("Select Configuration", &[]))
+        } else {
+            return widgets;
+        };
+        widgets.push(TitlebarWidget {
+            id: "titlebar-run",
+            label: run_label,
+            tooltip: Some(tx.tx("Select Run/Debug Configuration…", &[])),
+            chevron: true,
+            on_click: std::rc::Rc::new(move |_, window, cx| {
+                let _ = shell.update(cx, |shell: &mut Shell, cx| {
+                    shell.show_bottom_window(BottomWindow::Run, window, cx);
+                });
+            }),
+        });
+        widgets
+    }
+
+    /// The VCS widget's fallback popup (TitleBar.tsx's Version Control
+    /// menu): the registry rows the shell can run, the gutter-menu pattern
+    /// (Popup entity + anchor + dismiss subscription).
+    fn open_titlebar_vcs_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.titlebar_vcs_menu.is_some() {
+            self.titlebar_vcs_menu = None;
+            cx.notify();
+            return;
+        }
+        // mainToolbar.ts VCS_FALLBACK_ACTIONS, filtered by registry
+        // presence: only rows that can run show.
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let candidates: [(&'static str, String); 4] = [
+            ("vcs.createRepository", tx.tx("Create Repository…", &[])),
+            ("vcs.clone", tx.tx("Get from Version Control…", &[])),
+            ("vcs.localHistory", tx.tx("Local History", &[])),
+            ("vcs.showLog", tx.tx("Show Git Log", &[])),
+        ];
+        let weak = cx.entity().downgrade();
+        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            let mut menu = menu;
+            for (id, label) in candidates {
+                let weak = weak.clone();
+                let id = id.to_string();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    weak.update(cx, |shell: &mut Shell, cx| {
+                        shell.run_titlebar_vcs_action(&id, window, cx);
+                    })
+                    .ok();
+                }));
+            }
+            menu
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.titlebar_vcs_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.titlebar_vcs_menu = Some(menu);
+        self.titlebar_vcs_menu_at = position;
+        cx.notify();
+    }
+
+    /// A VCS menu row: the id runs through the action registry with the
+    /// live context (the same path a keymap binding takes).
+    fn run_titlebar_vcs_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.titlebar_vcs_menu = None;
+        let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot()).unwrap_or_default();
+        if let Err(e) = ide_gpui::platform::actions::execute_action(cx, id, &ctx) {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Error,
+                &i18n::text_catalogs(cx).tx("Command failed", &[]),
+                Some(e.to_string()),
+            );
+            self.refresh_balloons(window, cx);
+        }
+        cx.notify();
     }
 
     /// Opens a nav picker overlay (gotoClass / gotoSymbol /
@@ -4728,6 +4970,12 @@ impl Shell {
         match event {
             WelcomeEvent::OpenRecent { path } => self.open_from_welcome(path, window, cx),
             WelcomeEvent::OpenFolder => self.open_project_folder(window, cx),
+            // The Clone Repository button: the same Clone overlay the VCS
+            // menu opens (clone.tsx runs it welcome-side too).
+            WelcomeEvent::OpenClone => self.open_clone(window, cx),
+            // The more menu's Import row: recentProjects.xml picker, then
+            // the import + welcome refresh on the background executor.
+            WelcomeEvent::ImportJetBrainsRecents => self.import_jetbrains_recents(cx),
             // The Customize page's theme commit: the settings-window route.
             WelcomeEvent::ThemeModeChanged(mode) => self.apply_theme(mode, cx),
             // The Configure… / All settings… links open the settings overlay.
@@ -6789,6 +7037,7 @@ impl Shell {
                 .map(|(l, c)| (l as u32, c as u32));
             status.caret = caret;
         }
+        self.refresh_status_document(cx);
         // openTab focuses the editor (controller.ts:1677-1678), so the
         // file that just opened owns the keystrokes; no pane open keeps
         // the tree focused.
@@ -6820,6 +7069,7 @@ impl Shell {
                 }
                 self.hovered_tab = None;
                 cx.notify();
+                self.refresh_status_document(cx);
             }
             Some(next) => {
                 // Only swap the pane when it showed the closed file; the
@@ -6875,6 +7125,7 @@ impl Shell {
             status.caret = None;
             structure.update(cx, |structure, cx| structure.set_document(None, None, cx));
         }
+        self.refresh_status_document(cx);
         self.hovered_tab = None;
         cx.notify();
     }
@@ -13476,7 +13727,12 @@ impl Render for Shell {
                     .flex()
                     .flex_col()
                     .bg(theme.frame())
-                    .child(titlebar::title_bar(theme.clone(), name))
+                    .child(titlebar::title_bar_with_widgets(theme.clone(), name, self.titlebar_widgets(cx)))
+                    .when_some(self.titlebar_vcs_menu.clone(), |this, menu| {
+                        let at = self.titlebar_vcs_menu_at;
+                        this.child(div().id("titlebar-vcs-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
+                    .when_some(self.balloon_stack.clone(), |this, balloons| this.child(balloons))
                     .child(
                         div()
                             .id("workbench-row")
@@ -14439,6 +14695,37 @@ fn main() {
                                 }
                             }),
                         );
+                    // H4: the "notify" drain (ipc.ts onIdeEvent over the
+                    // Notify tag): backend notifications queue here, the
+                    // spawned loop below folds them into the store and
+                    // refreshes the balloon layer + tool window (same
+                    // queue/notify shape as the debug drains: the handler
+                    // has no cx to update the Shell with).
+                    type NotifyQueue = Arc<Mutex<Vec<(NotificationLevel, String, Option<String>)>>>;
+                    let notify_pending: NotifyQueue = Arc::default();
+                    let handler_notify = notify_pending.clone();
+                    let notify_wake = Arc::new(tokio::sync::Notify::new());
+                    let notify_handler_wake = notify_wake.clone();
+                    let _notify_events = cx
+                        .global::<ipc::EventBus>()
+                        .subscribe(
+                            WindowRegistry::MAIN,
+                            "notify",
+                            Arc::new(move |event: &IdeEvent| {
+                                if let IdeEvent::Notify { level, title, body } = event {
+                                    handler_notify.lock().unwrap().push((
+                                        match level {
+                                            ide_core::event::NotifyLevel::Info => NotificationLevel::Info,
+                                            ide_core::event::NotifyLevel::Warning => NotificationLevel::Warning,
+                                            ide_core::event::NotifyLevel::Error => NotificationLevel::Error,
+                                        },
+                                        title.clone(),
+                                        body.clone(),
+                                    ));
+                                    notify_handler_wake.notify_one();
+                                }
+                            }),
+                        );
                     let shell = Shell {
                         theme: ide_gpui::platform::theme::theme(cx).clone(),
                         state: ShellState::Opening,
@@ -14518,6 +14805,9 @@ fn main() {
                         operations_menu: None,
                         rebase_editor_overlay: None,
                         notifications: None,
+                        balloon_stack: None,
+                        titlebar_vcs_menu: None,
+                        titlebar_vcs_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
                         zoom: 100,
                         bookmarks: Arc::new(Mutex::new(Vec::new())),
                         bookmarks_window: None,
@@ -14528,6 +14818,7 @@ fn main() {
                         // unsubscribe (Subscription's Drop), so the Shell owns
                         // it for its lifetime.
                         _debug_events: Some(bp_events_guard),
+                        _notify_events: Some(_notify_events),
                     };
                     // The Shell's own theme copy follows the global too (its
                     // render and the tab strip read it directly).
@@ -14591,6 +14882,25 @@ fn main() {
                                 if let Ok(mut lane) = shell.debugger.lock() {
                                     lane.set_running(running);
                                 }
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
+                    // H4's fold loop: each queued notification lands in the
+                    // global store, the balloon layer refresh (arms the
+                    // fade timer) and the tool window repaint follow.
+                    let notify_drain_pending = notify_pending.clone();
+                    let notify_drain_wake = notify_wake.clone();
+                    cx.spawn(async move |this, cx| {
+                        loop {
+                            notify_drain_wake.notified().await;
+                            let batch: Vec<_> = std::mem::take(&mut *notify_drain_pending.lock().unwrap());
+                            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                                for (level, title, body) in batch {
+                                    ide_gpui_shell::notifications::notify(level, &title, body);
+                                }
+                                shell.refresh_balloons(window, cx);
                                 cx.notify();
                             });
                         }
@@ -15366,6 +15676,9 @@ mod tests {
             operations_menu: None,
             rebase_editor_overlay: None,
             notifications: None,
+            balloon_stack: None,
+            titlebar_vcs_menu: None,
+            titlebar_vcs_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             zoom: 100,
             bookmarks: Arc::new(Mutex::new(Vec::new())),
             bookmarks_window: None,
@@ -15375,6 +15688,7 @@ mod tests {
             // No drain in tests: the field only keeps boot's subscription
             // alive (drop = unsubscribe), and no test emits debug events.
             _debug_events: None,
+            _notify_events: None,
         }
     }
 

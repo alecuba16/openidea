@@ -13143,5 +13143,9 @@
   "Config directory": "配置目录",
   "Invalid date": "日期无效",
   "To is before From": "结束日期早于开始日期",
-  "Enter a date as YYYY-MM-DD": "请输入 YYYY-MM-DD 格式的日期"
+  "Enter a date as YYYY-MM-DD": "请输入 YYYY-MM-DD 格式的日期",
+  "Double Shift": "双击 Shift",
+  "Imported {count} project": "已导入 {count} 个项目",
+  "Imported {count} projects": "已导入 {count} 个项目",
+  "Import failed": "导入失败"
 }

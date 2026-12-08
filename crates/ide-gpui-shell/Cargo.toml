@@ -23,6 +23,7 @@ ide-host = { path = "../ide-host" }
 ide-agent = { path = "../ide-agent" }
 ide-run = { path = "../ide-run" }
 ide-language = { path = "../ide-language" }
+ide-text = { path = "../ide-text" }
 lsp-types.workspace = true
 ide-search = { path = "../ide-search" }
 ide-terminal = { path = "../ide-terminal" }

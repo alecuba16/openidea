@@ -7206,5 +7206,18 @@
   "To is before From": "To is before From",
   "Enter a date as YYYY-MM-DD": "Enter a date as YYYY-MM-DD",
   "SSH Authentication": "SSH Authentication",
-  "Connect": "Connect"
+  "Connect": "Connect",
+  "Git Branch": "Git Branch",
+  "Clone Repository": "Clone Repository",
+  "More Actions": "More Actions",
+  "Select Configuration": "Select Configuration",
+  "File Encoding": "File Encoding",
+  "Read-only Attribute": "Read-only Attribute",
+  "Get from Version Control…": "Get from Version Control…",
+  "Edit Configurations…": "Edit Configurations…",
+  "Double Shift": "Double Shift",
+  "Local History": "Local History",
+  "Imported {count} project": "Imported {count} project",
+  "Imported {count} projects": "Imported {count} projects",
+  "Import failed": "Import failed"
 }
