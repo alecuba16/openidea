@@ -267,7 +267,7 @@ fn cache_owned_maven_settings(root: &Path) -> bool {
     root.join("pom.xml").is_file() && matches!(root.join(".settings").try_exists(), Ok(false))
 }
 
-fn project_path(uri: &str) -> Option<PathBuf> {
+pub(crate) fn project_path(uri: &str) -> Option<PathBuf> {
     // jdtls commands use Java's `file:/p` as well as LSP's `file:///p`.
     let normalized = match uri.strip_prefix("file:") {
         Some(rest) if !rest.starts_with("//") => format!("file://{rest}"),

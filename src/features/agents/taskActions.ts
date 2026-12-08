@@ -33,6 +33,7 @@ import {
   undockTask,
   useAgents,
 } from "./store";
+import { confirmDeleteTasks } from "./deleteTasksDialog";
 import { focusedTaskListSelection } from "./taskListFocus";
 import {
   defaultAutomationsBackend,
@@ -132,29 +133,11 @@ async function runTasks(tasks: AgentTask[], run: (task: AgentTask) => Promise<un
 
 async function confirmDelete(tasks: AgentTask[]) {
   if (!tasks.length) return;
-  const task = tasks[0]!;
-  const multiple = tasks.length > 1;
-  const worktree = tasks.some((t) => t.isolation === "worktree");
-  const r = await confirmChecked({
-    title: multiple ? "Delete Agent Tasks" : "Delete Agent Task",
-    message: multiple
-      ? tx`Delete ${tasks.length} agent tasks? Their branches and files outside worktrees are kept.`
-      : worktree
-        ? tx`Delete “${task.title}”? Its branch ${task.branch ?? ""} is kept.`
-        : tx`Delete “${task.title}”? Files it changed are kept.`,
-    ok: "Delete",
-    icon: "warning",
-    checkbox: worktree
-      ? multiple
-        ? "Also remove their worktree folders"
-        : "Also remove its worktree folder"
-      : undefined,
-    checked: worktree,
-  });
+  const r = await confirmDeleteTasks(tasks);
   if (r)
     await runTasks(
       tasks,
-      (t) => deleteTask(t.id, t.isolation === "worktree" && r.checked),
+      (t) => deleteTask(t.id, t.isolation === "worktree" && r.removeWorktree, r.deleteSession),
       tx("Cannot delete agent tasks"),
     );
 }

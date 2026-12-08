@@ -9237,5 +9237,7 @@
   "Settings changes take effect the next time the server starts.": "Settings changes take effect the next time the server starts.",
   "Web UI server": "Web UI server",
   "While the server runs, the app keeps running in the background with a tray icon, even with all windows closed": "While the server runs, the app keeps running in the background with a tray icon, even with all windows closed",
-  "In Settings › Languages & Frameworks › Language Servers, select arkts and set Executable › Path to your server.": "In Settings › Languages & Frameworks › Language Servers, select arkts and set Executable › Path to your server."
+  "In Settings › Languages & Frameworks › Language Servers, select arkts and set Executable › Path to your server.": "In Settings › Languages & Frameworks › Language Servers, select arkts and set Executable › Path to your server.",
+  "Also move the agents' own session histories to the Trash": "Also move the agents' own session histories to the Trash",
+  "Also move the agent's own session history to the Trash": "Also move the agent's own session history to the Trash"
 }

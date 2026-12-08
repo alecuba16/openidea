@@ -3818,7 +3818,9 @@ impl AgentManager {
     }
 
     /// Forgets the task; with `remove_worktree` also deletes its worktree (the branch stays).
-    pub async fn delete(&self, id: &str, remove_worktree: bool) -> IdeResult<()> {
+    /// `delete_session`: also moves what the agent's own CLI keeps of the session (Claude Code,
+    /// Codex and Copilot transcripts) to the trash, unless another task holds the same session.
+    pub async fn delete(&self, id: &str, remove_worktree: bool, delete_session: bool) -> IdeResult<()> {
         if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
             return Err(IdeError::invalid("invalid agent task id"));
         }
@@ -3831,12 +3833,14 @@ impl AgentManager {
             return Ok(());
         };
         let live = task.kill();
-        let (isolation, cwd, root) = {
+        let (isolation, cwd, root, provider, session) = {
             let s = task.state.lock();
             (
                 s.task.isolation,
                 s.task.cwd.0.clone(),
                 s.task.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone()),
+                s.task.provider.clone(),
+                s.session_id.clone(),
             )
         };
         // A copy of the task (a fork) or a task reusing the worktree (even from a subdir) may
@@ -3863,12 +3867,29 @@ impl AgentManager {
             }
         }
         self.forget(id);
-        if remove_worktree && !shared && isolation == Isolation::Worktree && cwd.exists() {
-            // On Windows the agent's processes lock the folder (their working directory,
-            // open files) until they have exited.
-            if let Some(peer) = live {
-                let _ = tokio::time::timeout(EXIT_WAIT, peer.exited()).await;
+        let session = session.filter(|s| delete_session && !self.imported_session_ids().contains(s));
+        let remove_worktree = remove_worktree && !shared && isolation == Isolation::Worktree && cwd.exists();
+        // On Windows the agent's processes lock the folder (their working directory, open
+        // files) until they have exited, and a CLI still running would write its transcript again.
+        if (remove_worktree || session.is_some())
+            && let Some(peer) = live
+        {
+            let _ = tokio::time::timeout(EXIT_WAIT, peer.exited()).await;
+        }
+        if let Some(session) = session {
+            let files = self.agent_session_files(&provider, &session, &cwd);
+            let trashed = tokio::task::spawn_blocking(move || {
+                // To the trash: the CLI's history can be brought back from there.
+                let remove = if cfg!(test) { ide_vfs::delete_permanently } else { ide_vfs::delete };
+                files.iter().try_for_each(|file| remove(file))
+            })
+            .await;
+            match trashed {
+                Ok(result) => result?,
+                Err(e) => return Err(IdeError::internal(format!("deleting the agent's session: {e}"))),
             }
+        }
+        if remove_worktree {
             let worktrees = self.shared.paths.worktrees_dir.clone();
             vcs(&self.shared, move || worktree::remove(&root, &worktrees, &cwd)).await?;
         }
