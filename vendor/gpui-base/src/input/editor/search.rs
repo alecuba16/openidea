@@ -1,6 +1,7 @@
 use crate::input::InputModeKind;
 use aho_corasick::AhoCorasick;
 use gpui::{Context, Window};
+use regex::Regex;
 use ropey::Rope;
 use std::{ops::Range, rc::Rc};
 
@@ -8,11 +9,28 @@ use super::{
     InputBaseState, Replace, RopeExt as _, Search, movement::MoveDirection, state::ScrollPadding,
 };
 
+/// How a search query matches text. The default is the literal
+/// case-insensitive mode the built-in panel has always used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum SearchMode {
+    /// Literal substring, `AhoCorasick` single-pattern.
+    #[default]
+    Literal,
+    /// Literal match bounded by non-word characters on both sides.
+    WholeWord,
+    /// `regex` crate pattern. An invalid pattern keeps the previous
+    /// matches and reports through [`SearchSession::regex_error`].
+    Regex,
+}
+
 /// Stateful, presentation-independent search engine used by text inputs.
 #[derive(Debug, Clone)]
 pub struct SearchMatcher {
     text: Rope,
     pub query: Option<AhoCorasick>,
+    regex: Option<Regex>,
+    mode: SearchMode,
     matched_ranges: Rc<Vec<Range<usize>>>,
     current_match_ix: usize,
     replacing: bool,
@@ -29,6 +47,11 @@ pub struct SearchSession {
     pub open: bool,
     pub replace_mode: bool,
     pub case_insensitive: bool,
+    /// How the query matches: literal, whole-word or regex.
+    pub mode: SearchMode,
+    /// The last regex compile error, `None` when the pattern is valid or the
+    /// mode is not regex. A custom search UI shows it as validation.
+    pub regex_error: Option<String>,
     pub query: String,
     pub replacement: String,
     pub anchor_offset: Option<usize>,
@@ -45,6 +68,8 @@ impl Default for SearchSession {
             active: false,
             replace_mode: false,
             case_insensitive: true,
+            mode: SearchMode::default(),
+            regex_error: None,
             query: String::new(),
             replacement: String::new(),
             anchor_offset: None,
@@ -79,15 +104,44 @@ impl SearchSession {
         self.active
     }
 
-    pub(crate) fn update_query(&mut self, query: impl Into<String>, case_insensitive: bool) {
+    pub(crate) fn update_query(
+        &mut self,
+        query: impl Into<String>,
+        case_insensitive: bool,
+        mode: SearchMode,
+    ) {
         let query = query.into();
-        if self.query == query && self.case_insensitive == case_insensitive {
+        if self.query == query
+            && self.case_insensitive == case_insensitive
+            && self.mode == mode
+            && self.regex_error.is_none()
+        {
             return;
         }
 
         self.query = query;
         self.case_insensitive = case_insensitive;
-        self.matcher.update_query(&self.query, case_insensitive);
+        self.mode = mode;
+        self.regex_error = None;
+        if mode == SearchMode::Regex {
+            let pattern = if case_insensitive {
+                format!("(?i){}", self.query)
+            } else {
+                self.query.clone()
+            };
+            match Regex::new(&pattern) {
+                Ok(re) => {
+                    self.matcher.update_regex(re);
+                }
+                Err(err) => {
+                    // Keep the previous matches; the UI reports the error.
+                    self.regex_error = Some(err.to_string());
+                }
+            }
+        } else {
+            self.matcher
+                .update_query(&self.query, case_insensitive, mode);
+        }
     }
 }
 
@@ -125,7 +179,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             None
         };
         let case_insensitive = self.search_session.case_insensitive;
-        self.search_session.update_query(query, case_insensitive);
+        let mode = self.search_session.mode;
+        self.search_session
+            .update_query(query, case_insensitive, mode);
         self.search_session.matcher.update(&self.text);
         if query_changed && let Some(anchor) = self.search_session.anchor_offset {
             self.search_session.matcher.update_cursor_by_offset(anchor);
@@ -179,8 +235,26 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         let query = query.into();
+        self.set_search_query_with(query, case_insensitive, self.search_session.mode, cx);
+    }
+
+    /// Set the search query with its full match options: case mode plus
+    /// literal, whole-word or regex matching. The query and the options
+    /// live in the same session, so a later [`InputBaseState::set_search_query`]
+    /// call keeps the mode. An invalid regex pattern leaves the previous
+    /// matches and the error readable through
+    /// [`InputBaseState::search_session`]'s `regex_error`.
+    pub fn set_search_query_with(
+        &mut self,
+        query: impl Into<String>,
+        case_insensitive: bool,
+        mode: SearchMode,
+        cx: &mut Context<Self>,
+    ) {
+        let query = query.into();
         let query_changed = query != self.search_session.query
-            || case_insensitive != self.search_session.case_insensitive;
+            || case_insensitive != self.search_session.case_insensitive
+            || mode != self.search_session.mode;
         self.search_session.anchor_offset = if query_changed {
             self.last_layout
                 .as_ref()
@@ -189,7 +263,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             None
         };
         self.search_session.activate();
-        self.search_session.update_query(query, case_insensitive);
+        self.search_session
+            .update_query(query, case_insensitive, mode);
         self.search_session.matcher.update(&self.text);
         if query_changed && let Some(anchor) = self.search_session.anchor_offset {
             self.search_session.matcher.update_cursor_by_offset(anchor);
@@ -332,6 +407,8 @@ impl SearchMatcher {
         Self {
             text: "".into(),
             query: None,
+            regex: None,
+            mode: SearchMode::Literal,
             matched_ranges: Rc::new(Vec::new()),
             current_match_ix: 0,
             replacing: false,
@@ -348,13 +425,23 @@ impl SearchMatcher {
         self.update_matches();
     }
 
-    pub fn update_query(&mut self, query: &str, case_insensitive: bool) {
+    pub fn update_query(&mut self, query: &str, case_insensitive: bool, mode: SearchMode) {
+        self.mode = mode;
+        self.regex = None;
         self.query = (!query.is_empty()).then(|| {
             AhoCorasick::builder()
                 .ascii_case_insensitive(case_insensitive)
                 .build([query])
                 .expect("failed to build input search query")
         });
+        self.update_matches();
+    }
+
+    /// Adopt a compiled regex as the active query (regex mode).
+    pub fn update_regex(&mut self, regex: Regex) {
+        self.mode = SearchMode::Regex;
+        self.query = None;
+        self.regex = Some(regex);
         self.update_matches();
     }
 
@@ -427,13 +514,38 @@ impl SearchMatcher {
 
     fn update_matches(&mut self) {
         let mut ranges = Vec::new();
-        if let Some(query) = &self.query {
-            let text = self.text.to_string();
-            ranges.extend(
-                query
-                    .stream_find_iter(text.as_bytes())
-                    .map(|result| result.expect("input search match").range()),
-            );
+        match self.mode {
+            SearchMode::Regex => {
+                if let Some(re) = &self.regex {
+                    let text = self.text.to_string();
+                    ranges.extend(
+                        re.find_iter(&text)
+                            .filter(|m| !m.as_str().is_empty())
+                            .map(|m| m.range()),
+                    );
+                }
+            }
+            SearchMode::WholeWord => {
+                if let Some(query) = &self.query {
+                    let text = self.text.to_string();
+                    ranges.extend(
+                        query
+                            .stream_find_iter(text.as_bytes())
+                            .map(|result| result.expect("input search match").range())
+                            .filter(|range| is_word_bounded(&text, range.clone())),
+                    );
+                }
+            }
+            SearchMode::Literal => {
+                if let Some(query) = &self.query {
+                    let text = self.text.to_string();
+                    ranges.extend(
+                        query
+                            .stream_find_iter(text.as_bytes())
+                            .map(|result| result.expect("input search match").range()),
+                    );
+                }
+            }
         }
         self.matched_ranges = Rc::new(ranges);
         if !self.replacing || self.is_empty() {
@@ -443,6 +555,21 @@ impl SearchMatcher {
         }
         self.replacing = false;
     }
+}
+
+/// A match is word-bounded when the characters around it are not word
+/// characters (or the text edge). Offsets are byte offsets into `text`.
+fn is_word_bounded(text: &str, range: Range<usize>) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let before_ok = text
+        .get(..range.start)
+        .and_then(|s| s.chars().next_back())
+        .is_none_or(|c| !is_word(c));
+    let after_ok = text
+        .get(range.end..)
+        .and_then(|s| s.chars().next())
+        .is_none_or(|c| !is_word(c));
+    before_ok && after_ok
 }
 
 impl Iterator for SearchMatcher {
@@ -473,10 +600,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn whole_word_mode_matches_words_only() {
+        let mut matcher = SearchMatcher::new();
+        matcher.update(&Rope::from("foo foobar foo_foo (foo)"));
+        matcher.update_query("foo", false, SearchMode::WholeWord);
+        assert_eq!(&*matcher.matched_ranges(), &[0..3, 17..20]);
+    }
+
+    #[test]
+    fn regex_mode_matches_the_pattern() {
+        let mut matcher = SearchMatcher::new();
+        matcher.update(&Rope::from("ab a1b axb"));
+        matcher.update_query("a.b", false, SearchMode::Regex);
+        assert_eq!(&*matcher.matched_ranges(), &[3..6, 7..10]);
+    }
+
+    #[test]
+    fn invalid_regex_keeps_the_previous_matches_and_the_error() {
+        let mut session = SearchSession::default();
+        session.matcher.update(&Rope::from("ab a1b axb"));
+        session.update_query("a.b", false, SearchMode::Regex);
+        assert_eq!(session.matcher.matched_ranges().len(), 2);
+        session.update_query("a[b", false, SearchMode::Regex);
+        assert_eq!(session.matcher.matched_ranges().len(), 2);
+        assert!(session.regex_error.is_some());
+    }
+
+    #[test]
     fn finds_navigates_and_preserves_replacement_position() {
         let mut matcher = SearchMatcher::new();
         matcher.update(&Rope::from("foo FOO foo"));
-        matcher.update_query("foo", true);
+        matcher.update_query("foo", true, SearchMode::Literal);
         assert_eq!(&*matcher.matched_ranges(), &[0..3, 4..7, 8..11]);
         assert_eq!(matcher.next(), Some(4..7));
         assert_eq!(matcher.next_back(), Some(0..3));
@@ -491,7 +645,7 @@ mod tests {
     fn next_wraps_to_start() {
         let mut matcher = SearchMatcher::new();
         matcher.update(&Rope::from(".....aaaaa.....aaaaa.....aaaaa"));
-        matcher.update_query("aaaaa", false);
+        matcher.update_query("aaaaa", false, SearchMode::Literal);
         matcher.set_current_match_index(2);
         assert_eq!(matcher.next(), Some(5..10));
     }
@@ -518,7 +672,7 @@ mod tests {
     #[test]
     fn identical_query_keeps_the_current_match() {
         let mut session = SearchSession::default();
-        session.update_query("foo", true);
+        session.update_query("foo", true, SearchMode::Literal);
         session.matcher.update(&Rope::from("foo bar foo baz foo"));
         session.matcher.update_cursor_by_offset(12);
         assert_eq!(session.matcher.current_match_index(), 2);
@@ -526,7 +680,7 @@ mod tests {
         // Reopening Find and the styled search panel's initial query echo both
         // update the session with the same query. Neither should reset the
         // previously active occurrence.
-        session.update_query("foo", true);
+        session.update_query("foo", true, SearchMode::Literal);
 
         assert_eq!(session.matcher.current_match_index(), 2);
         assert_eq!(session.matcher.label(), "3/3");
@@ -536,7 +690,7 @@ mod tests {
     fn replacement_keeps_current_match_index_on_next_match() {
         let mut matcher = SearchMatcher::new();
         matcher.update(&Rope::from("foo foo foo"));
-        matcher.update_query("foo", true);
+        matcher.update_query("foo", true, SearchMode::Literal);
         assert_eq!(matcher.label(), "1/3");
 
         assert!(matcher.has_next_without_wrap());
@@ -560,7 +714,7 @@ mod tests {
     fn update_matches_clamps_current_match_index_while_replacing() {
         let mut matcher = SearchMatcher::new();
         matcher.update(&Rope::from("foo foo foo"));
-        matcher.update_query("foo", true);
+        matcher.update_query("foo", true, SearchMode::Literal);
         matcher.set_current_match_index(2);
         matcher.begin_replacement();
 

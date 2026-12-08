@@ -186,7 +186,7 @@ pub(crate) fn render_strip(
     window: &Window,
     cx: &mut Context<EditorPane>,
 ) -> AnyElement {
-    let (query, replace_mode, case_insensitive, matches, current) = pane.find_snapshot(cx);
+    let (query, replace_mode, case_insensitive, mode, regex_error, matches, current) = pane.find_snapshot(cx);
     let p = &theme.palette;
     let s = IslandsTheme::SPACING;
     let ty = &IslandsTheme::TYPOGRAPHY;
@@ -240,66 +240,66 @@ pub(crate) fn render_strip(
     // (FindBar.tsx:666 invalid={invalid||none}): a non-empty query with
     // zero matches repaints both slots in --danger, the inset border
     // included.
-    let field =
-        |input: Entity<InputState>, aria: &'static str, focused: bool, invalid: bool, toggle: Option<Button>| {
-            let frame = if invalid {
-                p.danger
-            } else if focused {
-                p.focus_ring
-            } else {
-                p.border_button
-            };
-            let radius = px(IslandsTheme::RADIUS.control);
-            div()
-                .id(aria)
-                .h(px(28.))
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(s.half))
-                .pl(px(8.))
-                .pr(px(4.))
-                .rounded(radius)
-                .bg(p.bg_field)
-                .border_1()
-                .border_color(frame)
-                .when(focused || invalid, |el| {
-                    el.child(
-                        // The outer 1px of the two-slot frame, painted as a
-                        // child so the wrapper's own layout stays put.
-                        div()
-                            .absolute()
-                            .top(px(-2.))
-                            .left(px(-2.))
-                            .right(px(-2.))
-                            .bottom(px(-2.))
-                            .rounded(radius + px(2.))
-                            .border_1()
-                            .border_color(frame)
-                            .flex_none(),
-                    )
-                })
-                .child(
-                    Input::new(&input)
-                        .aria_label(aria)
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .with_size(Size::Small)
-                        .pl_0()
-                        .pr_0()
-                        .flex_1()
-                        .min_w_0(),
-                )
-                .children(toggle)
+    let field = |input: Entity<InputState>, aria: &'static str, focused: bool, invalid: bool, toggles: Vec<Button>| {
+        let frame = if invalid {
+            p.danger
+        } else if focused {
+            p.focus_ring
+        } else {
+            p.border_button
         };
+        let radius = px(IslandsTheme::RADIUS.control);
+        div()
+            .id(aria)
+            .h(px(28.))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(s.half))
+            .pl(px(8.))
+            .pr(px(4.))
+            .rounded(radius)
+            .bg(p.bg_field)
+            .border_1()
+            .border_color(frame)
+            .when(focused || invalid, |el| {
+                el.child(
+                    // The outer 1px of the two-slot frame, painted as a
+                    // child so the wrapper's own layout stays put.
+                    div()
+                        .absolute()
+                        .top(px(-2.))
+                        .left(px(-2.))
+                        .right(px(-2.))
+                        .bottom(px(-2.))
+                        .rounded(radius + px(2.))
+                        .border_1()
+                        .border_color(frame)
+                        .flex_none(),
+                )
+            })
+            .child(
+                Input::new(&input)
+                    .aria_label(aria)
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .with_size(Size::Small)
+                    .pl_0()
+                    .pr_0()
+                    .flex_1()
+                    .min_w_0(),
+            )
+            .children(toggles)
+    };
 
     // FindBar.tsx:676-703: the toggles live INSIDE the search field
     // (toggles prop on SearchField), after the input, gap --space-0-5.
-    // The reference ships three (case, word, regex); the engine is a
-    // literal AhoCorasick (search.rs:352-356), wholeWord and regex cannot
-    // be honored, so those two stay out rather than painting dead ones.
-    // Case is real through set_search_query's case_insensitive.
+    // The reference ships three: case (Aa), words (whole-word) and
+    // regex. The engine now honors all three through the session's
+    // SearchMode (gpui-base input/editor/search.rs), so the strip
+    // paints all of them; regex validation surfaces through the
+    // session's regex_error and repaints the pill in --danger.
     //
     // The icon_variant closure above carries the .iconButton tokens.
     let case_pressed = !case_insensitive;
@@ -318,6 +318,42 @@ pub(crate) fn render_strip(
             pane.toggle_case_sensitivity(cx);
         }));
 
+    // FindBar.tsx:705-713 "Words": whole-word matching. The toggle's
+    // icons come from the full kit asset catalog (whole-word.svg),
+    // not the component subset that carries only the default bundle.
+    let word_pressed = mode == gpui_kit::component::input::SearchMode::WholeWord;
+    let word_label = i18n::text_catalogs(cx).tx("Words", &[]);
+    let word_toggle = Button::new("find-word")
+        .icon(gpui_kit::assets::IconName::WholeWord)
+        .accessibility_label(word_label.clone())
+        .tooltip(word_label)
+        .xsmall()
+        .compact()
+        .custom(icon_variant(cx).active(p.accent.opacity(0.15)))
+        .selected(word_pressed)
+        .toggled(word_pressed)
+        .on_click(cx.listener(|pane, _, _, cx| {
+            pane.toggle_whole_word(cx);
+        }));
+
+    // FindBar.tsx:714-722 "Regex": regex matching with validation; an
+    // invalid pattern keeps the previous matches, the pill repaints in
+    // --danger through regex_error below.
+    let regex_pressed = mode == gpui_kit::component::input::SearchMode::Regex;
+    let regex_label = i18n::text_catalogs(cx).tx("Regex", &[]);
+    let regex_toggle = Button::new("find-regex")
+        .icon(gpui_kit::assets::IconName::Regex)
+        .accessibility_label(regex_label.clone())
+        .tooltip(regex_label)
+        .xsmall()
+        .compact()
+        .custom(icon_variant(cx).active(p.accent.opacity(0.15)))
+        .selected(regex_pressed)
+        .toggled(regex_pressed)
+        .on_click(cx.listener(|pane, _, _, cx| {
+            pane.toggle_regex(cx);
+        }));
+
     // FindBar.tsx:658-669 / EditorArea.tsx:367: the expand chevron always
     // shows, chevron-right collapsed, chevron-down with the replace row,
     // and it toggles replace mode. EditorArea.module.css:279-284 gives it
@@ -332,9 +368,10 @@ pub(crate) fn render_strip(
         .custom(icon_variant(cx))
         .on_click(cx.listener(|pane, _, _, cx| pane.toggle_replace_mode(cx)));
 
-    // FindBar.tsx:666: the find pill reports invalid when a non-empty
-    // query matched nothing.
+    // FindBar.tsx:598 invalid: a regex toggle with a pattern that does
+    // not compile invalidates the pill over the zero-match case.
     let search_none = !query.is_empty() && matches == 0;
+    let search_invalid = regex_error.is_some();
 
     // EditorArea.module.css:268-271: [field] minmax(0, max(240px, 33%)):
     // the pill wrapper is the grid track, 240px floor, 33% width.
@@ -342,8 +379,8 @@ pub(crate) fn render_strip(
         search_input.clone(),
         "Find",
         search_focused,
-        search_none,
-        Some(case_toggle),
+        search_none || search_invalid,
+        vec![case_toggle, word_toggle, regex_toggle],
     ));
 
     let counter = counter_text(&query, current, matches);
@@ -442,7 +479,7 @@ pub(crate) fn render_strip(
                 "Replace",
                 replace_focused,
                 false,
-                None,
+                vec![],
             )))
             .child(
                 div()

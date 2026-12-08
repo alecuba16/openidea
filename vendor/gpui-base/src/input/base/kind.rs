@@ -23,7 +23,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{Div, Entity, Stateful, Window};
+use gpui::{Div, Entity, Hsla, SharedString, Stateful, Window};
 use ropey::Rope;
 
 use super::decorations::DecorationCollections;
@@ -176,6 +176,21 @@ pub trait InputExtras: Default + 'static {
     fn context_menu_capabilities(&self) -> (bool, bool) {
         (false, false)
     }
+
+    /// Hint labels painted at the end of their line (inlay hints), in line
+    /// order. Each holds the zero-based buffer line it belongs to, its
+    /// label and its ink.
+    fn inlay_hints(&self) -> &[InlayHintRow] {
+        &[]
+    }
+}
+
+/// One inlay hint label, painted at the end of its buffer line.
+#[derive(Clone, Debug)]
+pub struct InlayHintRow {
+    pub line: usize,
+    pub label: SharedString,
+    pub color: Hsla,
 }
 
 /// A mode with nothing extra to render.
@@ -463,6 +478,7 @@ pub struct EditorExtras {
     pub(crate) overview_ruler_decorations: DecorationCollections<OverviewRulerDecoration>,
     pub(crate) line_decorations: LineDecorationProviders,
     pub(crate) spacer_provider: Option<Rc<dyn SpacerProvider>>,
+    pub(crate) inlay_hints: Vec<crate::input::InlayHintRow>,
     pub(crate) inline_completion: InlineCompletion,
     pub(crate) context_menu_content: ContextMenuContent,
     pub(crate) hover_popover: Option<HoverPopoverState>,
@@ -481,6 +497,7 @@ impl Default for EditorExtras {
             overview_ruler_decorations: DecorationCollections::default(),
             line_decorations: LineDecorationProviders::default(),
             spacer_provider: None,
+            inlay_hints: Vec::new(),
             inline_completion: InlineCompletion::default(),
             context_menu_content: ContextMenuContent::default(),
             hover_popover: None,
