@@ -3390,6 +3390,8 @@
   "Rename tab": "重命名标签页",
   "Rename…": "重命名…",
   "Reopen Closed Tab": "重新打开已关闭的标签页",
+  "Reveal in File Manager": "在文件管理器中显示",
+  "Git": "Git",
   "Reopen last project on startup": "启动时重新打开上一个项目",
   "Reopen projects on startup": "启动时重新打开项目",
   "Replace": "替换",

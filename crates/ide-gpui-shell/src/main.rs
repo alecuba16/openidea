@@ -177,6 +177,10 @@ struct Shell {
     /// registry can run today.
     gear_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     gear_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The tab strip's ⋯ popup (EditorArea.tsx:711-751, controller.ts
+    /// tabMenu): the full row set on the strip's active tab.
+    tab_actions_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    tab_actions_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// The trust dialog (project-trust/index.tsx TrustDialog), shown over
     /// the workbench when the boot project is undecided.
     trust_overlay: Option<Entity<TrustOverlay>>,
@@ -3655,16 +3659,24 @@ impl Shell {
     /// (fileTypesRuntime.ts writeOverride), scope project when a project
     /// is open, else global.
     fn open_override_file_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = match &self.state {
+            ShellState::Ready { tree, .. } => tree.read(cx).selected().map(Path::to_path_buf),
+            _ => None,
+        };
+        let Some(path) = selected else { return };
+        self.run_override_file_type(path, window, cx);
+    }
+
+    /// The override picker on an explicit path (the tab menu's row, the
+    /// tree's selection does not move).
+    fn run_override_file_type(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_dialog.is_some() {
             return;
         }
-        let (selected, root) = match &self.state {
-            ShellState::Ready { tree, .. } => {
-                (tree.read(cx).selected().map(Path::to_path_buf), Some(tree.read(cx).model_root().to_path_buf()))
-            }
-            _ => (None, None),
+        let root = match &self.state {
+            ShellState::Ready { tree, .. } => Some(tree.read(cx).model_root().to_path_buf()),
+            _ => None,
         };
-        let Some(path) = selected else { return };
         let host = ipc::host(cx);
         let settings = ide_host::ops::project::settings_get(&host, WindowRegistry::MAIN);
         let key = match &root {
@@ -4201,6 +4213,483 @@ impl Shell {
         self.gear_menu = Some(menu);
         self.gear_menu_at = position;
         cx.notify();
+    }
+
+    /// The tab strip's ⋯ popup (EditorArea.tsx EditorTabActions:711-751):
+    /// controller.ts tabMenu's full row set, TS order, on the active tab.
+    /// Real arms run the same shell ops the keymap ids drain through; rows
+    /// with no honest surface fire the inert notice instead of disabled
+    /// gray (the strip's Split precedent).
+    #[allow(clippy::too_many_lines)]
+    fn open_tab_actions_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.tab_actions_menu.is_some() {
+            self.tab_actions_menu = None;
+            cx.notify();
+            return;
+        }
+        // The menu targets the active tab (EditorArea.tsx:477 `tab={active}`).
+        let active = if let ShellState::Ready { tabs, .. } = &self.state {
+            tabs.entries().iter().find(|e| e.active).cloned()
+        } else {
+            None
+        };
+        let Some(entry) = active else { return };
+        let many = if let ShellState::Ready { tabs, .. } = &self.state { tabs.entries().len() > 1 } else { false };
+        let index = if let ShellState::Ready { tabs, .. } = &self.state {
+            tabs.entries().iter().position(|e| e.active)
+        } else {
+            None
+        };
+        let last =
+            if let ShellState::Ready { tabs, .. } = &self.state { tabs.entries().len().saturating_sub(1) } else { 0 };
+        let has_pinned = if let ShellState::Ready { tabs, .. } = &self.state {
+            tabs.entries().iter().any(|e| e.pinned)
+        } else {
+            false
+        };
+        let has_closed = !self.closed_tabs.is_empty();
+        let weak = cx.entity().downgrade();
+        let path = entry.path.clone();
+        let pinned = entry.pinned;
+        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            let tx = i18n::text_catalogs(_cx);
+            let close = tx.tx("Close", &[]);
+            let close_others = tx.tx("Close Other Tabs", &[]);
+            let close_all = tx.tx("Close All Tabs", &[]);
+            let close_unmodified = tx.tx("Close Unmodified Tabs", &[]);
+            let close_but_pinned = tx.tx("Close All but Pinned", &[]);
+            let close_left = tx.tx("Close Tabs to the Left", &[]);
+            let close_right = tx.tx("Close Tabs to the Right", &[]);
+            let add_bookmark = tx.tx("Add Bookmark", &[]);
+            let split_right = tx.tx("Split Right", &[]);
+            let split_and_move_right = tx.tx("Split and Move Right", &[]);
+            let split_down = tx.tx("Split Down", &[]);
+            let split_and_move_down = tx.tx("Split and Move Down", &[]);
+            let unpin = tx.tx("Unpin Tab", &[]);
+            let pin = tx.tx("Pin Tab", &[]);
+            let open_in_new_window = tx.tx("Open in New Window", &[]);
+            let configure_tabs = tx.tx("Configure Editor Tabs…", &[]);
+            let reopen_closed = tx.tx("Reopen Closed Tab", &[]);
+            let open_in = tx.tx("Open In", &[]);
+            let open_in_project_view = tx.tx("Project View", &[]);
+            let open_in_file_manager = tx.tx("Reveal in File Manager", &[]);
+            let local_history = tx.tx("Local History", &[]);
+            let git = tx.tx("Git", &[]);
+            let compare_with = tx.tx("Compare With…", &[]);
+            let compare_clipboard = tx.tx("Compare with Clipboard", &[]);
+            let copy_path = tx.tx("Copy Path", &[]);
+            let rename_file = tx.tx("Rename File…", &[]);
+            let send_to_agent = tx.tx("Send to Agent", &[]);
+            let override_file_type = tx.tx("Override File Type", &[]);
+            let file_color = tx.tx("File Color", &[]);
+            let file_menu_label = tx.tx("File", &[]);
+            let open_in_menu = {
+                let weak = weak.clone();
+                let path = path.clone();
+                move |mut menu: PopupMenu, _window: &mut Window, _cx: &mut gpui_kit::Context<PopupMenu>| {
+                    menu = menu
+                        .item(PopupMenuItem::new(open_in_project_view.clone()).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _window, cx| {
+                                weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                                    shell.tab_actions_menu = None;
+                                    shell.reveal_in_project_view(path.clone(), window, cx);
+                                })
+                                .ok();
+                            }
+                        }))
+                        .item(PopupMenuItem::new(open_in_file_manager.clone()).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _, cx| {
+                                weak.update(cx, |shell, cx| {
+                                    shell.tab_actions_menu = None;
+                                    shell.reveal_in_file_manager(&path.clone(), cx);
+                                })
+                                .ok();
+                            }
+                        }));
+                    menu
+                }
+            };
+            let file_menu = {
+                let weak = weak.clone();
+                let path = path.clone();
+                move |mut menu: PopupMenu, _window: &mut Window, _cx: &mut gpui_kit::Context<PopupMenu>| {
+                    menu = menu
+                        .item(PopupMenuItem::new(local_history.clone()).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _window, cx| {
+                                weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                                    shell.tab_actions_menu = None;
+                                    shell.open_local_history(path.clone(), window, cx);
+                                })
+                                .ok();
+                            }
+                        }))
+                        .item(PopupMenuItem::new(git.clone()).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _window, cx| {
+                                weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                                    shell.tab_actions_menu = None;
+                                    shell.run_tab_git_menu(path.clone(), window, cx);
+                                })
+                                .ok();
+                            }
+                        }))
+                        .item(PopupMenuItem::new(rename_file.clone()).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _window, cx| {
+                                weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                                    shell.tab_actions_menu = None;
+                                    shell.tab_menu_notice_rename(path.clone(), window, cx);
+                                })
+                                .ok();
+                            }
+                        }))
+                        .item(PopupMenuItem::new(send_to_agent.clone()).on_click({
+                            let weak = weak.clone();
+                            let _path = path.clone();
+                            move |_, _window, cx| {
+                                weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                                    shell.tab_actions_menu = None;
+                                    shell.tab_menu_notice("agents.sendToAgent", window, cx);
+                                })
+                                .ok();
+                            }
+                        }))
+                        .item(PopupMenuItem::new(override_file_type.clone()).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _window, cx| {
+                                weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                                    shell.tab_actions_menu = None;
+                                    shell.run_override_file_type(path.clone(), window, cx);
+                                })
+                                .ok();
+                            }
+                        }));
+                    menu
+                }
+            };
+            let mut menu = menu;
+            // The Close family (controller.ts:2706-2721), the strip's own
+            // close arms pushed onto the shell's action queue.
+            menu = menu
+                .item(PopupMenuItem::new(close).on_click({
+                    let weak = weak.clone();
+                    let path = path.clone();
+                    move |_, window, cx| {
+                        weak.update(cx, |shell, cx| shell.close_tab_at(&path.clone(), window, cx)).ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(close_others).disabled(!many).on_click({
+                    let weak = weak.clone();
+                    let path = path.clone();
+                    move |_, window, cx| {
+                        weak.update(cx, |shell, cx| shell.close_tab_others(&path.clone(), window, cx)).ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(close_all).on_click({
+                    let weak = weak.clone();
+                    move |_, window, cx| {
+                        weak.update(cx, |shell, cx| shell.close_tab_all(window, cx)).ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(close_unmodified).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |shell, cx| shell.close_tab_unmodified(cx)).ok();
+                    }
+                }));
+            if has_pinned {
+                menu = menu.item(PopupMenuItem::new(close_but_pinned).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |shell, cx| {
+                            let closed = if let ShellState::Ready { tabs, .. } = &mut shell.state {
+                                tabs.close_all_but_pinned()
+                            } else {
+                                Vec::new()
+                            };
+                            shell.closed_tabs.record(closed);
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                }));
+            }
+            menu = menu
+                .item(PopupMenuItem::new(close_left).disabled(index.unwrap_or(0) == 0).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |shell, cx| {
+                            let closed = if let ShellState::Ready { tabs, .. } = &mut shell.state {
+                                tabs.close_tabs_to_side(false)
+                            } else {
+                                Vec::new()
+                            };
+                            shell.closed_tabs.record(closed);
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(close_right).disabled(index.is_none_or(|i| i >= last)).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |shell, cx| {
+                            let closed = if let ShellState::Ready { tabs, .. } = &mut shell.state {
+                                tabs.close_tabs_to_side(true)
+                            } else {
+                                Vec::new()
+                            };
+                            shell.closed_tabs.record(closed);
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                }))
+                .separator()
+                // Add Bookmark (editorTab group, search/index.ts:346): the
+                // file opens, its caret line bookmarks.
+                .item(PopupMenuItem::new(add_bookmark).on_click({
+                    let weak = weak.clone();
+                    let path = path.clone();
+                    move |_, window, cx| {
+                        weak.update(cx, |shell, cx| {
+                            shell.tab_actions_menu = None;
+                            shell.open_editor(path.clone(), window, cx);
+                            if let Some(pane) = shell.ready_editor() {
+                                pane.update(cx, |pane, cx| pane.toggle_bookmark_at_caret(cx));
+                            }
+                        })
+                        .ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(copy_path).on_click({
+                    let path = path.clone();
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(
+                            path.to_string_lossy().to_string(),
+                        ));
+                    }
+                }))
+                .separator()
+                // The Split family (controller.ts:2752-2772): every row fires
+                // the wave-4 honest notice, the context menu's own Split arms.
+                .item(PopupMenuItem::new(split_right).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |shell, cx| shell.tab_split_notice(cx)).ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(split_and_move_right).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |shell, cx| shell.tab_split_notice(cx)).ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(split_down).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |shell, cx| shell.tab_split_notice(cx)).ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(split_and_move_down).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |shell, cx| shell.tab_split_notice(cx)).ok();
+                    }
+                }))
+                .separator()
+                .item(PopupMenuItem::new(if pinned { unpin } else { pin }).on_click({
+                    let weak = weak.clone();
+                    let path = path.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |shell: &mut Shell, cx| {
+                            if let ShellState::Ready { tabs, .. } = &mut shell.state {
+                                tabs.toggle_pin(&path.clone());
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(open_in_new_window).on_click({
+                    let weak = weak.clone();
+                    move |_, window, cx| {
+                        weak.update(cx, |shell, cx| {
+                            shell.tab_actions_menu = None;
+                            shell.tab_menu_notice("openInNewWindow", window, cx);
+                        })
+                        .ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(configure_tabs).on_click({
+                    let weak = weak.clone();
+                    move |_, _window, cx| {
+                        weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                            shell.tab_actions_menu = None;
+                            shell.open_settings_page(ide_gpui_shell::settings::model::PageId::Editor, window, cx);
+                        })
+                        .ok();
+                    }
+                }))
+                .separator()
+                .item(PopupMenuItem::new(reopen_closed).disabled(!has_closed).on_click({
+                    let weak = weak.clone();
+                    move |_, _window, cx| {
+                        weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                            shell.tab_actions_menu = None;
+                            let open: Vec<PathBuf> = if let ShellState::Ready { tabs, .. } = &shell.state {
+                                tabs.entries().iter().map(|e| e.path.clone()).collect()
+                            } else {
+                                Vec::new()
+                            };
+                            if let Some(path) = shell.closed_tabs.pop_closed_not_open(&open) {
+                                shell.open_editor(path, window, cx);
+                            }
+                        })
+                        .ok();
+                    }
+                }))
+                .separator()
+                // The path-bound tail (controller.ts:2798-2819's slice): Open In,
+                // Compare, File Color, then Local History / Git / Rename /
+                // Send to Agent / Override File Type.
+                .submenu_with_icon(None, open_in, _window, _cx, open_in_menu)
+                .item(PopupMenuItem::new(compare_with).on_click({
+                    let weak = weak.clone();
+                    let path = path.clone();
+                    move |_, _window, cx| {
+                        weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                            shell.tab_actions_menu = None;
+                            shell.tab_compare_with(path.clone(), window, cx);
+                        })
+                        .ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(compare_clipboard).on_click({
+                    let weak = weak.clone();
+                    let path = path.clone();
+                    move |_, _window, cx| {
+                        weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                            shell.tab_actions_menu = None;
+                            shell.tab_compare_with_clipboard(path.clone(), window, cx);
+                        })
+                        .ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(file_color.clone()).on_click({
+                    let weak = weak.clone();
+                    move |_, window, cx| {
+                        weak.update(cx, |shell, cx| {
+                            shell.tab_actions_menu = None;
+                            shell.tab_menu_notice("fileColor", window, cx);
+                        })
+                        .ok();
+                    }
+                }))
+                .separator()
+                // The path-bound tail (controller.ts:2798-2819's slice): Local
+                // History, Git, Rename, Send to Agent, Override File Type.
+                .submenu(file_menu_label, _window, _cx, file_menu);
+            menu
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.tab_actions_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.tab_actions_menu = Some(menu);
+        self.tab_actions_menu_at = position;
+        cx.notify();
+    }
+
+    /// The Split family's honest notice (W4-4's wording, the strip's own
+    /// context menu uses the same one).
+    fn tab_split_notice(&mut self, cx: &mut Context<Self>) {
+        ide_gpui_shell::notifications::notify(
+            NotificationLevel::Info,
+            &i18n::text_catalogs(cx).tx("Split editors are not available yet", &[]),
+            None,
+        );
+        self.refresh_notifications(cx);
+    }
+
+    /// A tab-menu row with no honest surface: the NotImplemented rule
+    /// (tree/mod.rs), `what` names the TS id.
+    fn tab_menu_notice(&mut self, what: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        let tx = i18n::text_catalogs(cx);
+        ide_gpui_shell::notifications::notify(
+            NotificationLevel::Info,
+            &tx.tx("Not available in this port", &[]),
+            Some(tx.tx("{what} is not available in this port yet", &[("what", what)])),
+        );
+        self.refresh_notifications(cx);
+    }
+
+    /// Rename File… (controller.ts:2814, project.rename): the shell's
+    /// refactor dialogs are symbol-keyed (RenameDialog), a file-level
+    /// rename has no surface yet, the honest notice.
+    fn tab_menu_notice_rename(&mut self, _path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_menu_notice("project.rename", window, cx);
+    }
+
+    /// The Git row (controller.ts:2807): the registry-run VCS ops on the
+    /// tab's file, the titlebar VCS menu's execute path. The file rides
+    /// the tree selection like run_titlebar_vcs_action's rows.
+    fn run_tab_git_menu(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let ShellState::Ready { tree, .. } = &self.state {
+            tree.update(cx, |tree, cx| tree.set_selected(path, cx));
+        }
+        let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot()).unwrap_or_default();
+        if let Err(e) = ide_gpui::platform::actions::execute_action(cx, "vcs.showHistory", &ctx) {
+            let _ = e;
+            self.tab_menu_notice("git", window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Open In › Project View (controller.ts:2849, navigate.selectIn):
+    /// the tree reveals the tab's path.
+    fn reveal_in_project_view(&mut self, path: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
+        if let ShellState::Ready { tree, .. } = &self.state {
+            tree.update(cx, |tree, cx| tree.select_opened(path, cx));
+        }
+    }
+
+    /// Compare With… (controller.ts:2811) on the tab's file: the tree
+    /// selection rides the tab's path, then the same chooser
+    /// diff_compare_with runs.
+    fn tab_compare_with(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let ShellState::Ready { tree, .. } = &self.state {
+            tree.update(cx, |tree, cx| tree.set_selected(path, cx));
+        }
+        self.diff_compare_with(window, cx);
+    }
+
+    /// Compare with Clipboard (controller.ts:2812) on the tab's file:
+    /// the tree selection rides the tab's path, then the shared
+    /// clipboard compare.
+    fn tab_compare_with_clipboard(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let ShellState::Ready { tree, .. } = &self.state {
+            tree.update(cx, |tree, cx| tree.set_selected(path, cx));
+        }
+        self.compare_with_clipboard(window, cx);
     }
 
     /// A Run-widget inline button's dispatch (run.run / run.debug /
@@ -12398,27 +12887,13 @@ impl Shell {
                     .item(PopupMenuItem::new(split_right).on_click({
                         let weak = menu_weak.clone();
                         move |_, _, cx| {
-                            weak.update(cx, |_, cx| {
-                                ide_gpui_shell::notifications::notify(
-                                    NotificationLevel::Info,
-                                    &i18n::text_catalogs(cx).tx("Split editors are not available yet", &[]),
-                                    None,
-                                );
-                            })
-                            .ok();
+                            weak.update(cx, |shell, cx| shell.tab_split_notice(cx)).ok();
                         }
                     }))
                     .item(PopupMenuItem::new(split_down).on_click({
                         let weak = menu_weak.clone();
                         move |_, _, cx| {
-                            weak.update(cx, |_, cx| {
-                                ide_gpui_shell::notifications::notify(
-                                    NotificationLevel::Info,
-                                    &i18n::text_catalogs(cx).tx("Split editors are not available yet", &[]),
-                                    None,
-                                );
-                            })
-                            .ok();
+                            weak.update(cx, |shell, cx| shell.tab_split_notice(cx)).ok();
                         }
                     }))
                 }
@@ -12438,6 +12913,55 @@ impl Shell {
                 .collect(),
             None => Vec::new(),
         };
+        // EditorArea.tsx EditorTabActions (711-751): the strip's trailing
+        // Split Right button (IconButton "split"), then the ⋯ (more)
+        // button whose popup is controller.ts tabMenu's full row set on
+        // the active tab.
+        if tabs.entries().iter().any(|e| e.active) {
+            let split_aria = i18n::text_catalogs(cx).tx("Split Right", &[]);
+            let more_aria = i18n::text_catalogs(cx).tx("Tab Actions", &[]);
+            strip = strip
+                .child(
+                    div()
+                        .id("tab-split-right")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(spacing.four))
+                        .ml(px(spacing.one))
+                        .rounded(px(IslandsTheme::RADIUS.selection))
+                        .aria_label(split_aria)
+                        .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                        .on_click(cx.listener(|shell, _: &ClickEvent, _, cx| {
+                            shell.tab_split_notice(cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .id("tab-actions-more")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(spacing.four))
+                        .ml(px(spacing.one))
+                        .rounded(px(IslandsTheme::RADIUS.selection))
+                        .aria_label(more_aria)
+                        .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                        .on_click(cx.listener(move |shell, event: &ClickEvent, window, cx| {
+                            let at = gpui_kit::Point { x: event.position().x, y: event.position().y };
+                            shell.open_tab_actions_menu(at, window, cx);
+                        }))
+                        .child(
+                            Label::new("\u{22ef}")
+                                .id("tab-actions-more-label")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_faint()),
+                        ),
+                );
+        }
         if !clipped.is_empty() {
             strip = strip.child(
                 div()
@@ -16006,6 +16530,33 @@ impl Shell {
                 self.focus_editor_after_dock_hide(window, cx);
                 cx.notify();
             }
+            // The tab strip's ⋯ popup's payload rows: the popup's own
+            // clicks run the same shell ops inline; the drain arm serves
+            // the same rows pushed from the queue (e.g. uitest).
+            A::TabMenu(row) => {
+                use ide_gpui_shell::actions::TabMenuAction;
+                match row {
+                    TabMenuAction::AddBookmark(path) => {
+                        self.open_editor(path, window, cx);
+                        if let Some(pane) = self.ready_editor() {
+                            pane.update(cx, |pane, cx| pane.toggle_bookmark_at_caret(cx));
+                        }
+                    }
+                    TabMenuAction::SplitMove(_) => self.tab_split_notice(cx),
+                    TabMenuAction::OpenInNewWindow => self.tab_menu_notice("openInNewWindow", window, cx),
+                    TabMenuAction::OverrideFileType(path) => {
+                        self.run_override_file_type(path, window, cx);
+                    }
+                    TabMenuAction::LocalHistory(path) => self.open_local_history(path, window, cx),
+                    TabMenuAction::Git(path) => self.run_tab_git_menu(path, window, cx),
+                    TabMenuAction::RevealInProjectView(path) => self.reveal_in_project_view(path, window, cx),
+                    TabMenuAction::RevealInFileManager(path) => self.reveal_in_file_manager(&path, cx),
+                    TabMenuAction::CompareWith(path) => self.tab_compare_with(path, window, cx),
+                    TabMenuAction::CompareWithClipboard(path) => self.tab_compare_with_clipboard(path, window, cx),
+                    TabMenuAction::RenameFile(_) => self.tab_menu_notice("project.rename", window, cx),
+                    TabMenuAction::SendToAgent(_) => self.tab_menu_notice("agents.sendToAgent", window, cx),
+                }
+            }
         }
     }
 
@@ -16508,6 +17059,10 @@ impl Render for Shell {
                     .when_some(self.gear_menu.clone(), |this, menu| {
                         let at = self.gear_menu_at;
                         this.child(div().id("gear-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
+                    .when_some(self.tab_actions_menu.clone(), |this, menu| {
+                        let at = self.tab_actions_menu_at;
+                        this.child(div().id("tab-actions-menu").absolute().top(at.y).left(at.x).child(menu))
                     })
                     .when_some(self.balloon_stack.clone(), |this, balloons| this.child(balloons))
                     .child(
@@ -17680,6 +18235,8 @@ fn main() {
             run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             gear_menu: None,
             gear_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            tab_actions_menu: None,
+            tab_actions_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             scratch_chooser: None,
                         recent_projects_popup: None,
                         scratch_recent: Vec::new(),
@@ -18603,6 +19160,8 @@ mod tests {
             run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             gear_menu: None,
             gear_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            tab_actions_menu: None,
+            tab_actions_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             trust_overlay: None,
             prompt_dialog: None,
             conflicts_dialog: None,

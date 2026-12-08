@@ -17,6 +17,7 @@ use crate::search_everywhere::SeCategory;
 use gpui_kit::App;
 use ide_dap::StepKind;
 use ide_gpui::platform::actions::{self, ActionSpec};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// The when clause every editor-scoped action shares, the TS registration's
@@ -972,6 +973,50 @@ pub enum ShellAction {
     /// toolwindow.hideAll (toolwindows/actions.ts:230): hide every docked
     /// tool window, the port's single-slot docks to None.
     HideAllToolWindows,
+    /// One file tab's context-menu row: the ops named at the drain. The
+    /// menu builder (main.rs tab_strip) resolves the tab's path; the id
+    /// family keeps the shell's keymap ids untouched, the payload rides
+    /// the variant.
+    TabMenu(TabMenuAction),
+}
+
+/// The per-tab menu's payload rows (controller.ts tabMenu:2694-2821), the
+/// items the tab strip's ⋯ popup runs. The Close/Pin/Reopen family reuses
+/// the keymap ids' arms; the path-bound rows carry their file and resolve
+/// through the same shell ops the keymap family uses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabMenuAction {
+    /// "Add Bookmark" (editorTab group, search/index.ts:346): open the
+    /// tab's file, bookmark its caret line.
+    AddBookmark(PathBuf),
+    /// "Split and Move Right/Down" (controller.ts:2758-2772): no splits in
+    /// the shell (wave 4's honest notice), the inert arm fires nothing.
+    SplitMove(bool),
+    /// "Open in New Window" (controller.ts:2789-2793): the shell owns one
+    /// window, the honest notice.
+    OpenInNewWindow,
+    /// "Override File Type" on the tab's file (OverrideFileTypePopup).
+    OverrideFileType(PathBuf),
+    /// "Local History" (controller.ts localHistoryMenu:2870): the path's
+    /// Local History tab.
+    LocalHistory(PathBuf),
+    /// "Git" (controller.ts:2807, gitMenuItems on the path): no per-file
+    /// Git menu surface yet, the honest notice.
+    Git(PathBuf),
+    /// "Open In › Project View" (controller.ts openInMenu:2849).
+    RevealInProjectView(PathBuf),
+    /// "Open In › " + the platform file manager (fileManagerName).
+    RevealInFileManager(PathBuf),
+    /// "Compare With…" (controller.ts:2811, diff.compareWith).
+    CompareWith(PathBuf),
+    /// "Compare with Clipboard" (controller.ts:2812).
+    CompareWithClipboard(PathBuf),
+    /// "Rename File…" (controller.ts:2814, project.rename): no rename-file
+    /// dialog in the shell, the honest notice.
+    RenameFile(PathBuf),
+    /// "Send to Agent" (agents.sendToAgent): no agent compose surface
+    /// keyed to a file, the honest notice.
+    SendToAgent(PathBuf),
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
