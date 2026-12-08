@@ -377,24 +377,41 @@ _browser slots), dialogs_render, panels (working copies format check
   literal run.* ids in the central registry). Protocol from VCS
   repeats: basis -> ruling -> fix rounds -> fresh quorum until
   certified, 30-min cadence armed (sched_ee45f701a47fe70f0c5aa372f66e9c9d).
-  FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
-  9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
-  attributable to the round-3 range: agent_automations pair (fails on
-  clean base too, squid-verified), ide-sdk virtualenv test
-  (deterministic, fails in isolation, ide-sdk untouched by our range),
-  fork_session flaky (passed on the quiet rerun). CLIPPY_EXIT=0.
-  KNOWN CATALOG DEBT (pre-existing at HEAD, verified by receiver sweep
-  2026-12-07): 66 en / 5 zh tx-receivers missing catalog keys
-  (stash/breakpoints/agents lanes — e.g. 'Pop Stash', 'View
-  Breakpoints', 'WIP', 'Press Enter to confirm', zh 'Name
-  <mail@example.com>'). NOT any single lane's defect; fold into a
-  small cleanup lane or per-lane going forward.
-  Inline-completion lane landed as c51bebb0f (ghost text via
-  lsp_inline_completion, six editor.inlineCompletion.* actions, kit
-  vendor wrappers pub(crate) workaround, en +6; zh restyle by the worker
-  reverted by the coordinator — keys already existed with different
-  wording). Gate at commit: fmt PASS, clippy 0, nextest 1342/1342,
-  locale 81 passed + known pre-existing zh script failure only.
+  RUN BASIS FOLDED (2026-12-08): quorum M/N/O (bat/bird/bug) converged
+  on 4/62 registry coverage — registered: run.chooseConfig
+  (actions/mod.rs:795), run.editConfigs (:804), run.rerun (:2335),
+  run.debug (:2566), all real chains, 0 broken. Ruled denominator:
+  62 distinct user-invocable run.* ids = 44 run/index.ts + 4 runTabs
+  - 6 services.tsx + 2 threadDump + 2 coverage + 4 profiler (prefix
+    ruling; N's 61 was an arithmetic slip — its own enumeration sums
+    62; M/O 56 = services or coverage+profiler scoped out, ruled IN).
+    MISSING 58 (8 with partial shell behavior, real chains preferred
+    there). O open questions recorded: ide-host/menu.rs:678-691
+    advertises 12 run ids unregistered in the shell; presets.json binds
+    ~13 run ids into nothing; run.debug held-config delta. Fold:
+    fold-basis.md. Fix lane DISPATCHED: builder (cat) in worktree
+    ../runfix1 (branch runfix1 at 3b02d6d67), 58 ids, real chains where
+    surfaces exist, inert+notice marks-precedent otherwise, gates
+    fmt/clippy/nextest, NO commit (coordinator commits+merges), then
+    round-2 fresh quorum vs the landed tip, denominator 62.
+    FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
+    9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
+    attributable to the round-3 range: agent_automations pair (fails on
+    clean base too, squid-verified), ide-sdk virtualenv test
+    (deterministic, fails in isolation, ide-sdk untouched by our range),
+    fork_session flaky (passed on the quiet rerun). CLIPPY_EXIT=0.
+    KNOWN CATALOG DEBT (pre-existing at HEAD, verified by receiver sweep
+    2026-12-07): 66 en / 5 zh tx-receivers missing catalog keys
+    (stash/breakpoints/agents lanes — e.g. 'Pop Stash', 'View
+    Breakpoints', 'WIP', 'Press Enter to confirm', zh 'Name
+    <mail@example.com>'). NOT any single lane's defect; fold into a
+    small cleanup lane or per-lane going forward.
+    Inline-completion lane landed as c51bebb0f (ghost text via
+    lsp_inline_completion, six editor.inlineCompletion.* actions, kit
+    vendor wrappers pub(crate) workaround, en +6; zh restyle by the worker
+    reverted by the coordinator — keys already existed with different
+    wording). Gate at commit: fmt PASS, clippy 0, nextest 1342/1342,
+    locale 81 passed + known pre-existing zh script failure only.
 
 Deferred keymap items on record:
 mouse shortcuts, IntelliJ XML import, JSON export, settings search
