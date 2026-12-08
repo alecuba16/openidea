@@ -968,3 +968,51 @@ hover/blur pause, ConfigChooser (mushroom), Lane L new-project wizard
 (plugin runtime absent), remote.connect (Tauri desktop_command), contributed
 titlebar widgets (features absent), SE Actions tab (omitted by design),
 Settings Sync Sync Now (Tauri desktop_command).
+
+## 2026-12-08 — UI element parity round, wave 3 (dialogs refactor, interpreters, frame polish, new-project wizard, tokio hotfix)
+
+Five lanes, all landed. Functionality phase closes here; phase 2 (style
+pass) starts from this tip.
+
+1. **Lane I, dialogs refactor** `0993b5e3f` (merge `507637961`) —
+   editor/refactor_dialogs.rs (move/copy/rename family helpers), settings
+   dialogs module with the OverrideFileTypePopup: picker over the tree's
+   selected file writing `files.fileTypeOverrides` via `settings_set`,
+   revert action clears it, current override marked, keyboard driven.
+   Actions `file.overrideFileType`, `file.revertFileTypeOverride`. Duplicate
+   interpreter dialogs stripped when lane J landed the same surface;
+   SettingsSyncPane deferred (no Sync page, op needs the frontend syncable
+   storage model).
+2. **Lane J, interpreters and JDK** `f3ff187a1` (merge `0af00020e`) —
+   interpreters module (AddInterpreter, InterpreterPaths, DownloadJdk
+   dialogs over sdk ops), breadcrumbs popup, editor toolbar widgets,
+   titlebar VCS widget rows. Merge union-resolved en/zh.json, Cargo.toml
+   (duplicate ide-sdk dep dropped), Cargo.lock.
+3. **Lane K, frame polish** `645c8f19d` (merge `f4d8eb1ac`) — statusbar
+   `vcs.statusBranch` becomes a button opening the branches popup via the
+   new `StatusbarClick` seam (ide-gpui pub API change, whole-crate gates
+   run), titlebar branch label with tooltip, balloon hover/blur pause,
+   ConfigChooser overlay (`run.chooseConfig`, fuzzy filter, Edit
+   Configurations row, picks via `RunPane::select_config`).
+4. **Lane L, new-project wizard** `1d915aab5` (merge `e2c547f49`) —
+   new_project wizard overlay over scaffold ops (11 files, +1914). Action
+   `file.newProject`, welcome button wired, main.rs mount.
+5. **Lane M, tokio startup-crash hotfix** `6d9469c85` (merge `908fba3be`) —
+   `vcs_branches` and the coordinator-folded siblings `vcs_stashes`,
+   `vcs_stage`, `vcs_stage_without_content` routed through `host.blocking()`
+   (4 sites, ops/vcs/commands.rs) instead of the ambient `blocking()` that
+   panics without a Tokio runtime at desktop startup. Runtime repro: baseline
+   exit 134 panic, fix exit 0.
+
+Merged-tip gates: fmt 0, clippy 0 (shell all-targets after each merge, plus
+ide-gpui and ide-host where touched), battery 9997 run / 9995 passed / 2
+failed (exactly the known pre-existing set: agent_automations pair member,
+ide-sdk virtualenv), 284 skipped.
+
+Phase-2 style census: 32 STYLE-ONLY rows from the four mapping censuses, 2
+verified already closed, 30 open (2 L, 8 M, 20 S). Proposed lanes 2A frame,
+2B editor chrome (E1 blame column is the L), 2C tool windows (T10-T13 named
+after triage: terminal toolbar chrome M, find pane density S, usages header
+metrics S, database grid chrome M), 2D dialogs with the centered-modal
+primitive built first (D2 ruling: convert the vcs overlays to scrim +
+centered framed panel, do not keep pane overlays).
