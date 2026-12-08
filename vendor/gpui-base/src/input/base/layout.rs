@@ -111,6 +111,10 @@ pub(super) struct LastLayout {
     /// line numbers, zero without a gutter decoration collection. Part of
     /// `line_number_width`.
     pub(super) gutter_decorations_width: Pixels,
+    /// Width reserved for the gutter annotation lane and its gap toward the
+    /// line numbers, zero while no annotation rows are set. Part of
+    /// `line_number_width`.
+    pub(super) gutter_annotations_width: Pixels,
     /// The buffer row that inline completion ghost lines follow, and their height.
     pub(super) ghost_lines: Option<(usize, Pixels)>,
     /// How many spacer rows stand above and below each laid-out row, in

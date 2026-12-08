@@ -7257,5 +7257,8 @@
   "Target: {path}": "Target: {path}",
   "Add a folder…": "Add a folder…",
   "Git branch: {head}": "Git branch: {head}",
-  "Current File": "Current File"
+  "Current File": "Current File",
+  "Today": "Today",
+  "Yesterday": "Yesterday",
+  "Cannot open file": "Cannot open file"
 }

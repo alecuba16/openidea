@@ -67,6 +67,7 @@ const GUTTER_ICON_SIZE: f32 = 0.6;
 const GUTTER_ICON_GAP: f32 = 0.2;
 /// Space between the gutter decoration strip and the line numbers.
 const GUTTER_DECORATION_GAP: Pixels = px(4.);
+const GUTTER_ANNOTATION_MIN_WIDTH: Pixels = px(16.);
 /// Height of the pill an empty gutter decoration paints on a line boundary.
 const GUTTER_BOUNDARY_MARK_HEIGHT: Pixels = px(8.);
 const MIN_OVERVIEW_RULER_MARK_HEIGHT: Pixels = px(6.);
@@ -901,6 +902,7 @@ fn line_number_column_width(last_layout: &LastLayout, folding: bool) -> Pixels {
     last_layout.line_number_width
         - last_layout.gutter_icon_width
         - last_layout.gutter_decorations_width
+        - last_layout.gutter_annotations_width
         - last_layout.gutter_gap
         - fold_column_width(folding)
 }
@@ -969,6 +971,19 @@ fn gutter_decorations_x(last_layout: &LastLayout, folding: bool, width: Pixels) 
         column_x + column_width - inset - width
     } else {
         column_x + inset
+    }
+}
+
+/// Return the x of the gutter annotation lane, `width` wide, relative to the
+/// input bounds. The lane sits outside the line numbers, toward the gutter's
+/// outer edge (the far side of the decoration strip).
+fn gutter_annotations_x(last_layout: &LastLayout, folding: bool, width: Pixels) -> Pixels {
+    let (numbers_x, numbers_width) = gutter_column(last_layout, folding, GutterColumn::LineNumbers);
+    let decorations_width = last_layout.gutter_decorations_width;
+    if last_layout.gutter_side.is_left() {
+        numbers_x - decorations_width - width
+    } else {
+        numbers_x + numbers_width + decorations_width
     }
 }
 
@@ -1981,8 +1996,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             line_number_width += FOLD_ICON_HITBOX_WIDTH
         }
 
+        let gutter_annotations_width =
+            if state.mode.line_number() { Self::gutter_annotations_width(state, style, window) } else { px(0.) };
+
         (
-            line_number_width + Self::gutter_decorations_width(state),
+            line_number_width
+                + Self::gutter_decorations_width(state)
+                + gutter_annotations_width,
             gap,
         )
     }
@@ -2005,6 +2025,41 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             .extras
             .gutter_decorations_width()
             .map_or(px(0.), |width| width + GUTTER_DECORATION_GAP)
+    }
+
+    /// Return the width reserved for the gutter annotation lane: the widest
+    /// label (shaped now, per frame, so font changes repaint correctly) plus
+    /// its gap, while line numbers are shown and annotation rows exist.
+    fn gutter_annotations_width(
+        state: &InputBaseState<M>,
+        style: &TextStyle,
+        window: &Window,
+    ) -> Pixels {
+        let Some(rows) = state.extras.gutter_annotations() else {
+            return px(0.);
+        };
+        let mut width = GUTTER_ANNOTATION_MIN_WIDTH;
+        for row in rows {
+            if row.label().is_empty() {
+                continue;
+            }
+            let run = TextRun {
+                len: row.label().len(),
+                font: style.font(),
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = window.text_system().shape_line(
+                row.label().clone(),
+                style.font_size.to_pixels(window.rem_size()),
+                &[run],
+                None,
+            );
+            width = width.max(shaped.width);
+        }
+        width + GUTTER_DECORATION_GAP
     }
 
     /// Layout shaped lines for whitespace indicators (space and tab).
@@ -3575,6 +3630,9 @@ pub(super) struct PrepaintState {
     spacer_texts: Vec<(Pixels, SharedString, Hsla)>,
     /// The inlay hint labels of the visible lines (painted at the line end).
     inlay_hints: Vec<crate::input::InlayHintRow>,
+    /// The gutter annotation lane's shaped rows: (top relative to the
+    /// content origin, background tint, ink, shaped label).
+    gutter_annotations: Vec<(Pixels, Option<Hsla>, Option<Hsla>, ShapedLine)>,
     // Inline completion rendering data
     /// Shaped ghost lines to paint after cursor row (completion lines 2+)
     ghost_lines: Vec<ShapedLine>,
@@ -3995,6 +4053,11 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             gutter_gap,
             gutter_icon_width: Self::gutter_icon_width(state, line_height),
             gutter_decorations_width: Self::gutter_decorations_width(state),
+            gutter_annotations_width: if state.mode.line_number() {
+                Self::gutter_annotations_width(state, &text_style, window)
+            } else {
+                px(0.)
+            },
             ghost_lines: None,
             spacer_rows,
             gutter_side,
@@ -4377,6 +4440,15 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         } else {
             None
         };
+        // The gutter annotation rows as owned copies: `state`'s borrow ends
+        // here, the shaping below needs `window`/`cx` mutably.
+        let gutter_annotation_rows: Vec<crate::input::GutterAnnotation> = if state.mode.line_number() {
+            state.extras.gutter_annotations().map_or(Vec::new(), |rows| rows.to_vec())
+        } else {
+            Vec::new()
+        };
+        let gutter_annotation_show = state.mode.line_number();
+        let gutter_annotation_ink_fallback = state.editor_style.muted_foreground;
 
         let hover_definition_hitbox = M::hover_definition_hitbox(state, window, cx);
         let indent_guides_path =
@@ -4425,6 +4497,43 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             ghost_rows,
             cx,
         );
+        // The gutter annotation lane: one label per visible row that has one,
+        // the ink the row carries or the muted gutter foreground. Tops are
+        // relative to the content origin, painted where the line numbers are.
+        let gutter_annotations = if gutter_annotation_show {
+            let rows: &[crate::input::GutterAnnotation] = &gutter_annotation_rows;
+            let by_row: std::collections::BTreeMap<usize, &crate::input::GutterAnnotation> =
+                rows.iter().map(|row| (row.row(), row)).collect();
+            last_layout
+                .row_extents()
+                .zip(last_layout.visible_buffer_lines.iter())
+                .filter_map(|((top, _), &buffer_line)| {
+                    let annotation = by_row.get(&buffer_line)?;
+                    if annotation.label().is_empty() && annotation.background().is_none() {
+                        return None;
+                    }
+                    let mut style = text_style.clone();
+                    style.color = annotation.ink().unwrap_or(gutter_annotation_ink_fallback);
+                    let run = TextRun {
+                        len: annotation.label().len(),
+                        font: style.font(),
+                        color: style.color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let shaped = window.text_system().shape_line(
+                        annotation.label().clone(),
+                        style.font_size.to_pixels(window.rem_size()),
+                        &[run],
+                        None,
+                    );
+                    Some((top, annotation.background(), annotation.ink(), shaped))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let line_decoration_layout =
             self.layout_line_decorations(original_x, &bounds, &last_layout, cx);
         let hitbox = window.insert_hitbox(input_bounds, HitboxBehavior::Normal);
@@ -4575,6 +4684,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             spacer_backgrounds,
             spacer_texts,
             inlay_hints,
+            gutter_annotations,
             ghost_first_line,
             ghost_lines,
             ghost_lines_height,
@@ -4987,6 +5097,41 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     y + prepaint.line_number_baseline_offset,
                 );
                 _ = line_no.paint(p, line_height, TextAlign::Left, None, window, cx);
+            }
+
+            // The gutter annotation lane, left of the numbers: each row's
+            // tint first, then its label, right-aligned toward the numbers
+            // the way the numbers themselves are.
+            if !prepaint.gutter_annotations.is_empty() {
+                let last_layout = &prepaint.last_layout;
+                let lane_width = last_layout.gutter_annotations_width - GUTTER_DECORATION_GAP;
+                let lane_x =
+                    input_bounds.origin.x + gutter_annotations_x(last_layout, folding, lane_width);
+                for (top, background, _ink, label) in &prepaint.gutter_annotations {
+                    let top = *top;
+                    let y = origin.y + top;
+                    if let Some(background) = background {
+                        window.paint_quad(fill(
+                            Bounds::new(point(lane_x, y), size(lane_width, line_height)),
+                            *background,
+                        ));
+                    }
+                    if label.width > px(0.) {
+                        let x = if last_layout.gutter_side.is_left() {
+                            lane_x + lane_width - label.width
+                        } else {
+                            lane_x
+                        };
+                        _ = label.paint(
+                            point(x, y + prepaint.line_number_baseline_offset),
+                            line_height,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                }
             }
         }
 

@@ -2,6 +2,7 @@
 //! kit code editor. Keeps the host document in sync with every edit batch,
 //! like the React frontend's live CM6 change forwarding.
 
+pub mod blame_column;
 pub mod breadcrumbs;
 pub mod code_actions;
 pub mod completion;
@@ -2336,6 +2337,7 @@ impl EditorPane {
                     return;
                 }
                 pane.blame_lines = lines;
+                pane.apply_blame_column(cx);
                 cx.notify();
             });
         }));
@@ -2345,6 +2347,25 @@ impl EditorPane {
     /// `lines[caret.number - 1]`). None while unloaded or past the end.
     pub fn blame_at_caret(&self) -> Option<ide_vcs::BlameLine> {
         self.blame_lines.get(self.cursor.line as usize).cloned()
+    }
+
+    /// The annotate column (blame.ts's gutter): the file's blame as the
+    /// editor's gutter annotation lane, re-applied whenever blame reloads.
+    /// The pretty-day buckets go through the catalog like formatPrettyDay;
+    /// uncommitted lines keep the spacer's empty row. No lane while blame
+    /// is empty (the lane hides itself).
+    pub fn apply_blame_column(&mut self, cx: &mut Context<Self>) {
+        let Some(kit) = self.kit_editor().cloned() else { return };
+        if self.blame_lines.is_empty() {
+            kit.update(cx, |state, cx| state.set_gutter_annotations(Vec::new(), cx));
+            return;
+        }
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
+        let catalogs = ide_gpui::platform::i18n::text_catalogs(cx);
+        let today = catalogs.tx("Today", &[]);
+        let yesterday = catalogs.tx("Yesterday", &[]);
+        let rows = blame_column::annotation_rows(&self.blame_lines, &today, &yesterday, &theme);
+        kit.update(cx, |state, cx| state.set_gutter_annotations(rows, cx));
     }
 
     /// Whether the inline blame strip shows (inlineBlame.ts enabled(): a
@@ -4774,23 +4795,35 @@ impl Render for EditorPane {
         match &self.state {
             PaneState::Loading => pane.child(
                 div()
+                    .id("editor-loading")
                     .flex_1()
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
-                    .text_color(theme.ink_muted())
+                    .gap_2()
+                    .p_6()
+                    .text_color(theme.palette.fg_subtle)
                     .child(Label::new(i18n::text_catalogs(cx).tx("Loading…", &[]))),
             ),
             PaneState::Failed(message) => pane.child(
+                // TextEditorHost's error arm: EmptyState's centred grey
+                // title + body pair (the aria-busy mount would carry a
+                // spinner; the shell keeps the plain label).
                 div()
+                    .id("editor-failed")
                     .flex_1()
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
-                    .text_color(theme.danger())
+                    .gap_2()
+                    .p_6()
+                    .text_color(theme.palette.fg_muted)
+                    .child(Label::new(i18n::text_catalogs(cx).tx("Cannot open file", &[])))
                     .child(Label::new(message.clone())),
             ),
-            PaneState::Ready { editor, .. } => {
+            PaneState::Ready { editor, doc, .. } => {
                 // .findContainer sits above the editor (EditorArea.tsx, the
                 // strip before the code in the flex column) while the
                 // engine session is active; find_strip.rs owns the paint.
@@ -4815,9 +4848,16 @@ impl Render for EditorPane {
                 // supportsTransactions, disabled while a run goes).
                 let console_strip = self.console_strip(&theme, cx);
                 // StatusItems.tsx CodeBreadcrumbs: the symbol path at the
-                // caret, above every other inline strip.
-                let breadcrumb_strip =
-                    self.breadcrumb_crumbs().map(|crumbs| breadcrumbs::render_strip(&crumbs, &theme, cx));
+                // caret, `editor.breadcrumbs.placement` decides above every
+                // other inline strip (top) or below the code (bottom, the
+                // default), gated by show + disabledLanguages.
+                let settings = ide_host::ops::project::settings_get(&self.host, WindowRegistry::MAIN);
+                let breadcrumbs = &settings.editor.breadcrumbs;
+                let breadcrumbs_bottom = breadcrumbs.placement == "bottom";
+                let breadcrumb_crumbs = (breadcrumbs.show
+                    && !breadcrumbs.disabled_languages.contains(&doc.language.to_string()))
+                .then(|| self.breadcrumb_crumbs())
+                .flatten();
                 // signature.ts:122-189 signatureTooltip: the popup above the
                 // caret while the state is open and the editor holds focus.
                 // Anchored from the kit's prepaint caret geometry (the kit's
@@ -4872,7 +4912,13 @@ impl Render for EditorPane {
                         .flex()
                         .flex_col()
                         .relative()
-                        .children(breadcrumb_strip)
+                        .children(if breadcrumbs_bottom {
+                            None
+                        } else {
+                            breadcrumb_crumbs
+                                .as_ref()
+                                .map(|crumbs| breadcrumbs::render_strip(crumbs, &theme, cx))
+                        })
                         .children(merge_strip)
                         .children(console_strip)
                         .children(strip)
@@ -4899,6 +4945,13 @@ impl Render for EditorPane {
                         )
                         .children(signature_popup)
                         .children(execution_banner)
+                        .children(if breadcrumbs_bottom {
+                            breadcrumb_crumbs
+                                .as_ref()
+                                .map(|crumbs| breadcrumbs::render_strip(crumbs, &theme, cx))
+                        } else {
+                            None
+                        })
                         .children(
                             blame_texts.map(|(label, clickable)| self.blame_strip(&theme, ty, label, clickable, cx)),
                         )

@@ -394,6 +394,10 @@ impl crate::input::InputExtras for super::EditorExtras {
         self.gutter_decorations.intersecting(&[range])
     }
 
+    fn gutter_annotations(&self) -> Option<&[super::GutterAnnotation]> {
+        (!self.gutter_annotations.rows.is_empty()).then_some(&self.gutter_annotations.rows)
+    }
+
     fn overview_ruler_decorations(&self) -> Vec<&super::OverviewRulerDecoration> {
         self.overview_ruler_decorations.iter().flatten().collect()
     }

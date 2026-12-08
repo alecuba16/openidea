@@ -34,6 +34,7 @@ use crate::input::{
     GutterDecoration, HighlightStyleResolver, InputEdit, InputHighlighter, LineDecoration,
     OverviewRulerDecoration, RangeDecoration, SyntaxContext, TextDecoration,
 };
+use super::decorations::{GutterAnnotation, GutterAnnotations};
 use crate::input::{HoverPopoverState, Lsp};
 use gpui::Task;
 
@@ -106,6 +107,11 @@ pub trait InputExtras: Default + 'static {
     /// order. An empty decoration touches the range when it lies inside it.
     fn gutter_decorations(&self, _range: std::ops::Range<usize>) -> Vec<&GutterDecoration> {
         Vec::new()
+    }
+
+    /// The gutter annotation lane's rows, or `None` while the lane is empty.
+    fn gutter_annotations(&self) -> Option<&[GutterAnnotation]> {
+        None
     }
 
     /// Return all overview ruler decorations in paint order.
@@ -475,6 +481,7 @@ pub struct EditorExtras {
     pub(crate) range_decorations: DecorationCollections<RangeDecoration>,
     pub(crate) gutter_decorations: DecorationCollections<GutterDecoration>,
     pub(crate) gutter_decorations_width: gpui::Pixels,
+    pub(crate) gutter_annotations: GutterAnnotations,
     pub(crate) overview_ruler_decorations: DecorationCollections<OverviewRulerDecoration>,
     pub(crate) line_decorations: LineDecorationProviders,
     pub(crate) spacer_provider: Option<Rc<dyn SpacerProvider>>,
@@ -494,6 +501,7 @@ impl Default for EditorExtras {
             range_decorations: DecorationCollections::default(),
             gutter_decorations: DecorationCollections::default(),
             gutter_decorations_width: gpui::px(3.),
+            gutter_annotations: GutterAnnotations::default(),
             overview_ruler_decorations: DecorationCollections::default(),
             line_decorations: LineDecorationProviders::default(),
             spacer_provider: None,
