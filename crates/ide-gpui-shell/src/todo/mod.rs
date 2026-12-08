@@ -108,24 +108,40 @@ pub fn clean_text(text: &str) -> String {
         .to_string()
 }
 
+/// UTF-16 column to byte index, the boundary-safe way to slice line text
+/// built from ide-search ranges (AGENTS.md: IPC offsets are UTF-16).
+fn utf16_to_char(text: &str, utf16_col: u32) -> usize {
+    let mut units = 0u32;
+    for (idx, c) in text.char_indices() {
+        if units >= utf16_col {
+            return idx;
+        }
+        units += c.len_utf16() as u32;
+    }
+    text.len()
+}
+
 /// itemsFromMatches (todo.ts): a file's search matches become TODO items
 /// when the matched keyword is one of the configured ones and, commentsOnly,
 /// its prefix looks like a comment.
 pub fn items_from_matches(path: &Path, file: &ide_search::FileMatches) -> Vec<TodoItem> {
     let mut out = Vec::new();
     for lm in &file.matches {
-        for (start, end) in &lm.ranges {
-            let matched = &lm.text[(*start as usize)..(*end as usize)];
+        for (start_u16, end_u16) in &lm.ranges {
+            // Ranges are UTF-16 columns (ide-search LineMatch), not byte
+            // offsets: convert before slicing or multibyte text panics.
+            let (start, end) = (utf16_to_char(lm.text.as_str(), *start_u16), utf16_to_char(lm.text.as_str(), *end_u16));
+            let matched = &lm.text[start..end];
             let Some(keyword) = DEFAULT_KEYWORDS.iter().find(|k| **k == matched) else { continue };
-            if !looks_like_comment(&lm.text[..(*start as usize)]) {
+            if !looks_like_comment(&lm.text[..start]) {
                 continue;
             }
             out.push(TodoItem {
                 path: path.to_path_buf(),
                 line: lm.line,
-                col: lm.text_offset + *start,
+                col: lm.text_offset + *start_u16,
                 keyword: keyword.to_string(),
-                text: clean_text(&lm.text[(*start as usize)..]),
+                text: clean_text(&lm.text[start..]),
             });
         }
     }
@@ -441,5 +457,29 @@ mod tests {
         assert_eq!(flat[0].line, 3);
         assert_eq!(flat[1].line, 9);
         assert_eq!(flat[2].line, 1);
+    }
+
+    #[test]
+    fn items_from_matches_slices_utf16_offsets_on_multibyte_text() {
+        // TODO preceded by CJK text: the keyword's UTF-16 columns do not land on
+        // byte boundaries, the crash repro (todo/mod.rs:118 panicked inside 内).
+        let text = "// 内部 TODO 修正";
+        let keyword_start_u16 = "// 内部 ".encode_utf16().count() as u32;
+        let keyword_end_u16 = keyword_start_u16 + "TODO".encode_utf16().count() as u32;
+        let lm = ide_search::LineMatch {
+            line: 0,
+            text: text.to_string(),
+            ranges: vec![(keyword_start_u16, keyword_end_u16)],
+            text_offset: 0,
+        };
+        let file = ide_search::FileMatches {
+            path: PathBuf::from("/p/a.rs").into(),
+            rel_path: "a.rs".into(),
+            matches: vec![lm],
+        };
+        let items = items_from_matches(Path::new("/p/a.rs"), &file);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].keyword, "TODO");
+        assert_eq!(items[0].text, "TODO 修正");
     }
 }
