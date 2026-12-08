@@ -7264,5 +7264,16 @@
   "No TODO items found": "No TODO items found",
   "Search settings": "Search settings",
   "Settings scope": "Settings scope",
-  "No settings found": "No settings found"
+  "No settings found": "No settings found",
+  "(does not exist)": "(does not exist)",
+  "(deleted)": "(deleted)",
+  "Changed files": "Changed files",
+  "Custom colour": "Custom colour",
+  "Image": "Image",
+  "Loading": "Loading",
+  "Resize": "Resize",
+  "Resolve…": "Resolve…",
+  "Usages": "Usages",
+  "new remote branch": "new remote branch",
+  "Cannot access the clipboard": "Cannot access the clipboard"
 }

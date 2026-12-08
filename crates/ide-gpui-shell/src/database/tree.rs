@@ -1314,6 +1314,16 @@ impl Render for DatabaseTree {
                         .text_size(px(IslandsTheme::TYPOGRAPHY.fs_ui))
                         .text_color(theme.ink_muted()),
                 )
+                // Spinner.tsx's role=status live region (DatabaseTree.tsx).
+                .child(
+                    gpui_kit::component::live_region::LiveRegion::new(
+                        "db-loading-live",
+                        i18n::text_catalogs(cx).tx("Loading", &[]),
+                    )
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden(),
+                )
                 .into_any_element()
         } else if let Some(error) = error {
             div()
