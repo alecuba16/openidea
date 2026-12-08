@@ -48,6 +48,9 @@ pub struct Notification {
     pub level: NotificationLevel,
     pub title: String,
     pub body: Option<String>,
+    /// `time`, notificationStore.ts:194: Date.now() at push; the timeline
+    /// row shows its local HH:MM (Notifications.tsx timeLabel).
+    pub time: u64,
     pub read: bool,
     /// Whether the balloon stack still shows it (dismissBalloon flips it
     /// false; the history row keeps living in the store).
@@ -93,11 +96,16 @@ impl NotificationStore {
         suppress_group_action: bool,
     ) -> Notification {
         self.next_id += 1;
+        let time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
         let notification = Notification {
             id: self.next_id,
             level,
             title,
             body,
+            time,
             read: level != NotificationLevel::Error,
             balloon: true,
             actions,
@@ -513,13 +521,22 @@ pub enum NotificationsEvent {
 
 impl EventEmitter<NotificationsEvent> for NotificationsToolWindow {}
 
-/// The Notifications tool window (Notifications.tsx): newest first, unread
-/// marker, Mark All Read and Clear.
+/// The Notifications tool window (Notifications.tsx): Timeline header
+/// with Clear All, newest first with HH:MM times, per-entry actions and
+/// Dismiss, the default agent's model picker, Mark All Read.
 pub struct NotificationsToolWindow {
     theme: IslandsTheme,
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
     selected: usize,
+    /// The default agent's provider id and model option
+    /// (`agent_providers`, `agents.defaultAgent`), once loaded.
+    model_provider: Option<String>,
+    model_option: Option<ide_agent::AgentConfigOption>,
+    /// The model choice's name shown on the chip (`agents.defaults`).
+    model_picked: Option<String>,
+    model_loading: bool,
+    _load: Option<gpui_kit::Task<()>>,
 }
 
 impl NotificationsToolWindow {
@@ -529,6 +546,11 @@ impl NotificationsToolWindow {
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
             selected: 0,
+            model_provider: None,
+            model_option: None,
+            model_picked: None,
+            model_loading: false,
+            _load: None,
         };
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|pane, cx| {
             pane.theme = ide_gpui::platform::theme::theme(cx).clone();
@@ -545,6 +567,130 @@ impl NotificationsToolWindow {
 
     pub fn is_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
         self.focus_handle.contains_focused(window, cx)
+    }
+
+    /// Loads the default agent's model picker data (AgentList.tsx
+    /// AgentDefaults): `agent_providers` for the model option and values,
+    /// `agents.defaultAgent` picks the provider (the first installed one
+    /// when unset), `agents.defaults.<provider>.<option>` the choice. Host
+    /// op + settings read run on the host runtime; only the latest load
+    /// lands.
+    pub fn load_model_picker(&mut self, cx: &mut Context<Self>) {
+        if self._load.is_some() {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self.model_loading = true;
+        cx.notify();
+        self._load = Some(cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    let providers =
+                        ide_host::ops::agent::agent_providers(&host, ide_gpui::platform::window::WindowRegistry::MAIN)
+                            .await?;
+                    let settings = ide_host::ops::project::settings_get_global(&host);
+                    Ok::<_, ide_core::IdeError>((providers, settings))
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            let _ = this.update(cx, |pane, cx| {
+                pane.model_loading = false;
+                pane._load = None;
+                if let Ok((providers, settings)) = result {
+                    let provider = providers
+                        .iter()
+                        .find(|p| !settings.agents.default_agent.is_empty() && p.id == settings.agents.default_agent)
+                        .or_else(|| providers.iter().find(|p| p.installed))
+                        .or_else(|| providers.first());
+                    pane.model_provider = provider.map(|p| p.id.clone());
+                    pane.model_option = provider
+                        .and_then(|p| p.config.iter().find(|o| o.category.as_deref() == Some("model")).cloned());
+                    let option = pane.model_option.as_ref();
+                    pane.model_picked = provider
+                        .zip(option)
+                        .and_then(|(p, o)| settings.agents.defaults.get(&p.id).and_then(|m| m.get(&o.id)))
+                        .cloned()
+                        .or_else(|| option.and_then(|o| o.current.clone()));
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Writes the default model choice (AgentList.tsx `choose`):
+    /// `agents.defaults.<provider>.<option>` in user settings, the same
+    /// settings_set path Don't Show Again uses.
+    fn pick_model(&mut self, value: &str, cx: &mut Context<Self>) {
+        let Some(provider) = self.model_provider.clone() else { return };
+        let Some(option) = self.model_option.as_ref() else { return };
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let key = format!("agents.defaults.{provider}.{}", option.id);
+        let value = value.to_owned();
+        self.model_picked =
+            option.values.iter().find(|v| v.value == value).map(|v| v.name.clone()).or_else(|| Some(value.clone()));
+        cx.notify();
+        runtime.spawn_blocking(move || {
+            let _ = ide_host::ops::project::settings_set(
+                &host,
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                ide_workspace::settings::SettingsScope::Global,
+                key,
+                format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"")),
+            );
+        });
+    }
+
+    /// The model picker chip (the census' picker over the default agent's
+    /// values): `Model: <name>`, click cycles the provider's values
+    /// (nextValue, composerModel.ts:704 - HomePane's chip pattern). Only
+    /// a provider with a model option renders a chip.
+    fn model_chip(&self, cx: &Context<Self>) -> Option<gpui_kit::gpui::AnyElement> {
+        let option = self.model_option.as_ref()?;
+        if option.values.is_empty() {
+            return None;
+        }
+        let theme = &self.theme;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let shown = self
+            .model_picked
+            .as_deref()
+            .and_then(|value| option.values.iter().find(|v| v.value == value).map(|v| v.name.clone()))
+            .or_else(|| self.model_picked.clone())
+            .unwrap_or_else(|| tx.tx("Default", &[]).to_string());
+        let label = format!("{}: {}", tx.tx("Model", &[]), shown);
+        let values: Vec<(String, String)> = option.values.iter().map(|v| (v.value.clone(), v.name.clone())).collect();
+        Some(
+            div()
+                .id("notifications-model")
+                .role(Role::Button)
+                .tab_index(0)
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(20.0))
+                .px(px(IslandsTheme::SPACING.one))
+                .rounded(px(IslandsTheme::RADIUS.control))
+                .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                .aria_label(label.clone())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    // Shift+Tab / click: the value after the current one.
+                    let current = this.model_picked.clone();
+                    let at =
+                        current.as_deref().and_then(|c| values.iter().position(|(value, _)| value == c)).unwrap_or(0);
+                    let next = values[(at + 1) % values.len()].0.clone();
+                    this.pick_model(&next, cx);
+                }))
+                .child(
+                    Label::new(label)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_secondary()),
+                )
+                .into_any_element(),
+        )
     }
 
     fn items(&self) -> Vec<Notification> {
@@ -591,6 +737,22 @@ impl NotificationsToolWindow {
         };
         let title = item.title.clone();
         let body = item.body.clone();
+        let time = time_label(item.time);
+        // notificationActions (Notifications.tsx:47-53): the notification's
+        // own rows, then Don't Show Again for its group; Toast's onClose is
+        // the row's Dismiss (removeNotification).
+        let host = ide_gpui::platform::ipc::host(cx);
+        let mut action_rows: Vec<(String, std::sync::Arc<dyn Fn() + Send + Sync>)> =
+            item.actions.iter().map(|a| (a.label.clone(), a.run.clone())).collect();
+        if can_suppress(item, &host) {
+            let group = item.group.clone();
+            action_rows.push((
+                i18n::text_catalogs(cx).tx("Don't Show Again", &[]).to_string(),
+                std::sync::Arc::new(move || suppress_group(&group, host.clone())),
+            ));
+        }
+        let dismiss_label = i18n::text_catalogs(cx).tx("Dismiss", &[]);
+        let has_actions = !action_rows.is_empty();
         div()
             .id(("notification-row", index))
             .role(Role::ListItem)
@@ -613,6 +775,7 @@ impl NotificationsToolWindow {
                 div()
                     .id(("notification-level", index))
                     .flex_none()
+                    .mt(px(spacing.one_half))
                     .size(px(8.0))
                     .rounded_full()
                     .bg(level_ink)
@@ -624,6 +787,7 @@ impl NotificationsToolWindow {
                     .flex()
                     .flex_col()
                     .min_w_0()
+                    .flex_1()
                     .child(
                         Label::new(title)
                             .font_family(typography.font_ui)
@@ -635,24 +799,113 @@ impl NotificationsToolWindow {
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_ui))
                             .text_color(theme.ink_muted())
-                    })),
+                    }))
+                    // The row's action buttons (Toast's actions): each runs
+                    // its closure; Dismiss (onClose) removes the row.
+                    .when(has_actions, |row| {
+                        row.child(
+                            div()
+                                .id(("notification-row-actions", index))
+                                .flex()
+                                .flex_wrap()
+                                .mt(px(spacing.one_half))
+                                .gap(px(spacing.one))
+                                .children(
+                                    action_rows
+                                        .iter()
+                                        .map(|(label, run)| {
+                                            let run = run.clone();
+                                            let label = label.clone();
+                                            div()
+                                                .id(("notification-row-action", index))
+                                                .role(Role::Button)
+                                                .tab_index(0)
+                                                .flex_none()
+                                                .h(px(20.0))
+                                                .px(px(spacing.one + spacing.half))
+                                                .flex()
+                                                .items_center()
+                                                .rounded(px(IslandsTheme::RADIUS.small))
+                                                .bg(theme.palette.bg_stripe_hover)
+                                                .hover(|s| s.bg(theme.palette.bg_stripe_selected))
+                                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                    let _ = global_store().lock().map(|mut store| store.dismiss(id));
+                                                    this.selected =
+                                                        this.selected.min(this.items().len().saturating_sub(1));
+                                                    cx.notify();
+                                                    run();
+                                                }))
+                                                .child(
+                                                    Label::new(label)
+                                                        .font_family(typography.font_ui)
+                                                        .text_size(px(typography.fs_small))
+                                                        .text_color(theme.ink_secondary()),
+                                                )
+                                        })
+                                        .collect::<Vec<_>>(),
+                                ),
+                        )
+                    }),
             )
-            .when(!item.read, |s| {
-                s.child(
-                    div().id(("notification-unread", index)).flex_1().child(
+            .child(
+                div()
+                    .id(("notification-row-tail", index))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(spacing.one))
+                    .child(
+                        Label::new(time)
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint()),
+                    )
+                    .child(
                         div()
-                            .id(("notification-unread-dot", index))
-                            .ml_auto()
+                            .id(("notification-dismiss", index))
+                            .role(Role::Button)
+                            .tab_index(0)
                             .flex_none()
-                            .size(px(8.0))
-                            .rounded_full()
-                            .bg(theme.accent())
-                            .aria_label(i18n::text_catalogs(cx).tx("Unread", &[])),
-                    ),
-                )
-            })
+                            .px(px(spacing.one))
+                            .rounded(px(IslandsTheme::RADIUS.small))
+                            .aria_label(dismiss_label.clone())
+                            .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                let _ = global_store().lock().map(|mut store| store.dismiss(id));
+                                this.selected = this.selected.min(this.items().len().saturating_sub(1));
+                                cx.notify();
+                            }))
+                            .child(
+                                Label::new(dismiss_label)
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink_muted()),
+                            ),
+                    )
+                    .when(!item.read, |s| {
+                        s.child(
+                            div()
+                                .id(("notification-unread", index))
+                                .flex_none()
+                                .size(px(8.0))
+                                .rounded_full()
+                                .bg(theme.accent())
+                                .aria_label(i18n::text_catalogs(cx).tx("Unread", &[])),
+                        )
+                    }),
+            )
             .into_any_element()
     }
+}
+
+/// timeLabel (Notifications.tsx:21-24): the notification's local HH:MM.
+fn time_label(time_ms: u64) -> String {
+    jiff::Timestamp::from_millisecond(time_ms as i64)
+        .map(|ts| {
+            let zoned = ts.to_zoned(jiff::tz::TimeZone::system());
+            format!("{:02}:{:02}", zoned.hour(), zoned.minute())
+        })
+        .unwrap_or_default()
 }
 
 fn level_label(level: NotificationLevel, cx: &gpui_kit::App) -> String {
@@ -669,6 +922,11 @@ impl Render for NotificationsToolWindow {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
+        // The model picker loads once (its data is settings+registry, not
+        // per-render); a first render with no data arms the load.
+        if self.model_option.is_none() && !self.model_loading {
+            self.load_model_picker(cx);
+        }
         let tx = i18n::text_catalogs(cx);
         let items = self.items();
         let unread = self.unread_count();
@@ -712,6 +970,11 @@ impl Render for NotificationsToolWindow {
                                 .text_color(theme.ink_muted()),
                         ),
                     )
+                    // The model picker chip (the census' Auto/Default/…
+                    // picker): the default agent's model, click cycles
+                    // (HomePane's chip pattern; registration asks give it
+                    // an action id later).
+                    .children(self.model_chip(cx))
                     .child(
                         div()
                             .id("notifications-mark-all")
@@ -755,9 +1018,30 @@ impl Render for NotificationsToolWindow {
                             ),
                     ),
             )
+            // The timeline list (Notifications.tsx timelineHeader + ol):
+            // one heading row over the entries, newest first.
+            .child(
+                div()
+                    .id("notifications-timeline-header")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(spacing.two))
+                    .px(px(spacing.two))
+                    .h(px(ROW_HEIGHT))
+                    .child(
+                        Label::new(tx.tx("Timeline", &[]))
+                            .id("notification-timeline")
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_muted()),
+                    ),
+            )
             .child(
                 div()
                     .id("notifications-list")
+                    .role(Role::List)
+                    .aria_label(tx.tx("Timeline", &[]))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -937,6 +1221,26 @@ mod tests {
         assert!(!item.suppress_group_action);
         (item.actions[0].run)();
         assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn push_stamps_a_time() {
+        let mut store = NotificationStore::new();
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        store.push(NotificationLevel::Info, "timed".into(), None, Vec::new(), DEFAULT_GROUP.to_string(), true);
+        let after = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let time = store.items()[0].time;
+        assert!(time >= before && time <= after);
+        // timeLabel shape: HH:MM of the local zone.
+        let label = time_label(time);
+        assert_eq!(label.len(), 5);
+        assert_eq!(label.as_bytes()[2], b':');
     }
 
     #[test]
