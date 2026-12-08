@@ -611,6 +611,9 @@ pub enum ShellAction {
     DebugResetFrame,
     DebugSmartStepInto,
     DebugForceStepOver,
+    /// Force Step Into (actions.ts:1151): DAP has no ignore-filters flag,
+    /// so the body is a plain step into, the same honesty the TS keeps.
+    DebugForceStepInto,
     DebugStepInstruction(StepKind),
     DebugRerun,
     DebugShowExecutionPoint,
@@ -3625,6 +3628,16 @@ fn install_debug(cx: &App) {
     register(
         cx,
         spec(
+            "debug.forceStepInto",
+            "Force Step Into",
+            Some("debugSessionPaused"),
+            None,
+            ShellAction::DebugForceStepInto,
+        ),
+    );
+    register(
+        cx,
+        spec(
             "debug.stepOverInstruction",
             "Step Over Instruction",
             Some("debugSessionPaused"),
@@ -3749,15 +3762,13 @@ fn install_debug(cx: &App) {
     // 1147, 1316-1405, 1435, 1493, 1504): the store has no temporary
     // flag, the disassembly page, the variables/watches focus surfaces,
     // the memory view, the focused-view history walk nor the value hint;
-    // forceStepInto registers beside them (DAP has no ignore-filters
-    // flag, the TS body is the adapter-filter report).
+    // forceStepInto is a full spec above (the pane's More menu shows it).
     for (id, title, when) in [
         ("debug.showDisassembly", "Show Disassembly", Some("debugSessionActive")),
-        // forceStepInto and setValue carry TS when `paused` (actions.ts:1151/
-        // :1209 — `debugSessionPaused && !debugStreamTracing`; the port has no
+        // setValue carries TS when `paused` (actions.ts:1209:
+        // `debugSessionPaused && !debugStreamTracing`; the port has no
         // stream tracing, so bare `debugSessionPaused`), setValue plus
         // keyWhen debugVariablesFocus (:1208).
-        ("debug.forceStepInto", "Force Step Into", Some("debugSessionPaused")),
         ("debug.toggleTemporaryBreakpoint", "Toggle Temporary Line Breakpoint", None),
         ("debug.toggleMethodBreakpoint", "Toggle Method Breakpoint", None),
         ("debug.toggleFieldWatchpoint", "Toggle Field Watchpoint", None),
@@ -4261,6 +4272,44 @@ fn install_database(cx: &App) {
         ),
     );
     register(cx, hidden_spec_gated("db.showTableComments", "Show Table Comments", "projectOpen", "databaseViewFocus"));
+}
+
+/// One More (⋮) menu row (DebugToolWindow.tsx's MORE_ITEMS, :93-108): the
+/// action the row queues, or a separator.
+#[derive(Clone, Debug)]
+pub struct DebugMoreItem {
+    pub action: ShellAction,
+    pub title: &'static str,
+    pub separator: bool,
+}
+
+/// The debugger toolbar's More menu rows, the TS MORE_ITEMS list
+/// verbatim (DebugToolWindow.tsx:93-108; the js profile rows are
+/// page-scoped extras the shell has no js-page surface for).
+fn debug_more_item(action: ShellAction, title: &'static str) -> DebugMoreItem {
+    DebugMoreItem { action, title, separator: false }
+}
+
+fn debug_more_separator() -> DebugMoreItem {
+    DebugMoreItem { action: ShellAction::DebugRerun, title: "", separator: true }
+}
+
+pub fn debug_more_items() -> Vec<DebugMoreItem> {
+    vec![
+        debug_more_item(ShellAction::DebugForceStepOver, "Force Step Over"),
+        debug_more_item(ShellAction::DebugForceStepInto, "Force Step Into"),
+        debug_more_item(ShellAction::DebugSmartStepInto, "Smart Step Into"),
+        debug_more_separator(),
+        debug_more_item(ShellAction::DebugRunToCursor(false), "Run to Cursor"),
+        debug_more_item(ShellAction::DebugRunToCursor(true), "Force Run to Cursor"),
+        debug_more_separator(),
+        debug_more_item(ShellAction::DebugShowExecutionPoint, "Show Execution Point"),
+        debug_more_separator(),
+        debug_more_item(ShellAction::DebugEvaluate, "Evaluate Expression…"),
+        debug_more_item(ShellAction::DebugResetFrame, "Reset Frame"),
+        debug_more_separator(),
+        debug_more_item(ShellAction::DebugDumpThreads, "Dump Threads"),
+    ]
 }
 
 fn install_view(cx: &App) {
@@ -4823,10 +4872,35 @@ mod tests {
                 "github.pullRequest.reviewMode.showDiff",
                 "debug.attachToProcess",
                 "debug.attachUnity",
+                "debug.forceStepInto",
+                "debug.forceStepOver",
             ] {
                 assert!(reg.with_action(id, |a| a.title()).is_some(), "missing {id}");
             }
             // Enough spot checks to pin the register path itself ran.
         });
+    }
+
+    #[test]
+    fn debug_more_menu_mirrors_the_ts_item_list() {
+        // DebugToolWindow.tsx:93-108 MORE_ITEMS, in order, separators
+        // included; every non-separator row carries a title.
+        let items = super::debug_more_items();
+        let titles: Vec<&str> = items.iter().filter(|i| !i.separator).map(|i| i.title).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "Force Step Over",
+                "Force Step Into",
+                "Smart Step Into",
+                "Run to Cursor",
+                "Force Run to Cursor",
+                "Show Execution Point",
+                "Evaluate Expression…",
+                "Reset Frame",
+                "Dump Threads",
+            ]
+        );
+        assert_eq!(items.iter().filter(|i| i.separator).count(), 4);
     }
 }

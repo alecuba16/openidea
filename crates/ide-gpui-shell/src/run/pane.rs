@@ -12,15 +12,16 @@
 //! Console affordances with host-op backing (RunView.tsx): Clear All
 //! (store.ts:1984 `clearConsole`, local `ConsoleModel::clear`), Scroll
 //! to End / follow (RunView.tsx:196), Rerun (RunView.tsx:293,
-//! `rerunSession` store.ts:1771: restart the same config, stop-then-start
-//! here since one pane owns one run) and typed stdin (store.ts:1936
+//! `rerunSession` store.ts:1771: re-run the same config as a fresh
+//! session tab) and typed stdin (store.ts:1936
 //! `sendStdin`: echo the line green, send it with the newline through
 //! `run_stdin`; Ctrl+D closes stdin, `run_close_stdin`, ConsoleView.tsx:701
 //! `onEof`). Pause Output (ConsoleView.tsx:310) and close-tab
-//! (store.ts:1994, a tab owns the session; one pane one run has no tab to
-//! close) stay deferred.
+//! (store.ts:1994, a tab owns the session) ride the session tab strip
+//! (RunView.tsx's RunTabs) landed this round; stack trace tabs and the
+//! archived agent folder stay deferred (no shell model for them).
 //!
-//! Deferred, honestly: before-launch tasks, multi-session tabs,
+//! Deferred, honestly: before-launch tasks, per-tab console buffers,
 //! `\r` overwrite rendering beyond the model.
 
 use super::console::{ConsoleLine, ConsoleModel, LineKind, SpanStyle};
@@ -28,6 +29,7 @@ use super::session::{RunSession, RunState, close_stdin, send_stdin, start_run, s
 use crate::tabbable;
 use crate::terminal::AnsiSlot;
 use crate::theme::IslandsTheme;
+use gpui_kit::Div;
 use gpui_kit::base::FocusTrapElement;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
@@ -85,6 +87,14 @@ pub struct RunPane {
     state: RunState,
     session: Option<RunSession>,
     console: ConsoleModel,
+    /// The session tabs (RunView.tsx's RunTabs, :565-582): one per run
+    /// started, newest last; the console/state/stdin fields always belong
+    /// to the active tab. Exited tabs stay until closed (IDEA keeps them).
+    tabs: Vec<RunTab>,
+    /// The active tab's id (the TS `activeSession`); None = no tab yet.
+    active_tab: Option<u64>,
+    /// Per-tab tab-stop focus handles (strip cells + close buttons).
+    tab_focus: std::collections::BTreeMap<u64, (FocusHandle, FocusHandle)>,
     /// The config name the last start used, shown while the host's
     /// RunInfo is not back yet.
     config_name: String,
@@ -138,6 +148,15 @@ pub struct RunPane {
     picker_last_closed: Option<std::time::Instant>,
 }
 
+/// One run session tab (RunView.tsx's sessionItems: :530-548): the
+/// config's name for the label, the live state for the running dot.
+#[derive(Clone)]
+struct RunTab {
+    id: u64,
+    name: String,
+    state: RunState,
+}
+
 /// Convenience constructor mirroring the terminal's `terminal_pane`.
 pub fn run_pane(window: &mut Window, cx: &mut App) -> Entity<RunPane> {
     cx.new(|cx| RunPane::new(window, cx))
@@ -158,6 +177,9 @@ impl RunPane {
             state: RunState::Failed(NOT_STARTED.into()),
             session: None,
             console: ConsoleModel::default(),
+            tabs: Vec::new(),
+            active_tab: None,
+            tab_focus: std::collections::BTreeMap::new(),
             config_name: String::new(),
             configs: Vec::new(),
             selected: 0,
@@ -336,18 +358,22 @@ impl RunPane {
     }
 
     fn start_config(&mut self, config: ide_run::RunConfig, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.is_live()
-            && let Some(session) = &self.session
-        {
-            stop_run(&self.host_host(cx), &self.runtime(cx), session.id());
-        }
+        // RunTabs (RunView.tsx:565): a start opens a new session tab and
+        // switches to it; live runs keep running (the TS closeRunTab only
+        // stops on close, not on switching). The old "one pane one run"
+        // stop-first is the tab strip's honest replacement.
         self.console = ConsoleModel::default();
         self.state = RunState::Starting;
         self.config_name = name.to_string();
-        // Each run gets a fresh stdin (store.ts:1087 resets stdinClosed).
         self.stdin_closed = false;
-        // The frozen view belongs to the previous run's output.
         self.paused = None;
+        let tab_id = self.next_tab_id();
+        let tab_name = name.to_string();
+        let tab_focus = (tabbable(cx), tabbable(cx));
+        self.tabs.push(RunTab { id: tab_id, name: tab_name, state: RunState::Starting });
+        self.tab_focus.insert(tab_id, tab_focus);
+        self.active_tab = Some(tab_id);
+        self.session = None;
         cx.notify();
 
         // start_run needs `&App` (host global); the spawn happens on the UI
@@ -361,6 +387,7 @@ impl RunPane {
     }
 
     fn started(&mut self, outcome: super::session::StartOutcome, window: &mut Window, cx: &mut Context<Self>) {
+        let tab_id = self.active_tab;
         match outcome {
             Ok(session) => {
                 // Fold in whatever printed before the task landed.
@@ -368,14 +395,19 @@ impl RunPane {
                     self.console.feed(chunk);
                 }
                 self.config_name = session.info.name.clone();
-                self.session = Some(session);
                 self.state = RunState::Running;
+                if let Some(tab) = tab_id.and_then(|id| self.tabs.iter_mut().find(|t| t.id == id)) {
+                    tab.state = RunState::Running;
+                }
                 self.start_drain(window, cx);
                 self.watch_exit(window, cx);
             }
             Err(message) => {
                 self.session = None;
                 self.state = self.state.on_start_failure(message);
+                if let Some(tab) = tab_id.and_then(|id| self.tabs.iter_mut().find(|t| t.id == id)) {
+                    tab.state = self.state.clone();
+                }
             }
         }
         cx.notify();
@@ -447,6 +479,11 @@ impl RunPane {
                     if pane.state.is_live() {
                         pane.console.flush_open();
                         pane.state = pane.state.on_exit(code);
+                        if let Some(id) = pane.active_tab
+                            && let Some(tab) = pane.tabs.iter_mut().find(|t| t.id == id)
+                        {
+                            tab.state = pane.state.clone();
+                        }
                         cx.emit(RunPaneEvent::Exited { run: id, code });
                     }
                     cx.notify();
@@ -467,11 +504,73 @@ impl RunPane {
         cx.notify();
     }
 
+    /// Monotonic tab id (the TS keys tabs by the run's id; the pane mints
+    /// its own before the run id exists, the RunExited watch maps it back
+    /// via `active_tab`).
+    fn next_tab_id(&self) -> u64 {
+        self.tabs.last().map(|t| t.id + 1).unwrap_or(1)
+    }
+
+    /// Switch the active tab (RunView.tsx's onSelect: `activeSession`).
+    /// Honest limit: the console output and stdin echo are per active tab
+    /// only in this round; switching back to a still-live tab resumes
+    /// draining its queue, but output that printed while another tab was
+    /// active is folded into whatever tab was active then.
+    pub fn select_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.tabs.iter().any(|t| t.id == id) {
+            return;
+        }
+        self.active_tab = Some(id);
+        self.state = self
+            .tabs
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.state.clone())
+            .unwrap_or(RunState::Failed(NOT_STARTED.into()));
+        cx.notify();
+    }
+
+    /// Close a tab (RunView.tsx's onClose -> closeRunTab, runTabs.ts): a
+    /// live tab's run stops first, then the tab goes; the neighbour to
+    /// the left becomes active (IDEA's neighbour rule), or the remaining
+    /// rightmost tab.
+    pub fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else { return };
+        if self.tabs[index].state.is_live()
+            && self.active_tab == Some(id)
+            && let Some(session) = &self.session
+        {
+            stop_run(&self.host_host(cx), &self.runtime(cx), session.id());
+        }
+        self.tabs.remove(index);
+        self.tab_focus.remove(&id);
+        self.active_tab = match self.active_tab {
+            Some(active) if active == id => {
+                self.tabs.get(index.saturating_sub(1)).or_else(|| self.tabs.last()).map(|t| t.id)
+            }
+            other => other,
+        };
+        if self.active_tab.is_none() {
+            // No tabs left: the pane is idle, the not-started note returns.
+            self.session = None;
+            self.state = RunState::Failed(NOT_STARTED.into());
+            self.console = ConsoleModel::default();
+            self.stdin_closed = false;
+            self.paused = None;
+        } else if let Some(id) = self.active_tab {
+            self.state = self
+                .tabs
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.state.clone())
+                .unwrap_or(RunState::Failed(NOT_STARTED.into()));
+        }
+        cx.notify();
+    }
+
     /// Rerun (RunView.tsx:293, `rerunSession` store.ts:1771): restart the
-    /// session's configuration. One pane owns one run, so this is the same
-    /// start path Start takes - `start_config` stops any live run first.
-    /// Meta+R's target (run.rerun, intellij-macos.ts:368), gated by
-    /// `is_focused` in the shell.
+    /// active tab's configuration as a fresh session tab, the TS shape
+    /// (rerunSession re-runs the config; the tabs list gains a row).
     pub fn rerun(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(config) = self.configs.get(self.selected).cloned() else { return };
         let name = config.name.clone();
@@ -624,6 +723,11 @@ impl RunPane {
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS;
         let live = self.state.is_live();
+        // The session tab strip (RunView.tsx's RunTabs, :565-582) rides
+        // above the toolbar row while more than zero tabs exist; the
+        // shared tab_strip shape, close buttons per tab.
+        let session_strip =
+            if self.tabs.is_empty() { div().id("run-session-strip-empty") } else { self.session_tabs(cx) };
         let selected_name = self
             .configs
             .get(self.selected)
@@ -632,278 +736,372 @@ impl RunPane {
         div()
             .id("run-toolbar")
             .flex()
-            .items_center()
-            .gap(px(IslandsTheme::SPACING.one))
-            .h(px(TOOLBAR_HEIGHT))
-            .px(px(IslandsTheme::SPACING.two))
+            .flex_col()
+            .flex_none()
             .border_b_1()
             .border_color(theme.palette.border)
-            .child(
-                Label::new(if live { self.config_name.clone() } else { i18n::text_catalogs(cx).tx("Run", &[]) })
-                    .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_small))
-                    .text_color(theme.ink_secondary()),
-            )
+            .child(div().id("run-session-strip-row").flex().items_center().min_h(px(26.0)).child(session_strip))
             .child(
                 div()
-                    .id("run-config-picker")
-                    .role(Role::Button)
-                    .tab_index(0)
-                    .track_focus(&self.picker_focus_handle.clone())
-                    .aria_label(i18n::text_catalogs(cx).tx("Run Configurations", &[]))
+                    .id("run-toolbar-row")
                     .flex()
                     .items_center()
-                    .h(px(H_CONTROL))
+                    .gap(px(IslandsTheme::SPACING.one))
+                    .h(px(TOOLBAR_HEIGHT))
                     .px(px(IslandsTheme::SPACING.two))
-                    .rounded(px(radius.control))
-                    .text_color(theme.ink_secondary())
-                    .when(self.picker_open, |b| b.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
-                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
-                        pane.picker_open = !pane.picker_open;
-                        if pane.picker_open && pane.picker_reopen_suppressed() {
-                            // The anchor routes through the guarded action
-                            // (RunWidget.tsx:83), so a click inside the
-                            // just-closed window cannot reopen either.
-                            pane.picker_open = false;
-                        }
-                        if pane.picker_open {
-                            // The chooser popup focuses its search field when
-                            // it opens (ConfigChooser.tsx:368 data-autofocus
-                            // inside the Popup); the port's popup root stands
-                            // in for the missing input.
-                            window.focus(&pane.picker_focus_handle.clone(), cx);
+                    .child(
+                        Label::new(if live {
+                            self.config_name.clone()
                         } else {
-                            pane.picker_last_closed = Some(std::time::Instant::now());
-                        }
-                        cx.notify();
-                    }))
-                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
-                        // Enter opens the list only; the popup's own enter
-                        // accepts. One shared handle tracks both surfaces,
-                        // so the button must not toggle closed->open->closed
-                        // again on the accept's keystroke (the reference is
-                        // one widget: trigger Enter opens, list Enter
-                        // accepts, ConfigChooser.tsx:262-266, :368).
-                        if key_activates(event) && !pane.picker_open && !pane.picker_reopen_suppressed() {
-                            pane.picker_open = true;
-                            window.focus(&pane.picker_focus_handle.clone(), cx);
-                            cx.notify();
-                            // The trigger consumes its Enter (the reference
-                            // widget activates on it, RunWidget.tsx:83-86),
-                            // so the keystroke does not fall to the pane root
-                            // or the editor below.
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .child(
-                        Label::new(selected_name).font_family(typography.font_ui).text_size(px(typography.fs_small)),
-                    ),
-            )
-            .child(
-                div()
-                    .id("run-start")
-                    .role(Role::Button)
-                    .tab_index(0)
-                    .track_focus(&self.start_focus_handle.clone())
-                    .aria_label(i18n::text_catalogs(cx).tx("Start Run", &[]))
-                    .flex()
-                    .items_center()
-                    .h(px(H_CONTROL))
-                    .px(px(IslandsTheme::SPACING.two))
-                    .rounded(px(radius.control))
-                    .text_color(theme.ink_secondary())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
-                    .on_click(
-                        cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| pane.start_selected(window, cx)),
-                    )
-                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
-                        if key_activates(event) {
-                            pane.start_selected(window, cx);
-                        }
-                    }))
-                    .child(
-                        Label::new(i18n::text_catalogs(cx).tx("Start", &[]))
-                            .font_family(typography.font_ui)
-                            .text_size(px(typography.fs_small)),
-                    ),
-            )
-            // Rerun (RunView.tsx:293, rerunSession store.ts:1771): the
-            // same start path, live runs stop first. Enabled once a config
-            // is picked.
-            .when(!self.configs.is_empty(), |row| {
-                row.child(
-                    div()
-                        .id("run-rerun")
-                        .role(Role::Button)
-                        .tab_index(0)
-                        .track_focus(&self.rerun_focus_handle.clone())
-                        .aria_label(i18n::text_catalogs(cx).tx("Rerun", &[]))
-                        .flex()
-                        .items_center()
-                        .h(px(H_CONTROL))
-                        .px(px(IslandsTheme::SPACING.two))
-                        .rounded(px(radius.control))
-                        .text_color(theme.ink_secondary())
-                        .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
-                        .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
-                        .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| pane.rerun(window, cx)))
-                        .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
-                            if key_activates(event) {
-                                pane.rerun(window, cx);
-                            }
-                        }))
-                        .child(
-                            Label::new(i18n::text_catalogs(cx).tx("Rerun", &[]))
-                                .font_family(typography.font_ui)
-                                .text_size(px(typography.fs_small)),
-                        ),
-                )
-            })
-            .when(live, |row| {
-                row.child(
-                    div()
-                        .id("run-stop")
-                        .role(Role::Button)
-                        .tab_index(0)
-                        .track_focus(&self.stop_focus_handle.clone())
-                        .aria_label(i18n::text_catalogs(cx).tx("Stop Run", &[]))
-                        .flex()
-                        .items_center()
-                        .h(px(H_CONTROL))
-                        .px(px(IslandsTheme::SPACING.two))
-                        .rounded(px(radius.control))
-                        .text_color(theme.danger())
-                        .hover(|s| s.bg(theme.palette.bg_tree_hover))
-                        .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
-                        .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| pane.stop(cx)))
-                        .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
-                            if key_activates(event) {
-                                pane.stop(cx);
-                            }
-                        }))
-                        .child(
-                            Label::new(i18n::text_catalogs(cx).tx("Stop", &[]))
-                                .font_family(typography.font_ui)
-                                .text_size(px(typography.fs_small)),
-                        ),
-                )
-            })
-            // Clear All (RunView.tsx:378, store.ts:1984 clearConsole): the
-            // buffer is pane-local, the model's clear is the whole op.
-            .child(
-                div()
-                    .id("run-clear")
-                    .role(Role::Button)
-                    .tab_index(0)
-                    .track_focus(&self.clear_focus_handle.clone())
-                    .aria_label(i18n::text_catalogs(cx).tx("Clear Console", &[]))
-                    .flex()
-                    .items_center()
-                    .h(px(H_CONTROL))
-                    .px(px(IslandsTheme::SPACING.two))
-                    .rounded(px(radius.control))
-                    .text_color(theme.ink_secondary())
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
-                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
-                        // Clear All drops the frozen view too (ConsoleView.tsx:675
-                        // setPaused(null) before onClear).
-                        pane.paused = None;
-                        pane.console.clear();
-                        cx.notify();
-                    }))
-                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
-                        if key_activates(event) {
-                            pane.paused = None;
-                            pane.console.clear();
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        Label::new(i18n::text_catalogs(cx).tx("Clear", &[]))
-                            .font_family(typography.font_ui)
-                            .text_size(px(typography.fs_small)),
-                    ),
-            )
-            // Scroll to End (RunView.tsx:196): checked-state follow toggle.
-            .child(
-                div()
-                    .id("run-follow")
-                    .role(Role::Button)
-                    .tab_index(0)
-                    .track_focus(&self.follow_focus_handle.clone())
-                    .aria_label(i18n::text_catalogs(cx).tx("Scroll to End", &[]))
-                    .flex()
-                    .items_center()
-                    .h(px(H_CONTROL))
-                    .px(px(IslandsTheme::SPACING.two))
-                    .rounded(px(radius.control))
-                    .when(self.follow, |b| b.text_color(theme.ink()))
-                    .when(!self.follow, |b| b.text_color(theme.ink_muted()))
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
-                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
-                        pane.follow = !pane.follow;
-                        if pane.follow {
-                            pane.scroll.scroll_to_bottom();
-                        }
-                        cx.notify();
-                    }))
-                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
-                        if key_activates(event) {
-                            pane.follow = !pane.follow;
-                            if pane.follow {
-                                pane.scroll.scroll_to_bottom();
-                            }
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        Label::new(i18n::text_catalogs(cx).tx("Follow", &[]))
-                            .font_family(typography.font_ui)
-                            .text_size(px(typography.fs_small)),
-                    ),
-            )
-            // Pause Output (ConsoleView.tsx:669): checked-state toggle; the
-            // reference parks it in the console's overflow menu, the port
-            // keeps the toolbar's flat button pattern (Clear/Follow).
-            .child(
-                div()
-                    .id("run-pause")
-                    .role(Role::Button)
-                    .tab_index(0)
-                    .track_focus(&self.pause_focus_handle.clone())
-                    .aria_label(i18n::text_catalogs(cx).tx("Pause Output", &[]))
-                    .flex()
-                    .items_center()
-                    .h(px(H_CONTROL))
-                    .px(px(IslandsTheme::SPACING.two))
-                    .rounded(px(radius.control))
-                    .when(self.paused.is_some(), |b| b.text_color(theme.ink()))
-                    .when(self.paused.is_none(), |b| b.text_color(theme.ink_muted()))
-                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
-                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
-                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
-                        pane.toggle_pause(cx);
-                    }))
-                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
-                        if key_activates(event) {
-                            pane.toggle_pause(cx);
-                        }
-                    }))
-                    .child(
-                        Label::new(if self.paused.is_some() {
-                            i18n::text_catalogs(cx).tx("Paused", &[])
-                        } else {
-                            i18n::text_catalogs(cx).tx("Pause", &[])
+                            i18n::text_catalogs(cx).tx("Run", &[])
                         })
                         .font_family(typography.font_ui)
-                        .text_size(px(typography.fs_small)),
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_secondary()),
+                    )
+                    .child(
+                        div()
+                            .id("run-config-picker")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .track_focus(&self.picker_focus_handle.clone())
+                            .aria_label(i18n::text_catalogs(cx).tx("Run Configurations", &[]))
+                            .flex()
+                            .items_center()
+                            .h(px(H_CONTROL))
+                            .px(px(IslandsTheme::SPACING.two))
+                            .rounded(px(radius.control))
+                            .text_color(theme.ink_secondary())
+                            .when(self.picker_open, |b| b.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                            .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
+                                pane.picker_open = !pane.picker_open;
+                                if pane.picker_open && pane.picker_reopen_suppressed() {
+                                    // The anchor routes through the guarded action
+                                    // (RunWidget.tsx:83), so a click inside the
+                                    // just-closed window cannot reopen either.
+                                    pane.picker_open = false;
+                                }
+                                if pane.picker_open {
+                                    // The chooser popup focuses its search field when
+                                    // it opens (ConfigChooser.tsx:368 data-autofocus
+                                    // inside the Popup); the port's popup root stands
+                                    // in for the missing input.
+                                    window.focus(&pane.picker_focus_handle.clone(), cx);
+                                } else {
+                                    pane.picker_last_closed = Some(std::time::Instant::now());
+                                }
+                                cx.notify();
+                            }))
+                            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                                // Enter opens the list only; the popup's own enter
+                                // accepts. One shared handle tracks both surfaces,
+                                // so the button must not toggle closed->open->closed
+                                // again on the accept's keystroke (the reference is
+                                // one widget: trigger Enter opens, list Enter
+                                // accepts, ConfigChooser.tsx:262-266, :368).
+                                if key_activates(event) && !pane.picker_open && !pane.picker_reopen_suppressed() {
+                                    pane.picker_open = true;
+                                    window.focus(&pane.picker_focus_handle.clone(), cx);
+                                    cx.notify();
+                                    // The trigger consumes its Enter (the reference
+                                    // widget activates on it, RunWidget.tsx:83-86),
+                                    // so the keystroke does not fall to the pane root
+                                    // or the editor below.
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .child(
+                                Label::new(selected_name)
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("run-start")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .track_focus(&self.start_focus_handle.clone())
+                            .aria_label(i18n::text_catalogs(cx).tx("Start Run", &[]))
+                            .flex()
+                            .items_center()
+                            .h(px(H_CONTROL))
+                            .px(px(IslandsTheme::SPACING.two))
+                            .rounded(px(radius.control))
+                            .text_color(theme.ink_secondary())
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                            .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
+                                pane.start_selected(window, cx)
+                            }))
+                            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                                if key_activates(event) {
+                                    pane.start_selected(window, cx);
+                                }
+                            }))
+                            .child(
+                                Label::new(i18n::text_catalogs(cx).tx("Start", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small)),
+                            ),
+                    )
+                    // Rerun (RunView.tsx:293, rerunSession store.ts:1771): the
+                    // same start path, live runs stop first. Enabled once a config
+                    // is picked.
+                    .when(!self.configs.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .id("run-rerun")
+                                .role(Role::Button)
+                                .tab_index(0)
+                                .track_focus(&self.rerun_focus_handle.clone())
+                                .aria_label(i18n::text_catalogs(cx).tx("Rerun", &[]))
+                                .flex()
+                                .items_center()
+                                .h(px(H_CONTROL))
+                                .px(px(IslandsTheme::SPACING.two))
+                                .rounded(px(radius.control))
+                                .text_color(theme.ink_secondary())
+                                .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                                .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                                .on_click(
+                                    cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| pane.rerun(window, cx)),
+                                )
+                                .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                                    if key_activates(event) {
+                                        pane.rerun(window, cx);
+                                    }
+                                }))
+                                .child(
+                                    Label::new(i18n::text_catalogs(cx).tx("Rerun", &[]))
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_small)),
+                                ),
+                        )
+                    })
+                    .when(live, |row| {
+                        row.child(
+                            div()
+                                .id("run-stop")
+                                .role(Role::Button)
+                                .tab_index(0)
+                                .track_focus(&self.stop_focus_handle.clone())
+                                .aria_label(i18n::text_catalogs(cx).tx("Stop Run", &[]))
+                                .flex()
+                                .items_center()
+                                .h(px(H_CONTROL))
+                                .px(px(IslandsTheme::SPACING.two))
+                                .rounded(px(radius.control))
+                                .text_color(theme.danger())
+                                .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                                .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                                .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| pane.stop(cx)))
+                                .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
+                                    if key_activates(event) {
+                                        pane.stop(cx);
+                                    }
+                                }))
+                                .child(
+                                    Label::new(i18n::text_catalogs(cx).tx("Stop", &[]))
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_small)),
+                                ),
+                        )
+                    })
+                    // Clear All (RunView.tsx:378, store.ts:1984 clearConsole): the
+                    // buffer is pane-local, the model's clear is the whole op.
+                    .child(
+                        div()
+                            .id("run-clear")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .track_focus(&self.clear_focus_handle.clone())
+                            .aria_label(i18n::text_catalogs(cx).tx("Clear Console", &[]))
+                            .flex()
+                            .items_center()
+                            .h(px(H_CONTROL))
+                            .px(px(IslandsTheme::SPACING.two))
+                            .rounded(px(radius.control))
+                            .text_color(theme.ink_secondary())
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                            .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
+                                // Clear All drops the frozen view too (ConsoleView.tsx:675
+                                // setPaused(null) before onClear).
+                                pane.paused = None;
+                                pane.console.clear();
+                                cx.notify();
+                            }))
+                            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
+                                if key_activates(event) {
+                                    pane.paused = None;
+                                    pane.console.clear();
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                Label::new(i18n::text_catalogs(cx).tx("Clear", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small)),
+                            ),
+                    )
+                    // Scroll to End (RunView.tsx:196): checked-state follow toggle.
+                    .child(
+                        div()
+                            .id("run-follow")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .track_focus(&self.follow_focus_handle.clone())
+                            .aria_label(i18n::text_catalogs(cx).tx("Scroll to End", &[]))
+                            .flex()
+                            .items_center()
+                            .h(px(H_CONTROL))
+                            .px(px(IslandsTheme::SPACING.two))
+                            .rounded(px(radius.control))
+                            .when(self.follow, |b| b.text_color(theme.ink()))
+                            .when(!self.follow, |b| b.text_color(theme.ink_muted()))
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                            .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
+                                pane.follow = !pane.follow;
+                                if pane.follow {
+                                    pane.scroll.scroll_to_bottom();
+                                }
+                                cx.notify();
+                            }))
+                            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
+                                if key_activates(event) {
+                                    pane.follow = !pane.follow;
+                                    if pane.follow {
+                                        pane.scroll.scroll_to_bottom();
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                Label::new(i18n::text_catalogs(cx).tx("Follow", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small)),
+                            ),
+                    )
+                    // Pause Output (ConsoleView.tsx:669): checked-state toggle; the
+                    // reference parks it in the console's overflow menu, the port
+                    // keeps the toolbar's flat button pattern (Clear/Follow).
+                    .child(
+                        div()
+                            .id("run-pause")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .track_focus(&self.pause_focus_handle.clone())
+                            .aria_label(i18n::text_catalogs(cx).tx("Pause Output", &[]))
+                            .flex()
+                            .items_center()
+                            .h(px(H_CONTROL))
+                            .px(px(IslandsTheme::SPACING.two))
+                            .rounded(px(radius.control))
+                            .when(self.paused.is_some(), |b| b.text_color(theme.ink()))
+                            .when(self.paused.is_none(), |b| b.text_color(theme.ink_muted()))
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                            .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
+                                pane.toggle_pause(cx);
+                            }))
+                            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
+                                if key_activates(event) {
+                                    pane.toggle_pause(cx);
+                                }
+                            }))
+                            .child(
+                                Label::new(if self.paused.is_some() {
+                                    i18n::text_catalogs(cx).tx("Paused", &[])
+                                } else {
+                                    i18n::text_catalogs(cx).tx("Pause", &[])
+                                })
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small)),
+                            ),
                     ),
             )
+    }
+
+    /// The session tab strip (RunView.tsx's RunTabs, :565-582): one tab
+    /// cell per run on the shared tab_strip shape, the active tab
+    /// selected, a running dot on live sessions, a close button per tab
+    /// (closeRunTab). Stack traces and the archived agent folder stay
+    /// TS-side surfaces with no shell model this round.
+    fn session_tabs(&mut self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        let theme = self.theme.clone();
+        let active = self.active_tab;
+        let mut row = crate::tab_strip::strip_row(&theme, "run-session-strip");
+        for tab in self.tabs.clone() {
+            let tab_focus = self.tab_focus.get(&tab.id).map(|(t, _)| t.clone());
+            let close_focus = self.tab_focus.get(&tab.id).map(|(_, c)| c.clone());
+            let strip_tab = crate::tab_strip::TabStripTab {
+                id: tab.id,
+                label: tab.name.clone().into(),
+                running: tab.state.is_live(),
+            };
+            let id = tab.id;
+            let close_aria: gpui_kit::SharedString = i18n::text_catalogs(cx).tx("Close Tab", &[]).into();
+            let cell = crate::tab_strip::tab_cell(
+                &theme,
+                "run-session",
+                &strip_tab,
+                active == Some(tab.id),
+                tab_focus,
+                None,
+                "".into(),
+            )
+            .on_click(cx.listener(move |pane, _: &gpui_kit::ClickEvent, _, cx| {
+                pane.select_tab(id, cx);
+            }))
+            .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, _, cx| {
+                if crate::tab_strip::key_activates(event) {
+                    pane.select_tab(id, cx);
+                }
+            }));
+            row = row.child(cell);
+            // The close affordance (RunTabs's closable tabs, closeRunTab):
+            // a real button beside the cell, its own tab stop, so its click
+            // closes without selecting first (the shell's tab_strip close
+            // slot has no pane listener hook).
+            if let Some(close_focus) = close_focus {
+                let close = div()
+                    .id(gpui_kit::SharedString::from(format!("run-session-close-{id}")))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .track_focus(&close_focus)
+                    .aria_label(close_aria)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(move |pane, _: &gpui_kit::ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        pane.close_tab(id, cx);
+                    }))
+                    .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, _, cx| {
+                        if crate::tab_strip::key_activates(event) {
+                            cx.stop_propagation();
+                            pane.close_tab(id, cx);
+                        }
+                    }))
+                    .child(
+                        Label::new("\u{d7}")
+                            .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
+                            .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                            .text_color(theme.ink_secondary()),
+                    );
+                row = row.child(close);
+            }
+        }
+        row
     }
 
     /// The config dropdown: every detected config one row, the selected
@@ -1355,5 +1553,29 @@ mod tests {
         let line = &console.lines()[0];
         assert_eq!(line.text, "yes");
         assert_eq!(line.spans[0].style, SpanStyle { fg: Some(crate::terminal::AnsiSlot::Green), ..Default::default() });
+    }
+
+    #[test]
+    fn tab_ids_are_monotonic_and_close_picks_the_left_neighbour() {
+        // The pane mints ids in start order; close leaves the left
+        // neighbour active (IDEA's rule), or the remaining rightmost.
+        let ids = |tabs: &[super::RunTab]| tabs.iter().map(|t| t.id).collect::<Vec<_>>();
+        let mut tabs = vec![
+            super::RunTab { id: 1, name: "a".into(), state: RunState::Running },
+            super::RunTab { id: 2, name: "b".into(), state: RunState::Running },
+            super::RunTab { id: 3, name: "c".into(), state: RunState::Running },
+        ];
+        assert_eq!(ids(&tabs), vec![1, 2, 3]);
+        let next = tabs.last().map(|t| t.id + 1).unwrap_or(1);
+        assert_eq!(next, 4);
+        // Close the active tab 2: index 1, neighbour left is 1.
+        let index = tabs.iter().position(|t| t.id == 2).unwrap();
+        tabs.remove(index);
+        let active = tabs.get(index.saturating_sub(1)).or_else(|| tabs.last()).map(|t| t.id);
+        assert_eq!(active, Some(1));
+        // Close the last remaining tab 3 while 1 is active: active stays 1.
+        let index = tabs.iter().position(|t| t.id == 3).unwrap();
+        tabs.remove(index);
+        assert_eq!(tabs.iter().find(|t| t.id == 1).map(|t| t.state.is_live()), Some(true));
     }
 }

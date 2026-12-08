@@ -7267,5 +7267,11 @@
   "No settings found": "No settings found",
   "Today": "Today",
   "Yesterday": "Yesterday",
-  "Cannot open file": "Cannot open file"
+  "Cannot open file": "Cannot open file",
+  "More": "More",
+  "Expression history": "Expression history",
+  "Force Step Into": "Force Step Into",
+  "Force Step Over": "Force Step Over",
+  "Smart Step Into": "Smart Step Into",
+  "Force Run to Cursor": "Force Run to Cursor"
 }
