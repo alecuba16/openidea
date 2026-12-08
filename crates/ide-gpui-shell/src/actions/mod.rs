@@ -78,6 +78,10 @@ pub enum ShellAction {
     /// python.showInterpreterPaths (PythonInterpretersPage.tsx:156's
     /// interpreter-paths surface, InterpreterPathsDialog.tsx).
     OpenInterpreterPathsDialog,
+    /// python.interpreterSettings (PythonStatus.tsx:287) and
+    /// python.interpreterPopup's fallback: Settings › Languages &
+    /// Frameworks › Python.
+    OpenPythonSettings,
     /// java.downloadJdk (platform/jdk.ts:11 DOWNLOAD_JDK_ACTION):
     /// the Download JDK dialog (DownloadJdkDialog.tsx).
     OpenDownloadJdkDialog,
@@ -4789,6 +4793,41 @@ fn install_f1_registry(cx: &App) {
             ShellAction::OpenInterpreterPathsDialog,
         ),
     );
+    // python.interpreterPopup (PythonStatus.tsx:262): the widget's popup
+    // owns the anchor position, so the keyboard route lands on the
+    // Python settings page (the TS run's file.settings fallback).
+    register(
+        cx,
+        spec(
+            "python.interpreterPopup",
+            "Python Interpreter",
+            Some("projectOpen"),
+            None,
+            ShellAction::OpenPythonSettings,
+        ),
+    );
+    // python.selectInterpreter (PythonStatus.tsx:272, hidden arg action):
+    // the popup's rows run the same settings write directly, so the id
+    // stays inert for bindings and the audit.
+    register(cx, hidden_spec("python.selectInterpreter", "Select Python Interpreter"));
+    // python.interpreterSettings (PythonStatus.tsx:281): Settings ›
+    // Languages & Frameworks › Python.
+    register(
+        cx,
+        spec(
+            "python.interpreterSettings",
+            "Interpreter Settings…",
+            Some("projectOpen"),
+            None,
+            ShellAction::OpenPythonSettings,
+        ),
+    );
+    // vim.toggle / vim.reloadRc / vim.settings (vim/index.ts:71-99): the
+    // port has no vim emulation engine, so the ids resolve for bindings
+    // while nothing runs (the vim.mode widget stays data-dark too).
+    register(cx, hidden_spec("vim.toggle", "Enabled"));
+    register(cx, hidden_spec("vim.reloadRc", "Reload .ideavimrc"));
+    register(cx, hidden_spec("vim.settings", "Vim Settings…"));
     // java.downloadJdk (platform/jdk.ts:11 DOWNLOAD_JDK_ACTION,
     // ServerStatus.tsx's JDK rows): the Download JDK dialog.
     register(
