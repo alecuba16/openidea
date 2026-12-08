@@ -19,7 +19,8 @@ use super::composer::{ComposerDraft, can_send, shell_command, to_prompt};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
-use gpui_kit::gpui::{AnyElement, Role, prelude::FluentBuilder};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::gpui::{AnyElement, Focusable, Role, prelude::FluentBuilder};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
@@ -39,10 +40,16 @@ pub const HOME_KIND: &str = "agent-home";
 pub const HOME_KEY: &str = "agent:new";
 
 /// What the pane tells the shell about: a task was created (the shell
-/// opens B3's session editor, HomeEditor's `openTask(task.id)`).
+/// opens B3's session editor, HomeEditor's `openTask(task.id)`), or the
+/// agent picker asked for the registry page (`agents.addAgent`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HomeEvent {
-    TaskCreated { id: String },
+    TaskCreated {
+        id: String,
+    },
+    /// `agents.addAgent` (NewTaskTitleItem.tsx:35, providerOptions' More
+    /// agents… row): Settings › Agents › Registry.
+    OpenAgentSettings,
 }
 
 /// The New Task page's model: the providers, the pickers' selections, the
@@ -71,6 +78,51 @@ pub struct HomeModel {
     /// The create call's state.
     pub starting: bool,
     pub create_error: Option<String>,
+}
+
+/// One Choose Agent menu row (providerOptions.ts): the provider id, its
+/// name, its version or update line (registry agents), the command it
+/// needs when missing, and whether it is installed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderOption {
+    pub id: String,
+    pub name: String,
+    pub detail: Option<String>,
+    pub installed: bool,
+}
+
+impl HomeModel {
+    /// `providerOptions` (providerOptions.ts:13): installed agents first
+    /// with their registry version or update line, the rest under a "Not
+    /// installed" section headed by their command, then More agents…
+    /// (the caller appends that row and the separator).
+    pub fn provider_options(&self) -> (Vec<ProviderOption>, bool) {
+        let version = |p: &AgentProvider| match &p.source {
+            ide_agent::AgentSource::Registry { version, update, .. } => {
+                Some(update.clone().unwrap_or_else(|| version.clone()))
+            }
+            _ => None,
+        };
+        let mut installed = Vec::new();
+        let mut missing = Vec::new();
+        for p in &self.providers {
+            let row = ProviderOption {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                detail: if p.installed { version(p) } else { Some(p.command.clone()) },
+                installed: p.installed,
+            };
+            if p.installed {
+                installed.push(row);
+            } else {
+                missing.push(row);
+            }
+        }
+        let has_missing = !missing.is_empty();
+        let mut rows = installed;
+        rows.extend(missing);
+        (rows, has_missing)
+    }
 }
 
 impl HomeModel {
@@ -203,6 +255,10 @@ pub struct HomePane {
     focus_handle: FocusHandle,
     _load: Option<Task<()>>,
     _create: Option<Task<()>>,
+    /// The open Choose Agent menu (NewTaskTitleItem.tsx:61 / the picker's
+    /// Select), the popup entity plus its anchor point.
+    agent_menu: Option<Entity<PopupMenu>>,
+    agent_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
 }
 
 /// Convenience constructor; the editor-kind registration (HOME_KIND) is
@@ -235,6 +291,8 @@ impl HomePane {
             focus_handle: cx.focus_handle(),
             _load: None,
             _create: None,
+            agent_menu: None,
+            agent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
         };
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|pane, cx| {
             pane.theme = ide_gpui::platform::theme::theme(cx).clone();
@@ -405,6 +463,98 @@ impl HomePane {
         self.probe(cx);
     }
 
+    /// `updateDraft({ provider: id, config: {} })` then `openHome()`
+    /// (NewTaskTitleItem.tsx:30-32): the titlebar pick selects and keeps the
+    /// menu closed. The pick is the same set_provider; the shell reads the
+    /// model's provider afterwards for its draft.
+    pub fn choose_agent(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.model.provider.as_deref() != Some(id) {
+            self.set_provider(id, cx);
+        }
+    }
+
+    /// `openHome(prompt)` (store.ts:1615): a string argument pre-fills the
+    /// composer (agents.newTask's `arg` prefill).
+    pub fn prefill(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.model.draft.text = text.to_owned();
+        self.input.update(cx, |state, cx| state.set_value(text, window, cx));
+        cx.notify();
+    }
+
+    /// The Choose Agent menu (providerOptions.ts / NewTaskTitleItem.tsx:22):
+    /// installed agents first, a "Not installed" label, then More agents…
+    /// (`agents.addAgent`). A pick closes the menu and selects the provider
+    /// (NewTaskTitleItem.tsx:30-32).
+    pub fn open_agent_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent_menu.is_some() {
+            self.agent_menu = None;
+            cx.notify();
+            return;
+        }
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let more_label = tx.tx("More Agents…", &[]).to_string();
+        let not_installed_label = tx.tx("Not installed", &[]).to_string();
+        let (rows, has_missing) = self.model.provider_options();
+        let selected = self.model.provider().map(|p| p.id.clone());
+        let weak = std::rc::Rc::new(cx.entity().downgrade());
+        let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            let mut after_installed = false;
+            for row in rows {
+                if has_missing && !row.installed && !after_installed {
+                    after_installed = true;
+                    menu =
+                        menu.item(PopupMenuItem::separator()).item(PopupMenuItem::label(not_installed_label.clone()));
+                }
+                let label = if let Some(detail) = row.detail.as_deref() {
+                    format!("{}  {detail}", row.name)
+                } else {
+                    row.name.clone()
+                };
+                let id = row.id.clone();
+                let weak_for_row = weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label).checked(selected.as_deref() == Some(row.id.as_str())).on_click(
+                        move |_, _window, cx: &mut App| {
+                            weak_for_row
+                                .update(cx, |pane, cx| {
+                                    pane.agent_menu = None;
+                                    pane.choose_agent(&id, cx);
+                                })
+                                .ok();
+                        },
+                    ),
+                );
+            }
+            let weak_for_more = weak.clone();
+            menu = menu.item(PopupMenuItem::separator()).item(PopupMenuItem::new(more_label).on_click(
+                move |_, _window, cx: &mut App| {
+                    weak_for_more
+                        .update(cx, |pane, cx| {
+                            pane.agent_menu = None;
+                            cx.emit(HomeEvent::OpenAgentSettings);
+                            cx.notify();
+                        })
+                        .ok();
+                },
+            ));
+            menu
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.agent_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.agent_menu = Some(menu);
+        self.agent_menu_at = position;
+        cx.notify();
+    }
+
     /// Sets an explicit config choice (setDraftOption), keeping the model
     /// and effort mirrors in step.
     pub fn set_option(&mut self, id: &str, value: &str, cx: &mut Context<Self>) {
@@ -449,30 +599,46 @@ impl HomePane {
             .into_any_element()
     }
 
-    /// The provider chip (HomeEditor.tsx:236-246): the agent's name, or
-    /// `Agent` when none renders.
+    /// The provider chip (HomeEditor.tsx:236-246): the agent's name with a
+    /// chevron, or `Agent` when none renders. Click opens the Choose Agent
+    /// menu (NewTaskTitleItem.tsx:52-60's chevron button).
     fn render_provider(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let tx = i18n::text_catalogs(cx);
         let name = self.model.provider().map(|p| p.name.clone());
-        let mut next = div().id("home-provider");
-        if let Some(name) = name {
-            next = next.child(
-                Label::new(name)
+        let label = match name {
+            Some(name) => name,
+            None => tx.tx("Agent", &[]).to_string(),
+        };
+        div()
+            .id("home-provider")
+            .role(Role::Button)
+            .tab_index(0)
+            .aria_label(tx.tx("Choose Agent", &[]).to_string())
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.half))
+            .h(px(24.0))
+            .px(px(IslandsTheme::SPACING.two))
+            .rounded(px(IslandsTheme::RADIUS.control))
+            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+            .on_click(cx.listener(|pane, e: &ClickEvent, window, cx| {
+                pane.open_agent_menu(gpui_kit::Point { x: e.position().x, y: e.position().y }, window, cx);
+            }))
+            .child(
+                Label::new(label)
                     .text_size(px(typography.fs_small))
                     .font_family(typography.font_ui)
                     .text_color(theme.ink_secondary()),
-            );
-        } else {
-            next = next.child(
-                Label::new(tx.tx("Agent", &[]))
+            )
+            .child(
+                Label::new("▾")
                     .text_size(px(typography.fs_small))
                     .font_family(typography.font_ui)
                     .text_color(theme.ink_faint()),
-            );
-        }
-        next.into_any_element()
+            )
+            .into_any_element()
     }
 
     /// The model / effort chips (ConfigPickers.tsx:430-500): each option's
@@ -667,6 +833,7 @@ impl Render for HomePane {
             .id("home-pane")
             .track_focus(&self.focus_handle)
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .p(px(spacing.three))
@@ -694,6 +861,10 @@ impl Render for HomePane {
                     ),
             )
             .child(self.render_notes(cx))
+            .when_some(self.agent_menu.clone(), |el, menu| {
+                let at = self.agent_menu_at;
+                el.child(div().id("home-agent-menu").absolute().top(at.y).left(at.x).child(menu))
+            })
     }
 }
 
@@ -863,5 +1034,39 @@ mod tests {
     fn home_keys_match_ts() {
         assert_eq!(HOME_KIND, "agent-home");
         assert_eq!(HOME_KEY, "agent:new");
+    }
+
+    #[test]
+    fn provider_options_installed_first_with_details() {
+        // providerOptions.ts: installed first with the registry version,
+        // missing agents carry their command, both sections present.
+        let mut installed = provider("claude", true, vec![]);
+        installed.source = ide_agent::AgentSource::Registry { version: "1.2".to_owned(), update: None };
+        let mut stale = provider("codex", true, vec![]);
+        stale.source = ide_agent::AgentSource::Registry { version: "1.0".to_owned(), update: Some("1.1".to_owned()) };
+        let missing = provider("gemini", false, vec![]);
+        let model =
+            HomeModel { providers: vec![missing.clone(), stale.clone(), installed.clone()], ..HomeModel::default() };
+        let (rows, has_missing) = model.provider_options();
+        assert!(has_missing);
+        // Installed first, array order preserved within the section.
+        assert_eq!(rows[0].id, "codex");
+        // An update on offer replaces the version (providerOptions.ts:18).
+        assert_eq!(rows[0].detail.as_deref(), Some("1.1"));
+        assert_eq!(rows[1].id, "claude");
+        assert_eq!(rows[1].detail.as_deref(), Some("1.2"));
+        assert_eq!(rows[2].id, "gemini");
+        assert!(!rows[2].installed);
+        assert_eq!(rows[2].detail.as_deref(), Some("agent"));
+        assert!(rows[0].installed);
+    }
+
+    #[test]
+    fn provider_options_without_missing_have_no_section() {
+        let model = HomeModel { providers: vec![provider("a", true, vec![])], ..HomeModel::default() };
+        let (rows, has_missing) = model.provider_options();
+        assert!(!has_missing);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].detail, None);
     }
 }

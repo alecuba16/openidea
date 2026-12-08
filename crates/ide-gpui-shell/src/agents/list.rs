@@ -86,6 +86,9 @@ pub enum AgentsPaneEvent {
     /// The settings gear (AgentsView.tsx:104-106 `onAgentSettings`): the
     /// shell opens the agent settings page.
     OpenSettings,
+    /// The empty state's `New Task…` link (AgentsView.tsx:815-823): the
+    /// shell opens the New Task tab (openHome).
+    OpenHome,
 }
 
 impl EventEmitter<AgentsPaneEvent> for AgentsPane {}
@@ -164,33 +167,6 @@ async fn subscribe(host: Arc<Host>, queue: Arc<EventQueue>) -> ide_core::IdeResu
 }
 
 impl AgentsPane {
-    /// `agents.newTask` (index.ts:406, startTask store.ts:1631): creates
-    /// the task through `agent_create` with the default provider's bare
-    /// config; the Task event that follows lands in the store. The New
-    /// Task page's config pickers are B4's surface, so this carries no
-    /// config choices.
-    pub fn create_task(&mut self, prompt: String, cx: &mut Context<Self>) {
-        let host = ipc::host(cx);
-        let runtime = host.runtime.clone();
-        let request = ide_agent::NewAgentTask {
-            project_root: None,
-            prompt: ide_agent::AgentPrompt { text: prompt.trim().to_owned(), files: Vec::new(), images: Vec::new() },
-            provider: String::new(),
-            config: Vec::new(),
-            isolation: ide_agent::Isolation::Local,
-            base: None,
-            worktree_path: None,
-            mcp_overrides: Default::default(),
-            skill_overrides: Default::default(),
-            memory_overrides: None,
-            idle: false,
-            ephemeral: false,
-        };
-        runtime.spawn(async move {
-            let _ = ide_host::ops::agent::agent_create(&host, WindowRegistry::MAIN, request).await;
-        });
-    }
-
     /// `canArchive`, taskActions.ts:87: never while a turn runs, never an
     /// archived task.
     pub fn can_archive(&self, id: &str) -> bool {
@@ -915,8 +891,8 @@ impl AgentsPane {
     }
 
     /// Empty state, AgentsView.tsx:811-823: `No agent tasks yet` with a
-    /// `New Task…` link (the link's action is B4's page; the label renders).
-    fn render_empty(&self, cx: &Context<Self>) -> AnyElement {
+    /// `New Task…` link running openHome (the agents.newTask flow).
+    fn render_empty(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         div()
@@ -933,10 +909,20 @@ impl AgentsPane {
                     .text_color(theme.ink_faint()),
             )
             .child(
-                Label::new(i18n::text_catalogs(cx).tx("New Task…", &[]))
-                    .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_ui))
-                    .text_color(theme.accent()),
+                div()
+                    .id("agents-new-task-link")
+                    .role(Role::Link)
+                    .tab_index(0)
+                    .on_click(cx.listener(|_pane, _: &ClickEvent, _window, cx| {
+                        cx.emit(AgentsPaneEvent::OpenHome);
+                    }))
+                    .hover(|s| s.opacity(0.8))
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("New Task…", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.accent()),
+                    ),
             )
             .into_any_element()
     }

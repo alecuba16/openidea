@@ -433,6 +433,14 @@ struct Shell {
     /// Version Control menu): the menu entity and its anchor.
     titlebar_vcs_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     titlebar_vcs_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The titlebar Choose Agent popup (NewTaskTitleItem.tsx:61's Menu):
+    /// the menu entity and its anchor.
+    titlebar_agent_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    titlebar_agent_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The mounted New Task pane (the `agent-home` kind, one instance like
+    /// the TS HOME_KEY input); mounted by construct_ready, rendered by the
+    /// home tab.
+    agent_home: Option<Entity<ide_gpui_shell::agents::home::HomePane>>,
     /// The effective IDE zoom percent (`appearance.zoom`, 50-300); 100 is
     /// identity. Applied on top of the theme (apply_theme), so both the
     /// boot load and every settings commit re-derive the fonts.
@@ -1308,6 +1316,26 @@ impl Shell {
         .detach();
         let agents = agents_pane(window, cx);
         agents.update(cx, |pane, cx| pane.fetch(cx));
+        // The New Task page's model (the agents store's providers/draft, its
+        // TS counterpart mounted at feature activation): the titlebar's New
+        // Task button and Choose Agent menu read it; the tab renders it.
+        let agent_home = ide_gpui_shell::agents::home::home_pane(window, cx);
+        agent_home.update(cx, |pane, cx| {
+            pane.fetch(cx);
+        });
+        cx.subscribe_in(
+            &agent_home,
+            window,
+            |shell, _pane, event: &ide_gpui_shell::agents::home::HomeEvent, window, cx| match event {
+                ide_gpui_shell::agents::home::HomeEvent::TaskCreated { id } => {
+                    shell.open_kind_tab(TabKind::AgentSession { task: id.clone() }, window, cx);
+                }
+                ide_gpui_shell::agents::home::HomeEvent::OpenAgentSettings => {
+                    shell.open_settings_page(ide_gpui_shell::settings::model::PageId::AgentRegistry, window, cx);
+                }
+            },
+        )
+        .detach();
         // OpenTask opens the session tab (AgentsView.tsx:1733 openTask),
         // OpenSettings the settings surface (the gear, :104-106).
         cx.subscribe_in(
@@ -1319,6 +1347,10 @@ impl Shell {
                 }
                 ide_gpui_shell::agents::list::AgentsPaneEvent::OpenSettings => {
                     shell.open_settings_page(ide_gpui_shell::settings::model::PageId::AgentRegistry, window, cx);
+                }
+                ide_gpui_shell::agents::list::AgentsPaneEvent::OpenHome => {
+                    // The empty state's New Task… link: openHome.
+                    shell.open_kind_tab(TabKind::AgentHome, window, cx);
                 }
             },
         )
@@ -1504,6 +1536,7 @@ impl Shell {
         // Refresh the native menu bar after a project opens (items can
         // depend on project presence and the settings read).
         ide_gpui_shell::menubar::install(cx, &app_base_dir().join("config"));
+        self.agent_home = Some(agent_home);
         self.state = ShellState::Ready {
             name,
             tree,
@@ -4068,6 +4101,41 @@ impl Shell {
                 });
             }),
         });
+        // NewTaskTitleItem.tsx: the main toolbar's New Agent Task. The
+        // button runs agents.newTask; the chevron opens the Choose Agent
+        // menu (installed agents, More agents…).
+        let shell_for_new_task = shell.clone();
+        widgets.push(TitlebarWidget {
+            id: "titlebar-new-task",
+            label: tx.tx("New Task", &[]).to_string(),
+            tooltip: {
+                let name =
+                    self.agent_home.as_ref().and_then(|pane| pane.read(cx).model().provider().map(|p| p.name.clone()));
+                match name {
+                    Some(name) => Some(tx.tx("New Agent Task with {name}", &[("name", name.as_str())]).to_string()),
+                    None => Some(tx.tx("New Agent Task", &[]).to_string()),
+                }
+            },
+            chevron: false,
+            on_click: std::rc::Rc::new(move |_, window, cx| {
+                let _ = shell_for_new_task.update(cx, |shell: &mut Shell, cx| {
+                    shell.run_titlebar_new_task(window, cx);
+                });
+            }),
+        });
+        let shell_for_agent_menu = shell.clone();
+        widgets.push(TitlebarWidget {
+            id: "titlebar-choose-agent",
+            label: "▾".to_string(),
+            tooltip: Some(tx.tx("Choose Agent", &[]).to_string()),
+            chevron: false,
+            on_click: std::rc::Rc::new(move |event, window, cx| {
+                let at = gpui_kit::Point { x: event.position().x, y: event.position().y };
+                let _ = shell_for_agent_menu.update(cx, |shell: &mut Shell, cx| {
+                    shell.open_titlebar_agent_menu(at, window, cx);
+                });
+            }),
+        });
         // GearButton.tsx (gearMenuItems): the gear opens the rows the
         // shell's registry can run today (theme/keymap submenus and the
         // customize entries stay deferred until those actions exist).
@@ -4300,6 +4368,97 @@ impl Shell {
             );
             self.refresh_balloons(window, cx);
         }
+        cx.notify();
+    }
+
+    /// The titlebar New Task click (NewTaskTitleItem.tsx:45): the same
+    /// `agents.newTask` the registry row runs.
+    fn run_titlebar_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_kind_tab(TabKind::AgentHome, window, cx);
+    }
+
+    /// The titlebar Choose Agent menu (NewTaskTitleItem.tsx:22-36): the
+    /// installed agents with the current pick checked, More agents…
+    /// opening Settings › Agents › Registry. A pick selects the provider
+    /// on the home pane (updateDraft) and opens the New Task tab
+    /// (openHome, :31).
+    fn open_titlebar_agent_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.titlebar_agent_menu.is_some() {
+            self.titlebar_agent_menu = None;
+            cx.notify();
+            return;
+        }
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let more_label = tx.tx("More Agents…", &[]).to_string();
+        let not_installed_label = tx.tx("Not installed", &[]).to_string();
+        let Some(home) = self.agent_home.clone() else { return };
+        let (rows, has_missing) = home.read(cx).model().provider_options();
+        let selected = home.read(cx).model().provider().map(|p| p.id.clone());
+        let weak = cx.entity().downgrade();
+        let weak = std::rc::Rc::new(weak);
+        let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            let mut after_installed = false;
+            for row in rows {
+                if has_missing && !row.installed && !after_installed {
+                    after_installed = true;
+                    menu =
+                        menu.item(PopupMenuItem::separator()).item(PopupMenuItem::label(not_installed_label.clone()));
+                }
+                let label = if let Some(detail) = row.detail.as_deref() {
+                    format!("{}  {detail}", row.name)
+                } else {
+                    row.name.clone()
+                };
+                let id = row.id.clone();
+                let weak_for_row = weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label).checked(selected.as_deref() == Some(row.id.as_str())).on_click(
+                        move |_, window, cx: &mut App| {
+                            weak_for_row
+                                .update_in(cx, |shell: &mut Shell, window, cx| {
+                                    shell.titlebar_agent_menu = None;
+                                    if let Some(home) = shell.agent_home.clone() {
+                                        home.update(cx, |pane, cx| pane.choose_agent(&id, cx));
+                                    }
+                                    shell.open_kind_tab(TabKind::AgentHome, window, cx);
+                                })
+                                .ok();
+                            let _ = window;
+                        },
+                    ),
+                );
+            }
+            let weak_for_more = weak.clone();
+            menu = menu.item(PopupMenuItem::separator()).item(PopupMenuItem::new(more_label).on_click(
+                move |_, _window, cx: &mut App| {
+                    weak_for_more
+                        .update_in(cx, |shell: &mut Shell, window, cx| {
+                            shell.titlebar_agent_menu = None;
+                            shell.open_settings_page(
+                                ide_gpui_shell::settings::model::PageId::AgentRegistry,
+                                window,
+                                cx,
+                            );
+                        })
+                        .ok();
+                },
+            ));
+            menu
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.titlebar_agent_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.titlebar_agent_menu = Some(menu);
+        self.titlebar_agent_menu_at = position;
         cx.notify();
     }
 
@@ -8917,6 +9076,16 @@ impl Shell {
                 }
                 self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
             }
+            TabKind::AgentHome => {
+                // The New Task tab (model.ts:10, one HOME_KEY input). The pane
+                // is shell-owned and mounted by construct_ready (the agents
+                // store's counterpart), so the tab only activates it.
+                let Some(entity) = self.agent_home.clone() else { return };
+                if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.open(path);
+                }
+                self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
+            }
             TabKind::File => {}
             TabKind::BranchComparison { .. } => {
                 let host = ipc::host(cx);
@@ -9229,6 +9398,7 @@ impl Shell {
                 branch_comparisons.get(&active.path).map(|editor| editor.clone().into_any_element())
             }
             Some(TabKind::AgentChanges { .. }) => changes.get(&active.path).map(|pane| pane.clone().into_any_element()),
+            Some(TabKind::AgentHome) => self.agent_home.clone().map(|pane| pane.into_any_element()),
             _ => None,
         }
     }
@@ -9298,6 +9468,10 @@ impl Shell {
                     if let Some(closed_path) = closed_path.as_ref() {
                         changes.remove(closed_path);
                     }
+                }
+                TabKind::AgentHome => {
+                    // The home pane survives its tab (the HOME_KEY input
+                    // stays mounted in the store); only the strip entry goes.
                 }
                 TabKind::File => {}
             }
@@ -15012,8 +15186,10 @@ impl Shell {
             // selected task (TS's focusedTaskListSelection semantics), the
             // composer arms reach the open session's stream.
             A::NewAgentTask => {
-                let agents = self.ready_agents();
-                agents.update(cx, |pane, cx| pane.create_task(String::new(), cx));
+                // agents.newTask (index.ts:406: openHome, store.ts:1615): the
+                // New Task page opens focused; the shell's home kind tab is
+                // its surface (HOME_KEY, one instance).
+                self.open_kind_tab(TabKind::AgentHome, window, cx);
             }
             // TS closes the editor's session tab (closeActiveTask,
             // store.ts:1582); registered-inert until the session-tab close
@@ -16294,6 +16470,10 @@ impl Render for Shell {
                         let at = self.titlebar_vcs_menu_at;
                         this.child(div().id("titlebar-vcs-menu").absolute().top(at.y).left(at.x).child(menu))
                     })
+                    .when_some(self.titlebar_agent_menu.clone(), |this, menu| {
+                        let at = self.titlebar_agent_menu_at;
+                        this.child(div().id("titlebar-agent-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
                     .when_some(self.run_chooser.clone(), |this, chooser| {
                         let at = self.run_chooser_at;
                         this.child(div().id("run-chooser-anchor").absolute().top(at.y).left(at.x).child(chooser))
@@ -17563,6 +17743,9 @@ fn main() {
                         balloon_stack: None,
                         titlebar_vcs_menu: None,
                         titlebar_vcs_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+                        titlebar_agent_menu: None,
+                        titlebar_agent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+                        agent_home: None,
                         zoom: 100,
                         bookmarks: Arc::new(Mutex::new(Vec::new())),
                         bookmarks_window: None,
@@ -18488,6 +18671,9 @@ mod tests {
             balloon_stack: None,
             titlebar_vcs_menu: None,
             titlebar_vcs_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            titlebar_agent_menu: None,
+            titlebar_agent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            agent_home: None,
             zoom: 100,
             bookmarks: Arc::new(Mutex::new(Vec::new())),
             bookmarks_window: None,
