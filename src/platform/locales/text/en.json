@@ -7253,5 +7253,7 @@
   "Resolve Conflicts…": "Resolve Conflicts…",
   "Resolving the latest build…": "Resolving the latest build…",
   "Target: {path}": "Target: {path}",
-  "Add a folder…": "Add a folder…"
+  "Add a folder…": "Add a folder…",
+  "Git branch: {head}": "Git branch: {head}",
+  "Current File": "Current File"
 }
