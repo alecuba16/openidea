@@ -1693,7 +1693,6 @@ impl Render for HistoryToolWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
-        let typography = IslandsTheme::TYPOGRAPHY;
         // Refresh, GitLog's toolbar refresh action (VCS tool window's button
         // pattern): reload the first page.
         div()
