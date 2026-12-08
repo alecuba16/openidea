@@ -640,6 +640,12 @@ pub struct VcsToolWindow {
     rollback: Option<RollbackDialog>,
 }
 
+/// The group header's count (fileCount, model.ts:274-276): "1 file" or
+/// "{n} files", key and params so the wording follows the locale.
+pub fn file_count_parts(n: usize) -> (&'static str, Vec<(&'static str, String)>) {
+    if n == 1 { ("1 file", Vec::new()) } else { ("{n} files", vec![("n", n.to_string())]) }
+}
+
 /// The reference's post-commit note (changeOps.tsx:462-469): one key per
 /// plural variant, key and params so tests render through any catalog.
 pub fn commit_success_parts(files: usize) -> (&'static str, Vec<(&'static str, String)>) {
@@ -2322,10 +2328,17 @@ impl VcsToolWindow {
                     .text_color(theme.ink_secondary()),
             )
             .child(
-                Label::new(files.len().to_string())
-                    .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_tiny))
-                    .text_color(theme.ink_faint()),
+                // fileCount (model.ts:274-276): the census's "12 files" label,
+                // worded for the locale, not a bare number.
+                {
+                    let (key, params) = file_count_parts(files.len());
+                    let borrowed: Vec<(&str, &str)> =
+                        params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+                    Label::new(i18n::text_catalogs(cx).tx(key, &borrowed))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_tiny))
+                        .text_color(theme.ink_faint())
+                },
             )
     }
 
@@ -3302,6 +3315,13 @@ pub(crate) mod tests {
             Some(ChangeKind::Modified)
         );
         assert_eq!(row("a", None, None).effective_kind(), None);
+    }
+
+    #[test]
+    fn group_count_label_follows_filecount_wording() {
+        assert_eq!(super::file_count_parts(1).0, "1 file");
+        assert_eq!(super::file_count_parts(12).0, "{n} files");
+        assert_eq!(super::file_count_parts(12).1, vec![("n", "12".to_string())]);
     }
 
     #[test]
