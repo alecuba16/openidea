@@ -23,6 +23,7 @@ use super::breakpoints_dialog::{self, BreakpointsDialog, BreakpointsDialogEvent,
 use super::console::{DebugCategory, DebugConsoleModel, DebugLine, ExpressionHistory};
 use super::session::{self, DebugSession, EventOutcome, LaunchOutcome, SessionState};
 use super::variables::VariablesFetcher;
+use super::watches::WatchList;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
@@ -271,6 +272,38 @@ pub struct DebugPane {
     /// The in-flight JVM listen's request id, for the pane's cancel on a
     /// second listen (`cancelRequest(request)`, actions.ts:359).
     _jvm_listen_request: Option<ide_core::RequestId>,
+    /// One tab stop per step-control button (Rerun/Stop/Resume/Pause/
+    /// Step Over/Into/Out), the reference's toolbar IconButtons.
+    rerun_focus: FocusHandle,
+    stop_focus: FocusHandle,
+    resume_focus: FocusHandle,
+    pause_focus: FocusHandle,
+    step_over_focus: FocusHandle,
+    step_into_focus: FocusHandle,
+    step_out_focus: FocusHandle,
+    /// The active view tab (D3): Console by default, the reference's
+    /// DebugToolWindow view switcher.
+    view: DebugView,
+    /// One tab stop per view tab cell.
+    view_console_focus: FocusHandle,
+    view_variables_focus: FocusHandle,
+    view_watches_focus: FocusHandle,
+    view_frames_focus: FocusHandle,
+    /// The pinned watch expressions (S3's WatchList, pane-wired here).
+    watches: WatchList,
+    /// The watch input field (DebugToolWindow.tsx:884's Add to Watches).
+    watch_input: Entity<InputState>,
+}
+
+/// The Debug pane's view tabs (D3): the console stays the default, the
+/// Variables/Watches/Frames tabs switch the body (DebugToolWindow.tsx's
+/// view switcher; the reference keeps the console on the same pane).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DebugView {
+    Console,
+    Variables,
+    Watches,
+    Frames,
 }
 
 // The attach popup's decisions are drained by the pane (the shell only
@@ -296,6 +329,14 @@ impl DebugPane {
         let repl_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Evaluate in the debug console", &[]))
         });
+        let watch_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Add to Watches", &[])));
+        cx.subscribe_in(&watch_input, window, |pane, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => pane.submit_watch_input(window, cx),
+            InputEvent::Change => cx.notify(),
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        })
+        .detach();
         cx.subscribe_in(&repl_input, window, |pane, _, event: &InputEvent, window, cx| {
             match event {
                 // Enter submits, shift+enter too (DebugConsole.tsx:391).
@@ -319,6 +360,20 @@ impl DebugPane {
             config_chooser: None,
             _configs: None,
             _jvm_listen_request: None,
+            rerun_focus: cx.focus_handle(),
+            stop_focus: cx.focus_handle(),
+            resume_focus: cx.focus_handle(),
+            pause_focus: cx.focus_handle(),
+            step_over_focus: cx.focus_handle(),
+            step_into_focus: cx.focus_handle(),
+            step_out_focus: cx.focus_handle(),
+            view: DebugView::Console,
+            view_console_focus: cx.focus_handle(),
+            view_variables_focus: cx.focus_handle(),
+            view_watches_focus: cx.focus_handle(),
+            view_frames_focus: cx.focus_handle(),
+            watches: WatchList::new(),
+            watch_input,
         }
     }
 
@@ -362,7 +417,7 @@ impl DebugPane {
 
     /// The config the Debug action starts: the selected entry when it
     /// names a debug adapter (launch_config_for's `Some` side), else the
-    /// first adapter-carrying one — TS's selectedConfig under debugSelected
+    /// first adapter-carrying one - TS's selectedConfig under debugSelected
     /// (run/index.ts:328-340) with the pane's no-picker honesty: a config
     /// with no adapter would only surface "Debugger is not available".
     pub fn held_config(&self) -> Option<ide_run::RunConfig> {
@@ -1164,6 +1219,286 @@ impl DebugPane {
                             .text_size(px(typography.fs_small)),
                     ),
             )
+            // Step controls (DebugToolWindow.tsx's toolbar, the debug.*
+            // action set): Rerun/Stop on a live session, Resume/Step
+            // Over/Into/Out on a paused one, Pause on a running one. Each
+            // queues the shell action; the drain arms own the host calls
+            // (main.rs's A::Debug* matches), so the pane stays IPC-free.
+            // Disabled buttons render at faint ink, no fake enables.
+            .children(self.step_controls(cx))
+    }
+
+    /// The step-control row (D3): one button per debug action, enabled by
+    /// the session state the when-clauses mirror - Rerun/Stop while any
+    /// session is live (debugCanStop), Resume/Step Over/Into/Out while one
+    /// is paused (debugSessionPaused), Pause while one is running
+    /// (debugSessionRunning, the not-paused live state). Click and
+    /// Enter/Space queue the [`ShellAction`]; the shell's drain owns the
+    /// host call, so a disabled button's listener stays a no-op.
+    fn step_controls(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let live = self.live_session().is_some();
+        let paused = self.paused_session().is_some();
+        let running = live && !paused;
+        let mut row: Vec<AnyElement> = Vec::new();
+        let buttons: [(&'static str, &'static str, FocusHandle, bool, crate::actions::ShellAction); 7] = [
+            ("rerun", "Rerun", self.rerun_focus.clone(), live, crate::actions::ShellAction::DebugRerun),
+            ("stop", "Stop", self.stop_focus.clone(), live, crate::actions::ShellAction::DebugStop),
+            ("resume", "Resume", self.resume_focus.clone(), paused, crate::actions::ShellAction::DebugResume),
+            ("pause", "Pause Program", self.pause_focus.clone(), running, crate::actions::ShellAction::DebugPause),
+            (
+                "step-over",
+                "Step Over",
+                self.step_over_focus.clone(),
+                paused,
+                crate::actions::ShellAction::DebugStepOver,
+            ),
+            (
+                "step-into",
+                "Step Into",
+                self.step_into_focus.clone(),
+                paused,
+                crate::actions::ShellAction::DebugStepInto,
+            ),
+            ("step-out", "Step Out", self.step_out_focus.clone(), paused, crate::actions::ShellAction::DebugStepOut),
+        ];
+        for (idx, (_id, label_key, focus, enabled, action)) in buttons.into_iter().enumerate() {
+            let action = std::sync::Arc::new(action);
+            let mut button = div()
+                .id(("debug-step", idx as u64))
+                .role(Role::Button)
+                .tab_index(0)
+                .track_focus(&focus)
+                .aria_label(i18n::text_catalogs(cx).tx(label_key, &[]))
+                .flex()
+                .items_center()
+                .h(px(22.0))
+                .px(px(spacing.one))
+                .rounded(px(IslandsTheme::RADIUS.control))
+                .text_color(if enabled { theme.ink_secondary() } else { theme.ink_faint() })
+                .focus_visible(|s| s.border_1().border_color(theme.focus_ring()));
+            if enabled {
+                let click_action = action.clone();
+                let key_action = action.clone();
+                button = button
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .on_click(cx.listener(move |_, _: &gpui_kit::ClickEvent, _, cx| {
+                        crate::actions::push((*click_action).clone());
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(move |_, event: &KeyDownEvent, _, cx| {
+                        if key_activates(event) {
+                            crate::actions::push((*key_action).clone());
+                            cx.notify();
+                        }
+                    }));
+            }
+            button = button.child(
+                Label::new(i18n::text_catalogs(cx).tx(label_key, &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small)),
+            );
+            row.push(button.into_any_element());
+        }
+        row
+    }
+
+    /// The watch input's Enter (DebugToolWindow.tsx:884's add): pins the
+    /// expression, clears the field. Evaluation rides the next stop's
+    /// refresh (the reference's effect), so a fresh watch shows no value
+    /// until a stop re-evaluates it - honest, no fake result rows.
+    fn submit_watch_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.watch_input.update(cx, |state, cx| {
+            let text = state.text().to_string();
+            state.set_value("", window, cx);
+            text
+        });
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.watches.add(&text);
+        cx.notify();
+    }
+
+    /// Frame selection from the Frames view (FramesPane's click,
+    /// `selectFrame` state.ts:1366): marks the frame on the session.
+    fn select_frame(&mut self, frame_id: i64, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) =
+            self.model.sessions.iter().position(|s| s.state.is_paused() && s.frames.iter().any(|f| f.id == frame_id))
+        else {
+            return;
+        };
+        self.model.sessions[index].select_frame(frame_id);
+        // Jump-to-source on selection (revealFrame, state.ts:1503) is
+        // deferred: the pane has no file-open route; the execution-point
+        // update the selection drives already lands through the existing
+        // stopped-flow refresh.
+        cx.notify();
+    }
+
+    /// The view tab strip (D3): Console/Variables/Watches/Frames cells on
+    /// the shared [`crate::tab_strip`] shape, switching [`DebugView`].
+    fn view_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let tabs = [
+            (DebugView::Console, "Console", self.view_console_focus.clone()),
+            (DebugView::Variables, "Variables", self.view_variables_focus.clone()),
+            (DebugView::Watches, "Watches", self.view_watches_focus.clone()),
+            (DebugView::Frames, "Frames", self.view_frames_focus.clone()),
+        ];
+        let mut row = crate::tab_strip::strip_row(&theme, "debug-view-strip");
+        for (view, label, focus) in tabs {
+            let tab = crate::tab_strip::TabStripTab {
+                id: view as u64,
+                label: i18n::text_catalogs(cx).tx(label, &[]).into(),
+                running: false,
+            };
+            let cell =
+                crate::tab_strip::tab_cell(&theme, "debug-view", &tab, self.view == view, Some(focus), None, "".into())
+                    .on_click(cx.listener(move |pane, _: &gpui_kit::ClickEvent, _, cx| {
+                        pane.view = view;
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, _, cx| {
+                        if crate::tab_strip::key_activates(event) {
+                            pane.view = view;
+                            cx.notify();
+                        }
+                    }));
+            row = row.child(cell);
+        }
+        row.into_any_element()
+    }
+    /// The Variables body (D3): the paused session's scopes, one row per
+    /// scope name (VariablesView's collapsed scope rows; per-scope variable
+    /// fetching is deferred - the row shows the reference id the fetch
+    /// will read).
+    fn variables_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let Some(paused) = self.paused_session() else {
+            return empty_note(cx, "No variables", &theme);
+        };
+        let mut list = div().id("debug-variables-body").flex_1().min_h_0().overflow_y_scroll();
+        for scope in &paused.scopes {
+            list = list.child(
+                div()
+                    .id(("debug-scope-row", scope.variables_reference as u64))
+                    .flex()
+                    .items_center()
+                    .gap(px(IslandsTheme::SPACING.two))
+                    .h(px(22.0))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .child(
+                        Label::new(scope.name.clone())
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_code))
+                            .text_color(theme.ink()),
+                    ),
+            );
+        }
+        list.into_any_element()
+    }
+
+    /// The Watches body (D3): the pinned expressions with their values
+    /// once a stop evaluated them, plus the Add to Watches input row.
+    fn watches_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let mut list = div().id("debug-watches-body").flex_1().min_h_0().overflow_y_scroll();
+        if self.watches.is_empty() {
+            return empty_note(cx, "No variables", &theme);
+        }
+        for (idx, expression) in self.watches.expressions().iter().enumerate() {
+            list = list.child(
+                div()
+                    .id(("debug-watch-row", idx as u64))
+                    .flex()
+                    .items_center()
+                    .gap(px(IslandsTheme::SPACING.two))
+                    .h(px(22.0))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .child(
+                        Label::new(expression.clone())
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_code))
+                            .text_color(theme.ink()),
+                    )
+                    .child(div().id("debug-watch-row-spacer").flex_1()),
+            );
+        }
+        let input_row = div()
+            .id("debug-watch-input-row")
+            .flex()
+            .items_center()
+            .h(px(30.0))
+            .px(px(IslandsTheme::SPACING.two))
+            .border_t_1()
+            .border_color(theme.palette.border)
+            .child(
+                Input::new(&self.watch_input)
+                    .bordered(false)
+                    .font_family(typography.font_mono)
+                    .text_size(px(typography.fs_code))
+                    .h(px(26.0)),
+            );
+        div()
+            .id("debug-watches-wrap")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(list)
+            .child(input_row)
+            .into_any_element()
+    }
+
+    /// The Frames body (D3): the paused session's frames; a row click
+    /// selects the frame (`selectFrame`, state.ts:1366). Values shown:
+    /// name, file:line, the selected marker.
+    fn frames_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let Some(paused) = self.paused_session() else {
+            return empty_note(cx, "No frames", &theme);
+        };
+        let mut list = div().id("debug-frames-body").flex_1().min_h_0().overflow_y_scroll();
+        for frame in &paused.frames {
+            let selected = paused.selected_frame_id == Some(frame.id);
+            let frame_id = frame.id;
+            list = list.child(
+                div()
+                    .id(("debug-frame-row", frame.id as u64))
+                    .flex()
+                    .items_center()
+                    .gap(px(IslandsTheme::SPACING.two))
+                    .h(px(22.0))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .when(selected, |el| el.bg(theme.palette.bg_tree_selected))
+                    .when(!selected, |el| el.hover(|s| s.bg(theme.palette.bg_tree_hover)))
+                    .on_click(cx.listener(move |pane, _: &gpui_kit::ClickEvent, window, cx| {
+                        pane.select_frame(frame_id, window, cx);
+                    }))
+                    .child(
+                        Label::new(frame.name.clone())
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_code))
+                            .text_color(if selected { theme.ink() } else { theme.ink_secondary() }),
+                    )
+                    .when_some(frame.path.as_ref().map(|p| p.display().to_string()), |el, path| {
+                        el.child(
+                            Label::new(format!("{}:{}", path, frame.line + 1))
+                                .font_family(typography.font_mono)
+                                .text_size(px(typography.fs_code))
+                                .text_color(theme.ink_faint()),
+                        )
+                    }),
+            );
+        }
+        list.into_any_element()
     }
 
     /// The console body: the empty note while nothing runs, otherwise the
@@ -1342,15 +1677,40 @@ impl Render for DebugPane {
             .flex_col()
             .bg(theme.island())
             .child(self.toolbar(cx))
-            .child(self.body(cx))
+            // D3's view switcher: the strip under the toolbar, the body
+            // it selects. The REPL row stays console-only (the reference
+            // keeps the input on the console view).
+            .child(self.view_strip(cx))
+            .child(match self.view {
+                DebugView::Console => self.body(cx),
+                DebugView::Variables => self.variables_body(cx),
+                DebugView::Watches => self.watches_body(cx),
+                DebugView::Frames => self.frames_body(cx),
+            })
             .when(self.variable_row_count() > 0, |row| row.child(self.scopes_section(cx)))
-            .child(self.repl_row(cx))
+            .when(self.view == DebugView::Console, |row| row.child(self.repl_row(cx)))
     }
 }
 
 /// Enter/Space accept a row-button (the shell's problems pane helper).
 fn key_activates(event: &KeyDownEvent) -> bool {
     matches!(event.keystroke.key.as_ref(), "enter" | "space")
+}
+
+/// The faint empty-state note the view bodies share (no scopes, no
+/// watches, no frames while nothing is paused).
+fn empty_note(cx: &mut Context<DebugPane>, key: &str, theme: &IslandsTheme) -> AnyElement {
+    div()
+        .id("debug-empty-note")
+        .flex_1()
+        .p(px(IslandsTheme::SPACING.two))
+        .child(
+            Label::new(i18n::text_catalogs(cx).tx(key, &[]))
+                .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
+                .text_size(px(IslandsTheme::TYPOGRAPHY.fs_ui))
+                .text_color(theme.ink_faint()),
+        )
+        .into_any_element()
 }
 
 /// The ConfigChooser's decisions, drained by the pane. Boxed: a

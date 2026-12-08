@@ -21,6 +21,7 @@ pub mod scratch;
 pub mod search_everywhere;
 pub mod settings;
 pub mod structure;
+pub mod tab_strip;
 pub mod tabs;
 pub mod terminal;
 #[cfg(test)]

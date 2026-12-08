@@ -13133,5 +13133,9 @@
   "Nothing staged for this file": "该文件没有暂存内容",
   "Only in the left directory": "仅在左侧目录中",
   "Only in the right directory": "仅在右侧目录中",
-  "Equal": "相同"
+  "Equal": "相同",
+  "Stashes…": "Stashes…",
+  "Watches": "Watches",
+  "Execute Selection": "Execute Selection",
+  "No frames": "No frames"
 }

@@ -463,6 +463,13 @@ pub struct VcsToolWindow {
     /// Tracks the changes list scroll for the themed scrollbar overlay.
     scroll_handle: ScrollHandle,
     refresh_focus_handle: FocusHandle,
+    /// Update Project toolbar button (CommitView.tsx's vcs.update), a tab
+    /// stop like the refresh button beside it.
+    update_focus_handle: FocusHandle,
+    /// New Changelist… toolbar button (vcs.changelist.new).
+    changelist_focus_handle: FocusHandle,
+    /// Stashes… toolbar button (vcs.stashes).
+    stashes_focus_handle: FocusHandle,
     /// The primary Commit button is a DOM Button, a tab stop in the
     /// reference (CommitView.tsx:1789-1791).
     commit_focus_handle: FocusHandle,
@@ -613,6 +620,9 @@ impl VcsToolWindow {
             // tabIndex-0 container instead (ui/Tree.tsx:860), so they stay
             // plain handles here.
             refresh_focus_handle: tabbable(cx),
+            update_focus_handle: tabbable(cx),
+            changelist_focus_handle: tabbable(cx),
+            stashes_focus_handle: tabbable(cx),
             commit_focus_handle: tabbable(cx),
             row_focus_handles: Vec::new(),
             selected_row: None,
@@ -858,7 +868,7 @@ impl VcsToolWindow {
     }
 
     /// Commit Changelist (commitFiles, changelistsUi.tsx:294-301): set the
-    /// checks so exactly the list's changed paths are included — every
+    /// checks so exactly the list's changed paths are included - every
     /// changes-group row gets an explicit check, all-on for the list's
     /// files, none for the rest. The changelist state arrives from the
     /// host (the panel does not own it).
@@ -983,7 +993,7 @@ impl VcsToolWindow {
                         vcs.checks_result = if problems.is_empty() { None } else { Some(problems) };
                         // The checks half is done: clear the busy slot and
                         // run the commit half directly (the checks do not
-                        // run twice — re-entering commit_with would loop).
+                        // run twice - re-entering commit_with would loop).
                         vcs._commit = None;
                         vcs.commit_after_checks(push, _window, cx);
                     }
@@ -1427,7 +1437,7 @@ impl VcsToolWindow {
     /// The message history picker's toggle (CommitView.tsx:1611-1615, the
     /// history button): opens on the session list right away
     /// (commitStore.ts:662-679 fires the watch and lets the channel
-    /// callback deliver — awaiting the op would block, it loops until
+    /// callback deliver - awaiting the op would block, it loops until
     /// cancelled); closing cancels the request (`cancelRequest`).
     pub fn toggle_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.history_open {
@@ -1447,7 +1457,7 @@ impl VcsToolWindow {
         self.history_watch = Some(request);
         let host = ipc::host(cx);
         // The watch runs on the host runtime (agents/list.rs subscribe:
-        // the channel queues, the spawn drains) — awaiting it here would
+        // the channel queues, the spawn drains) - awaiting it here would
         // wedge the toggle, it loops until cancelled.
         let queue = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let push = queue.clone();
@@ -1535,7 +1545,7 @@ impl VcsToolWindow {
     }
 
     /// The paths a row action applies to: the reference's selected rows
-    /// reduced to the honest minimum — the panel's single activated row —
+    /// reduced to the honest minimum - the panel's single activated row -
     /// filtered by side (staged rows for Unstage, unstaged ones for Stage).
     fn selected_paths(&self, side: ChangeSide) -> Vec<PathBuf> {
         self.selected_row
@@ -1813,9 +1823,13 @@ impl VcsToolWindow {
             _ => tx(cx, "Changes", &[]),
         };
         let refresh_focus = self.refresh_focus_handle.clone();
+        let update_focus = self.update_focus_handle.clone();
+        let changelist_focus = self.changelist_focus_handle.clone();
+        let stashes_focus = self.stashes_focus_handle.clone();
         div()
             .id("vcs-header")
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(spacing.two))
             .px(px(spacing.two))
@@ -1830,6 +1844,40 @@ impl VcsToolWindow {
                     .text_color(theme.ink_secondary()),
             )
             .child(div().id("vcs-header-spacer").flex_1())
+            // Update Project… (CommitView.tsx:1055's toolbar group, the
+            // reference's vcs.update): the shell's drain owns the flow
+            // (main.rs's UpdateProject arm), the button only queues intent.
+            .child(
+                div()
+                    .id("vcs-update")
+                    .role(Role::Button)
+                    .aria_label(tx(cx, "Update Project…", &[]))
+                    .track_focus(&update_focus)
+                    .tab_index(0)
+                    .h(px(SUMMARY_HEIGHT))
+                    .px(px(spacing.one))
+                    .flex()
+                    .items_center()
+                    .rounded(px(radius))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                        crate::actions::push(crate::actions::ShellAction::UpdateProject);
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                        if key_activates(event) {
+                            crate::actions::push(crate::actions::ShellAction::UpdateProject);
+                            cx.notify();
+                        }
+                    }))
+                    .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
+                    .child(
+                        Label::new(tx(cx, "Update Project…", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            )
             .child(
                 div()
                     .id("vcs-refresh")
@@ -1853,6 +1901,73 @@ impl VcsToolWindow {
                     .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
                     .child(
                         Label::new(tx(cx, "Refresh", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            )
+            // New Changelist… (vcs.changelist.new): same shell-drain
+            // routing as Update Project, the dialog itself opens in the
+            // drain arm.
+            .child(
+                div()
+                    .id("vcs-changelist-new")
+                    .role(Role::Button)
+                    .aria_label(tx(cx, "New Changelist…", &[]))
+                    .track_focus(&changelist_focus)
+                    .tab_index(0)
+                    .h(px(SUMMARY_HEIGHT))
+                    .px(px(spacing.one))
+                    .flex()
+                    .items_center()
+                    .rounded(px(radius))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                        crate::actions::push(crate::actions::ShellAction::OpenChangelistNew);
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                        if key_activates(event) {
+                            crate::actions::push(crate::actions::ShellAction::OpenChangelistNew);
+                            cx.notify();
+                        }
+                    }))
+                    .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
+                    .child(
+                        Label::new(tx(cx, "New Changelist…", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            )
+            // Stashes… (vcs.stashes): opens the stash list the drain's
+            // OpenStashList arm owns.
+            .child(
+                div()
+                    .id("vcs-stashes")
+                    .role(Role::Button)
+                    .aria_label(tx(cx, "Stashes…", &[]))
+                    .track_focus(&stashes_focus)
+                    .tab_index(0)
+                    .h(px(SUMMARY_HEIGHT))
+                    .px(px(spacing.one))
+                    .flex()
+                    .items_center()
+                    .rounded(px(radius))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                        crate::actions::push(crate::actions::ShellAction::OpenStashList);
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                        if key_activates(event) {
+                            crate::actions::push(crate::actions::ShellAction::OpenStashList);
+                            cx.notify();
+                        }
+                    }))
+                    .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
+                    .child(
+                        Label::new(tx(cx, "Stashes…", &[]))
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small)),
                     ),

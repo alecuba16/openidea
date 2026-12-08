@@ -66,7 +66,7 @@ use ide_gpui::platform::ipc;
 
 /// executionMarks.ts's gutter row the execution provider paints: the
 /// 0-based buffer row plus the marker's look (ExecutingMarker :184-193,
-/// RunMarker :195-219 — the warning arm the unsafe ask owns).
+/// RunMarker :195-219 - the warning arm the unsafe ask owns).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionGutterMark {
     pub row: usize,
@@ -635,6 +635,13 @@ pub enum EditorPaneEvent {
     /// the shell runs the caret's statement through the db-side explain
     /// plumbing (`db_explain`, console.rs `explain`).
     ConsoleExplainRequested,
+    /// The console toolbar's Execute / Execute SQL Script buttons
+    /// (console.tsx:493-501): routes through the shell's DbExecute arm
+    /// (db.execute / db.executeScript); `script` selects the whole file
+    /// variant.
+    ConsoleExecuteRequested {
+        script: bool,
+    },
     /// A bookmark changed (F3, the gutter's ⌘-click): the pane toggled on
     /// the shared list; the shell refreshes its surfaces off the same
     /// store, the event only carries the notify.
@@ -831,7 +838,7 @@ pub struct EditorPane {
     /// The merge editor state (merge.rs): the conflict blocks parsed from
     /// the last sync point, empty when the buffer carries none. The toolbar
     /// renders from this and the accept path re-parses after each
-    /// resolution, so the state never goes stale under a typed edit — every
+    /// resolution, so the state never goes stale under a typed edit - every
     /// edit batch re-parses (Spec 3), an incomplete marker set drops to
     /// empty and the toolbar leaves with it.
     merge_blocks: Vec<merge::ConflictBlock>,
@@ -1368,7 +1375,7 @@ impl EditorPane {
                 self.refresh_blame(cx);
                 // signature.rs: the per-document fetcher. doc_generation rides
                 // the fold stamp (RefreshGuard is the pane's editor-generation
-                // idiom — every handle_edits bump already invalidates in-flight
+                // idiom - every handle_edits bump already invalidates in-flight
                 // signature answers the same way it stales fold fetches).
                 self.signature_provider = Some(signature::HostSignatureProvider::new(
                     self.host.clone(),
@@ -1728,7 +1735,7 @@ impl EditorPane {
     /// (`visible_scan_window`), the same rows the kit lays out
     /// (`visible_row_range`, sticky's own source). Skips the literal-range
     /// contract: the shell has no tree-walk for skip ranges or angle events
-    /// yet (the report's parity note), so the scanner runs lexically — angle
+    /// yet (the report's parity note), so the scanner runs lexically - angle
     /// brackets stay uncoloured until that walk lands, exactly the kind-off
     /// behaviour.
     fn paint_rainbow(&mut self, cx: &mut Context<Self>) {
@@ -1887,7 +1894,7 @@ impl EditorPane {
 
     /// Re-reads this file's breakpoint marks off the debugger store into
     /// the breakpoint provider's shared vector. Called after every store
-    /// write (gutter click, debug.* drain, event refresh) — the gutter
+    /// write (gutter click, debug.* drain, event refresh) - the gutter
     /// paints on the next frame.
     pub fn refresh_breakpoint_marks(&mut self, cx: &mut Context<Self>) {
         let marks = self.breakpoints.lock().map(|store| store.gutter_marks(&self.path)).unwrap_or_default();
@@ -1980,7 +1987,7 @@ impl EditorPane {
         let path = self.path.clone();
         let text = doc.text.clone();
         // Task drop cancels the in-flight edit; the refresh below re-fetches
-        // the markers once the save lands (or fails) — gutter.ts re-schedules
+        // the markers once the save lands (or fails) - gutter.ts re-schedules
         // on the staging-area change either way.
         self._stage_lines = Some(cx.spawn(async move |this, cx| {
             let result = crate::vcs::blame::save_next_staged_text(&host, &path, &text, &hunks, stage).await;
@@ -2041,7 +2048,7 @@ impl EditorPane {
     /// Whether the inline blame strip shows (inlineBlame.ts enabled(): a
     /// repository file with blame loaded; the settings gate is the shell's
     /// editor settings, which this slice reads as always-on for repository
-    /// files — the TS default is on).
+    /// files - the TS default is on).
     pub fn blame_shown(&self) -> bool {
         self.blame_at_caret().is_some()
     }
@@ -2501,6 +2508,37 @@ impl EditorPane {
             .border_t_1()
             .border_color(theme.palette.border)
             .bg(theme.palette.bg_editor);
+        // Execute (console.tsx:493-501): the caret's statement through
+        // db.execute; disabled while a run is in progress (:494).
+        let execute = tx.tx("Execute", &[]);
+        row = row.child(
+            Button::new("db-execute")
+                .label(execute.clone())
+                .accessibility_label(execute)
+                .xsmall()
+                .compact()
+                // db-execute's stand-in (the statement's play cue).
+                .icon(IconName::Play)
+                .disabled(bar.running)
+                .on_click(cx.listener(|_pane, _, _, cx| {
+                    cx.emit(EditorPaneEvent::ConsoleExecuteRequested { script: false });
+                    cx.notify();
+                })),
+        );
+        // Execute SQL Script: the whole-file variant (db.executeScript).
+        let script = tx.tx("Execute SQL Script", &[]);
+        row = row.child(
+            Button::new("db-execute-script")
+                .label(script.clone())
+                .accessibility_label(script)
+                .xsmall()
+                .compact()
+                .disabled(bar.running)
+                .on_click(cx.listener(|_pane, _, _, cx| {
+                    cx.emit(EditorPaneEvent::ConsoleExecuteRequested { script: true });
+                    cx.notify();
+                })),
+        );
         if bar.can_explain {
             let explain = tx.tx("Explain Plan", &[]);
             row = row.child(
@@ -2686,7 +2724,7 @@ impl EditorPane {
     /// write and the to_backend read happen under one lock; the host op
     /// awaits with no store ref, then the states apply under a fresh lock
     /// (C5-D1: no MutexGuard across an await). TS debounces the sync 120ms
-    /// (store.ts SYNC_DELAY:73); the port syncs once per toggle — accepted
+    /// (store.ts SYNC_DELAY:73); the port syncs once per toggle - accepted
     /// delta, one op either way.
     fn toggle_breakpoint_at(&mut self, path: PathBuf, line: u32, window: &mut Window, cx: &mut Context<Self>) {
         // Add and remove both sync the file (store.ts scheduleSync fires on
@@ -2784,7 +2822,7 @@ impl EditorPane {
         let Some(row) = hit.row else { return };
         // vcs.gutter (index.ts:240's editorGutter menu group): a plain
         // right-click on a repository file's gutter offers the annotate
-        // entry — the shell's surface is the blame popup itself (the
+        // entry - the shell's surface is the blame popup itself (the
         // group's one item runs vcs.annotate, which the popup opens).
         // Modifier right-clicks keep their breakpoint meanings.
         if button == GutterClickButton::Right
@@ -2971,7 +3009,7 @@ impl EditorPane {
     /// (signature.ts:380-393 `moveToArgument`'s move half). The decision
     /// half lives with the interceptor: a closed popup never claims the
     /// key, so the kit's Tab (indent, inline-completion accept) keeps its
-    /// behaviour — the reference's fall-through to snippet fields, which
+    /// behaviour - the reference's fall-through to snippet fields, which
     /// the shell has none of yet (snippet.rs parks linked editing).
     fn move_to_argument(&mut self, dir: signature::ArgumentDir, cx: &mut Context<Self>) {
         let Some(editor) = self.kit_editor().cloned() else { return };
@@ -3100,7 +3138,7 @@ impl EditorPane {
     /// signature.ts:276-296: typed `(`/`,` triggers the fetch (first open
     /// after AUTO_POPUP_DELAY_MS, retrigger while open after
     /// REFRESH_DEBOUNCE_MS); every other edit re-asks while open. An edit
-    /// that leaves neither condition dismisses nothing here — the answer's
+    /// that leaves neither condition dismisses nothing here - the answer's
     /// empty case closes (signature.ts:224-227).
     fn handle_signature_change(&mut self, cx: &mut Context<Self>) {
         let PaneState::Ready { editor, .. } = &self.state else { return };
@@ -3111,7 +3149,7 @@ impl EditorPane {
         });
         let open = self.signature.is_some();
         // signature.ts:276-284 autoPopup: `editor.completion.parameterInfo`
-        // gates the auto open only — an open popup and cmd+p's explicit
+        // gates the auto open only - an open popup and cmd+p's explicit
         // fetch keep asking. The delay is `parameter_infoDelay`
         // (editorSettings.ts:193).
         let auto_enabled = settings.editor.completion.parameter_info;
@@ -3141,7 +3179,7 @@ impl EditorPane {
 
     /// signature.ts:197-237 fetchSignature: ask the host at the caret (the
     /// signature_offset walk past the blanks after a head `(`), gated on
-    /// focus (the :419-421 blur contract — a reply for an unfocused editor
+    /// focus (the :419-421 blur contract - a reply for an unfocused editor
     /// never lands). The answer's gates live here: non-empty signatures
     /// with a still-current stamp open the state, anything else closes.
     fn fetch_signature(&mut self, cx: &mut Context<Self>) {
@@ -3157,7 +3195,7 @@ impl EditorPane {
         let (caret, before_char, after_caret) = editor.update(cx, |state, _| {
             let caret = state.cursor();
             // ropey 2.0: slice() is a byte range, cursor() is a UTF-8 byte
-            // offset, len() is the byte length — clamp the window to the
+            // offset, len() is the byte length - clamp the window to the
             // buffer tail before slicing (slice panics past the end).
             let end = (caret + 1000).min(state.text().len());
             let after = if caret < end { Some(state.text().slice(caret..end).to_string()) } else { None };
@@ -3592,7 +3630,7 @@ impl EditorPane {
         }
         // The strip's render guard is gone the moment the session closes
         // (the pane filters it out of the tree), so the focus-out half of
-        // the D3 publish happens here, at the focus move — the same
+        // the D3 publish happens here, at the focus move - the same
         // event-shape TS uses (keymap.ts:696-702).
         if let Some(strip) = self.find_strip.as_ref() {
             if let Some(live) = ide_gpui::platform::key_adapter::live(cx) {
@@ -4055,7 +4093,7 @@ impl Render for EditorPane {
         // true only while the ghost is up, so the VISIBLE when of the ghost
         // actions (actions/mod.rs's inline_when) stays honest while the
         // dialog input holds focus: unknown keys evaluate false and a
-        // stale true can outlive the blur by one frame at most — the same
+        // stale true can outlive the blur by one frame at most - the same
         // render-driven shape editorTextFocus uses above.
         let ghost = focused
             && match &self.state {
@@ -4196,7 +4234,7 @@ impl Render for EditorPane {
         // shell's install order, key_adapter::attach), and the kit editor's
         // own Tab handling runs after it in the same capture chain: a gated
         // key claims here and stops propagation, an ungated one falls
-        // through to indent / inline-completion accept untouched — the TS
+        // through to indent / inline-completion accept untouched - the TS
         // `return false` fall-through to the snippet-field keymap.
         let pane =
             pane.capture_key_down(cx.listener(move |pane: &mut EditorPane, event: &KeyDownEvent, window, cx| {
@@ -4340,7 +4378,7 @@ impl Render for EditorPane {
                             // editor, - / + rows in the danger/success tokens
                             // (HunkPopup.module.css rows). Esc / next gutter
                             // click replaces it; edits leave it (the TS
-                            // closes on docChanged — the shell's popup is
+                            // closes on docChanged - the shell's popup is
                             // data-only, the next fetch replaces it).
                             let rows = crate::vcs::blame::line_diff_rows(data);
                             div()
