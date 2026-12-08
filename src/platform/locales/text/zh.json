@@ -13164,5 +13164,6 @@
   "Paths saved": "路径已保存",
   "Python executable or virtualenv folder:": "Python 可执行文件或 virtualenv 目录：",
   "Target: {path}": "目标：{path}",
-  "Add a folder…": "添加文件夹…"
+  "Add a folder…": "添加文件夹…",
+  "No settings found": "未找到设置"
 }

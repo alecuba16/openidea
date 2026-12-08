@@ -6,6 +6,7 @@
 //! (the log lane owns commit rows), so this is the center overlay the
 //! Stashes popup uses: tag list on top, the open form below.
 
+use crate::overlays::dialog_window::{clamp_height, dialog_header, dialog_window};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::checkbox::Checkbox;
@@ -798,17 +799,16 @@ impl TagsOverlay {
 impl Render for TagsOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
-        let spacing = IslandsTheme::SPACING;
-        let typography = IslandsTheme::TYPOGRAPHY;
-        let vw = window.bounds().size.width.as_f32();
-        let left = ((vw - PANEL_WIDTH) / 2.0).max(0.0);
         let list_h =
             (self.rows.len() as f32 * ROW_HEIGHT + 64.0).clamp(MIN_LIST_ROWS * ROW_HEIGHT + 64.0, PANEL_MAX_HEIGHT);
         let view = self.view.clone();
-        let height = match view {
-            TagView::List => list_h,
-            TagView::Create => 300.0,
-        };
+        let height = clamp_height(
+            window,
+            match view {
+                TagView::List => list_h,
+                TagView::Create => 300.0,
+            },
+        );
         let body = match view {
             TagView::List => self.list_view(cx).into_any_element(),
             TagView::Create => self.create_view(cx).into_any_element(),
@@ -832,42 +832,21 @@ impl Render for TagsOverlay {
                 }),
             )
             .bg(theme.frame().opacity(0.5))
-            .child(
-                div().id("tags-anchor").absolute().left(px(left)).top(px(140.0)).child(
-                    div()
-                        .id("tags-panel")
-                        .w(px(PANEL_WIDTH))
-                        .h(px(height))
-                        .flex()
-                        .flex_col()
-                        .bg(theme.palette.bg_popup)
-                        .border_1()
-                        .border_color(theme.hairline())
-                        .rounded(px(IslandsTheme::RADIUS.popup))
-                        .overflow_hidden()
-                        .shadow_lg()
-                        .child(
-                            div()
-                                .id("tags-header")
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_between()
-                                .px(px(spacing.two))
-                                .h(px(32.0))
-                                .border_b_1()
-                                .border_color(theme.hairline())
-                                .child(
-                                    Label::new(title)
-                                        .font_family(typography.font_ui)
-                                        .text_size(px(typography.fs_ui))
-                                        .font_weight(gpui_kit::gpui::FontWeight::SEMIBOLD)
-                                        .text_color(theme.ink()),
-                                ),
-                        )
-                        .child(div().id("tags-body").flex_1().min_h_0().flex().flex_col().child(body)),
-                ),
-            )
+            .child(dialog_window(
+                &theme,
+                window,
+                "tags-panel",
+                PANEL_WIDTH,
+                Some(height),
+                div()
+                    .id("tags-content")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(dialog_header(&theme, "tags-header", &title))
+                    .child(div().id("tags-body").flex_1().min_h_0().flex().flex_col().child(body)),
+            ))
     }
 }
 

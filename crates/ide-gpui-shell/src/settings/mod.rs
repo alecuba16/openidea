@@ -87,6 +87,19 @@ pub struct SettingsWindow {
     plugins_page: Option<gpui_kit::Entity<crate::agents::registry::PluginsPage>>,
     focus_handle: FocusHandle,
     close_focus_handle: FocusHandle,
+    /// The search field's input state (SettingsDialog.tsx:335 SearchField,
+    /// `data-autofocus`), filtering the page list.
+    search_input: gpui_kit::Entity<InputState>,
+    /// The per-page scope the ScopeSwitch edits (SettingsDialog.tsx:117
+    /// setPageScope): page rows commit against it. None keeps the model's
+    /// row scopes (pages without a project variant).
+    page_scope: Option<SettingsScope>,
+    /// Whether the open page has a project-scope variant (the ScopeSwitch's
+    /// `projectScope` gate, PageHost).
+    page_has_project_scope: bool,
+    /// The error the footer's status shows (SettingsStatus), the same
+    /// error the rows render inline.
+    footer_error: Option<String>,
     /// Tracks the settings page list scroll for its themed scrollbar.
     list_scroll: ScrollHandle,
     /// Tracks the settings page content scroll for its themed scrollbar.
@@ -101,6 +114,12 @@ const LIST_WIDTH: f32 = 180.0;
 const ROW_INPUT_HEIGHT: f32 = 28.0;
 /// Settings tree row height, the reference's --h-row.
 const PAGE_ROW_HEIGHT: f32 = 24.0;
+/// Small control height, the reference's --h-control-small.
+const CONTROL_SMALL_HEIGHT: f32 = 20.0;
+/// The search field's sidebar insets (SettingsDialog.module.css .search:
+/// margin 7px 8px 9px).
+const SEARCH_MARGIN_V: f32 = 7.0;
+const SEARCH_MARGIN_H: f32 = 8.0;
 
 impl SettingsWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -124,10 +143,22 @@ impl SettingsWindow {
             // is the reference's Tree, whose rows rove inside the container's
             // tabIndex-0 root (ui/Tree.tsx:860), so page items stay plain.
             close_focus_handle: tabbable(cx),
+            search_input: cx.new(|cx| {
+                let placeholder = i18n::text_catalogs(cx).tx("Search settings", &[]);
+                InputState::new(window, cx).placeholder(placeholder)
+            }),
+            page_scope: None,
+            page_has_project_scope: false,
+            footer_error: None,
             list_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
             page_focus_handles: page_list().iter().map(|_| cx.focus_handle()).collect(),
         };
+        this.refresh_scope_gate();
+        cx.subscribe(&this.search_input, |_, _, _: &InputEvent, cx| {
+            cx.notify();
+        })
+        .detach();
         this.build_rows(window, cx);
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|this, cx| {
@@ -136,6 +167,26 @@ impl SettingsWindow {
         })
         .detach();
         this
+    }
+
+    /// The ScopeSwitch's `projectScope` gate (SettingsDialog.tsx
+    /// PageHost): a page shows the switch when its rows carry a
+    /// project-scope variant; the chosen scope persists across visits.
+    fn refresh_scope_gate(&mut self) {
+        let rows = active_page_rows(self.page);
+        let has_project = rows.iter().any(|row| row.scope == SettingsScope::Project);
+        self.page_has_project_scope = has_project;
+        if !has_project {
+            self.page_scope = None;
+        } else if self.page_scope.is_none() {
+            self.page_scope = Some(SettingsScope::Project);
+        }
+    }
+
+    /// The scope a row commit uses: the ScopeSwitch's choice, else the
+    /// row's own scope (pages without the switch).
+    fn commit_scope(&self, row_scope: SettingsScope) -> SettingsScope {
+        self.page_scope.unwrap_or(row_scope)
     }
 
     /// Text input state per row, prefilled with the effective value.
@@ -275,6 +326,7 @@ impl SettingsWindow {
                     Ok(settings) => {
                         this.settings = settings;
                         this.error = None;
+                        this.footer_error = None;
                     }
                     Err(message) => this.error = Some(("files.fileTypes", message)),
                 }
@@ -313,6 +365,7 @@ impl SettingsWindow {
         if self.page != page {
             self.page = page;
             self.error = None;
+            self.refresh_scope_gate();
             self.build_rows(window, cx);
             cx.notify();
         }
@@ -344,7 +397,7 @@ impl SettingsWindow {
         let host = ide_gpui::platform::ipc::host(cx);
         let runtime = host.runtime.clone();
         let key = row.key.to_string();
-        let scope = row.scope;
+        let scope = self.commit_scope(row.scope);
         let theme_key = row.key == "appearance.theme";
         let locale_key = row.key == "appearance.locale";
         let zoom_key = row.key == "appearance.zoom";
@@ -358,6 +411,7 @@ impl SettingsWindow {
                     Ok(settings) => {
                         this.settings = settings;
                         this.error = None;
+                        this.footer_error = None;
                         if theme_key {
                             cx.emit(SettingsWindowEvent::ThemeModeChanged(theme_mode_of(
                                 this.settings.appearance.theme.as_str(),
@@ -370,7 +424,10 @@ impl SettingsWindow {
                             cx.emit(SettingsWindowEvent::ZoomChanged(this.settings.appearance.zoom));
                         }
                     }
-                    Err(message) => this.error = Some((row_key, message)),
+                    Err(message) => {
+                        this.error = Some((row_key, message.clone()));
+                        this.footer_error = Some(message);
+                    }
                 }
                 this.build_rows(window, cx);
                 // build_rows drops the InputState the user was typing into;
@@ -388,23 +445,165 @@ impl SettingsWindow {
     }
 
     /// Claims window focus when the overlay opens, the reference's
-    /// `[data-autofocus]` pattern: the first row input gets focus so keys land
+    /// `[data-autofocus]` pattern: the search field gets focus so keys land
     /// in a real control immediately, and Escape still closes via the overlay
     /// root's handler since the input sits inside it.
     pub fn focus_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(first) = self.rows.first() {
-            let input = first.input.clone();
-            input.update(cx, |state, cx| state.focus(window, cx));
-        } else {
-            window.focus(&self.focus_handle, cx);
-        }
+        // The reference's `data-autofocus` lands on the search field
+        // (SettingsDialog.tsx:335), so it is the first tab stop on open.
+        self.search_input.update(cx, |state, cx| state.focus(window, cx));
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
-            cx.emit(SettingsWindowEvent::Closed);
-            cx.stop_propagation();
+            // IDEA: Esc clears the filter before it closes the dialog
+            // (SettingsDialog.tsx:340-344); the search input owns the
+            // key first, this root handler only closes.
+            if self.search_input.read(cx).value().is_empty() {
+                cx.emit(SettingsWindowEvent::Closed);
+                cx.stop_propagation();
+            }
         }
+    }
+
+    /// The sidebar's search field (SettingsDialog.tsx:335): 28px field
+    /// in 7/8px margins, filtering the page list (SD.module.css .search).
+    /// Escape clears the filter before the overlay's root handler closes
+    /// the dialog (SettingsDialog.tsx:340-344).
+    fn search_field(&self, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .id("settings-search")
+            .flex()
+            .flex_none()
+            .mx(px(SEARCH_MARGIN_H))
+            .mt(px(SEARCH_MARGIN_V))
+            .mb(px(SEARCH_MARGIN_V + 2.0))
+            .h(px(ROW_INPUT_HEIGHT))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && !this.search_input.read(cx).value().is_empty() {
+                    this.search_input.update(cx, |state, cx| state.set_value("", window, cx));
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                Input::new(&self.search_input)
+                    .h(px(ROW_INPUT_HEIGHT))
+                    .bordered(true)
+                    .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
+                    .text_size(px(IslandsTheme::TYPOGRAPHY.fs_ui)),
+            )
+    }
+
+    /// The ScopeSwitch (SettingsDialog.tsx:117-135, SD.module.css
+    /// .scope): a radiogroup of two pill buttons in a bordered track;
+    /// the on button gets the bg-active wash.
+    fn scope_switch(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        if !self.page_has_project_scope {
+            return None;
+        }
+        let tx = i18n::text_catalogs(cx);
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let current = self.page_scope.unwrap_or(SettingsScope::Project);
+        let mut track = div()
+            .id("settings-scope")
+            .role(Role::RadioGroup)
+            .aria_label(tx.tx("Settings scope", &[]))
+            .flex()
+            .flex_none()
+            .items_center()
+            .p(px(2.0))
+            .rounded(px(IslandsTheme::RADIUS.small))
+            .border_1()
+            .border_color(theme.control_edge());
+        for (scope, label) in [(SettingsScope::Global, "Global"), (SettingsScope::Project, "This project")] {
+            let on = current == scope;
+            let mut button = div()
+                .id(match scope {
+                    SettingsScope::Global => "settings-scope-global",
+                    SettingsScope::Project => "settings-scope-project",
+                })
+                .role(Role::RadioButton)
+                .aria_selected(on)
+                .tab_index(0)
+                .h(px(CONTROL_SMALL_HEIGHT))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .rounded(px(3.0))
+                .track_focus(&self.close_focus_handle_of(scope))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_page_scope(scope, cx);
+                }))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    if key_activates(event) {
+                        this.set_page_scope(scope, cx);
+                    }
+                }))
+                .child(
+                    Label::new(tx.tx(label, &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(if on { theme.ink() } else { theme.ink_muted() }),
+                );
+            if on {
+                button = button.bg(theme.palette.bg_active);
+            } else {
+                button = button.hover(|s| s.bg(theme.palette.bg_tree_hover));
+            }
+            track = track.child(button);
+        }
+        Some(track)
+    }
+
+    /// The page header's scope control slot (the ScopeSwitch's home in
+    /// the reference's pageHeader).
+    fn set_page_scope(&mut self, scope: SettingsScope, cx: &mut Context<Self>) {
+        if self.page_has_project_scope && self.page_scope != Some(scope) {
+            self.page_scope = Some(scope);
+            cx.notify();
+        }
+    }
+
+    fn close_focus_handle_of(&self, _scope: SettingsScope) -> FocusHandle {
+        self.close_focus_handle.clone()
+    }
+
+    /// A footer action button: accent-filled for the default (OK), plain
+    /// for the rest (Button.tsx primary/secondary).
+    fn footer_button(&self, cx: &Context<Self>, id: &'static str, label: &str, primary: bool) -> impl IntoElement {
+        let tx = i18n::text_catalogs(cx);
+        let theme = self.theme.clone();
+        let mut button = div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(tx.tx(label, &[]))
+            .tab_index(0)
+            .h(px(CONTROL_SMALL_HEIGHT))
+            .px(px(IslandsTheme::SPACING.three))
+            .flex()
+            .items_center()
+            .rounded(px(IslandsTheme::RADIUS.control));
+        if primary {
+            button = button.bg(theme.accent()).hover(|s| s.bg(theme.accent().opacity(0.85))).child(
+                Label::new(tx.tx(label, &[]))
+                    .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
+                    .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                    .text_color(theme.palette.fg_button_primary),
+            );
+        } else {
+            button = button
+                .border_1()
+                .border_color(theme.control_edge())
+                .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                .child(
+                    Label::new(tx.tx(label, &[]))
+                        .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
+                        .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                        .text_color(theme.ink()),
+                );
+        }
+        button
     }
 
     /// One settings row: label, value input (Enter commits, the find window's
@@ -468,10 +667,24 @@ impl SettingsWindow {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
+        let query = self.search_input.read(cx).value().to_string();
+        let pages = model::search_pages(&query);
         let mut list = div().id("settings-pages").flex().flex_col().gap(px(spacing.half)).p(px(spacing.one));
-        for (idx, (id, title)) in page_list().iter().enumerate() {
+        if pages.is_empty() {
+            // SD.module.css .noMatch: 8/12px pad, faint ink.
+            return div().id("settings-pages").flex().flex_col().p(px(spacing.one)).child(
+                Label::new(tx.tx("No settings found", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_faint()),
+            );
+        }
+        for (id, title) in pages.iter() {
             let selected = self.page == *id;
-            let focus = self.page_focus_handles[idx].clone();
+            let Some((focus_idx, _)) = page_list().iter().enumerate().find(|(_, (listed, _))| listed == id) else {
+                continue;
+            };
+            let focus = self.page_focus_handles[focus_idx].clone();
             let page = *id;
             // The settings tree's selection (SD.css:37-43): solid
             // bg_tree_selected, full width, radius 0; ink stays plain.
@@ -561,6 +774,7 @@ impl Render for SettingsWindow {
                             .text_size(px(typography.fs_ui))
                             .text_color(theme.ink()),
                     )
+                    .children(self.scope_switch(cx))
                     .child(
                         div()
                             .id("settings-close")
@@ -619,6 +833,7 @@ impl Render for SettingsWindow {
                                     .h_full()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.list_scroll)
+                                    .child(self.search_field(cx))
                                     .child(self.page_list(cx)),
                             )
                             // Themed scrollbar over the page list. Metrics per
@@ -734,6 +949,57 @@ impl Render for SettingsWindow {
                             ),
                     ),
             );
+        // The footer (SettingsDialog.tsx:425-447 SettingsFooter): the save
+        // error status left, OK / Apply / Close right, 12/16px pad, hairline
+        // top border (Dialog.module.css .footer).
+        let footer = div()
+            .id("settings-footer")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(spacing.three))
+            .px(px(spacing.four))
+            .py(px(spacing.three))
+            .border_t_1()
+            .border_color(theme.hairline())
+            .child(div().id("settings-footer-status").flex_1().min_w_0().overflow_hidden().role(Role::Status).children(
+                self.footer_error.as_ref().map(|message| {
+                    Label::new(tx.tx(message, &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.danger())
+                }),
+            ))
+            .child(self.footer_button(cx, "settings-ok", "OK", true))
+            .child(self.footer_button(cx, "settings-apply", "Apply", false))
+            .child(
+                div()
+                    .id("settings-footer-close")
+                    .role(Role::Button)
+                    .aria_label(tx.tx("Close", &[]))
+                    .tab_index(0)
+                    .track_focus(&close_focus)
+                    .h(px(CONTROL_SMALL_HEIGHT))
+                    .px(px(spacing.one_half))
+                    .flex()
+                    .items_center()
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .text_color(theme.ink())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsWindowEvent::Closed)))
+                    .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                        if key_activates(event) {
+                            cx.emit(SettingsWindowEvent::Closed);
+                        }
+                    }))
+                    .child(
+                        Label::new(tx.tx("Close", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            );
+        let panel = panel.child(footer);
         // Modal overlay: frame scrim, centered panel. Escape closes at the
         // root; the panel keeps its own focusable controls.
         div()
