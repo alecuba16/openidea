@@ -468,6 +468,31 @@ _browser slots), dialogs_render, panels (working copies format check
   disarmed. Scoreboard: VCS 230/230, Run 62/62, Editor 122/122.
   NEXT: USER decides the next area (database 73, debugger 69) —
   no new area started unilaterally.
+  DEBUGGER AREA OPENED (2026-12-08): USER chose Debugger (69
+  planning ids) as the next single-area target, the smaller of the
+  two remaining. Reconnaissance: TS registration surface lives in
+  src/features/debugger/actions.ts plus tabActions.ts (ids match
+  keymaps/intellij-macos.ts per its header), roughly 65 ids from
+  breakpoint ops, session control (step family, resume, pause,
+  rerun, stop), attach family, heap/memory panes, stream tracing,
+  hotswap, disassembly, page profiling, mcp bridge actions;
+  scattered debug.* literals in features/run (start, attach,
+  pluginStart, startConfig) and notification-ish strings
+  (noField, noMethod, unsupported, breakpointNotAllowed) are
+  boundary questions. Shell registers 12 debug.* literals
+  (actions/mod.rs: attachToProcess, attachUnity, evaluate,
+  removeAllBreakpoints, removeAllBreakpointsInFile, resume,
+  stepInto, stepOut, stepOver, stop, toggleBreakpoint,
+  toggleBreakpointEnabled). Shell debugger module exists
+  (attach.rs, breakpoint_dialog.rs, breakpoints_dialog.rs,
+  breakpoints.rs, console.rs, frames.rs, mod.rs, pane.rs, session.rs,
+  special.rs, variables.rs, watches.rs) — enum-indirect
+  registrations likely. Basis quorum (round-1) DISPATCHED: three
+  fresh reviewers censuring user-invocable debug.* action ids,
+  owner-feature judged. Reports recheck-{y,z,aa}.md under
+  debugger-parity-quorum evidence dir. Protocol repeats: basis ->
+  ruling -> fix rounds -> fresh quorum until certified. 30-min
+  cadence armed.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
