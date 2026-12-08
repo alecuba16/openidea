@@ -53,6 +53,12 @@ const TEXT_WHEN: &str = "editorTextFocus || textEditorActive && popupOpen && !to
 #[derive(Clone, Debug)]
 pub enum ShellAction {
     OpenSettings,
+    /// file.overrideFileType: the tree's "Override File Type" picker
+    /// (OverrideFileTypePopup.tsx), on the tree's selected file.
+    OverrideFileType,
+    /// file.revertFileTypeOverride: back to the detected type
+    /// (fileTypesRuntime.ts writeOverride(path, null)).
+    RevertFileTypeOverride,
     /// project.move (Move File…): opens the Move dialog on the tree's
     /// selected file (FileRefactorDialogs.tsx's MoveDialog).
     MoveSelectedFile,
@@ -470,6 +476,13 @@ pub enum ShellAction {
     OpenDocSearch(bool),
     ShowHoverAtCaret,
     ShowCompletions,
+    /// refactor.this (Refactor This…, refactorThis.ts:286): the
+    /// IDEA-ordered list popup; the pick routes to RunRefactor.
+    OpenRefactorThis,
+    /// The refactor.* dialog family (lsp/actions.ts:527-561, catalog.ts's
+    /// REFACTORINGS): the drain opens the dialog the id maps to over the
+    /// focused editor pane.
+    RunRefactor(crate::editor::refactor_dialogs::RefactorId),
     TriggerInlineCompletion,
     AcceptInlineCompletion,
     DismissInlineCompletion,
@@ -1023,6 +1036,7 @@ pub fn install(cx: &mut App) {
     install_navigate(cx);
     install_editor_keys(cx);
     install_editor_parity(cx);
+    install_refactor(cx);
     install_vcs(cx);
     install_diff(cx);
     install_local_history(cx);
@@ -1040,6 +1054,17 @@ pub fn install(cx: &mut App) {
 /// from the tool-window table, so titles come from there.
 fn install_toolwindows(cx: &App) {
     register(cx, spec("file.settings", "Settings…", None, None, ShellAction::OpenSettings));
+    register(cx, spec("file.overrideFileType", "Override File Type", None, None, ShellAction::OverrideFileType));
+    register(
+        cx,
+        spec(
+            "file.revertFileTypeOverride",
+            "Revert File Type Override",
+            None,
+            None,
+            ShellAction::RevertFileTypeOverride,
+        ),
+    );
     register(cx, spec("toolwindow.project", "Project", None, None, ShellAction::ActivateProject));
     register(cx, spec("toolwindow.find", "Find", None, None, ShellAction::ActivateFind));
     register(cx, spec("toolwindow.run", "Run", None, None, ShellAction::ActivateRun));
@@ -1550,6 +1575,19 @@ fn install_editor_keys(cx: &App) {
             ..Default::default()
         },
     );
+}
+
+/// The refactor.* family (lsp/actions.ts:527-561, catalog.ts:44's
+/// REFACTORINGS order): every id opens its dialog over the focused
+/// editor pane (refactorThis.ts:286 / rename.ts:149 / signature.ts:179
+/// / safeDelete.ts / hierarchy.ts / javaMove.ts / pythonMove.ts /
+/// extractInterface.ts). Registered inert for langs with no dialog
+/// port yet is not needed: the drain shows each op's honest state.
+fn install_refactor(cx: &App) {
+    register(cx, spec("refactor.this", "Refactor This…", Some(EDITOR_WHEN), None, ShellAction::OpenRefactorThis));
+    for id in crate::editor::refactor_dialogs::REFACTOR_IDS {
+        register(cx, spec(id.action_id(), id.title(), Some(EDITOR_WHEN), None, ShellAction::RunRefactor(*id)));
+    }
 }
 
 /// The editor-area parity rows (the fix lane): the 107 missing

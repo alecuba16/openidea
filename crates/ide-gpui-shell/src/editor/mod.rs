@@ -21,6 +21,7 @@ pub mod merge_toolbar;
 pub mod motions;
 pub mod multi_cursor;
 pub mod rainbow;
+pub mod refactor_dialogs;
 pub mod save_all;
 pub mod semantic;
 pub mod signature;
@@ -1647,6 +1648,16 @@ impl EditorPane {
     pub fn doc_id(&self) -> Option<ide_core::DocId> {
         match &self.state {
             PaneState::Ready { doc, .. } => Some(doc.id),
+            _ => None,
+        }
+    }
+
+    /// The open document's current text (the DocHandle's synced copy),
+    /// for overlays that compute ranges host-side (Safe Delete's
+    /// deletionRange). `None` while loading or failed.
+    pub fn doc_text(&self) -> Option<String> {
+        match &self.state {
+            PaneState::Ready { doc, .. } => Some(doc.text.clone()),
             _ => None,
         }
     }

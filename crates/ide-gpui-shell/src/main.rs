@@ -50,6 +50,11 @@ fn language_file_rows(cx: &mut Context<Shell>) -> Vec<ide_gpui_shell::overlays::
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::highlighting_level::{HighlightingLevelMenu, HighlightingLevelMenuEvent};
+use ide_gpui_shell::editor::refactor_dialogs::{
+    ChangeSignatureDialog, ExtractInterfaceDialog, ExtractRefactorDialog, HierarchyRefactorDialog, JavaMoveDialog,
+    PythonMoveDialog, RefactorDialog, RefactorDialogKind, RefactorEvent, RefactorId, RefactorThisEvent,
+    RefactorThisPopup, RenameDialog, SafeDeleteDialog, SafeDeleteEvent,
+};
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
 use ide_gpui_shell::github::list::{GithubPane, GithubPaneEvent, github_pane};
@@ -64,6 +69,9 @@ use ide_gpui_shell::run::{RunPane, default_selection};
 use ide_gpui_shell::run_anything::{RunAnythingEvent, RunAnythingOverlay, RunTarget, push_history, shell_run_config};
 use ide_gpui_shell::scratch::{ScratchChooserOverlay, ScratchEvent, create_buffer, create_scratch, scratch_languages};
 use ide_gpui_shell::search_everywhere::{DoubleShift, SeCategory, SearchEverywhereEvent, SearchEverywhereOverlay};
+use ide_gpui_shell::settings::dialogs::{
+    OverrideFileTypeEvent, OverrideFileTypePopup, SettingsDialog, SettingsDialogKind,
+};
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
 use ide_gpui_shell::structure::{StructureToolWindow, StructureToolWindowEvent};
 use ide_gpui_shell::tabs::{TabKind, TabsList, close_x_visible, tab_label};
@@ -82,6 +90,7 @@ use ide_gpui_shell::workbench::{stripes, titlebar};
 use ide_host::Host;
 use ide_host::ops::db::{ExecutionEvent, StatementOutcome};
 use ide_host::ops::project::settings_get_global;
+use ide_workspace::settings::SettingsScope;
 
 /// The shell side of slice 12 (log-depth): the HistoryToolWindowEvent
 /// depth arms' handlers, a module of the binary next to its other Shell
@@ -110,6 +119,9 @@ struct Shell {
     /// Modal overlays stack here (goto line now, settings later); top-level
     /// so it renders above the workbench regardless of ShellState.
     goto_dialog: Option<Entity<GotoLineDialog>>,
+    /// The wave-3 refactor dialog family's single overlay slot
+    /// (refactor_dialogs.rs); polymorphic root, one at a time.
+    refactor_dialog: Option<Entity<RefactorDialog>>,
     /// The Usages tool window entity (id "usages", code-insight/index.ts:114),
     /// alive whenever the project is Ready like the Find pane.
     usages: Option<Entity<ide_gpui_shell::usages::UsagesToolWindow>>,
@@ -124,6 +136,9 @@ struct Shell {
     /// The settings overlay, opened with cmd+, ("file.settings"); independent
     /// of goto_dialog so both can be up at once.
     settings_window: Option<Entity<SettingsWindow>>,
+    /// The settings dialogs' overlay slot (SettingsDialog mounts any of
+    /// the family; one at a time like refactor_dialog).
+    settings_dialog: Option<Entity<SettingsDialog>>,
     /// Search Everywhere overlay (SearchEverywhere.tsx), opened with double
     /// shift like the reference's "Shift Shift" binding.
     search_everywhere: Option<Entity<SearchEverywhereOverlay>>,
@@ -2002,6 +2017,234 @@ impl Shell {
         cx.notify();
     }
 
+    /// Closes the refactor overlay and returns focus to the editor,
+    /// refreshing the pane's buffer first when the dialog applied an
+    /// edit (code_actions.rs:261-286's out-of-band refresh hop).
+    fn close_refactor_dialog(
+        &mut self,
+        refresh: bool,
+        message: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refactor_dialog = None;
+        if let Some(message) = message {
+            ide_gpui_shell::notifications::notify(NotificationLevel::Warning, &message, None);
+            self.refresh_notifications(cx);
+        }
+        if refresh && let Some(pane) = self.ready_editor() {
+            let host = ipc::host(cx);
+            let runtime = host.runtime.clone();
+            if let Some(doc) = pane.read(cx).doc_id() {
+                let window_handle = window.window_handle();
+                let kit = pane.read(cx).kit_editor().cloned();
+                cx.spawn(async move |_, cx| {
+                    let snapshot = runtime
+                        .spawn(async move { ide_host::ops::doc::doc_snapshot(&host, WindowRegistry::MAIN, doc).await })
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok());
+                    if let (Some(snapshot), Some(kit)) = (snapshot, kit) {
+                        let _ = window_handle.update(cx, |_, window, cx| {
+                            kit.update(cx, |editor, cx| editor.replace(snapshot.text, window, cx))
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+        self.focus_editor_after_overlay(window, cx);
+        cx.notify();
+    }
+
+    /// The shared RefactorEvent subscription: Done closes (refreshing on
+    /// ok), Cancelled closes; message rides the notification balloon.
+    fn subscribe_refactor_done(
+        &mut self,
+        dialog: &Entity<impl gpui_kit::EventEmitter<RefactorEvent> + 'static>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog = dialog.clone();
+        cx.subscribe_in(&dialog, window, move |shell, dialog, event: &RefactorEvent, window, cx| {
+            let _ = dialog;
+            match event {
+                RefactorEvent::Done { ok, message, refresh } => {
+                    shell.close_refactor_dialog(
+                        *refresh && *ok,
+                        if *ok { None } else { Some(message.clone().unwrap_or_else(|| "Refactoring failed".into())) },
+                        window,
+                        cx,
+                    );
+                }
+                RefactorEvent::Cancelled => shell.close_refactor_dialog(false, None, window, cx),
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the refactor dialog family over the focused editor pane
+    /// (the drain arms' one entry): reads the pane's doc/pos/language and
+    /// builds the dialog the id maps to; the dialogs' ops run host-side,
+    /// the shell refreshes the pane on Done.
+    fn open_refactor_dialog(&mut self, id: RefactorId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refactor_dialog.is_some() {
+            return;
+        }
+        let Some(pane) = self.ready_editor() else { return };
+        let Some((doc, line, col, symbol)) = pane.read(cx).caret_context(cx) else { return };
+        let pos = ide_core::Pos::new(line, col);
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let language = pane.read(cx).doc_meta().map(|(l, ..)| l.as_str().to_string()).unwrap_or_default();
+        let text = pane.read(cx).doc_text().unwrap_or_default();
+        let source_file = pane.read(cx).path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+
+        let kind = match id {
+            RefactorId::Rename => {
+                let dialog =
+                    cx.new(|cx| RenameDialog::new(host.clone(), runtime.clone(), doc, pos, symbol.clone(), window, cx));
+                self.subscribe_refactor_done(&dialog, window, cx);
+                RefactorDialogKind::Rename(dialog)
+            }
+            RefactorId::ChangeSignature => {
+                let dialog =
+                    cx.new(|cx| ChangeSignatureDialog::new(host.clone(), runtime.clone(), doc, pos, window, cx));
+                self.subscribe_refactor_done(&dialog, window, cx);
+                RefactorDialogKind::Signature(dialog)
+            }
+            RefactorId::ExtractVariable
+            | RefactorId::ExtractConstant
+            | RefactorId::ExtractField
+            | RefactorId::ExtractParameter
+            | RefactorId::ExtractMethod
+            | RefactorId::ExtractTypeAlias
+            | RefactorId::Inline => {
+                let dialog = cx.new(|cx| {
+                    ExtractRefactorDialog::new(
+                        host.clone(),
+                        runtime.clone(),
+                        (doc, pos),
+                        language.clone(),
+                        id,
+                        window,
+                        cx,
+                    )
+                });
+                self.subscribe_refactor_done(&dialog, window, cx);
+                RefactorDialogKind::Extract(dialog)
+            }
+            // javaMove.ts:300 / pythonMove.ts:57: the language-specific
+            // Move dialogs; every other language rides the code-action
+            // flow (refactorThis.ts:192 runRefactoring).
+            RefactorId::Move if language == "java" => {
+                let dialog = cx.new(|cx| JavaMoveDialog::new(host.clone(), runtime.clone(), doc, pos, window, cx));
+                self.subscribe_refactor_done(&dialog, window, cx);
+                RefactorDialogKind::JavaMove(dialog)
+            }
+            RefactorId::Move if language == "python" => {
+                let dialog = cx.new(|cx| {
+                    PythonMoveDialog::new(host.clone(), runtime.clone(), doc, line, source_file.clone(), window, cx)
+                });
+                self.subscribe_refactor_done(&dialog, window, cx);
+                RefactorDialogKind::PythonMove(dialog)
+            }
+            RefactorId::Move => {
+                let dialog = cx.new(|cx| {
+                    ExtractRefactorDialog::new(
+                        host.clone(),
+                        runtime.clone(),
+                        (doc, pos),
+                        language.clone(),
+                        id,
+                        window,
+                        cx,
+                    )
+                });
+                self.subscribe_refactor_done(&dialog, window, cx);
+                RefactorDialogKind::Extract(dialog)
+            }
+            RefactorId::SafeDelete => {
+                let dialog = cx.new(|cx| {
+                    SafeDeleteDialog::new(host.clone(), runtime.clone(), doc, pos, text, symbol.clone(), window, cx)
+                });
+                let safe_dialog = dialog.clone();
+                cx.subscribe_in(&safe_dialog, window, |shell, _, event: &SafeDeleteEvent, window, cx| match event {
+                    SafeDeleteEvent::Done { ok, message } => {
+                        shell.close_refactor_dialog(
+                            *ok,
+                            if *ok {
+                                None
+                            } else {
+                                Some(message.clone().unwrap_or_else(|| "Safe Delete failed".into()))
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                    SafeDeleteEvent::ViewUsages { doc, pos, symbol } => {
+                        shell.refactor_dialog = None;
+                        shell.ensure_usages_pane(window, cx);
+                        let query =
+                            ide_gpui_shell::usages::UsagesQuery { doc: *doc, pos: *pos, symbol: symbol.clone() };
+                        if let Some(usages) = shell.usages.clone() {
+                            shell.show_bottom_window(BottomWindow::Usages, window, cx);
+                            usages.update(cx, |usages, cx| usages.search(query, window, cx));
+                        }
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                    }
+                    SafeDeleteEvent::Cancelled => shell.close_refactor_dialog(false, None, window, cx),
+                })
+                .detach();
+                RefactorDialogKind::SafeDelete(dialog)
+            }
+            RefactorId::PullMembersUp | RefactorId::PushMembersDown => {
+                let kind = if id == RefactorId::PullMembersUp {
+                    ide_lsp::types::HierarchyRefactoring::PullUp
+                } else {
+                    ide_lsp::types::HierarchyRefactoring::PushDown
+                };
+                let dialog = cx
+                    .new(|cx| HierarchyRefactorDialog::new(host.clone(), runtime.clone(), doc, pos, kind, window, cx));
+                self.subscribe_refactor_done(&dialog, window, cx);
+                RefactorDialogKind::Hierarchy(dialog)
+            }
+            RefactorId::ExtractInterface => {
+                let dialog =
+                    cx.new(|cx| ExtractInterfaceDialog::new(host.clone(), runtime.clone(), doc, pos, window, cx));
+                self.subscribe_refactor_done(&dialog, window, cx);
+                RefactorDialogKind::Interface(dialog)
+            }
+        };
+        let root = cx.new(|_| RefactorDialog::new(kind));
+        root.update(cx, |root, cx| root.focus(window, cx));
+        self.refactor_dialog = Some(root);
+        cx.notify();
+    }
+
+    /// Refactor This (refactorThis.ts:286): the ordered list popup; its
+    /// Run pick routes back through open_refactor_dialog.
+    fn open_refactor_this(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refactor_dialog.is_some() {
+            return;
+        }
+        let popup = cx.new(|cx| RefactorThisPopup::new(window, cx));
+        let popup_entity = popup.clone();
+        cx.subscribe_in(&popup_entity, window, |shell, _, event: &RefactorThisEvent, window, cx| match event {
+            RefactorThisEvent::Run(id) => {
+                shell.refactor_dialog = None;
+                shell.open_refactor_dialog(*id, window, cx);
+            }
+            RefactorThisEvent::Cancelled => shell.close_refactor_dialog(false, None, window, cx),
+        })
+        .detach();
+        let root = cx.new(|_| RefactorDialog::new(RefactorDialogKind::This(popup)));
+        root.update(cx, |root, cx| root.focus(window, cx));
+        self.refactor_dialog = Some(root);
+        cx.notify();
+    }
+
     /// Opens the generic modal prompt (promptText / confirmDialog /
     /// chooseMany) over the workbench. One prompt at a time: an existing
     /// prompt stays. The caller decides what a Confirmed result means;
@@ -2795,6 +3038,88 @@ impl Shell {
             settings.select_page(page, window, cx);
             settings.focus_overlay(window, cx);
         });
+    }
+
+    /// Closes the settings dialog overlay and returns focus to the tree
+    /// or editor (the shell's overlay close convention).
+    fn close_settings_dialog(&mut self, message: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_dialog = None;
+        if let Some(message) = message {
+            ide_gpui_shell::notifications::notify(NotificationLevel::Warning, &message, None);
+            self.refresh_notifications(cx);
+        }
+        self.focus_tree_after_overlay(window, cx);
+        cx.notify();
+    }
+
+    /// file.overrideFileType: the picker over the tree's selected file
+    /// (OverrideFileTypePopup.tsx); the current override marks the row.
+    /// Choosing writes files.fileTypeOverrides through settings_set
+    /// (fileTypesRuntime.ts writeOverride), scope project when a project
+    /// is open, else global.
+    fn open_override_file_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_dialog.is_some() {
+            return;
+        }
+        let (selected, root) = match &self.state {
+            ShellState::Ready { tree, .. } => {
+                (tree.read(cx).selected().map(Path::to_path_buf), Some(tree.read(cx).model_root().to_path_buf()))
+            }
+            _ => (None, None),
+        };
+        let Some(path) = selected else { return };
+        let host = ipc::host(cx);
+        let settings = ide_host::ops::project::settings_get(&host, WindowRegistry::MAIN);
+        let key = match &root {
+            Some(root) => {
+                let full = path.display().to_string();
+                let root_s = root.display().to_string();
+                if full.starts_with(&format!("{root_s}/")) { full[root_s.len() + 1..].to_string() } else { full }
+            }
+            None => path.display().to_string(),
+        };
+        let current = settings.files.file_type_overrides.get(&key).cloned();
+        let popup = cx.new(|cx| OverrideFileTypePopup::new(current, window, cx));
+        let key = key.clone();
+        cx.subscribe_in(&popup, window, move |shell, _, event: &OverrideFileTypeEvent, window, cx| match event {
+            OverrideFileTypeEvent::Chosen(language) => {
+                let host = ipc::host(cx);
+                let root = match &shell.state {
+                    ShellState::Ready { tree, .. } => Some(tree.read(cx).model_root().to_path_buf()),
+                    _ => None,
+                };
+                let mut next =
+                    ide_host::ops::project::settings_get(&host, WindowRegistry::MAIN).files.file_type_overrides.clone();
+                match language {
+                    Some(language) => {
+                        next.insert(key.clone(), language.clone());
+                    }
+                    None => {
+                        next.remove(&key);
+                    }
+                }
+                let raw = serde_json::to_string(&next).unwrap_or_else(|_| "{}".into());
+                let scope = if root.is_some() { SettingsScope::Project } else { SettingsScope::Global };
+                let runtime = host.runtime.clone();
+                runtime.spawn_blocking(move || {
+                    ide_host::ops::project::settings_set(
+                        &host,
+                        WindowRegistry::MAIN,
+                        scope,
+                        "files.fileTypeOverrides".into(),
+                        raw,
+                    )
+                });
+                shell.close_settings_dialog(None, window, cx);
+            }
+            OverrideFileTypeEvent::Cancelled => shell.close_settings_dialog(None, window, cx),
+        })
+        .detach();
+        let kind = SettingsDialogKind::OverrideFileType(popup);
+        let dialog = cx.new(|cx| SettingsDialog::new(kind, window, cx));
+        dialog.update(cx, |dialog, cx| dialog.focus(window, cx));
+        self.settings_dialog = Some(dialog);
+        cx.notify();
     }
 
     /// Opens the Search Everywhere overlay, SearchEverywhere.tsx's dialog.
@@ -10305,9 +10630,11 @@ impl Shell {
     fn uitest_overlay_open(&self, name: &str, cx: &Context<Self>) -> bool {
         match name {
             "gotoLine" => self.goto_dialog.is_some(),
+            "refactorDialog" => self.refactor_dialog.is_some(),
             "definitionChooser" => self.definition_chooser.is_some(),
             "highlightingLevelMenu" => self.highlighting_level_menu.is_some(),
             "settings" => self.settings_window.is_some(),
+            "settingsDialog" => self.settings_dialog.is_some(),
             "searchEverywhere" => self.search_everywhere.is_some(),
             "runAnything" => self.run_anything.is_some(),
             "projectTrustDialog" => self.trust_overlay.is_some(),
@@ -11558,6 +11885,38 @@ impl Shell {
         use ide_gpui_shell::actions::ShellAction as A;
         match action {
             A::OpenSettings => self.open_settings(window, cx),
+            A::OverrideFileType => self.open_override_file_type(window, cx),
+            A::RevertFileTypeOverride => {
+                // file.revertFileTypeOverride: the write happens without a
+                // picker (writeOverride(path, null)); the drain arm clears
+                // the selected file's override.
+                if let ShellState::Ready { tree, .. } = &self.state
+                    && let Some(path) = tree.read(cx).selected().map(Path::to_path_buf)
+                {
+                    let root: PathBuf = tree.read(cx).model_root().to_path_buf();
+                    let host = ipc::host(cx);
+                    let full = path.display().to_string();
+                    let root_s = root.display().to_string();
+                    let key = full.strip_prefix(&format!("{root_s}/")).map(|k| k.to_string()).unwrap_or(full);
+                    let mut next = ide_host::ops::project::settings_get(&host, WindowRegistry::MAIN)
+                        .files
+                        .file_type_overrides
+                        .clone();
+                    next.remove(&key);
+                    let raw = serde_json::to_string(&next).unwrap_or_else(|_| "{}".into());
+                    let runtime = host.runtime.clone();
+                    let scope = SettingsScope::Project;
+                    runtime.spawn_blocking(move || {
+                        ide_host::ops::project::settings_set(
+                            &host,
+                            WindowRegistry::MAIN,
+                            scope,
+                            "files.fileTypeOverrides".into(),
+                            raw,
+                        )
+                    });
+                }
+            }
             A::MoveSelectedFile => self.open_selected_file_refactor(
                 ide_gpui_shell::overlays::file_refactor::RefactorKind::Move,
                 window,
@@ -12418,6 +12777,11 @@ impl Shell {
                     pane.update(cx, |pane, cx| pane.request_goto_line_dialog(cx));
                 }
             }
+            // refactor.this (refactorThis.ts:286): the ordered list popup.
+            A::OpenRefactorThis => self.open_refactor_this(window, cx),
+            // The refactor.* family: each id opens its dialog over the
+            // focused editor pane (catalog.ts's REFACTORINGS).
+            A::RunRefactor(id) => self.open_refactor_dialog(id, window, cx),
             A::RequestGotoDefinition => {
                 if let Some(pane) = self.ready_editor() {
                     pane.update(cx, |pane, cx| pane.request_goto_definition(window, cx));
@@ -14803,6 +15167,18 @@ impl Render for Shell {
                         cx.stop_propagation();
                         return;
                     }
+                    if shell.settings_dialog.is_some() {
+                        // The settings dialogs handle their own Escape; the
+                        // shell only swallows it so nothing underneath runs.
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if shell.refactor_dialog.is_some() {
+                        shell.refactor_dialog = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     // Nothing matched. The document-level slot still owns
                     // the leftover escape: an active in-doc search closes
                     // through the pane (the strip is a pane subtree, its own
@@ -14852,6 +15228,12 @@ impl Render for Shell {
             }))
             .children(
                 self.goto_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.refactor_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.settings_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
                 self.prompt_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
@@ -15714,11 +16096,13 @@ fn main() {
                         chrome_maximize_focus: cx.focus_handle(),
                         chrome_options_focus: cx.focus_handle(),
                         goto_dialog: None,
+                        refactor_dialog: None,
             usages: None,
             hierarchy_dialog: None,
                         definition_chooser: None,
                         highlighting_level_menu: None,
                         settings_window: None,
+                        settings_dialog: None,
                         search_everywhere: None,
                         run_anything: None,
                         edit_configs: None,
@@ -16590,11 +16974,13 @@ mod tests {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: ShellState::Opening,
             goto_dialog: None,
+            refactor_dialog: None,
             usages: None,
             hierarchy_dialog: None,
             definition_chooser: None,
             highlighting_level_menu: None,
             settings_window: None,
+            settings_dialog: None,
             search_everywhere: None,
             run_anything: None,
             edit_configs: None,
