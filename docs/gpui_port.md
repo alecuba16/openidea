@@ -667,6 +667,47 @@ _browser slots), dialogs_render, panels (working copies format check
   Parity scoreboard UNCHANGED: every certified id resolves; the
   defects are key-gating and windowing, which id-parity did not
   measure. Fix lanes vs report-only: USER decision next.
+  FIX LANES LANDED (2026-12-08, USER chose "Everything incl. F1
+  registration"): winfix 5f04978f7 — stray 500x500 window
+  RECLASSIFIED as a macOS offscreen CG artifact (never
+  kCGWindowIsOnscreen, AX-invisible, identical records for
+  Slack/Activity Monitor/CotEditor; the shell opens exactly one
+  window, main.rs:12739), NOT a shell defect; dark-theme
+  titlebar FIXED (TitlebarOptions appears_transparent,
+  main.rs:12630, + 83px traffic-light clearance in titlebar.rs,
+  both themes render in --bg-frame; drag/traffic-lights/narrow
+  verified at 900x560). uxfix 5af5f0c4e merged as 11fdfbe03 —
+  F2: the five editor.inlineCompletion.* rows gated with TS
+  VISIBLE (inlineCompletion.ts:288) and EditorPane render
+  publishes inlineCompletionVisible (transition-cached, the
+  published_focus shape), so Escape reaches goto/settings
+  dialogs; F3: pasteHistory pair gated when pasteHistoryOpen /
+  keyWhen pasteHistoryListFocus (PasteHistoryDialog.tsx:49-57),
+  bare Enter passes through; F4: all hidden_spec rows now carry
+  their TS when/keyWhen verbatim (new hidden_spec_gated helper +
+  TEXT_WHEN constant; ~93 rows regated, incl. the 55 preset-bound
+  ones; run trio +when projectOpen, db rows projectOpen/
+  databaseViewFocus, dbCellGridFocus/dbResultsFocus/
+  dbTableEditorFocus keyWhens, dbJsonValue* whens); F4b: SE
+  pageup/pagedown requires empty modifiers (modified chords fall
+  through). Coordinator adjudication at source caught 2 wrong
+  debug-row claims before commit: forceStepInto when RESTORED
+  debugSessionPaused (actions.ts:1151 paused), setValue kept
+  BOTH when paused (actions.ts:1209) AND keyWhen
+  debugVariablesFocus (:1208) — both fixed pre-commit
+  (addendum in uxfix-summary.md). Gates: lane fmt/clippy/shell
+  nextest 1481/1481 EXIT=0 on corrected tree; runtime
+  regressions 4/4 (goto-esc, goto-enter, goto-enter-diag,
+  db-bindings-pass-through, uitest scripts in uxfix-regress/);
+  merged-tree fmt 0, clippy 0; merged battery (no-fail-fast)
+  9917 run / 9914 passed / 3 failed — the same known pre-existing
+  set only (agent_automations pair, ide-sdk virtualenv; the
+  mcp_secrets parallel-run flake did not recur), log
+  merged-uxfix-nextest.log. The goto-enter=1 rerun line was a
+  pre-script-fix artifact (editor_type steals dialog focus),
+  corrected run EXIT=0. F1 lane dispatched after: register the
+  94 dead keymap ids in f1reg1 (gated pattern established
+  above), coordinator commits + merges on delivery.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
