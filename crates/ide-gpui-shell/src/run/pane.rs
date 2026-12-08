@@ -309,8 +309,9 @@ impl RunPane {
     /// Starts the selected config (reference `startRun(row.config)`,
     /// ConfigChooser.tsx:255), showing its name on the toolbar. The start
     /// is async: it runs on the host runtime, only the state fold hops
-    /// back to the pane.
-    fn start_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// back to the pane. Also `run.run`'s drain target (the action's
+    /// startSelected, index.ts:698).
+    pub fn start_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(config) = self.configs.get(self.selected).cloned() else { return };
         let name = config.name.clone();
         self.start_config(config, &name, window, cx);
@@ -439,7 +440,9 @@ impl RunPane {
     }
 
     /// Stops the running session; the exit lands through the event watch.
-    fn stop(&mut self, cx: &mut Context<Self>) {
+    /// Also `run.stop`'s drain target (the action's stopAction,
+    /// index.ts:749).
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = &self.session {
             stop_run(&self.host_host(cx), &self.runtime(cx), session.id());
         }

@@ -59,6 +59,23 @@ pub enum ShellAction {
     ActivateNotifications,
     ChooseRunConfig,
     RunEditConfigs,
+    /// The run family's real chains (run/index.ts): `run.run` starts the
+    /// pane's selected config (runSelected, :698), `run.stop` and the
+    /// hidden `run.stopProcess` stop the live session (:749/:757),
+    /// `run.chooseDebugConfig` and the hidden `run.debugConfig` route
+    /// through the Debug pane's pick-or-start (:896/:944),
+    /// `run.reloadConfigs` refetches the config list (:1034), and the
+    /// hidden `run.createConfig` plus the import rows (:1254/:928/:936)
+    /// land on the Edit Configurations dialog: it hosts the import
+    /// links; the standalone import overlay is a declared gap at those
+    /// rows. The family's remaining ids register inert (vcs.marks
+    /// pattern, no variant, no drain arm) with the gap named at each
+    /// registration.
+    RunStart,
+    RunStop,
+    RunChooseDebugConfig,
+    RunReloadConfigs,
+    RunOpenEditConfigs,
     Rerun,
     CloseTab,
     NextTab,
@@ -752,6 +769,38 @@ fn spec(id: &str, title: &str, when: Option<&str>, key_when: Option<&str>, actio
     }
 }
 
+/// One hidden, inert spec (the vcs.marks pattern, actions/mod.rs's
+/// round-4 registrations): the id exists so preset bindings and the
+/// parity audit resolve, nothing runs; the shell has no honest surface
+/// for the behavior, the registration site names the gap.
+fn hidden_spec(id: &str, title: &str) -> ActionSpec {
+    ActionSpec {
+        id: id.to_string(),
+        title: title.to_string(),
+        hidden: true,
+        run: Some(Box::new(|_| {})),
+        ..Default::default()
+    }
+}
+
+/// Like `hidden_spec`, but carrying a `when` clause verbatim from the
+/// TS registration (the bound inert ids keep their preset binding from
+/// `when` alone, like vcs.toggleStagedRepositories).
+fn hidden_spec_when(id: &str, title: &str, when: &str) -> ActionSpec {
+    ActionSpec { when: Some(when.to_string()), ..hidden_spec(id, title) }
+}
+
+/// A hidden spec that still chains (the vcs.toggleStagedRepositories
+/// shape): `when` stays verbatim, the run pushes a ShellAction the
+/// drain resolves.
+fn hidden_chain(id: &str, title: &str, when: &str, action: ShellAction) -> ActionSpec {
+    ActionSpec {
+        when: Some(when.to_string()),
+        run: Some(Box::new(move |_| push(action.clone()))),
+        ..hidden_spec(id, title)
+    }
+}
+
 /// Register one spec. A malformed when clause is a developer error
 /// surfaced in the log, never a boot panic (RegisterError's intent,
 /// actions.rs:137-140). The title is the source (English); the registry
@@ -769,6 +818,7 @@ fn register(cx: &App, spec: ActionSpec) {
 /// `key_adapter::enable(cx)` — the folded commit B (root-migration-spec §4).
 pub fn install(cx: &mut App) {
     install_toolwindows(cx);
+    install_run(cx);
     install_navigate(cx);
     install_editor_keys(cx);
     install_vcs(cx);
@@ -819,6 +869,177 @@ fn install_toolwindows(cx: &App) {
     // The toolwindow.* family registers from the tool-window table in TS
     // (title "Bookmarks"); no preset binds it.
     register(cx, spec("toolwindow.bookmarks", "Bookmarks", None, None, ShellAction::ActivateBookmarks));
+}
+
+/// The run.* family (run/index.ts:584-1266, runTabs.ts:41-71,
+/// services.tsx:694-729, threadDump/actions.ts:111-123,
+/// coverage/index.ts:35-49, profiler/index.ts:57-123): the real chains
+/// the shell owns (Run pane start/stop, Debug pane pick-or-start,
+/// config reload, the Edit Configurations dialog's import links and
+/// open), the rest registered inert; the shell has no surface for
+/// the behavior, the notice at each row names the gap.
+fn install_run(cx: &App) {
+    // run.run (index.ts:698 runSelected): the pane's Start row
+    // (start_selected, the ConfigChooser's Enter accepts into it).
+    register(cx, spec("run.run", "Run", Some("projectOpen"), None, ShellAction::RunStart));
+    // run.stop (index.ts:749 stopAction) and the hidden run.stopProcess
+    // (:757, a run id arg): the pane's Stop row (stop_run on the live
+    // session); the port owns one run, so both land on it.
+    register(cx, spec("run.stop", "Stop", Some("projectOpen"), None, ShellAction::RunStop));
+    register(cx, hidden_chain("run.stopProcess", "Stop", "projectOpen", ShellAction::RunStop));
+    // run.chooseDebugConfig (index.ts:896): the Debug pane's own
+    // pick-or-start covers the chooser's debug mode; the hidden
+    // run.debugConfig (:944, a config arg) rides the same route.
+    register(cx, spec("run.chooseDebugConfig", "Debug…", Some("projectOpen"), None, ShellAction::RunChooseDebugConfig));
+    register(
+        cx,
+        hidden_chain("run.debugConfig", "Debug Configuration", "projectOpen", ShellAction::RunChooseDebugConfig),
+    );
+    // run.reloadConfigs (index.ts:1034 loadConfigs): the same host
+    // refetch the save path runs (reload_run_configs).
+    register(
+        cx,
+        spec(
+            "run.reloadConfigs",
+            "Reload Run Configurations",
+            Some("projectOpen"),
+            None,
+            ShellAction::RunReloadConfigs,
+        ),
+    );
+    // run.editConfigs' family of dialog entries: the hidden
+    // run.createConfig (:1254, a RunConfig arg) opens the dialog, and
+    // the import rows (:928 vscode, :936 jetbrains) land on it too; the
+    // dialog hosts the import links (run_import_sources), the
+    // standalone run.serviceImport-style overlay is a declared gap.
+    register(
+        cx,
+        hidden_chain("run.createConfig", "Create Run Configuration", "projectOpen", ShellAction::RunOpenEditConfigs),
+    );
+    register(
+        cx,
+        hidden_chain(
+            "run.importVscodeLaunch",
+            "Import Run Configurations from .vscode/launch.json",
+            "projectOpen",
+            ShellAction::RunOpenEditConfigs,
+        ),
+    );
+    register(
+        cx,
+        hidden_chain(
+            "run.importJetbrains",
+            "Import Run Configurations from JetBrains (.run, .idea)",
+            "projectOpen",
+            ShellAction::RunOpenEditConfigs,
+        ),
+    );
+    // run.runConfig / run.withExecutor / run.mcpStart / run.pluginStart:
+    // the port's Run Anything routes run_config / run_temporary itself
+    // (run_anything/mod.rs), and the port has no executor registry,
+    // MCP run surface or plugin runner; the ids register inert.
+    register(cx, hidden_spec_when("run.runConfig", "Run Configuration", "projectOpen"));
+    register(cx, hidden_spec_when("run.withExecutor", "Run with Executor", "projectOpen"));
+    register(cx, hidden_spec_when("run.mcpStart", "Run Configuration for an Agent", "projectOpen"));
+    register(cx, hidden_spec_when("run.pluginStart", "Run Plugin Configuration", "projectOpen"));
+    register(cx, hidden_spec("run.pluginStop", "Stop Plugin Run"));
+    register(cx, hidden_spec("run.pluginUpsert", "Save Plugin Run Configuration"));
+    register(cx, hidden_spec("run.agentStart", "Run Agent Command"));
+    // run.sampleOutput (index.ts:584, dev-only perf harness): no perf
+    // harness runs in the shell; the gap is declared here.
+    register(cx, hidden_spec("run.sampleOutput", "Stream Sample Output"));
+    // run.updateApplication (index.ts:690): the updatable-session
+    // update flow (showApplicationUpdate); the port's pane has no
+    // update-in-place surface, the gap is declared here.
+    register(cx, hidden_spec_when("run.updateApplication", "Update Application", "run.updatableRunning"));
+    // run.attachUnity (index.ts:714 showUnityAttach): the Unity attach
+    // dialog; the port's attach dialog targets processes, not Unity
+    // projects; the gap is declared here.
+    register(cx, hidden_spec_when("run.attachUnity", "Attach to Unity Process", "projectOpen"));
+    // The context family (index.ts:722-740: runContext, debugContext,
+    // modifyContext): the active file's test/program resolution; the
+    // port has no context-run resolution (runContext.ts), the gap is
+    // declared here.
+    register(cx, hidden_spec_when("run.runContext", "Run Context Configuration", "projectOpen"));
+    register(cx, hidden_spec_when("run.debugContext", "Debug Context Configuration", "projectOpen"));
+    register(cx, hidden_spec_when("run.modifyContext", "Modify Run Configuration…", "projectOpen"));
+    // The CMake family (index.ts:777-812, cmake.ts): no cmake profile or
+    // settings surface exists in the shell; the gap is declared here.
+    register(cx, hidden_spec("run.cmakeChooseProfile", "Select CMake Profile…"));
+    register(cx, hidden_spec("run.cmakeSelectProfile", "Use CMake Profile"));
+    register(cx, hidden_spec("run.cmakeSettings", "CMake Settings…"));
+    register(cx, hidden_spec("run.cmakeReload", "Reload CMake Project"));
+    register(cx, hidden_spec("run.cmakeResetCache", "Reset Cache and Reload CMake Project"));
+    // The Flutter family (index.ts:819-868, flutterBuild/flutterMachine):
+    // no flutter device, daemon, attach or hot-reload surface exists in
+    // the shell; the gap is declared here.
+    register(cx, hidden_spec_when("run.flutterChooseDevice", "Select Flutter Device…", "flutterProject"));
+    register(cx, hidden_spec_when("run.flutterSelectDevice", "Use Flutter Device", "flutterProject"));
+    register(cx, hidden_spec_when("run.flutterRestartDaemon", "Restart Flutter Daemon", "flutterProject"));
+    register(cx, hidden_spec_when("run.flutterAttach", "Flutter Attach", "flutterProject"));
+    register(cx, hidden_spec_when("run.flutterHotReload", "Hot Reload", "run.flutterHotReloadable"));
+    register(cx, hidden_spec_when("run.flutterHotRestart", "Hot Restart", "run.flutterHotReloadable"));
+    // The test-tree rows (index.ts:957-1025): no test tree view exists
+    // in the shell (run pane is one session's console); the gap is
+    // declared here.
+    register(cx, hidden_spec_when("run.rerunFailed", "Rerun Failed Tests", "projectOpen && run.canRerunFailed"));
+    register(
+        cx,
+        ActionSpec {
+            key_when: Some("testTreeFocus".into()),
+            ..hidden_spec_when("run.expandAllTests", "Expand All", "projectOpen && activeToolWindow == 'run'")
+        },
+    );
+    register(
+        cx,
+        ActionSpec {
+            key_when: Some("testTreeFocus".into()),
+            ..hidden_spec_when("run.collapseAllTests", "Collapse All", "projectOpen && activeToolWindow == 'run'")
+        },
+    );
+    register(
+        cx,
+        hidden_spec_when("run.exportTestResults", "Export Test Results…", "projectOpen && activeToolWindow == 'run'"),
+    );
+    register(cx, hidden_spec_when("run.toggleTestDurations", "Show Test Durations", "projectOpen"));
+    register(cx, hidden_spec_when("run.toggleTrackRunningTest", "Track Running Test", "projectOpen"));
+    register(
+        cx,
+        hidden_spec_when("run.toggleSelectFirstFailedTest", "Select First Failed Test When Finished", "projectOpen"),
+    );
+    // The run tab rows (runTabs.ts:41-71): the port's run pane owns one
+    // session, no tab strip or pinning exists; the gap is declared
+    // here.
+    register(cx, hidden_spec("run.closeTab", "Close Tab"));
+    register(cx, hidden_spec("run.closeOtherTabs", "Close Other Tabs"));
+    register(cx, hidden_spec("run.closeAllTabs", "Close All Tabs"));
+    register(cx, hidden_spec("run.pinTab", "Pin / Unpin Tab"));
+    // The services rows (services.tsx:694-729): no Services tool window
+    // or service-session tree exists in the shell; the gap is declared
+    // here.
+    register(cx, hidden_spec("run.services.runAll", "Run All"));
+    register(cx, hidden_spec("run.services.restartAll", "Restart All"));
+    register(cx, hidden_spec("run.services.stopAll", "Stop All"));
+    register(cx, hidden_spec("run.services.openBrowser", "Open in Browser"));
+    register(cx, hidden_spec("run.services.addType", "Add Service"));
+    register(cx, hidden_spec("run.services.hideConfig", "Remove from Services"));
+    // The thread-dump rows (threadDump/actions.ts:111-123): no JVM
+    // thread-dump surface exists in the shell; the gap is declared
+    // here.
+    register(cx, hidden_spec_when("run.dumpThreads", "Dump Threads", "run.jvmRunning"));
+    register(cx, hidden_spec("run.openThreadDump", "Open Thread Dump"));
+    // The coverage rows (coverage/index.ts:35-49) route through
+    // run.withExecutor's coverage executor; the port has no executor
+    // registry or coverage gutter, the gap is declared here.
+    register(cx, hidden_spec_when("run.coverage", "Run with Coverage", "projectOpen"));
+    register(cx, hidden_spec_when("run.coverageContext", "Run Context Configuration with Coverage", "projectOpen"));
+    // The profiler rows (profiler/index.ts:57-123) route through
+    // run.withExecutor's profiler executors; the port has no profiler
+    // surface, the gap is declared here.
+    register(cx, hidden_spec_when("run.profile", "Profile", "projectOpen"));
+    register(cx, hidden_spec_when("run.profileAllocations", "Profile Allocations", "projectOpen"));
+    register(cx, hidden_spec_when("run.profileLiveObjects", "Profile Live Objects", "projectOpen"));
+    register(cx, hidden_spec_when("run.profileContext", "Profile Context Configuration", "projectOpen"));
 }
 
 /// Tab cycling + search-everywhere entry points (diff-plan §1a rows).
