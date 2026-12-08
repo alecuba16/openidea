@@ -403,6 +403,19 @@ _browser slots), dialogs_render, panels (working copies format check
   Status: single-area directive (RUN) COMPLETE; Run cadence
   disarmed. NEXT: USER decides the next area (editor 262, database
   73, debugger 69) — no new area started unilaterally.
+  EDITOR AREA OPENED (2026-12-08): USER chose Editor (262 planning
+  ids) as the next single-area target, the largest surface left.
+  Basis quorum (round-1) DISPATCHED: reviewers S/T/U
+  (ladybug/lobster/mosquito, fresh eyes) censusing user-invocable
+  editor.* action ids vs the shell port at tip 510a6b5e0. Raw hint
+  292 distinct editor.* TS literals excl tests vs 15 literal ids in
+  the shell central registry; shell editor module (motions, folding,
+  completion, code_actions, goto_definition, goto_dialog,
+  multi_cursor, find_strip, hover, banner, breadcrumbs, merge,
+  save_all, more) likely holds many enum-indirect registrations.
+  Reports recheck-{s,t,u}.md under editor-parity-quorum evidence
+  dir. Protocol repeats: basis -> ruling -> fix rounds -> fresh
+  quorum until certified. 30-min cadence armed.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
