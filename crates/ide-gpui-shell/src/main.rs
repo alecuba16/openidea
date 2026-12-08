@@ -26,6 +26,25 @@ use ide_gpui_shell::database::results::ResultsModel;
 use ide_gpui_shell::database::tree::{DatabaseTree, database_tree};
 use ide_gpui_shell::debugger;
 use ide_gpui_shell::diff::{DiffAction, DiffInput, DiffSource, DiffView, DiffViewEvent};
+
+/// The New popup's language-kind rows (NewPopup's file types): one row
+/// per shipped language with a primary extension, "<Name> File". No
+/// template backend exists, so a kind creates an empty file with that
+/// extension — the honest limit of the port.
+fn language_file_rows(cx: &mut Context<Shell>) -> Vec<ide_gpui_shell::overlays::new_popup::NewPopupRow> {
+    use ide_gpui_shell::overlays::new_popup::NewPopupRow;
+    let mut rows: Vec<NewPopupRow> = Vec::new();
+    for config in ide_gpui::platform::ipc::host(cx).languages.all() {
+        let Some(extension) = config.extensions.first() else { continue };
+        rows.push(NewPopupRow {
+            label: format!("{} File", config.name),
+            extension: Some(extension.trim_start_matches('.').to_string()),
+        });
+    }
+    rows.sort_by(|a, b| a.label.cmp(&b.label));
+    rows.dedup_by(|a, b| a.label == b.label);
+    rows
+}
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::highlighting_level::{HighlightingLevelMenu, HighlightingLevelMenuEvent};
@@ -116,6 +135,29 @@ struct Shell {
     /// The trust dialog (project-trust/index.tsx TrustDialog), shown over
     /// the workbench when the boot project is undecided.
     trust_overlay: Option<Entity<TrustOverlay>>,
+    /// The generic modal prompt (features/vcs/dialogs.tsx's promptText /
+    /// confirmDialog / chooseMany), opened by callers that need a one-off
+    /// value, a confirm, or a filterable multi-choice; focus restores
+    /// through focus_editor_after_overlay.
+    prompt_dialog: Option<Entity<ide_gpui_shell::overlays::prompt::PromptDialog>>,
+    /// The Conflicts dialog (conflictsUi.tsx), over the workbench while a
+    /// stopped operation leaves conflicted files.
+    conflicts_dialog: Option<Entity<ide_gpui_shell::overlays::conflicts::ConflictsDialog>>,
+    /// The Move/Copy dialog pair (FileRefactorDialogs.tsx), over the
+    /// workbench from the project tree's refactor actions.
+    file_refactor_dialog: Option<Entity<ide_gpui_shell::overlays::file_refactor::FileRefactorDialog>>,
+    /// The Paste from History dialog (PasteHistoryDialog.tsx), driven by
+    /// the shared clipboard ring.
+    paste_history_dialog: Option<Entity<ide_gpui_shell::overlays::paste_history::PasteHistoryDialog>>,
+    /// The local-changes review dialog (LocalChangesReviewDialog.tsx),
+    /// checkout/merge blocked by uncommitted changes.
+    review_dialog: Option<Entity<ide_gpui_shell::overlays::local_changes_review::LocalChangesReviewDialog>>,
+    /// The New popup (NewPopup.tsx), the typed create form.
+    new_popup: Option<Entity<ide_gpui_shell::overlays::new_popup::NewPopup>>,
+    /// The in-app clipboard ring (clipboardHistory.ts's window singleton):
+    /// every editor copy/cut records, paste-history reads. Newest first,
+    /// capped at MAX_CLIPBOARD_ENTRIES.
+    clipboard_ring: Vec<ide_gpui_shell::overlays::paste_history::ClipboardEntry>,
     /// The Remove Recent Project confirmation (RecentList.tsx
     /// askRemoveRecent's `confirm`), over the welcome screen.
     welcome_remove_dialog: Option<Entity<RemoveDialog>>,
@@ -589,6 +631,9 @@ impl Shell {
     /// hint surface exists in the shell).
     fn copy_with_hint(&mut self, text: &str, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        // installClipboardTracking (clipboardHistory.ts:192): every
+        // shell-side copy lands in the paste-history ring.
+        ide_gpui_shell::overlays::paste_history::record(&mut self.clipboard_ring, text, false);
         let title = i18n::text_catalogs(cx).tx("Copied", &[("text", text)]).clone();
         ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, None);
         self.refresh_notifications(cx);
@@ -1744,6 +1789,330 @@ impl Shell {
         cx.notify();
     }
 
+    /// Opens the generic modal prompt (promptText / confirmDialog /
+    /// chooseMany) over the workbench. One prompt at a time: an existing
+    /// prompt stays. The caller decides what a Confirmed result means;
+    /// Cancelled and Escape both land in `on_cancel`.
+    ///
+    /// Wave-2 seam: the shell's feature popups (branches, remotes) still
+    /// carry their own forms; promptText flows (branchOps.ts:427/:840)
+    /// migrate onto this primitive in wave 2, which is why nothing calls
+    /// it yet.
+    #[allow(dead_code)]
+    fn open_prompt(
+        &mut self,
+        spec: ide_gpui_shell::overlays::prompt::PromptSpec,
+        on_confirm: impl FnOnce(&mut Self, ide_gpui_shell::overlays::prompt::PromptResult, &mut Window, &mut Context<Self>)
+        + 'static,
+        on_cancel: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::overlays::prompt::{PromptDialog, PromptEvent};
+        if self.prompt_dialog.is_some() {
+            return;
+        }
+        let mut on_confirm = Some(on_confirm);
+        let mut on_cancel = Some(on_cancel);
+        let dialog = cx.new(|cx| PromptDialog::new(spec, window, cx));
+        cx.subscribe_in(&dialog, window, move |shell, _, event: &PromptEvent, window, cx| match event {
+            PromptEvent::Confirmed(result) => {
+                shell.prompt_dialog = None;
+                if let Some(on_confirm) = on_confirm.take() {
+                    on_confirm(shell, result.clone(), window, cx);
+                }
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            PromptEvent::Cancelled => {
+                shell.prompt_dialog = None;
+                if let Some(on_cancel) = on_cancel.take() {
+                    on_cancel(shell, window, cx);
+                }
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+        self.prompt_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// project.move / project.copyElement's shared entry: the tree's
+    /// selected file into the refactor dialog. No selection: nothing
+    /// opens (the action's projectViewFocus gate usually guarantees one).
+    fn open_selected_file_refactor(
+        &mut self,
+        kind: ide_gpui_shell::overlays::file_refactor::RefactorKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tree = match &self.state {
+            ShellState::Ready { tree, .. } => Some(tree.clone()),
+            _ => None,
+        };
+        let selected = tree.as_ref().and_then(|tree| tree.read(cx).selected().map(Path::to_path_buf));
+        if let Some(source) = selected {
+            self.open_file_refactor(kind, source, window, cx);
+        }
+    }
+
+    /// vcs.resolveConflicts, the dialog form (conflictsUi.tsx:219's
+    /// ConflictsDialog): the conflicted rows of the Changes window in
+    /// Unresolved/Resolved groups. The merge overlay's banner stays for
+    /// in-flight operations; this is the standalone, list-first surface.
+    fn open_conflicts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::conflicts::{ConflictRow, ConflictsDialog, ConflictsEvent};
+        if self.conflicts_dialog.is_some() {
+            return;
+        }
+        let vcs = match &self.state {
+            ShellState::Ready { vcs, .. } => Some(vcs.clone()),
+            _ => None,
+        };
+        let Some(vcs) = vcs else { return };
+        let (unresolved, resolved): (Vec<ConflictRow>, Vec<ConflictRow>) = {
+            let vcs = vcs.read(cx);
+            let mut unresolved: Vec<ConflictRow> = Vec::new();
+            let mut resolved: Vec<ConflictRow> = Vec::new();
+            for row in vcs.rows() {
+                let conflict = ConflictRow { rel: row.rel_path.clone(), path: row.path.clone() };
+                if row.effective_kind() == Some(ide_gpui_shell::vcs::ChangeKind::Conflicted) {
+                    unresolved.push(conflict);
+                } else {
+                    resolved.push(conflict);
+                }
+            }
+            (unresolved, resolved)
+        };
+        if unresolved.is_empty() && resolved.is_empty() {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Info,
+                &ide_gpui::platform::i18n::text_catalogs(cx).tx("No merge conflicts", &[]),
+                None,
+            );
+            self.refresh_notifications(cx);
+            return;
+        }
+        let dialog = cx.new(|cx| ConflictsDialog::new(unresolved, resolved, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &ConflictsEvent, window, cx| match event {
+            ConflictsEvent::OpenFile(path) => {
+                shell.conflicts_dialog = None;
+                shell.open_editor(path.clone(), window, cx);
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            ConflictsEvent::Closed { message } => {
+                shell.conflicts_dialog = None;
+                if let Some(message) = message {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                    shell.refresh_notifications(cx);
+                }
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        dialog.update(cx, |dialog, cx| dialog.focus_list(window, cx));
+        self.conflicts_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// The project tree's Move… / Copy… (FileRefactorDialogs.tsx): a
+    /// destination field over the workbench; the confirmed op runs on the
+    /// host (fs_rename / fs_copy) and the tree refreshes through its own
+    /// FileOpDone path when the shell re-fetches.
+    fn open_file_refactor(
+        &mut self,
+        kind: ide_gpui_shell::overlays::file_refactor::RefactorKind,
+        source: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::overlays::file_refactor::{FileRefactorDialog, RefactorEvent};
+        if self.file_refactor_dialog.is_some() {
+            return;
+        }
+        let dialog = cx.new(|cx| FileRefactorDialog::new(kind, source, window, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &RefactorEvent, window, cx| match event {
+            RefactorEvent::Done { ok, message } => {
+                shell.file_refactor_dialog = None;
+                let level = if *ok { NotificationLevel::Info } else { NotificationLevel::Error };
+                let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                let title =
+                    if *ok { tx.tx("Done", &[]).to_string() } else { tx.tx("Operation failed", &[]).to_string() };
+                let note = message.clone().unwrap_or_else(|| title.clone());
+                ide_gpui_shell::notifications::notify(level, &note, None);
+                shell.refresh_notifications(cx);
+                if let ShellState::Ready { tree, .. } = &shell.state {
+                    let tree = tree.clone();
+                    tree.update(cx, |tree, cx| tree.rescan_root(cx));
+                }
+                shell.focus_tree_after_overlay(window, cx);
+                cx.notify();
+            }
+            RefactorEvent::Cancelled => {
+                shell.file_refactor_dialog = None;
+                shell.focus_tree_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        dialog.update(cx, |dialog, cx| dialog.focus_input(window, cx));
+        self.file_refactor_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// Edit › Paste from History (PasteHistoryDialog.tsx, the clipboard
+    /// ring): the ring's entries; a pick inserts at the caret through the
+    /// pane's kit editor, Delete removes, Escape just closes.
+    fn open_paste_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::paste_history::{PasteHistoryDialog, PasteHistoryEvent};
+        if self.paste_history_dialog.is_some() {
+            return;
+        }
+        let entries = self.clipboard_ring.clone();
+        let dialog = cx.new(|cx| PasteHistoryDialog::new(entries, cx));
+        let dialog_for_ring = dialog.clone();
+        cx.subscribe_in(&dialog, window, move |shell, _, event: &PasteHistoryEvent, window, cx| {
+            let ring = dialog_for_ring.read(cx).entries_snapshot().to_vec();
+            match event {
+                PasteHistoryEvent::Picked(entry) => {
+                    shell.paste_history_dialog = None;
+                    if let ShellState::Ready { editor: Some(pane), .. } = &shell.state {
+                        let text = entry.text.clone();
+                        pane.update(cx, |pane, cx| {
+                            if let Some(editor) = pane.kit_editor() {
+                                editor.update(cx, |state, cx| {
+                                    state.insert(text, window, cx);
+                                });
+                            }
+                        });
+                    }
+                    shell.clipboard_ring = ring;
+                    shell.focus_editor_after_overlay(window, cx);
+                    cx.notify();
+                }
+                PasteHistoryEvent::Closed => {
+                    shell.paste_history_dialog = None;
+                    shell.clipboard_ring = ring;
+                    shell.focus_editor_after_overlay(window, cx);
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        dialog.update(cx, |dialog, cx| dialog.focus_list(window, cx));
+        self.paste_history_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// The local-changes review (LocalChangesReviewDialog.tsx:95,
+    /// reviewLocalChanges): the checkout/merge decision surface. The
+    /// shell runs no checkout/merge from here yet (no blocked-operation
+    /// caller exists in the port), so Proceed/Closed just close with a
+    /// notification and ShowDiff/Rollback route to the existing
+    /// surfaces — an honest inert notice, no fake accept.
+    fn open_local_changes_review(
+        &mut self,
+        kind: ide_gpui_shell::overlays::local_changes_review::ReviewKind,
+        rows: Vec<ide_gpui_shell::overlays::local_changes_review::ReviewFileRow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::overlays::local_changes_review::{LocalChangesReviewDialog, ReviewEvent};
+        if self.review_dialog.is_some() {
+            return;
+        }
+        let dialog = cx.new(|cx| LocalChangesReviewDialog::new(kind, rows, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &ReviewEvent, window, cx| match event {
+            ReviewEvent::Proceed { .. } => {
+                shell.review_dialog = None;
+                let note =
+                    i18n::text_catalogs(cx).tx("Operation continues with the listed local changes", &[]).to_string();
+                ide_gpui_shell::notifications::notify(NotificationLevel::Info, &note, None);
+                shell.refresh_notifications(cx);
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            ReviewEvent::Cancelled => {
+                shell.review_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            ReviewEvent::ShowDiff { path } => {
+                let chain = if let ShellState::Ready { vcs, .. } = &shell.state {
+                    vcs.read(cx).diff_sources().unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                shell.open_diff(DiffSource { path: path.clone(), staged: false }, window, cx);
+                if let Some(view) = &shell.diff_view {
+                    view.update(cx, |view, cx| view.set_chain(chain, cx));
+                }
+                cx.notify();
+            }
+            ReviewEvent::Rollback { paths } => {
+                if let ShellState::Ready { vcs, .. } = &shell.state {
+                    let vcs = vcs.clone();
+                    vcs.update(cx, |vcs, cx| vcs.open_rollback_for(paths.clone(), cx));
+                }
+                cx.notify();
+            }
+        })
+        .detach();
+        dialog.update(cx, |dialog, cx| dialog.focus_list(window, cx));
+        self.review_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// The New popup's typed create (NewPopup.tsx + the tree's
+    /// FileOpDone path): the file/dir op runs on the host exactly like
+    /// the tree's inline pending input, so the tree refreshes and the
+    /// new file opens the same way.
+    fn open_new_popup(&mut self, at: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::new_popup::{NewPopup, NewPopupEvent};
+        if self.new_popup.is_some() {
+            return;
+        }
+        let dir = if at.is_dir() { at.clone() } else { at.parent().map(Path::to_path_buf).unwrap_or(at.clone()) };
+        let mut rows = ide_gpui_shell::overlays::new_popup::base_rows();
+        // File kinds from the shipped language definitions: one row per
+        // language's primary extension, "<Name> File". There is no
+        // template backend to verify, so kinds create empty files.
+        rows.extend(language_file_rows(cx));
+        let dialog = cx.new(|cx| NewPopup::new(dir, rows, cx));
+        let tree = match &self.state {
+            ShellState::Ready { tree, .. } => Some(tree.clone()),
+            _ => None,
+        };
+        cx.subscribe_in(&dialog, window, move |shell, _, event: &NewPopupEvent, window, cx| match event {
+            NewPopupEvent::Create { path, is_dir, .. } => {
+                shell.new_popup = None;
+                if let Some(tree) = tree.as_ref() {
+                    let kind = if *is_dir {
+                        ide_gpui_shell::tree::FileOpKind::NewFolder
+                    } else {
+                        ide_gpui_shell::tree::FileOpKind::NewFile
+                    };
+                    tree.update(cx, |tree, cx| tree.run_create(kind, path.clone(), cx));
+                }
+                shell.focus_tree_after_overlay(window, cx);
+                cx.notify();
+            }
+            NewPopupEvent::Closed => {
+                shell.new_popup = None;
+                shell.focus_tree_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+        self.new_popup = Some(dialog);
+        cx.notify();
+    }
+
     /// Swaps the whole workbench's theme: one global switch, the React app's
     /// instant CSS-variable swap equivalent. Every entity observes the global
     /// and repaints itself.
@@ -2702,14 +3071,15 @@ impl Shell {
     fn run_svn_copy_url(&mut self, path: String, _window: &mut Window, cx: &mut Context<Self>) {
         let host = ide_gpui::platform::ipc::host(cx);
         let path = std::path::PathBuf::from(path);
-        cx.spawn(async move |_this, cx| {
+        cx.spawn(async move |this, cx| {
             let result =
                 ide_host::ops::svn::svn_item_url(&host, ide_gpui::platform::window::WindowRegistry::MAIN, path).await;
-            cx.update(|cx: &mut App| match result {
+            let _ = this.update(cx, |shell: &mut Shell, cx: &mut Context<Shell>| match result {
                 Ok(url) => {
                     cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                    ide_gpui_shell::overlays::paste_history::record(&mut shell.clipboard_ring, &url, false);
                     ide_gpui_shell::notifications::notify(
-                        ide_gpui_shell::notifications::NotificationLevel::Info,
+                        NotificationLevel::Info,
                         i18n::text_catalogs(cx).tx("Copied Subversion URL", &[]).as_str(),
                         Some(url),
                     );
@@ -2898,7 +3268,8 @@ impl Shell {
             let patch = ide_host::ops::vcs::vcs_create_patch(&host, WindowRegistry::MAIN, None, source, None).await;
             let _ = shell.update(cx, |shell: &mut Shell, cx| match patch {
                 Ok(patch) => {
-                    cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(patch));
+                    cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(patch.clone()));
+                    ide_gpui_shell::overlays::paste_history::record(&mut shell.clipboard_ring, &patch, false);
                     ide_gpui_shell::notifications::notify(
                         NotificationLevel::Info,
                         &i18n::text_catalogs(cx).tx("Patch copied to the clipboard", &[]),
@@ -9094,6 +9465,63 @@ impl Shell {
         use ide_gpui_shell::actions::ShellAction as A;
         match action {
             A::OpenSettings => self.open_settings(window, cx),
+            A::MoveSelectedFile => self.open_selected_file_refactor(
+                ide_gpui_shell::overlays::file_refactor::RefactorKind::Move,
+                window,
+                cx,
+            ),
+            A::CopySelectedFile => self.open_selected_file_refactor(
+                ide_gpui_shell::overlays::file_refactor::RefactorKind::Copy,
+                window,
+                cx,
+            ),
+            A::OpenPasteHistory => self.open_paste_history(window, cx),
+            A::OpenNewPopup => {
+                let at = if let ShellState::Ready { tree, .. } = &self.state {
+                    tree.read(cx).selected().map(Path::to_path_buf)
+                } else {
+                    None
+                };
+                let at = at.or_else(|| {
+                    if let ShellState::Ready { tree, .. } = &self.state {
+                        Some(tree.read(cx).model_root().to_path_buf())
+                    } else {
+                        None
+                    }
+                });
+                if let Some(at) = at {
+                    self.open_new_popup(at, window, cx);
+                }
+            }
+            A::ReviewLocalChanges => {
+                let rows = if let ShellState::Ready { vcs, .. } = &self.state {
+                    let vcs = vcs.read(cx);
+                    vcs.rows()
+                        .into_iter()
+                        .map(|row| ide_gpui_shell::overlays::local_changes_review::ReviewFileRow {
+                            rel: row.rel_path.clone(),
+                            path: row.path.clone(),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                if rows.is_empty() {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Info,
+                        &i18n::text_catalogs(cx).tx("No local changes", &[]),
+                        None,
+                    );
+                    self.refresh_notifications(cx);
+                } else {
+                    self.open_local_changes_review(
+                        ide_gpui_shell::overlays::local_changes_review::ReviewKind::Merge,
+                        rows,
+                        window,
+                        cx,
+                    );
+                }
+            }
             A::ActivateProject => self.activate_left_window(LeftWindow::Project, window, cx),
             A::ActivateFind => self.activate_bottom_window(BottomWindow::Find, window, cx),
             A::ActivateRun => self.activate_bottom_window(BottomWindow::Run, window, cx),
@@ -11591,27 +12019,7 @@ impl Shell {
             // honest "No merge conflicts" info fires when no conflicted
             // rows stand.
             A::ResolveConflicts => {
-                let conflicted = if let ShellState::Ready { vcs, .. } = &self.state {
-                    vcs.read(cx)
-                        .rows()
-                        .into_iter()
-                        .any(|row| row.effective_kind() == Some(ide_gpui_shell::vcs::ChangeKind::Conflicted))
-                } else {
-                    false
-                };
-                if !conflicted {
-                    ide_gpui_shell::notifications::notify(
-                        NotificationLevel::Info,
-                        &i18n::text_catalogs(cx).tx("No merge conflicts", &[]),
-                        None,
-                    );
-                    self.refresh_notifications(cx);
-                    return;
-                }
-                self.open_merge(ide_gpui_shell::vcs::merge::MergeAction::OpenMerge, window, cx);
-                if let Some(overlay) = self.merge_overlay.clone() {
-                    overlay.update(cx, |overlay, cx| overlay.uitest_show_banner(cx));
-                }
+                self.open_conflicts(window, cx);
             }
             // vcs.changeMarkers (actions.tsx:794) / vcs.dialogs
             // (actions.tsx:788): the TS run (marks/dialogs generators) is a
@@ -12291,6 +12699,26 @@ impl Render for Shell {
             .children(
                 self.goto_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
+            .children(
+                self.prompt_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.conflicts_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.file_refactor_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.paste_history_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.review_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(self.new_popup.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)))
             .children(
                 self.settings_window
                     .clone()
@@ -13007,6 +13435,13 @@ fn main() {
                         scratch_recent: Vec::new(),
                         scratch_buffer: 0,
                         trust_overlay: None,
+                        prompt_dialog: None,
+                        conflicts_dialog: None,
+                        file_refactor_dialog: None,
+                        paste_history_dialog: None,
+                        review_dialog: None,
+                        new_popup: None,
+                        clipboard_ring: Vec::new(),
                         welcome_remove_dialog: None,
                         welcome_trust_path: None,
                         run_anything_history: Vec::new(),
@@ -13828,6 +14263,13 @@ mod tests {
             run_anything: None,
             edit_configs: None,
             trust_overlay: None,
+            prompt_dialog: None,
+            conflicts_dialog: None,
+            file_refactor_dialog: None,
+            paste_history_dialog: None,
+            review_dialog: None,
+            new_popup: None,
+            clipboard_ring: Vec::new(),
             welcome_remove_dialog: None,
             welcome_trust_path: None,
             scratch_chooser: None,

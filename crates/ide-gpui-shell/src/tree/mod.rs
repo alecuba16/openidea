@@ -680,6 +680,15 @@ impl ProjectTree {
         cx.notify();
     }
 
+    /// Public create for the New popup: the same host op as the inline
+    /// pending input's accept, with the FileOpDone path the shell
+    /// already handles.
+    pub fn run_create(&mut self, kind: FileOpKind, target: PathBuf, cx: &mut Context<Self>) {
+        self.pending = None;
+        self.pending_text.clear();
+        self.run_op(kind, None, target, cx);
+    }
+
     /// Accept on the inline input: run the op on the host, emit FileOpDone
     /// with the outcome, refresh the affected dir.
     fn accept_pending(&mut self, cx: &mut Context<Self>) {

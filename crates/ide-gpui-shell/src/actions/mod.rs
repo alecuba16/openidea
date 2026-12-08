@@ -53,6 +53,21 @@ const TEXT_WHEN: &str = "editorTextFocus || textEditorActive && popupOpen && !to
 #[derive(Clone, Debug)]
 pub enum ShellAction {
     OpenSettings,
+    /// project.move (Move File…): opens the Move dialog on the tree's
+    /// selected file (FileRefactorDialogs.tsx's MoveDialog).
+    MoveSelectedFile,
+    /// project.copyElement (Copy…): opens the Copy dialog on the tree's
+    /// selected file (FileRefactorDialogs.tsx's CopyDialog).
+    CopySelectedFile,
+    /// editor.pasteFromHistory (clipboardHistory's Paste from History,
+    /// ⇧⌘V): the ring dialog over the focused editor.
+    OpenPasteHistory,
+    /// project.newFile / project.newInThisDirectory's popup form
+    /// (actions.ts:318's showNewPopup, NewPopup.tsx): the typed create.
+    OpenNewPopup,
+    /// vcs.reviewLocalChanges (reviewLocalChanges, checkout/merge
+    /// blocked): the changed-files review surface.
+    ReviewLocalChanges,
     ActivateProject,
     ActivateFind,
     ActivateRun,
@@ -1977,6 +1992,23 @@ fn install_editor_parity(cx: &App) {
     for (id, title) in [("editor.pasteHistory.paste", "Paste"), ("editor.pasteHistory.remove", "Delete")] {
         register(cx, hidden_spec_gated(id, title, "pasteHistoryOpen", "pasteHistoryListFocus"));
     }
+    // code.pasteFromHistory (actions.ts:1547, ⇧⌘V's Paste from History…):
+    // the shell's ring dialog. The list-focus pair above stays hidden
+    // until the context keys publish; the shell dialog owns Enter/Delete
+    // itself, so no collision.
+    register(
+        cx,
+        hidden_chain(
+            "vcs.reviewLocalChanges",
+            "Review Local Changes…",
+            "vcsAvailable",
+            ShellAction::ReviewLocalChanges,
+        ),
+    );
+    register(
+        cx,
+        spec("code.pasteFromHistory", "Paste from History…", Some(EDITOR_WHEN), None, ShellAction::OpenPasteHistory),
+    );
     // editor.toggleZen: distractionFree.ts:99-108 registers it without a
     // gate (no when/keyWhen in the Action), so the hidden row stays as-is.
     register(cx, hidden_spec("editor.toggleZen", "Enter Distraction Free Mode"));
@@ -4573,10 +4605,12 @@ fn install_f1_registry(cx: &App) {
             ..hidden_spec_when("project.rename", "Rename File…", "projectOpen")
         },
     );
-    register(cx, hidden_spec_when("project.move", "Move File…", "projectViewFocus"));
+    // Move/Copy chain to the shell's refactor dialogs (FileRefactorDialogs
+    // wave 1); the hidden row keeps the TS gate, the run drains the action.
+    register(cx, hidden_chain("project.move", "Move File…", "projectViewFocus", ShellAction::MoveSelectedFile));
     // :452-458 delete, :491-496 copyElement.
     register(cx, hidden_spec_gated("project.delete", "Delete…", "projectViewFocus", "!popupOpen"));
-    register(cx, hidden_spec_gated("project.copyElement", "Copy…", "projectOpen", "projectViewFocus || editorFocus"));
+    register(cx, hidden_chain("project.copyElement", "Copy…", "projectOpen", ShellAction::CopySelectedFile));
     // :531-533 cut/paste/copy single-line rows.
     register(cx, hidden_spec_when("project.cut", "Cut", "projectViewFocus"));
     register(cx, hidden_spec_when("project.paste", "Paste", "projectViewFocus"));
@@ -4607,6 +4641,13 @@ fn install_f1_registry(cx: &App) {
     // :301-307 selectOpenedFile, :336-343 newInThisDirectory, :373-382 open.
     register(cx, hidden_spec_when("project.selectOpenedFile", "Select Opened File", "projectOpen"));
     register(cx, hidden_spec_when("project.newInThisDirectory", "New in This Directory…", "projectOpen"));
+    // actions.ts:318-334 project.newFile: with the tree focused the
+    // New popup opens (showNewPopup); the shell's typed form.
+    register(cx, hidden_chain("project.newFile", "New File", "projectViewFocus", ShellAction::OpenNewPopup));
+    register(
+        cx,
+        hidden_chain("project.newInThisDirectory", "New in This Directory…", "projectOpen", ShellAction::OpenNewPopup),
+    );
     register(cx, hidden_spec_when("project.open", "Jump to Source", "projectViewFocus"));
 }
 
