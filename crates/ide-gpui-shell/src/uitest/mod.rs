@@ -1157,7 +1157,7 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 let name = arg(verb, rest, idx)?;
                 if !known_overlay(&name) {
                     return Err(format!(
-                        "line {}: expect_overlay needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup|branchesPopup|revisionChooser|localHistoryPrompt, got '{}'",
+                        "line {}: expect_overlay needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup|branchesPopup|revisionChooser|localHistoryPrompt|aboutDialog|multiPushDialog|pathFilterDialog|dateRangeDialog, got '{}'",
                         idx + 1,
                         name
                     ));
@@ -1168,7 +1168,7 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                 let name = arg(verb, rest, idx)?;
                 if !known_overlay(&name) {
                     return Err(format!(
-                        "line {}: expect_overlay_not needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup|branchesPopup|revisionChooser|localHistoryPrompt, got '{}'",
+                        "line {}: expect_overlay_not needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup|branchesPopup|revisionChooser|localHistoryPrompt|aboutDialog|multiPushDialog|pathFilterDialog|dateRangeDialog, got '{}'",
                         idx + 1,
                         name
                     ));
@@ -2194,6 +2194,10 @@ pub fn known_overlay(name: &str) -> bool {
             | "branchesPopup"
             | "revisionChooser"
             | "localHistoryPrompt"
+            | "aboutDialog"
+            | "multiPushDialog"
+            | "pathFilterDialog"
+            | "dateRangeDialog"
     )
 }
 
@@ -2887,11 +2891,11 @@ expect_edit_dialog_templates 2
     fn expect_overlay_rejects_unknown_names() {
         assert_eq!(
             parse("expect_overlay hoverCard\n").unwrap_err(),
-            "line 1: expect_overlay needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup|branchesPopup|revisionChooser|localHistoryPrompt, got 'hoverCard'"
+            "line 1: expect_overlay needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup|branchesPopup|revisionChooser|localHistoryPrompt|aboutDialog|multiPushDialog|pathFilterDialog|dateRangeDialog, got 'hoverCard'"
         );
         assert_eq!(
             parse("expect_overlay_not menu\n").unwrap_err(),
-            "line 1: expect_overlay_not needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup|branchesPopup|revisionChooser|localHistoryPrompt, got 'menu'"
+            "line 1: expect_overlay_not needs gotoLine|definitionChooser|highlightingLevelMenu|settings|searchEverywhere|runAnything|projectTrustDialog|scratchChooser|diff|quickDocumentation|completion|codeActions|breakpointDialog|attachPopup|branchesPopup|revisionChooser|localHistoryPrompt|aboutDialog|multiPushDialog|pathFilterDialog|dateRangeDialog, got 'menu'"
         );
     }
 

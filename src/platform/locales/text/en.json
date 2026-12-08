@@ -7190,5 +7190,21 @@
   "Mute Breakpoints": "Mute Breakpoints",
   "Execute Selection": "Execute Selection",
   "Add to Watches": "Add to Watches",
-  "No frames": "No frames"
+  "No frames": "No frames",
+  "About OpenIDEA": "About OpenIDEA",
+  "Push Commits": "Push Commits",
+  "Force (with lease)": "Force (with lease)",
+  "Filter by Paths": "Filter by Paths",
+  "Filter by Date": "Filter by Date",
+  "From": "From",
+  "To": "To",
+  "From:": "From:",
+  "To:": "To:",
+  "Copy Info": "Copy Info",
+  "Config directory": "Config directory",
+  "Invalid date": "Invalid date",
+  "To is before From": "To is before From",
+  "Enter a date as YYYY-MM-DD": "Enter a date as YYYY-MM-DD",
+  "SSH Authentication": "SSH Authentication",
+  "Connect": "Connect"
 }

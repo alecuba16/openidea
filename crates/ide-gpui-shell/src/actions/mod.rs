@@ -68,6 +68,14 @@ pub enum ShellAction {
     /// vcs.reviewLocalChanges (reviewLocalChanges, checkout/merge
     /// blocked): the changed-files review surface.
     ReviewLocalChanges,
+    /// app.about (appActions.ts:101 showAbout): the About dialog.
+    OpenAboutDialog,
+    /// vcs.push with several roots (remoteUi.tsx MultiPushDialog).
+    OpenMultiPushDialog,
+    /// vcs.filterByPaths (LogFilter's path editor, PathFilterDialog.tsx).
+    OpenPathFilterDialog,
+    /// vcs.filterByDate (LogFilter's DateFilterPopup).
+    OpenDateRangeDialog,
     ActivateProject,
     ActivateFind,
     ActivateRun,
@@ -4644,6 +4652,30 @@ fn install_f1_registry(cx: &App) {
     // actions.ts:318-334 project.newFile: with the tree focused the
     // New popup opens (showNewPopup); the shell's typed form.
     register(cx, hidden_chain("project.newFile", "New File", "projectViewFocus", ShellAction::OpenNewPopup));
+    // app.about (appActions.ts:101 showAbout): the About dialog; hidden
+    // from the palette until the menubar grows a Help entry, the TS
+    // ships no binding for it.
+    register(cx, hidden_chain("app.about", "About OpenIDEA", "", ShellAction::OpenAboutDialog));
+    // The log filter dialogs (FilterBar.tsx's Select… entries): the
+    // date range form and the paths editor, reached from the history
+    // panel's filter bar; hidden until the shell's history filter bar
+    // grows the anchor buttons.
+    register(
+        cx,
+        hidden_chain("vcs.log.filterByDate", "Filter by Date…", "vcsAvailable", ShellAction::OpenDateRangeDialog),
+    );
+    register(
+        cx,
+        hidden_chain("vcs.log.filterByPaths", "Filter by Paths…", "vcsAvailable", ShellAction::OpenPathFilterDialog),
+    );
+    // The multi-root Push form (remoteUi.tsx MultiPushDialog): vcs.push
+    // when several Git roots exist. The single-root path keeps the remote
+    // overlay (OpenRemotePush); the shell picks this form when detected
+    // roots are more than one.
+    register(
+        cx,
+        hidden_chain("vcs.pushRepositories", "Push Commits…", "vcsAvailable", ShellAction::OpenMultiPushDialog),
+    );
     register(
         cx,
         hidden_chain("project.newInThisDirectory", "New in This Directory…", "projectOpen", ShellAction::OpenNewPopup),

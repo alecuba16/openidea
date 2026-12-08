@@ -156,6 +156,19 @@ struct Shell {
     review_dialog: Option<Entity<ide_gpui_shell::overlays::local_changes_review::LocalChangesReviewDialog>>,
     /// The New popup (NewPopup.tsx), the typed create form.
     new_popup: Option<Entity<ide_gpui_shell::overlays::new_popup::NewPopup>>,
+    /// The About dialog (AboutDialog.tsx, Help > About): version,
+    /// platform, config dir, Copy Info.
+    about_dialog: Option<Entity<ide_gpui_shell::overlays::about::AboutDialog>>,
+    /// The multi-repository Push dialog (remoteUi.tsx MultiPushDialog),
+    /// vcs.push when several Git roots are detected.
+    multi_push_dialog: Option<Entity<ide_gpui_shell::overlays::multi_push::MultiPushDialog>>,
+    /// The log paths filter (PathFilterDialog.tsx LogPathsEditor), one
+    /// path per line into LogFilters.
+    path_filter_dialog: Option<Entity<ide_gpui_shell::overlays::path_filter::PathFilterDialog>>,
+    /// The Filter by Date popover (LogFilter's DateFilterPopup): From/To
+    /// day inputs into LogFilters. Kept as a slot here so the history
+    /// filter bar can open it later without new plumbing.
+    date_range_dialog: Option<Entity<ide_gpui_shell::overlays::date_range::DateRangeDialog>>,
     /// The in-app clipboard ring (clipboardHistory.ts's window singleton):
     /// every editor copy/cut records, paste-history reads. Newest first,
     /// capped at MAX_CLIPBOARD_ENTRIES.
@@ -284,6 +297,11 @@ struct Shell {
     /// `executeRange`): the stream queue folds into the editor pane and
     /// the results model; dropping it ends the drain.
     _db_console_run: Option<Task<()>>,
+    /// The MultiPush row loads and push runs, the path filter's root
+    /// load. Dropping the task cancels it; each open overwrites the slot.
+    multi_push_load: Option<Task<()>>,
+    _multi_push_run: Option<Task<()>>,
+    _path_filter_load: Option<Task<()>>,
     /// The open Stashes overlay (vcs.stash / vcs.unstash, A6-1): the stash
     /// list, Stash Changes dialog, Unstash dialog and the typed confirms.
     stashes_overlay: Option<Entity<ide_gpui_shell::vcs::stashes::StashesOverlay>>,
@@ -2171,6 +2189,220 @@ impl Shell {
         .detach();
         dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
         self.new_popup = Some(dialog);
+        cx.notify();
+    }
+
+    /// app.about (AboutDialog.tsx): shell-local rows from the build
+    /// environment, Copy Info through the clipboard ring's writer.
+    fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::about::{AboutDialog, AboutEvent, about_rows};
+        if self.about_dialog.is_some() {
+            return;
+        }
+        let rows = about_rows(None);
+        let dialog = cx.new(|cx| AboutDialog::new(rows, window, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &AboutEvent, window, cx| match event {
+            AboutEvent::Closed { copied } => {
+                shell.about_dialog = None;
+                if *copied {
+                    let info = ide_gpui_shell::overlays::about::about_rows(None)
+                        .into_iter()
+                        .map(|row| format!("{}: {}", row.label, row.value))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    cx.write_to_clipboard(ClipboardItem::new_string(info));
+                }
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.about_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// vcs.push with more than one Git root (remoteUi.tsx showPushDialog's
+    /// multi branch, MultiPushDialog): one row per repository, branch info
+    /// and push choices loaded per row, checked rows pushed in sequence.
+    fn open_multi_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::multi_push::{MultiPushDialog, MultiPushEvent};
+        if self.multi_push_dialog.is_some() {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        self.multi_push_load = Some(cx.spawn_in(window, async move |this, cx| {
+            let main = ide_gpui::platform::window::WindowRegistry::MAIN;
+            // Host ops hop through tokio::task::spawn_blocking, which needs
+            // an ambient runtime; route through the host's runtime.
+            let rows = host
+                .runtime
+                .spawn({
+                    let host = host.clone();
+                    async move {
+                        let roots = ide_host::ops::vcs::vcs_detected_roots(&host, main).await.unwrap_or_default();
+                        load_push_rows(&host, main, &roots).await
+                    }
+                })
+                .await
+                .unwrap_or_default();
+            this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                if shell.multi_push_dialog.is_some() {
+                    return;
+                }
+                let initial = ide_gpui_shell::overlays::multi_push::initial_checked(&rows, None);
+                let dialog = cx.new(|cx| MultiPushDialog::new(rows, initial, window, cx));
+                cx.subscribe_in(&dialog, window, |shell, _, event: &MultiPushEvent, window, cx| match event {
+                    MultiPushEvent::Push(requests) => {
+                        shell.multi_push_dialog = None;
+                        shell.run_multi_push(requests.clone(), window, cx);
+                    }
+                    MultiPushEvent::Cancelled => {
+                        shell.multi_push_dialog = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                    }
+                })
+                .detach();
+                dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+                shell.multi_push_dialog = Some(dialog);
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// The MultiPush Push button: each checked repository's push op in
+    /// sequence (MultiPushDialog's onPush loop, remoteUi.tsx:703), the
+    /// notifications carry each result.
+    fn run_multi_push(
+        &mut self,
+        requests: Vec<ide_gpui_shell::overlays::multi_push::PushRequest>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        self._multi_push_run = Some(cx.spawn(async move |this, cx| {
+            host.runtime
+                .spawn({
+                    let host = host.clone();
+                    async move {
+                        for request in requests {
+                            let repo = request.repo.clone();
+                            let op = ide_host::ops::vcs::RemoteOp::PushSelected {
+                                selection: request.selection,
+                                force_with_lease: request.force_with_lease,
+                                set_upstream: request.set_upstream,
+                                tags: None,
+                                no_verify: false,
+                                inspected: None,
+                            };
+                            ide_host::ops::vcs::vcs_remote(
+                                &host,
+                                ide_gpui::platform::window::WindowRegistry::MAIN,
+                                Some(repo),
+                                ide_core::RequestId::next(),
+                                op,
+                                ide_host::ops::Channel::new(|_| {}),
+                                None,
+                            )
+                            .await
+                            .ok();
+                        }
+                    }
+                })
+                .await
+                .ok();
+            this.update(cx, |_, cx| cx.notify()).ok();
+        }));
+    }
+
+    /// The log paths filter (PathFilterDialog's LogPathsEditor): one
+    /// path per line resolved against the current repository. The
+    /// confirmed paths feed the history filter's paths field when the
+    /// history panel grows it; today the dialog stores the selection
+    /// and reports it.
+    fn open_path_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::path_filter::{PathFilterDialog, PathFilterEvent};
+        if self.path_filter_dialog.is_some() {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        self._path_filter_load = Some(cx.spawn_in(window, async move |this, cx| {
+            let main = ide_gpui::platform::window::WindowRegistry::MAIN;
+            // Host ops need the host runtime's tokio context.
+            let roots = host
+                .runtime
+                .spawn({
+                    let host = host.clone();
+                    async move { ide_host::ops::vcs::vcs_detected_roots(&host, main).await.unwrap_or_default() }
+                })
+                .await
+                .unwrap_or_default();
+            let base = roots.first().cloned();
+            this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                if shell.path_filter_dialog.is_some() {
+                    return;
+                }
+                let dialog = cx.new(|cx| PathFilterDialog::new(base, roots.clone(), Vec::new(), window, cx));
+                cx.subscribe_in(&dialog, window, |shell, _, event: &PathFilterEvent, window, cx| match event {
+                    PathFilterEvent::Confirmed(paths) => {
+                        shell.path_filter_dialog = None;
+                        ide_gpui_shell::notifications::notify(
+                            ide_gpui_shell::notifications::NotificationLevel::Info,
+                            &format!("{} paths", paths.len()),
+                            None,
+                        );
+                        shell.refresh_notifications(cx);
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                    }
+                    PathFilterEvent::Cancelled => {
+                        shell.path_filter_dialog = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                    }
+                })
+                .detach();
+                dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+                shell.path_filter_dialog = Some(dialog);
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// The log date filter (dialogs.tsx DateRangeDialog): From/To day
+    /// inputs. The result feeds LogFilters.date when the history panel
+    /// grows the field; the dialog itself is the deliverable here.
+    fn open_date_range(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::date_range::{DateRangeDialog, DateRangeEvent};
+        if self.date_range_dialog.is_some() {
+            return;
+        }
+        let dialog = cx.new(|cx| DateRangeDialog::new(window, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &DateRangeEvent, window, cx| match event {
+            DateRangeEvent::Confirmed(range) => {
+                shell.date_range_dialog = None;
+                ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Info,
+                    &format!("{:?}..{:?}", range.after, range.before),
+                    None,
+                );
+                shell.refresh_notifications(cx);
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            DateRangeEvent::Cancelled => {
+                shell.date_range_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+        self.date_range_dialog = Some(dialog);
         cx.notify();
     }
 
@@ -9094,6 +9326,10 @@ impl Shell {
             "branchesPopup" => self.branch_popup.is_some(),
             "revisionChooser" => self.revision_chooser.is_some(),
             "localHistoryPrompt" => self.put_label_dialog.is_some(),
+            "aboutDialog" => self.about_dialog.is_some(),
+            "multiPushDialog" => self.multi_push_dialog.is_some(),
+            "pathFilterDialog" => self.path_filter_dialog.is_some(),
+            "dateRangeDialog" => self.date_range_dialog.is_some(),
             "stashesOverlay" => self.stashes_overlay.is_some(),
             "shelfOverlay" => self.shelf_overlay.is_some(),
             "svnOverlay" => self.svn_overlay.is_some(),
@@ -10192,6 +10428,10 @@ impl Shell {
                     );
                 }
             }
+            A::OpenAboutDialog => self.open_about(window, cx),
+            A::OpenMultiPushDialog => self.open_multi_push(window, cx),
+            A::OpenPathFilterDialog => self.open_path_filter(window, cx),
+            A::OpenDateRangeDialog => self.open_date_range(window, cx),
             A::ActivateProject => self.activate_left_window(LeftWindow::Project, window, cx),
             A::ActivateFind => self.activate_bottom_window(BottomWindow::Find, window, cx),
             A::ActivateRun => self.activate_bottom_window(BottomWindow::Run, window, cx),
@@ -13428,6 +13668,24 @@ impl Render for Shell {
             )
             .children(self.new_popup.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)))
             .children(
+                self.about_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.multi_push_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.path_filter_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.date_range_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
                 self.settings_window
                     .clone()
                     .map(|settings| div().absolute().top_0().left_0().size_full().child(settings)),
@@ -13578,6 +13836,62 @@ fn os_opener() -> (&'static str, Vec<&'static str>) {
     } else {
         ("xdg-open", Vec::new())
     }
+}
+
+/// The MultiPush rows (remoteUi.tsx MultiPushDialog's effect, :516):
+/// per Git root the branch info and push choices load in parallel, a
+/// root whose info fails keeps its error row. The destination comes
+/// from `vcs_push_target_choices`'s `destination` selection.
+async fn load_push_rows(
+    host: &Arc<ide_host::Host>,
+    main: &str,
+    roots: &[PathBuf],
+) -> Vec<ide_gpui_shell::overlays::multi_push::PushRepoRow> {
+    use ide_gpui_shell::overlays::multi_push::{BranchInfoLike, OutgoingLike, PushRepoRow};
+    let mut infos = Vec::new();
+    for root in roots {
+        let branch = ide_host::ops::vcs::vcs_branch_info(host, main, Some(root.clone())).await.ok();
+        let choices = ide_host::ops::vcs::vcs_push_target_choices(
+            host,
+            main,
+            Some(root.clone()),
+            ide_core::RequestId::next(),
+            None,
+            None,
+        )
+        .await
+        .ok();
+        let remotes = ide_host::ops::vcs::vcs_remotes(host, main, Some(root.clone()))
+            .await
+            .map(|list| list.into_iter().map(|r| r.name).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let row = match (branch, choices) {
+            (Some(info), choices) => {
+                let destination = choices.and_then(|c| c.destination);
+                PushRepoRow {
+                    root: root.clone(),
+                    name: ide_gpui_shell::vcs::unavailable::repo_name(root),
+                    head: info.head.clone(),
+                    upstream: info.upstream.clone(),
+                    outgoing: info.outgoing.as_ref().map(|o| o.count).unwrap_or(info.ahead),
+                    default_remote: destination.as_ref().map(|d| d.selection.remote.clone()),
+                    default_target: destination.as_ref().map(|d| d.selection.target.clone()),
+                    remotes,
+                    error: None,
+                }
+            }
+            (None, _) => PushRepoRow {
+                root: root.clone(),
+                name: ide_gpui_shell::vcs::unavailable::repo_name(root),
+                remotes,
+                error: Some("Repository information is unavailable".to_string()),
+                ..Default::default()
+            },
+        };
+        let _ = (BranchInfoLike::default(), OutgoingLike::default());
+        infos.push(row);
+    }
+    infos
 }
 
 /// The repository roots Directory Mappings detects (vcs_detected_roots),
@@ -14153,6 +14467,13 @@ fn main() {
                         paste_history_dialog: None,
                         review_dialog: None,
                         new_popup: None,
+                        about_dialog: None,
+                        multi_push_dialog: None,
+                        path_filter_dialog: None,
+                        date_range_dialog: None,
+                        multi_push_load: None,
+                        _multi_push_run: None,
+                        _path_filter_load: None,
                         clipboard_ring: Vec::new(),
                         welcome_remove_dialog: None,
                         welcome_trust_path: None,
@@ -14985,6 +15306,13 @@ mod tests {
             paste_history_dialog: None,
             review_dialog: None,
             new_popup: None,
+            about_dialog: None,
+            multi_push_dialog: None,
+            path_filter_dialog: None,
+            date_range_dialog: None,
+            multi_push_load: None,
+            _multi_push_run: None,
+            _path_filter_load: None,
             clipboard_ring: Vec::new(),
             welcome_remove_dialog: None,
             welcome_trust_path: None,

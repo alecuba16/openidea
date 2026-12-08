@@ -2,9 +2,13 @@
 //! (prompt.rs) first; conflicts, changes review, and file-refactor
 //! dialogs follow as they land.
 
+pub mod about;
 pub mod conflicts;
+pub mod date_range;
 pub mod file_refactor;
 pub mod local_changes_review;
+pub mod multi_push;
 pub mod new_popup;
 pub mod paste_history;
+pub mod path_filter;
 pub mod prompt;

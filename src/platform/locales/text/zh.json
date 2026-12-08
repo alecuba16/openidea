@@ -13137,5 +13137,11 @@
   "Stashes…": "Stashes…",
   "Watches": "Watches",
   "Execute Selection": "Execute Selection",
-  "No frames": "No frames"
+  "No frames": "No frames",
+  "About OpenIDEA": "关于 OpenIDEA",
+  "Copy Info": "复制信息",
+  "Config directory": "配置目录",
+  "Invalid date": "日期无效",
+  "To is before From": "结束日期早于开始日期",
+  "Enter a date as YYYY-MM-DD": "请输入 YYYY-MM-DD 格式的日期"
 }

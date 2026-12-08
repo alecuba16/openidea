@@ -61,6 +61,10 @@ pub struct PromptSpec {
     pub custom_label: Option<String>,
     /// Confirm-only prompt: no input, just the message and OK/Cancel.
     pub confirm_message: Option<String>,
+    /// Secret prompt (run/dialogs.tsx:71 `SecretDialog`): the input
+    /// renders masked and the checkbox reads Save. When set, the input
+    /// is the secret and `PromptResult.checked` carries the checkbox.
+    pub secret: bool,
 }
 
 impl PromptSpec {
@@ -77,7 +81,28 @@ impl PromptSpec {
             initial_checked: Vec::new(),
             custom_label: None,
             confirm_message: None,
+            secret: false,
         }
+    }
+
+    /// `promptValue` (run/dialogs.tsx:58): the External Tools `$Prompt$`
+    /// input, titled with the tool's name. Same shape as `text`.
+    pub fn value(title: impl Into<String>) -> Self {
+        Self::text(title, None, "")
+    }
+
+    /// `promptSecret` (run/dialogs.tsx:63): the SSH password or key
+    /// passphrase of a run target. The message is the backend's error
+    /// line, the checkbox reads Save, OK reads Connect (SecretDialog.tsx:86).
+    pub fn secret(message: impl Into<String>, save: bool) -> Self {
+        let mut spec = Self::text("SSH Authentication", None, "");
+        spec.label = Some(message.into());
+        spec.ok_label = "Connect".into();
+        spec.secret = true;
+        if save {
+            spec = spec.with_checkbox("Save");
+        }
+        spec
     }
 
     /// `confirmDialog` (dialogs.tsx:293): title + message, OK/Cancel.
@@ -93,6 +118,7 @@ impl PromptSpec {
             initial_checked: Vec::new(),
             custom_label: None,
             confirm_message: Some(message.into()),
+            secret: false,
         }
     }
 
@@ -115,6 +141,7 @@ impl PromptSpec {
             initial_checked: initial,
             custom_label,
             confirm_message: None,
+            secret: false,
         }
     }
 
@@ -177,6 +204,9 @@ impl PromptDialog {
             state.set_value(spec.initial.clone(), window, cx);
             if let Some(placeholder) = &spec.placeholder {
                 state.set_placeholder(placeholder.clone(), window, cx);
+            }
+            if spec.secret {
+                state = state.masked(true);
             }
             state
         });
