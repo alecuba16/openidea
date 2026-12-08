@@ -347,16 +347,23 @@ _browser slots), dialogs_render, panels (working copies format check
   (monkey/lizard drafting leftovers, no receiver anywhere) — removed,
   9dec2f8b6. Remaining acceptable failures: pre-existing zh
   '#{n}: {name}' i18n pair.
-  NEXT: round-6 fresh quorum DISPATCHED (2026-12-08): round-5 quorum
-  (G/H/I) folded — unanimous facts: 212/214 registered, zero broken
-  chains, 2 unregistered ids (vcs.commitChecks editor-contribution,
-  vcs.conflict editor-banner, same inert-notice class as
-  marks/changeMarkers/dialogs). Micro-fix landed as c803ae8b7 (both
-  ids registered hidden inert with honest notices), gates fmt 0 /
-  clippy 0 / nextest 1651/1651. Reviewers J/K/L (hatchling/wyvern/
-  calf) censusing vs c803ae8b7, reports recheck-{j,k,l}.md. PASS =
-  230/230 certified, then USER decides next area (editor 262 ids,
-  run 188, database 73, debugger 69). Fold: fold-round5.md.
+  VCS PARITY CERTIFIED (2026-12-08): round-6 fresh quorum (J/K/L =
+  hatchling/wyvern/calf, zero prior VCS exposure) UNANIMOUS PASS
+  230/230 = 214 user-invocable action ids (all REGISTERED: real
+  drain chains, or hidden-inert with honest notices at both
+  registration and drain) + 7 ruled pipeline keys + 9 settings-page
+  ids; three independent census routes reconcile the denominator
+  exactly. 0 MISSING, 0 SURFACE-WITHOUT-ID, 0 BROKEN CHAIN. Round
+  history: r4 FAIL 40 ids -> fix lane 63e3dfc4c, r5 FAIL 2 ids ->
+  micro-fix c803ae8b7, r6 PASS. Declared deviations: inert-with-
+  notice family (marks, changeMarkers, commitChecks, conflict,
+  dialogs, gutter, toggleStagedRepositories, toggleIgnoredFiles,
+  hunk-inclusion pair, push.fetchAndReview) plus shell-superset
+  blame ids (vcs.closeBlamePopup, vcs.ignoreBlameRevision). Fold:
+  fold-round6.md; reports recheck-{j,k,l}.md. Status: single-area
+  directive (VCS) COMPLETE; 30-min parity cadence disarmed. NEXT:
+  USER decides the next area (editor 262 ids, run 188, database 73,
+  debugger 69) — no new area started unilaterally.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
