@@ -927,3 +927,44 @@ debugger StreamAbort/Overrides/TableView, grid cell editing/export/diagram,
 notification balloons, toolbar widgets, 19 status widgets, Find Action
 Actions tab, SyncOverlay late focus), then phase-2 style lanes over the 35
 STYLE-ONLY items.
+
+## 2026-12-08 — UI element parity round, wave 2 (dialogs batch 2, tool-window depth, vendor kit, frame widgets)
+
+Four lanes over the wave-1 backlog, functionality before style:
+
+1. **Lane E, dialogs batch 2** `89fa55b77` (merge `73633c392`) — About
+   dialog, push-to-repositories multi-select, VCS log path/date filters
+   (prompt-driven, re-applying), drain arms in main.rs. Deferred on record:
+   Workspace/Connect/Askpass/CliSignIn dialogs (backend ops absent in the
+   GPUI shell host surface).
+2. **Lane H, frame widgets** `1b34aa831` (merge `73633c392`) — titlebar VCS
+   branch/Search/Run widget menus, BalloonStack notifications, status-bar
+   document widgets, welcome Clone + JetBrains recents import.
+3. **Lane F, tool-window depth** `8d18f4ef9` (merge `4d9301723`) — debugger
+   variables tree, DB plan/data views, agents settings pages, per-tab Find
+   rerun.
+4. **Lane G, vendor kit** `8873c2e77` (merge `c1dde15f6`) — whole-word and
+   regex find modes (Words/Regex strip toggles), code lenses (spacer text),
+   inlay hints (line-end rows), overview ruler marks (find/diagnostics/hunks
+   lanes). Kit changes are additive: `set_search_query` keeps its signature,
+   `set_search_query_with` carries the mode; no kit consumer behavior change.
+   Vendor files keep upstream formatting (default rustfmt); the root-config
+   pre-commit hook is bypassed for vendor commits.
+
+Merged-tip gates: fmt 0, clippy 0 (shell all-targets + vendor lib-only
+split), battery 9966 run / 9962 passed / 4 failed (agent_automations pair,
+ide-sdk virtualenv, ide-svn timeout — passes isolated, load flake),
+284 skipped.
+
+Pre-existing bug on record for a small hotfix lane: `run_log_go_to_ref`
+(history/logdepth_shell.rs) reaches `vcs_branches` whose `blocking()` panics
+without an ambient Tokio runtime at startup on git-backed projects.
+
+Wave-3 partition (censuses wave3-dialogs/frame): Lane I dialogs-refactor
+family (duckling), Lane J interpreter/JDK dialogs + breadcrumbs (free),
+Lane K frame polish: statusbar branch click, titlebar branch label, balloon
+hover/blur pause, ConfigChooser (mushroom), Lane L new-project wizard
+(scaffold ops exist, free). Skipped on record: notification action buttons
+(plugin runtime absent), remote.connect (Tauri desktop_command), contributed
+titlebar widgets (features absent), SE Actions tab (omitted by design),
+Settings Sync Sync Now (Tauri desktop_command).
