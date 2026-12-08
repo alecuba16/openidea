@@ -1349,6 +1349,28 @@ impl Shell {
             DatabaseTreeEvent::ShowDiagram { target, schema, tables } => {
                 shell.open_db_diagram(target.clone(), schema.clone(), tables.clone(), cx);
             }
+            DatabaseTreeEvent::OpenConsole { path, .. } => {
+                shell.open_editor(path.clone(), window, cx);
+            }
+            DatabaseTreeEvent::OpenSourceProperties { id: _ } => {
+                // db.properties: the source dialog surface does not exist
+                // in the shell yet; an honest notice instead of a silent
+                // no-op.
+                ide_gpui_shell::notifications::notify(
+                    NotificationLevel::Info,
+                    &i18n::text_catalogs(cx).tx("Data Source Properties…", &[]),
+                    Some(i18n::text_catalogs(cx).tx("The data source dialog is not available in this build", &[])),
+                );
+                shell.refresh_notifications(cx);
+            }
+            DatabaseTreeEvent::Disconnected { target } => {
+                ide_gpui_shell::notifications::notify(
+                    NotificationLevel::Info,
+                    &i18n::text_catalogs(cx).tx("Deactivate", &[]),
+                    Some(i18n::text_catalogs(cx).tx("{target} deactivated", &[("target", target)])),
+                );
+                shell.refresh_notifications(cx);
+            }
         })
         .detach();
         cx.subscribe_in(&find, window, move |shell, _, event, window, cx| match event {

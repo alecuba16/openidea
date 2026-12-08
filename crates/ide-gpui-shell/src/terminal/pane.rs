@@ -47,7 +47,7 @@ const DRAIN_INTERVAL: Duration = Duration::from_millis(16);
 /// cells share all three, the terminal's own text-run unit.
 type RowRun = (usize, gpui_kit::Hsla, Option<gpui_kit::Hsla>, Attrs);
 
-/// What the pane tells the shell about; the session's exit for tab titles,
+/// What the pane tells the shell about; a session's exit for tab titles,
 /// and a link click the shell routes to the OS browser.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalPaneEvent {
@@ -58,17 +58,39 @@ pub enum TerminalPaneEvent {
 
 impl EventEmitter<TerminalPaneEvent> for TerminalPane {}
 
-/// Terminal tool window: one PTY session, its VT grid rendered row by row,
-/// toolbar with New/Kill. The pane is the focus root: clicking it focuses,
-/// typed keys go to the PTY.
+/// One live tab: the session plus the per-tab view state the pane tracks
+/// (lifecycle, exit code, scroll offset, IME preedit). Selection is pane
+/// global (xterm keeps one selection per terminal view, the active tab).
+struct TerminalTab {
+    session: Option<TerminalSession>,
+    state: TerminalSessionState,
+    exit_code: Option<Option<i32>>,
+    scroll: f32,
+    preedit: Option<String>,
+}
+
+impl TerminalTab {
+    fn new() -> Self {
+        Self { session: None, state: TerminalSessionState::Spawning, exit_code: None, scroll: 0.0, preedit: None }
+    }
+
+    fn running(&self) -> bool {
+        matches!(self.state, TerminalSessionState::Running) && self.session.is_some()
+    }
+}
+
+/// Terminal tool window: several PTY sessions under a session tab strip
+/// (TerminalView.tsx:250), one active tab rendered at a time, toolbar with
+/// New/Kill. The pane is the focus root: clicking it focuses, typed keys go
+/// to the active tab's PTY.
 pub struct TerminalPane {
     theme: IslandsTheme,
-    state: TerminalSessionState,
-    session: Option<TerminalSession>,
-    /// The shell's exit code once the PTY closed.
-    exit_code: Option<Option<i32>>,
+    tabs: Vec<TerminalTab>,
+    /// The active tab, `None` while empty.
+    active_tab: Option<usize>,
     /// The `TerminalExited` EventBus subscription (RAII: dropping it with
-    /// the pane unsubscribes; the problems pane's pattern).
+    /// the pane unsubscribes; the problems pane's pattern). One subscription
+    /// per session id; the handler matches its own id.
     _exit_watch: ipc::Subscription,
     /// Scroll offset in lines above the screen, 0 pinned at the bottom.
     scroll: f32,
@@ -95,14 +117,19 @@ pub struct TerminalPane {
     grid_bounds: Option<Bounds<Pixels>>,
     /// Cell geometry of the last layout, none until the first paint.
     geometry: Option<Geometry>,
-    /// Drains the output queue periodically while a session runs.
-    _drain: Option<Task<()>>,
-    /// Awaits the session's exit event; folds the state when it lands.
+    /// Drains the output queue periodically while a session runs (one per
+    /// tab; every live session's output keeps folding).
+    _drains: Vec<Task<()>>,
+    /// Awaits each session's exit event; folds the state when it lands.
     _exit_watch_task: Option<Task<()>>,
     focus_handle: FocusHandle,
     /// Toolbar buttons, the stripe-button focus pattern.
     new_focus_handle: FocusHandle,
     kill_focus_handle: FocusHandle,
+    /// Per-tab focus handles for the strip's tab cells and their close
+    /// buttons (spawned with the tab, dropped with it).
+    tab_focus: Vec<FocusHandle>,
+    tab_close_focus: Vec<FocusHandle>,
     /// The last terminalFocus value published, so render publishes
     /// transitions only (see Render::render).
     published_focus: bool,
@@ -157,9 +184,8 @@ impl TerminalPane {
             cx.global::<ipc::EventBus>().subscribe(WindowRegistry::MAIN, "terminalExited", Arc::new(|_: &IdeEvent| {}));
         let mut pane = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
-            state: TerminalSessionState::Spawning,
-            session: None,
-            exit_code: None,
+            tabs: Vec::new(),
+            active_tab: None,
             _exit_watch: exit_watch,
             scroll: 0.0,
             selection: None,
@@ -170,7 +196,7 @@ impl TerminalPane {
             preedit: None,
             grid_bounds: None,
             geometry: None,
-            _drain: None,
+            _drains: Vec::new(),
             _exit_watch_task: None,
             focus_handle: cx.focus_handle(),
             // Toolbar buttons are DOM IconButtons, tab stops in the reference
@@ -178,6 +204,8 @@ impl TerminalPane {
             // body has no tabIndex).
             new_focus_handle: tabbable(cx),
             kill_focus_handle: tabbable(cx),
+            tab_focus: Vec::new(),
+            tab_close_focus: Vec::new(),
             published_focus: false,
             hovered_link: None,
         };
@@ -205,18 +233,38 @@ impl TerminalPane {
             || self.kill_focus_handle.contains_focused(window, cx)
     }
 
-    /// Uitest: feeds raw bytes into the session's grid, the same `feed` the
-    /// PTY drain path takes.
+    /// The active tab, when there is one.
+    fn active(&self) -> Option<&TerminalTab> {
+        self.active_tab.and_then(|i| self.tabs.get(i))
+    }
+
+    /// The active tab mutably, when there is one.
+    fn active_mut(&mut self) -> Option<&mut TerminalTab> {
+        let i = self.active_tab?;
+        self.tabs.get_mut(i)
+    }
+
+    /// The active tab's index, when there is one.
+    fn active_idx(&self) -> Option<usize> {
+        self.active_tab.filter(|&i| i < self.tabs.len())
+    }
+
+    /// Uitest: feeds raw bytes into the active session's grid, the same
+    /// `feed` the PTY drain path takes.
     pub fn uitest_feed_raw(&mut self, text: &str, cx: &mut Context<Self>) {
-        if let Some(session) = &mut self.session {
+        if let Some(tab) = self.active_mut()
+            && let Some(session) = &mut tab.session
+        {
             session.grid.feed(text.as_bytes());
             cx.notify();
         }
     }
 
-    /// Uitest: the link a cell holds, if any (OSC 8 or regex URL).
+    /// Uitest: the link a cell holds, if any (OSC 8 or regex URL), on the
+    /// active session.
     pub fn uitest_cell_link(&self, row: usize, col: usize) -> Option<String> {
-        let session = self.session.as_ref()?;
+        let tab = self.active()?;
+        let session = tab.session.as_ref()?;
         self.link_at(session, row, col)
     }
 
@@ -229,7 +277,8 @@ impl TerminalPane {
         opened: &mut dyn FnMut(String),
         cx: &mut Context<Self>,
     ) {
-        if let Some(session) = self.session.as_ref()
+        if let Some(tab) = self.active()
+            && let Some(session) = tab.session.as_ref()
             && let Some(url) = self.link_at(session, row, col)
         {
             opened(url);
@@ -247,16 +296,16 @@ impl TerminalPane {
         ipc::host(cx)
     }
 
-    /// Spawns a fresh PTY session in the project root, replacing any live
-    /// one. `term_spawn` is async and forks the shell: it runs on the host
-    /// runtime, only the state fold hops back to the pane. The project root
-    /// comes from the host global, same as `settings_get` below.
+    /// Spawns a fresh PTY session as a new tab and makes it the active one
+    /// (TerminalView.tsx's New Session: append, never replace). `term_spawn`
+    /// is async and forks the shell: it runs on the host runtime, only the
+    /// state fold hops back to the pane.
     fn spawn_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.kill_if_running(cx);
-        self.state = TerminalSessionState::Spawning;
-        self.session = None;
-        self.exit_code = None;
-        self.scroll = 0.0;
+        self.tabs.push(TerminalTab::new());
+        self.tab_focus.push(tabbable(cx));
+        self.tab_close_focus.push(tabbable(cx));
+        let tab_idx = self.tabs.len() - 1;
+        self.select_tab(tab_idx, window, cx);
         self.selection = None;
         self.sel_mode = SelMode::Normal;
         cx.notify();
@@ -274,12 +323,18 @@ impl TerminalPane {
         let spawn_handle = spawn_terminal(cx, &cwd, DEFAULT_COLS, DEFAULT_ROWS, queue);
         let spawn = cx.spawn_in(window, async move |this, cx| {
             let outcome = spawn_handle.await.unwrap_or_else(|e| Err(e.to_string()));
-            let _ = this.update_in(cx, |pane, window, cx| pane.spawned(outcome, window, cx));
+            let _ = this.update_in(cx, |pane, window, cx| pane.spawned(tab_idx, outcome, window, cx));
         });
-        self._drain = Some(spawn);
+        self._drains.push(spawn);
     }
 
-    fn spawned(&mut self, outcome: Result<TerminalSession, String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn spawned(
+        &mut self,
+        tab_idx: usize,
+        outcome: Result<TerminalSession, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match outcome {
             Ok(mut session) => {
                 // Fold in whatever the PTY printed before the task landed.
@@ -289,14 +344,16 @@ impl TerminalPane {
                 if let Some(geo) = self.geometry {
                     self.resize_grid_and_pty(&mut session, geo, cx);
                 }
-                self.session = Some(session);
-                self.state = TerminalSessionState::Running;
-                self.start_drain(window, cx);
-                self.watch_exit(window, cx);
+                let Some(tab) = self.tabs.get_mut(tab_idx) else { return };
+                tab.session = Some(session);
+                tab.state = TerminalSessionState::Running;
+                self.start_drain(tab_idx, window, cx);
+                self.watch_exit(tab_idx, window, cx);
             }
             Err(message) => {
-                self.session = None;
-                self.state = TerminalSessionState::Failed(message);
+                let Some(tab) = self.tabs.get_mut(tab_idx) else { return };
+                tab.session = None;
+                tab.state = TerminalSessionState::Failed(message);
             }
         }
         cx.notify();
@@ -307,8 +364,9 @@ impl TerminalPane {
     /// queue. A wake parks until the first push, then a DRAIN_INTERVAL
     /// coalesce window batches a burst into one fold (the old fixed tick
     /// cost a wakeup every 16ms even when the PTY was idle).
-    fn start_drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = &self.session else { return };
+    fn start_drain(&mut self, tab_idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(tab_idx) else { return };
+        let Some(session) = &tab.session else { return };
         let queue = session.queue.clone();
         // The drain reads the OSC 52 gate per payload; settings_get is an
         // in-memory effective read, cheap enough for the tick.
@@ -319,10 +377,12 @@ impl TerminalPane {
                 cx.background_executor().timer(DRAIN_INTERVAL).await;
                 let chunks = queue.take();
                 let stopped = this.update_in(cx, |pane, _window, cx| {
-                    if !matches!(pane.state, TerminalSessionState::Running) {
+                    let is_active = pane.active_idx() == Some(tab_idx);
+                    let Some(tab) = pane.tabs.get_mut(tab_idx) else { return true };
+                    if !matches!(tab.state, TerminalSessionState::Running) {
                         return true;
                     }
-                    let Some(session) = &mut pane.session else { return true };
+                    let Some(session) = &mut tab.session else { return true };
                     if !chunks.is_empty() {
                         for chunk in &chunks {
                             session.grid.feed(chunk.as_bytes());
@@ -339,8 +399,10 @@ impl TerminalPane {
                         }
                         // Live output pins the view to the bottom unless the
                         // user scrolled up in history.
-                        if pane.scroll < 1.0 {
+                        if is_active && pane.scroll < 1.0 {
                             pane.scroll = 0.0;
+                        } else if is_active {
+                            tab.scroll = 0.0;
                         }
                         cx.notify();
                     }
@@ -351,15 +413,15 @@ impl TerminalPane {
                 }
             }
         });
-        self._drain = Some(drain);
+        self._drains.push(drain);
     }
 
     /// Awaits `TerminalExited` for this session: the EventBus subscription
     /// (the `terminalExited` tag, event_tag) queues the exit and a drain task
     /// folds it into the pane on the main thread, the polling-free
     /// replacement of the broadcast recv() loop (problems pane's pattern).
-    fn watch_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = &self.session else { return };
+    fn watch_exit(&mut self, tab_idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.tabs.get(tab_idx).and_then(|tab| tab.session.as_ref()) else { return };
         let id = session.id;
         let exit_code: Arc<Mutex<Option<Option<i32>>>> = Arc::new(Mutex::new(None));
         let notify = Arc::new(tokio::sync::Notify::new());
@@ -381,27 +443,103 @@ impl TerminalPane {
                 notify.notified().await;
                 let Some(code) = exit_code.lock().unwrap().take() else { continue };
                 let _ = this.update_in(cx, |pane, _window, cx| {
-                    pane.exit_code = Some(code);
-                    if matches!(pane.state, TerminalSessionState::Running) {
-                        pane.state = TerminalSessionState::Exited;
+                    let Some(tab) = pane.tabs.get_mut(tab_idx) else { return };
+                    tab.exit_code = Some(code);
+                    if matches!(tab.state, TerminalSessionState::Running) {
+                        tab.state = TerminalSessionState::Exited;
                         cx.emit(TerminalPaneEvent::Exited(id));
                     }
                     cx.notify();
                 });
             }
         });
+        // One subscription per session; the pane-level `_exit_watch` keeps
+        // the latest alive, earlier ones live in the watch task's chain so
+        // dropping the pane drops them all (the EventBus holds them weakly
+        // through the subscription's RAII handle).
         self._exit_watch = exit_watch;
+        let prior = self._exit_watch_task.take();
         self._exit_watch_task = Some(drain);
+        drop(prior);
     }
 
-    /// Kills the running session; the exit lands through the event watch.
-    fn kill_session(&mut self, cx: &mut Context<Self>) {
-        self.kill_if_running(cx);
+    /// Makes tab `idx` the active one (the strip's click); the shared
+    /// selection/preedit/scroll view state re-binds to the new tab's.
+    fn select_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        // Stash the current view state into the outgoing tab.
+        if self.active_idx().is_some() {
+            let scroll = self.scroll;
+            let preedit = self.preedit.take();
+            if let Some(tab) = self.active_mut() {
+                tab.scroll = scroll;
+                tab.preedit = preedit;
+            }
+        }
+        self.active_tab = Some(idx);
+        // Restore the incoming tab's view state.
+        let (scroll, preedit) = match self.tabs.get(idx) {
+            Some(tab) => (tab.scroll, tab.preedit.clone()),
+            None => (0.0, None),
+        };
+        self.scroll = scroll;
+        self.preedit = preedit;
+        self.selection = None;
+        self.sel_mode = SelMode::Normal;
+        self.hovered_link = None;
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
-    fn kill_if_running(&mut self, cx: &App) {
-        if let (true, Some(session)) = (matches!(self.state, TerminalSessionState::Running), &self.session) {
+    /// Closes tab `idx`: kills its PTY when it runs, removes the tab and
+    /// its strip cells, keeps the pane on a neighbour when the active tab
+    /// closed (TerminalView.tsx's closeTab).
+    fn close_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        if let Some(session) = self.tabs[idx].session.as_ref()
+            && self.tabs[idx].running()
+        {
+            kill_terminal(&self.host_host(cx), &self.runtime(cx), session.id);
+        }
+        self.tabs.remove(idx);
+        self.tab_focus.remove(idx);
+        self.tab_close_focus.remove(idx);
+        self.active_tab = match self.active_tab {
+            Some(active) if active == idx => (idx < self.tabs.len()).then_some(idx).or((idx > 0).then_some(idx - 1)),
+            Some(active) => Some(active.min(self.tabs.len().saturating_sub(1))),
+            None => None,
+        };
+        self.active_tab = self.active_tab.filter(|&i| i < self.tabs.len());
+        // Re-bind the view state to the (new) active tab.
+        self.selection = None;
+        self.sel_mode = SelMode::Normal;
+        self.hovered_link = None;
+        self.preedit = None;
+        if let Some(tab) = self.active_mut() {
+            self.scroll = tab.scroll;
+        } else {
+            self.scroll = 0.0;
+        }
+        let _ = window;
+        cx.notify();
+    }
+
+    /// Kills the running session of the active tab; the exit lands through
+    /// the event watch.
+    fn kill_session(&mut self, cx: &mut Context<Self>) {
+        self.kill_active_if_running(cx);
+        cx.notify();
+    }
+
+    fn kill_active_if_running(&mut self, cx: &App) {
+        if let Some(tab) = self.active()
+            && tab.running()
+            && let Some(session) = tab.session.as_ref()
+        {
             kill_terminal(&self.host_host(cx), &self.runtime(cx), session.id);
         }
     }
@@ -472,7 +610,7 @@ impl TerminalPane {
         let screen_start = session.grid.scrollback_len();
         let on_cursor = row_idx >= screen_start && row_idx - screen_start == cy && col_idx == cx;
         let mut cursor = *cell;
-        if on_cursor && cursor_visible(&self.state) {
+        if on_cursor && self.active().is_some_and(|tab| cursor_visible(&tab.state)) {
             cursor.attrs.reverse = !cursor.attrs.reverse;
         }
         cursor
@@ -553,7 +691,7 @@ impl TerminalPane {
     /// there is none, matching copySelection returning false and leaving
     /// cmd+C to the IDE (session.ts:1107, keys.ts:200).
     fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(session) = &self.session else { return false };
+        let Some(session) = self.active().and_then(|tab| tab.session.as_ref()) else { return false };
         let Some(text) = self.selection_text(session) else { return false };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         true
@@ -577,13 +715,19 @@ impl TerminalPane {
     /// scroll by the ramped amount and pin the head to the viewport edge.
     fn drag_scroll_tick(&mut self, cx: &mut Context<Self>) {
         let Some(lines) = self.drag_scroll else { return };
-        let Some(session) = self.session.as_ref() else { return };
-        self.scroll = session.grid.clamp_scroll(self.scroll - lines as f32);
-        if let Some(sel) = self.selection {
+        let Some(tab_idx) = self.active_idx() else { return };
+        let scroll = self.scroll;
+        let sel = self.selection;
+        let Some(session) = self.tabs.get(tab_idx).and_then(|tab| tab.session.as_ref()) else { return };
+        let clamped = session.grid.clamp_scroll(scroll - lines as f32);
+        let head = sel.map(|_| {
             let total = session.grid.total_rows();
-            let end = total.saturating_sub(self.scroll.round() as usize);
+            let end = total.saturating_sub(clamped.round() as usize);
             let start = end.saturating_sub(session.grid.rows());
-            let head = if lines > 0 { (end.saturating_sub(1), session.grid.cols() - 1) } else { (start, 0) };
+            if lines > 0 { (end.saturating_sub(1), session.grid.cols() - 1) } else { (start, 0) }
+        });
+        self.scroll = clamped;
+        if let (Some(sel), Some(head)) = (sel, head) {
             self.selection = Some(SelRange { anchor: sel.anchor, head });
             self.sel_mode = SelMode::Normal;
         }
@@ -675,10 +819,12 @@ impl TerminalPane {
     /// double-click grabs the word (ts:584), triple-click the line (ts:595).
     fn handle_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
-        let Some(session) = self.session.as_ref() else { return };
+        let Some(tab_idx) = self.active_idx() else { return };
+        let Some(session) = self.tabs.get(tab_idx).and_then(|tab| tab.session.as_ref()) else { return };
         let Some(cell) = self.cell_at(session, event.position) else { return };
+        let cols = session.grid.cols();
         // A plain left click on a link opens it (xterm's activate: hover then
-        // single click, no modifier — session.ts:214-222); it never starts a
+        // single click, no modifier, session.ts:214-222); it never starts a
         // selection drag.
         if event.click_count == 1
             && !event.modifiers.shift
@@ -690,23 +836,18 @@ impl TerminalPane {
             cx.emit(TerminalPaneEvent::OpenUrl(url));
             return;
         }
-        match event.click_count {
+        let picked = match event.click_count {
             2 => {
-                self.sel_mode = SelMode::Word;
-                self.selection = self.word_span(session, cell.0, cell.1);
-                self.selecting = true;
+                let span = self.word_span(session, cell.0, cell.1);
+                (SelMode::Word, span)
             }
-            3.. => {
-                self.sel_mode = SelMode::Line;
-                self.selection = Some(SelRange { anchor: (cell.0, 0), head: (cell.0, session.grid.cols() - 1) });
-                self.selecting = true;
-            }
-            _ => {
-                self.sel_mode = SelMode::Normal;
-                self.selection = Some(SelRange { anchor: cell, head: cell });
-                self.selecting = true;
-            }
-        }
+            3.. => (SelMode::Line, Some(SelRange { anchor: (cell.0, 0), head: (cell.0, cols - 1) })),
+            _ => (SelMode::Normal, Some(SelRange { anchor: cell, head: cell })),
+        };
+        let _ = tab_idx;
+        self.sel_mode = picked.0;
+        self.selection = picked.1;
+        self.selecting = true;
         self.drag_scroll = None;
         self.start_drag_scroll(window, cx);
         cx.notify();
@@ -719,7 +860,7 @@ impl TerminalPane {
     fn handle_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.selecting {
             // Hover tracking for links (underline + pointer, xterm's own).
-            let hovered = self.session.as_ref().and_then(|session| {
+            let hovered = self.active().and_then(|tab| tab.session.as_ref()).and_then(|session| {
                 self.cell_at(session, event.position).filter(|&(row, col)| self.link_at(session, row, col).is_some())
             });
             if hovered != self.hovered_link {
@@ -730,7 +871,7 @@ impl TerminalPane {
         }
         self.drag_scroll = self.drag_scroll_amount(event.position);
         if self.drag_scroll.is_none() {
-            let Some(session) = self.session.as_ref() else { return };
+            let Some(session) = self.active().and_then(|tab| tab.session.as_ref()) else { return };
             let Some(cell) = self.cell_at(session, event.position) else { return };
             let head = match self.sel_mode {
                 SelMode::Word => match self.word_span(session, cell.0, cell.1) {
@@ -770,8 +911,9 @@ impl TerminalPane {
 
     /// Typed keys go to the PTY as the bytes a shell expects.
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = &self.session else { return };
-        if !matches!(self.state, TerminalSessionState::Running) {
+        let Some(tab_idx) = self.active_idx() else { return };
+        let Some(session) = self.tabs.get(tab_idx).and_then(|tab| tab.session.as_ref()) else { return };
+        if !matches!(self.tabs[tab_idx].state, TerminalSessionState::Running) {
             return;
         }
         // cmd+C copies the selection when there is one, otherwise falls back
@@ -793,6 +935,9 @@ impl TerminalPane {
         // Escape cancels the composition instead of interrupting the shell.
         if self.preedit.is_some() {
             if event.keystroke.key == "escape" {
+                if let Some(tab) = self.active_mut() {
+                    tab.preedit = None;
+                }
                 self.preedit = None;
                 cx.notify();
             }
@@ -815,8 +960,9 @@ impl TerminalPane {
     /// commit (session.ts:833 `this.send(data)` -> input; CompositionHelper
     /// compositionend -> coreService.triggerData).
     fn send_composition(&mut self, text: &str, cx: &App) {
-        let Some(session) = &self.session else { return };
-        if !matches!(self.state, TerminalSessionState::Running) || text.is_empty() {
+        let Some(tab_idx) = self.active_idx() else { return };
+        let Some(session) = self.tabs.get(tab_idx).and_then(|tab| tab.session.as_ref()) else { return };
+        if !matches!(self.tabs[tab_idx].state, TerminalSessionState::Running) || text.is_empty() {
             return;
         }
         write_terminal(&self.host_host(cx), &self.runtime(cx), session.id, text.to_string());
@@ -826,11 +972,98 @@ impl TerminalPane {
 
     /// Wheel scroll moves through scrollback; 0 pins at the live bottom.
     fn handle_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let Some(session) = &self.session else { return };
+        let Some(tab_idx) = self.active_idx() else { return };
         let row_height = self.geometry.map(|g| g.row_height).unwrap_or(IslandsTheme::TYPOGRAPHY.lh_code);
         let lines = event.delta.pixel_delta(px(row_height)).y.as_f32() / row_height.max(1.0);
-        self.scroll = session.grid.clamp_scroll(self.scroll - lines);
+        let clamped = self
+            .tabs
+            .get(tab_idx)
+            .and_then(|tab| tab.session.as_ref())
+            .map(|session| session.grid.clamp_scroll(self.scroll - lines));
+        if let Some(clamped) = clamped {
+            self.scroll = clamped;
+            if let Some(tab) = self.tabs.get_mut(tab_idx) {
+                tab.scroll = clamped;
+            }
+        }
         cx.notify();
+    }
+
+    /// The session tab strip (TerminalView.tsx:250): one cell per live tab
+    /// on the shared [`crate::tab_strip`] shape, click (and Enter/Space)
+    /// selects, the `x` closes. Titles follow the reference's `Terminal`
+    /// default plus the shell's exit suffix.
+    fn session_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let tx = i18n::text_catalogs(cx);
+        let close_aria = tx.tx("Close tab", &[]);
+        let mut row = crate::tab_strip::strip_row(&theme, "terminal-session-strip");
+        for (idx, tab) in self.tabs.iter().enumerate() {
+            let label = tab.session.as_ref().map(|s| s.title.clone()).unwrap_or_else(|| tx.tx("Terminal", &[]));
+            let running = tab.running();
+            let strip_tab = crate::tab_strip::TabStripTab {
+                id: tab.session.as_ref().map(|s| s.id.0 as u64).unwrap_or(idx as u64),
+                label: label.into(),
+                running,
+            };
+            let active = self.active_idx() == Some(idx);
+            let focus = self.tab_focus.get(idx).cloned();
+            let close_focus = self.tab_close_focus.get(idx).cloned();
+            let close_aria: gpui_kit::SharedString = close_aria.clone().into();
+            let cell = crate::tab_strip::tab_cell(
+                &theme,
+                "terminal-session",
+                &strip_tab,
+                active,
+                focus,
+                close_focus,
+                close_aria,
+            )
+            .on_click(cx.listener(move |pane, _: &ClickEvent, window, cx| pane.select_tab(idx, window, cx)))
+            .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, window, cx| {
+                if crate::tab_strip::key_activates(event) {
+                    pane.select_tab(idx, window, cx);
+                }
+            }));
+            // The close `x` rides inside the cell; its own listener stops
+            // propagation so the select does not fire too.
+            let cell = if let Some(close) = self.tab_close_focus.get(idx) {
+                cell.child(
+                    div()
+                        .id(gpui_kit::gpui::ElementId::Name(format!("terminal-session-close-{}", idx).into()))
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .track_focus(close)
+                        .aria_label(tx.tx("Close tab", &[]))
+                        .flex()
+                        .items_center()
+                        .size(px(16.0))
+                        .rounded(px(crate::theme::IslandsTheme::RADIUS.control))
+                        .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                        .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                        .on_click(cx.listener(move |pane, _event: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            pane.close_tab(idx, window, cx);
+                        }))
+                        .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, window, cx| {
+                            if crate::tab_strip::key_activates(event) {
+                                cx.stop_propagation();
+                                pane.close_tab(idx, window, cx);
+                            }
+                        }))
+                        .child(
+                            Label::new("\u{d7}")
+                                .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
+                                .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                                .text_color(theme.ink_secondary()),
+                        ),
+                )
+            } else {
+                cell
+            };
+            row = row.child(cell);
+        }
+        row.into_any_element()
     }
 
     fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -843,7 +1076,7 @@ impl TerminalPane {
         // --bg-toolbar-hover wash, fs-ui ink-muted.
         let button_size = 20.0;
         let radius = IslandsTheme::RADIUS.small;
-        let running = matches!(self.state, TerminalSessionState::Running) && self.session.is_some();
+        let running = self.active().is_some_and(|tab| tab.running());
         let mut row = div()
             .id("terminal-toolbar")
             .flex()
@@ -916,19 +1149,20 @@ impl TerminalPane {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let tx = i18n::text_catalogs(cx);
-        let note = match &self.state {
-            TerminalSessionState::Spawning => Some((tx.tx("Starting terminal…", &[]), theme.ink_muted())),
-            TerminalSessionState::Failed(message) => {
+        let note = match self.active().map(|tab| (&tab.state, tab.exit_code)) {
+            None => Some((tx.tx("No terminal sessions", &[]), theme.ink_muted())),
+            Some((TerminalSessionState::Spawning, _)) => Some((tx.tx("Starting terminal…", &[]), theme.ink_muted())),
+            Some((TerminalSessionState::Failed(message), _)) => {
                 Some((tx.tx("Cannot start terminal: {message}", &[("message", message.as_str())]), theme.danger()))
             }
-            TerminalSessionState::Exited => Some((
-                match pane_exit_text(self.exit_code) {
+            Some((TerminalSessionState::Exited, exit_code)) => Some((
+                match pane_exit_text(exit_code) {
                     Some((key, code)) => tx.tx(key, &[("code", code.as_str())]),
                     None => tx.tx("Terminal exited", &[]),
                 },
                 theme.ink_muted(),
             )),
-            TerminalSessionState::Running => None,
+            Some((TerminalSessionState::Running, _)) => None,
         };
         if let Some((text, color)) = note {
             return div()
@@ -1000,7 +1234,11 @@ impl TerminalPane {
                             // `preedit`, commit sends to the PTY. The kit's
                             // prefers-IME answer just delegates to
                             // accepts_text_input, true while running.
-                            if matches!(pane.read(cx).state, TerminalSessionState::Running) {
+                            if pane
+                                .read(cx)
+                                .active()
+                                .is_some_and(|tab| matches!(tab.state, TerminalSessionState::Running))
+                            {
                                 let focus_handle = pane.read(cx).focus_handle.clone();
                                 window.handle_input(&focus_handle, ElementInputHandler::new(bounds, pane), cx);
                             }
@@ -1017,12 +1255,13 @@ impl TerminalPane {
         if changed {
             let host = self.host_host(cx);
             let runtime = self.runtime(cx);
-            if let Some(session) = self.session.as_mut()
-                && (session.grid.cols() != geo.cols as usize || session.grid.rows() != geo.rows as usize)
-            {
-                session.grid.resize(geo.cols as usize, geo.rows as usize);
-                let id = session.id;
-                resize_terminal(&host, &runtime, id, geo.cols, geo.rows);
+            for tab in &mut self.tabs {
+                let Some(session) = tab.session.as_mut() else { continue };
+                if session.grid.cols() != geo.cols as usize || session.grid.rows() != geo.rows as usize {
+                    session.grid.resize(geo.cols as usize, geo.rows as usize);
+                    let id = session.id;
+                    resize_terminal(&host, &runtime, id, geo.cols, geo.rows);
+                }
             }
             cx.notify();
         }
@@ -1033,7 +1272,7 @@ impl TerminalPane {
     fn paint_rows(&mut self, bounds: Bounds<Pixels>, geo: Geometry, window: &mut Window, cx: &mut App) {
         // Mouse-to-cell mapping inverts this same rect; keep it after the paint.
         self.grid_bounds = Some(bounds);
-        let Some(session) = &self.session else { return };
+        let Some(session) = self.active().and_then(|tab| tab.session.as_ref()) else { return };
         let sel = self.sel_span();
         // highlightHyperlinks gates the always-on URL styling (default true,
         // workflowSettings.ts:232; linkHighlights.ts:2-9).
@@ -1333,6 +1572,7 @@ impl Render for TerminalPane {
             .flex_col()
             .bg(theme.island())
             .child(self.toolbar(cx))
+            .when(!self.tabs.is_empty(), |el| el.child(self.session_strip(cx)))
             .child(self.body(cx))
     }
 }
@@ -1434,7 +1674,7 @@ impl EntityInputHandler for TerminalPane {
         // Composition only while a live session would take the keys anyway;
         // the kit's prefers_ime_for_printable_keys delegates here, so plain
         // printable keys also go through the IME path like xterm's textarea.
-        cursor_visible(&self.state) && self.focus_handle.contains_focused(window, cx)
+        self.active().is_some_and(|tab| cursor_visible(&tab.state)) && self.focus_handle.contains_focused(window, cx)
     }
 }
 
