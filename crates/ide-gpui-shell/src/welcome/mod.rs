@@ -491,6 +491,9 @@ pub enum WelcomeEvent {
     /// The Projects page's Clone Repository button (ProjectsPage.tsx:39-49,
     /// `vcs.clone`): the shell opens the Clone overlay.
     OpenClone,
+    /// The Projects page's New Project button (ProjectsPage.tsx:39-49,
+    /// `file.newProject`): the shell opens the New Project wizard.
+    OpenNewProject,
     /// The more menu's Import Recent Projects from JetBrains IDE… row
     /// (ProjectsPage.tsx:60-66): the shell picks the recentProjects.xml and
     /// runs the import.
@@ -1625,9 +1628,7 @@ impl WelcomePane {
     }
 
     /// The Projects page's Clone Repository header action
-    /// (ProjectsPage.tsx:39-49's `vcs.clone` row; New Project and Remote
-    /// need actions the shell has not registered, so like the TS list
-    /// they stay hidden rather than dead-promising).
+    /// (ProjectsPage.tsx:39-49's `vcs.clone` row).
     fn clone_button(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
@@ -1663,6 +1664,42 @@ impl WelcomePane {
                 if this.opening.is_none() && matches!(event.keystroke.key.as_ref(), "enter" | "space") {
                     cx.stop_propagation();
                     cx.emit(WelcomeEvent::OpenClone);
+                }
+            }))
+    }
+
+    /// The Projects page's New Project header action
+    /// (ProjectsPage.tsx:39-49's `file.newProject` row).
+    fn new_project_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let disabled = self.opening.is_some();
+        div()
+            .id("welcome-new-project")
+            .role(Role::Button)
+            .tab_index(0)
+            .h(px(26.0))
+            .px(px(spacing.two))
+            .rounded(px(IslandsTheme::RADIUS.small))
+            .aria_label(i18n::text_catalogs(cx).tx("New Project", &[]))
+            .when(disabled, |b| b.opacity(0.4))
+            .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            .child(
+                Label::new(i18n::text_catalogs(cx).tx("New Project", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small)),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if this.opening.is_none() {
+                    cx.emit(WelcomeEvent::OpenNewProject);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.opening.is_none() && matches!(event.keystroke.key.as_ref(), "enter" | "space") {
+                    cx.stop_propagation();
+                    cx.emit(WelcomeEvent::OpenNewProject);
                 }
             }))
     }
@@ -1850,6 +1887,7 @@ impl WelcomePane {
                     .gap(px(spacing.one))
                     .child(self.open_folder_button(cx))
                     .child(self.clone_button(cx))
+                    .child(self.new_project_button(cx))
                     .child({
                         let more_label = i18n::text_catalogs(cx).tx("More Actions", &[]);
                         self.more_button(more_label, cx)

@@ -530,6 +530,9 @@ pub enum ShellAction {
     /// `file.newScratchFile` (scratch/index.ts:110-119): opens the language
     /// chooser; the drain owns the overlay and the host fs calls.
     OpenScratchChooser,
+    /// `file.newProject` (New Project…, projectActions.ts:216, wave-3): open
+    /// the New Project wizard overlay over the scaffold ops.
+    OpenNewProject,
     /// `file.newScratchBuffer` (scratch/index.ts:120-130): cycles the next
     /// plain-text buffer and opens it.
     NewScratchBuffer,
@@ -3413,6 +3416,9 @@ fn install_file(cx: &App) {
         cx,
         spec("file.newScratchBuffer", "New Scratch Buffer", Some("projectOpen"), None, ShellAction::NewScratchBuffer),
     );
+    // file.newProject (projectActions.ts:216): the New Project wizard,
+    // runnable without a project (the welcome screen) like vcs.clone.
+    register(cx, spec("file.newProject", "New Project…", None, None, ShellAction::OpenNewProject));
     // welcome/index.ts:26-37: two palette rows, one popup. The titles are
     // the TS literals ("Recent Projects…" / "Open Recent…"), category File;
     // no default keybinding.

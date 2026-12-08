@@ -13,6 +13,7 @@ pub mod hierarchy;
 pub mod history;
 pub mod menubar;
 pub mod navigation;
+pub mod new_project;
 pub mod notifications;
 pub mod overlays;
 pub mod problems;
