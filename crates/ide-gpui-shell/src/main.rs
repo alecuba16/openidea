@@ -9825,6 +9825,39 @@ impl Shell {
                     run.update(cx, |run, cx| run.rerun(window, cx));
                 }
             }
+            // run.run (run/index.ts:698 runSelected): the pane's Start
+            // row (start_selected), the same start the toolbar button
+            // runs; the tool window shows first like ChooseRunConfig.
+            A::RunStart => {
+                let run = if let ShellState::Ready { run, .. } = &self.state { run.clone() } else { return };
+                self.show_bottom_window(BottomWindow::Run, window, cx);
+                run.update(cx, |run, cx| run.start_selected(window, cx));
+            }
+            // run.stop (index.ts:749) and run.stopProcess (:757): the
+            // pane's Stop row (stop_run on the live session); the port
+            // owns one run, so both land on it.
+            A::RunStop => {
+                if let ShellState::Ready { run, .. } = &self.state {
+                    run.update(cx, |run, cx| run.stop(cx));
+                }
+            }
+            // run.chooseDebugConfig (index.ts:896) and run.debugConfig
+            // (:944): the Debug pane's pick-or-start covers the
+            // chooser's debug mode (start_or_pick_config).
+            A::RunChooseDebugConfig => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                self.show_bottom_window(BottomWindow::Debug, window, cx);
+                debug.update(cx, |pane, cx| pane.start_or_pick_config(window, cx));
+            }
+            // run.reloadConfigs (index.ts:1034 loadConfigs): the same
+            // host refetch the save path runs (reload_run_configs).
+            A::RunReloadConfigs => self.reload_run_configs(cx),
+            // run.createConfig (:1254), run.importVscodeLaunch (:928) and
+            // run.importJetbrains (:936): open the Edit Configurations
+            // dialog, which hosts the import links (run_import_sources);
+            // the standalone run.serviceImport-style overlay is a
+            // declared gap at the registration.
+            A::RunOpenEditConfigs => self.open_edit_configs(window, cx),
             A::RequestShowDiff => {
                 let source = if let ShellState::Ready { vcs, .. } = &self.state {
                     vcs.read(cx).selected_diff_source()
