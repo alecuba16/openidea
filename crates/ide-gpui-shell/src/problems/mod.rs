@@ -6,6 +6,7 @@
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -19,6 +20,33 @@ use ide_gpui::platform::window::WindowRegistry;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+/// ProblemsView.tsx ViewState["tab"]: which scope the list shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProblemsScope {
+    #[default]
+    File,
+    Project,
+}
+
+impl ProblemsScope {
+    /// ProblemsView.tsx setTab / the tab ids of ProblemsTabs.
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "file" => Some(Self::File),
+            "project" => Some(Self::Project),
+            _ => None,
+        }
+    }
+}
+
+/// The scope the File tab's rows come from: None when no file is open, the
+/// count then falls back to zero (ProblemsTabs' `current ? … : 0`).
+#[derive(Clone, Debug, Default)]
+struct FileScope {
+    path: Option<PathBuf>,
+    counts: SeverityCounts,
+}
 
 /// Row height: --h-row (tokens.css:354) / 22px compact (:1593). The value
 /// comes from the theme's density tokens at render time; this const is only
@@ -361,6 +389,14 @@ pub struct ProblemsToolWindow {
     root: PathBuf,
     /// Toolbar show toggles, ViewState["show"] (ProblemsView.tsx:90).
     show: ShowFilter,
+    /// Scope selector tab, ViewState["tab"] (ProblemsView.tsx:284-287).
+    scope: ProblemsScope,
+    /// The open file the File tab shows (useCurrentPath), with its
+    /// error+warning count for the tab badge.
+    current_file: FileScope,
+    /// File-tab focus handle, one per scope tab (the toolbar button pattern).
+    file_focus_handle: FocusHandle,
+    project_focus_handle: FocusHandle,
     /// Collapsed file groups (expandedKeys' complement, ProblemsView.tsx:322).
     collapsed: HashSet<PathBuf>,
     /// Consumes the host's Diagnostics events; `onIdeEvent` of ipc.ts.
@@ -443,6 +479,10 @@ impl ProblemsToolWindow {
             state: ProblemsState::default(),
             root,
             show: ShowFilter::default(),
+            scope: ProblemsScope::default(),
+            current_file: FileScope::default(),
+            file_focus_handle: crate::tabbable(cx),
+            project_focus_handle: crate::tabbable(cx),
             collapsed: HashSet::new(),
             _events: Some(events),
             _drain: Some(drain),
@@ -464,6 +504,63 @@ impl ProblemsToolWindow {
         }
     }
 
+    /// set_current_path (useCurrentPath feeding ProblemsTabs): the open
+    /// file, with its error+warning count for the File tab's badge.
+    pub fn set_current_path(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.current_file.path = path;
+        self.current_file.counts = self.file_counts();
+        cx.notify();
+    }
+
+    /// The File tab's badge count (ProblemsTabs' fileCount): errors plus
+    /// warnings of the open file, zero without one.
+    fn file_counts(&self) -> SeverityCounts {
+        match (&self.state, self.current_file.path.as_deref()) {
+            (ProblemsState::Live(store), Some(path)) => {
+                let rows = store.file_rows_filtered(path, self.show);
+                let mut counts = SeverityCounts::default();
+                for row in rows {
+                    match row.severity {
+                        Severity::Error => counts.error += 1,
+                        Severity::Warning => counts.warning += 1,
+                        _ => {}
+                    }
+                }
+                counts
+            }
+            _ => SeverityCounts::default(),
+        }
+    }
+
+    /// The Project tab's badge count (ProblemsTabs' projectErrors).
+    pub fn project_error_count(&self) -> u32 {
+        match &self.state {
+            ProblemsState::Live(store) => store.counts().error as u32,
+            ProblemsState::Loading => 0,
+        }
+    }
+
+    /// The active scope (the tab strip's selected id, for actions).
+    pub fn scope(&self) -> ProblemsScope {
+        self.scope
+    }
+
+    /// setTab (ProblemsView.tsx:284-287): switches the scope; the selection
+    /// was a row of the other scope's list.
+    pub fn select_scope(&mut self, scope: ProblemsScope, cx: &mut Context<Self>) {
+        self.scope = scope;
+        self.clamp_selected(cx);
+        cx.notify();
+    }
+
+    /// The selected problem only makes sense while its row is visible;
+    /// scope and filter changes drop it (ProblemsView.tsx:217 re-derives).
+    fn clamp_selected(&mut self, _cx: &mut Context<Self>) {
+        self.selected = None;
+        self.preview = Ok(None);
+        self.preview_path = None;
+    }
+
     /// Folds one Diagnostics event in; first event flips Loading to Live.
     fn apply(&mut self, path: PathBuf, source: &str, items: &[Diagnostic], cx: &mut Context<Self>) {
         if matches!(self.state, ProblemsState::Loading) {
@@ -472,6 +569,7 @@ impl ProblemsToolWindow {
         if let ProblemsState::Live(store) = &mut self.state {
             store.replace(path, source.to_string(), items);
         }
+        self.current_file.counts = self.file_counts();
         let rows = self.visible_rows();
         if self.row_focus_handles.len() != rows {
             self.row_focus_handles = (0..rows).map(|_| cx.focus_handle()).collect();
@@ -531,11 +629,34 @@ impl ProblemsToolWindow {
     fn visible_rows(&self) -> usize {
         match &self.state {
             ProblemsState::Loading => 0,
-            ProblemsState::Live(store) => store
-                .groups_filtered(self.show)
+            ProblemsState::Live(store) => self
+                .store_groups(store)
                 .iter()
                 .map(|(path, rows)| if self.collapsed.contains(path) { 0 } else { rows.len() })
                 .sum(),
+        }
+    }
+
+    /// Whether the active scope has anything to show at all
+    /// (ProblemsView.tsx's `tab === "file" ? filePaths… : map` emptiness).
+    fn store_is_empty(&self, store: &ProblemsStore) -> bool {
+        self.store_groups(store).is_empty()
+    }
+
+    /// The active scope's file groups under the show toggles: the open
+    /// file's rows on the File tab, every file on Project
+    /// (ProblemsView.tsx's groupsFor).
+    fn store_groups(&self, store: &ProblemsStore) -> Vec<(PathBuf, Vec<ProblemRow>)> {
+        if self.scope == ProblemsScope::File {
+            let rows = self
+                .current_file
+                .path
+                .as_deref()
+                .map(|path| store.file_rows_filtered(path, self.show))
+                .unwrap_or_default();
+            if rows.is_empty() { Vec::new() } else { vec![(self.current_file.path.clone().unwrap(), rows)] }
+        } else {
+            store.groups_filtered(self.show)
         }
     }
 
@@ -817,13 +938,98 @@ impl ProblemsToolWindow {
             )
     }
 
+    /// ProblemsTabs (ProblemsView.tsx:279-308): the scope selector strip,
+    /// "File: name  N" / "Project Errors  N". Compact tabs: the active one
+    /// takes the tab-selected wash, the counts are the tabs' trailing
+    /// badges, zero renders none.
+    fn scope_tabs(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let radius = IslandsTheme::RADIUS.small;
+        let tx = i18n::text_catalogs(cx);
+        let file_badge = (self.current_file.counts.error + self.current_file.counts.warning) as u32;
+        let project_badge = self.project_error_count();
+        let mut row = div()
+            .id("problems-scope-tabs")
+            .role(Role::TabList)
+            .aria_label(tx.tx("Problems scope", &[]))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .h(px(28.))
+            .overflow_x_scroll()
+            .border_b_1()
+            .border_color(theme.hairline());
+        let scopes = [
+            (ProblemsScope::File, "File", self.file_focus_handle.clone(), file_badge),
+            (ProblemsScope::Project, "Project Errors", self.project_focus_handle.clone(), project_badge),
+        ];
+        for (scope, label_key, focus, badge) in scopes {
+            let active = self.scope == scope;
+            let file_name = if scope == ProblemsScope::File {
+                self.current_file.path.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())
+            } else {
+                None
+            };
+            let title = match &file_name {
+                Some(name) => format!("{} {}", tx.tx(label_key, &[]), name),
+                None => tx.tx(label_key, &[]),
+            };
+            let mut tab = div()
+                .id(SharedString::from(format!("problems-scope-{}", label_key.to_lowercase())))
+                .role(Role::Tab)
+                .aria_label(title.clone())
+                .aria_selected(active)
+                .track_focus(&focus)
+                .tab_index(0)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(spacing.one))
+                .h(px(20.))
+                .px(px(spacing.two))
+                .rounded(px(radius))
+                .text_color(if active { theme.ink() } else { theme.ink_secondary() })
+                .when(active, |el| {
+                    el.bg(theme.palette.bg_tab_selected).border_1().border_color(theme.palette.border_tab_selected)
+                })
+                .when(!active, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
+                .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_scope(scope, cx)))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    if key_activates(event) {
+                        this.select_scope(scope, cx);
+                    }
+                }))
+                .child(
+                    Label::new(title)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .whitespace_nowrap(),
+                );
+            if badge > 0 {
+                tab = tab.child(
+                    Label::new(badge.to_string())
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                );
+            }
+            row = row.child(tab);
+        }
+        row
+    }
+
     fn body(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
         match &self.state {
-            ProblemsState::Live(store) if !store.is_empty() => {
-                let groups = store.groups_filtered(self.show);
+            ProblemsState::Live(store) if !self.store_is_empty(store) => {
+                let groups = self.store_groups(store);
                 let mut list = div()
                     .id("problems-list")
                     .flex_1()
@@ -833,11 +1039,16 @@ impl ProblemsToolWindow {
                     .flex()
                     .flex_col();
                 if groups.is_empty() {
+                    let note = if self.scope == ProblemsScope::File {
+                        "No problems in the current file"
+                    } else {
+                        "No problems match the filters"
+                    };
                     return div()
                         .flex_1()
                         .p(px(spacing.two))
                         .child(
-                            Label::new(i18n::text_catalogs(cx).tx("No problems match the filters", &[]))
+                            Label::new(i18n::text_catalogs(cx).tx(note, &[]))
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_ui))
                                 .text_color(theme.ink_muted()),
@@ -944,6 +1155,7 @@ impl Render for ProblemsToolWindow {
             .flex_col()
             .relative()
             .bg(theme.island())
+            .child(self.scope_tabs(cx))
             .child(self.toolbar(cx))
             .child(self.body(cx))
             .children(self.preview_pane().map(|pane| {
@@ -1062,7 +1274,7 @@ mod tests {
     use super::{ProblemRow, ProblemsState, ProblemsStore, SeverityGroup, ShowFilter, preview_lines, row_height};
     use ide_core::{Diagnostic, Pos, Range, Severity};
     use std::collections::HashMap;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn row_height_follows_density_tokens() {
@@ -1282,5 +1494,29 @@ mod tests {
         let rows = store.file_rows(PathBuf::from("/p/src/main.rs").as_path());
         assert_eq!(rows[0].message, "typo");
         assert_eq!(rows[0].severity, Severity::Hint);
+    }
+
+    #[test]
+    fn file_rows_filter_to_the_open_file_under_the_show_toggles() {
+        let mut store = ProblemsStore::default();
+        store.replace(
+            PathBuf::from("/p/a.rs"),
+            "src".into(),
+            &[item("e1", Severity::Error), item("w1", Severity::Warning)],
+        );
+        store.replace(PathBuf::from("/p/b.rs"), "src".into(), &[item("e2", Severity::Error)]);
+        let show = super::ShowFilter::default();
+        let rows = store.file_rows_filtered(Path::new("/p/a.rs"), show);
+        assert_eq!(rows.len(), 2, "the open file keeps its rows");
+        let badge = rows.iter().filter(|r| matches!(r.severity, Severity::Error | Severity::Warning)).count() as u32;
+        assert_eq!(badge, 2, "ProblemsTabs' fileCount is errors plus warnings");
+        let mut hidden = show;
+        hidden.error = false;
+        assert_eq!(
+            store.file_rows_filtered(Path::new("/p/a.rs"), hidden).len(),
+            1,
+            "the toggles cut the badge rows too"
+        );
+        assert_eq!(store.groups_filtered(show).len(), 2, "project scope keeps every file");
     }
 }

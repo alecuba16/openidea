@@ -9,6 +9,7 @@ use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -33,6 +34,53 @@ pub const DEFAULT_KEYWORDS: [&str; 4] = ["TODO", "FIXME", "HACK", "XXX"];
 
 /// Row height, the problems pane's --h-row rhythm.
 pub const ROW_HEIGHT: f32 = 24.0;
+
+/// TodoView.tsx Tab: the scope the list filters to. The TS review tabs
+/// (activeReview) are deferred with the review flow, which the shell does
+/// not have; the three scan scopes port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TodoScope {
+    Project,
+    CurrentFile,
+    Changes,
+}
+
+impl TodoScope {
+    /// TodoTabs' item order (TodoView.tsx:501-503).
+    pub const ALL: [TodoScope; 3] = [TodoScope::Project, TodoScope::CurrentFile, TodoScope::Changes];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            TodoScope::Project => "Project",
+            TodoScope::CurrentFile => "Current File",
+            TodoScope::Changes => "Changes",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "project" => Some(Self::Project),
+            "file" => Some(Self::CurrentFile),
+            "changes" => Some(Self::Changes),
+            _ => None,
+        }
+    }
+
+    /// useTodoGroups(tab): the items the scope's list holds. Current File
+    /// needs an open file, Changes the VCS diff set, which the shell has no
+    /// feed for; both degrade to empty rather than lying.
+    fn rows<'a>(self, rows: &'a TodoRows, current: Option<&'a Path>) -> Vec<&'a TodoItem> {
+        let flat = rows.flat();
+        match self {
+            TodoScope::Project => flat,
+            TodoScope::CurrentFile => match current {
+                Some(current) => flat.into_iter().filter(|item| item.path == current).collect(),
+                None => Vec::new(),
+            },
+            TodoScope::Changes => Vec::new(),
+        }
+    }
+}
 
 /// One TODO comment, todo.ts TodoItem.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,6 +241,12 @@ pub struct TodoToolWindow {
     scanning: bool,
     request: Option<RequestId>,
     error: Option<String>,
+    /// Scope selector tab, useTodoView's `tab` (TodoView.tsx:501-503).
+    scope: TodoScope,
+    /// The open file the Current File tab filters to (useEditorRegistry's
+    /// active path); None until the shell feeds it.
+    current_file: Option<PathBuf>,
+    scope_focus_handles: [FocusHandle; 3],
 }
 
 impl EventEmitter<TodoToolWindowEvent> for TodoToolWindow {}
@@ -210,6 +264,9 @@ impl TodoToolWindow {
             scanning: false,
             request: None,
             error: None,
+            scope: TodoScope::Project,
+            current_file: None,
+            scope_focus_handles: [crate::tabbable(cx), crate::tabbable(cx), crate::tabbable(cx)],
         };
         pane.scan(cx);
         pane
@@ -221,6 +278,32 @@ impl TodoToolWindow {
 
     pub fn is_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
         self.focus_handle.contains_focused(window, cx)
+    }
+
+    /// setTab (TodoView.tsx:501-503): the scope tab to filter the list by.
+    pub fn select_scope(&mut self, scope: TodoScope, cx: &mut Context<Self>) {
+        self.scope = scope;
+        self.selected = 0;
+        cx.notify();
+    }
+
+    /// The active scope, for actions.
+    pub fn scope(&self) -> TodoScope {
+        self.scope
+    }
+
+    /// The open file the Current File tab filters to (useEditorRegistry's
+    /// active path feeding TodoTabs' file basename).
+    pub fn set_current_file(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.current_file = path;
+        self.selected = 0;
+        cx.notify();
+    }
+
+    /// The items the active scope shows (useTodoGroups(tab)), refiltered
+    /// client-side from the one project scan.
+    fn scoped_rows(&self) -> Vec<&TodoItem> {
+        self.scope.rows(&self.rows, self.current_file.as_deref())
     }
 
     /// One search_start scan (store.ts scanProject): streamed file matches
@@ -264,7 +347,7 @@ impl TodoToolWindow {
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let flat = self.rows.flat();
+        let flat = self.scoped_rows();
         if flat.is_empty() {
             return;
         }
@@ -280,7 +363,7 @@ impl TodoToolWindow {
     }
 
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let flat = self.rows.flat();
+        let flat = self.scoped_rows();
         let Some(item) = flat.get(self.selected) else { return };
         cx.emit(TodoToolWindowEvent { path: item.path.clone(), line: item.line, col: item.col });
         window.prevent_default();
@@ -335,13 +418,101 @@ impl TodoToolWindow {
     }
 }
 
+/// Enter or space activates a scope tab, the toolbar-button key rule.
+fn key_activates(event: &KeyDownEvent) -> bool {
+    matches!(event.keystroke.key.as_ref(), "enter" | "space")
+}
+
+impl TodoToolWindow {
+    /// TodoTabs (TodoView.tsx:493-530): the scope selector strip, Project /
+    /// Current File / Changes, each with the scope's item count badge. The
+    /// TS review tabs ride on the review flow the shell does not have.
+    fn scope_tabs(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let radius = IslandsTheme::RADIUS.small;
+        let tx = i18n::text_catalogs(cx);
+        let mut row = div()
+            .id("todo-scope-tabs")
+            .role(Role::TabList)
+            .aria_label(tx.tx("TODO scope", &[]))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .h(px(28.))
+            .overflow_x_scroll()
+            .border_b_1()
+            .border_color(theme.hairline());
+        for (index, scope) in TodoScope::ALL.into_iter().enumerate() {
+            let active = self.scope == scope;
+            let count = self.scope.rows(&self.rows, self.current_file.as_deref()).len();
+            let label_key = scope.label_key();
+            let file_name = if scope == TodoScope::CurrentFile {
+                self.current_file.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())
+            } else {
+                None
+            };
+            let title = match &file_name {
+                Some(name) => format!("{} {}", tx.tx(label_key, &[]), name),
+                None => tx.tx(label_key, &[]),
+            };
+            let mut tab = div()
+                .id(SharedString::from(format!("todo-scope-{index}")))
+                .role(Role::Tab)
+                .aria_label(title.clone())
+                .aria_selected(active)
+                .track_focus(&self.scope_focus_handles[index])
+                .tab_index(0)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(spacing.one))
+                .h(px(20.))
+                .px(px(spacing.two))
+                .rounded(px(radius))
+                .text_color(if active { theme.ink() } else { theme.ink_secondary() })
+                .when(active, |el| {
+                    el.bg(theme.palette.bg_tab_selected).border_1().border_color(theme.palette.border_tab_selected)
+                })
+                .when(!active, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
+                .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_scope(scope, cx)))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    if key_activates(event) {
+                        this.select_scope(scope, cx);
+                    }
+                }))
+                .child(
+                    Label::new(title)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .whitespace_nowrap(),
+                );
+            if count > 0 {
+                tab = tab.child(
+                    Label::new(count.to_string())
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                );
+            }
+            row = row.child(tab);
+        }
+        row
+    }
+}
+
 impl Render for TodoToolWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
         let title = i18n::text_catalogs(cx).tx("TODO", &[]);
-        let status_text = format!("{} {}", self.rows.count(), title);
+        let scoped = self.scoped_rows();
+        let status_text = format!("{} {}", scoped.len(), title);
         // TodoView.tsx:573-591: the body's explicit states, the reference's
         // EmptyState centred grey lines and the scanning spinner row.
         let body_state: gpui_kit::gpui::AnyElement = if self.scanning {
@@ -360,7 +531,7 @@ impl Render for TodoToolWindow {
                         .text_color(theme.palette.fg_subtle),
                 )
                 .into_any_element()
-        } else if self.rows.flat().is_empty() {
+        } else if scoped.is_empty() {
             // Feedback.module.css .empty: centred, fg-subtle title.
             div()
                 .id("todo-empty")
@@ -379,7 +550,7 @@ impl Render for TodoToolWindow {
                 )
                 .into_any_element()
         } else {
-            let rows: Vec<_> = self.rows.flat().iter().enumerate().map(|(i, item)| self.row(i, item, cx)).collect();
+            let rows: Vec<_> = scoped.iter().enumerate().map(|(i, item)| self.row(i, item, cx)).collect();
             div()
                 .id("todo-list")
                 .flex_1()
@@ -414,6 +585,7 @@ impl Render for TodoToolWindow {
             .flex()
             .flex_col()
             .bg(theme.island())
+            .child(self.scope_tabs(cx))
             .child(
                 div()
                     .id("todo-header")
@@ -517,5 +689,17 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].keyword, "TODO");
         assert_eq!(items[0].text, "TODO 修正");
+    }
+
+    #[test]
+    fn scope_rows_filter_project_current_file_and_changes() {
+        let mut rows = TodoRows::default();
+        rows.push(vec![item("/p/a.rs", 1, "TODO"), item("/p/b.rs", 2, "FIXME")]);
+        let all = TodoScope::Project.rows(&rows, None);
+        assert_eq!(all.len(), 2, "project scope keeps the scan's items");
+        let file = TodoScope::CurrentFile.rows(&rows, Some(Path::new("/p/a.rs")));
+        assert_eq!(file.len(), 1, "current file filters to the open file's items");
+        assert!(TodoScope::Changes.rows(&rows, None).is_empty(), "changes has no shell feed yet");
+        assert!(TodoScope::CurrentFile.rows(&rows, None).is_empty(), "no open file, no items");
     }
 }

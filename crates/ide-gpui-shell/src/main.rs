@@ -1906,7 +1906,7 @@ impl Shell {
                 status.caret = caret;
             }
             shell.refresh_status_document(cx);
-            if let ShellState::Ready { structure, .. } = &mut shell.state {
+            if let ShellState::Ready { structure, problems, todo, .. } = &mut shell.state {
                 // The doc widgets (line ending, encoding, language,
                 // read-only) follow the same pane notify the caret does.
                 // The outline follows the active doc and the caret row
@@ -1921,6 +1921,10 @@ impl Shell {
                         structure.set_caret(line, col, cx);
                     }
                 });
+                // ProblemsTabs' File scope and TodoTabs' Current File
+                // filter follow the open file (useCurrentPath).
+                problems.update(cx, |problems, cx| problems.set_current_path(Some(path.clone()), cx));
+                todo.update(cx, |todo, cx| todo.set_current_file(Some(path), cx));
             }
             cx.notify();
         })

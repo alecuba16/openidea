@@ -131,7 +131,7 @@ pub enum UsagesOutcome {
 }
 
 /// The tool window's whole result state, one search run.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct UsagesResults {
     pub symbol: Option<String>,
     pub groups: Vec<UsageGroup>,
@@ -215,6 +215,18 @@ pub fn spawn_usages_search(
 
 /// The Find Usages tool window, UsagesView.tsx: header with the symbol and
 /// rerun, results grouped by file, summary line, click-to-open rows.
+/// usages.ts UsageSearch: one tab's search results and the pin that keeps
+/// it when a new search runs.
+#[derive(Clone, Default)]
+struct UsagesTab {
+    results: UsagesResults,
+    running: Option<RequestId>,
+    pinned: bool,
+}
+
+/// usages.ts MAX_TABS.
+const MAX_USAGES_TABS: usize = 8;
+
 pub struct UsagesToolWindow {
     theme: IslandsTheme,
     results: UsagesResults,
@@ -226,6 +238,10 @@ pub struct UsagesToolWindow {
     scroll_handle: ScrollHandle,
     /// The last query (doc + caret + symbol), so Rerun re-runs it.
     last_query: Option<UsagesQuery>,
+    /// One tab per search (usages.ts tabs), the symbol as its title.
+    tabs: Vec<(String, UsagesTab)>,
+    active: Option<usize>,
+    tab_focus_handles: Vec<FocusHandle>,
 }
 
 /// One search's inputs, what Rerun replays.
@@ -247,6 +263,9 @@ impl UsagesToolWindow {
             rerun_focus_handle: tabbable(cx),
             scroll_handle: ScrollHandle::new(),
             last_query: None,
+            tabs: Vec::new(),
+            active: None,
+            tab_focus_handles: Vec::new(),
         };
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|this, cx| {
             this.theme = ide_gpui::platform::theme::theme(cx).clone();
@@ -271,12 +290,96 @@ impl UsagesToolWindow {
         &self.results
     }
 
+    /// Keeps one focus handle per tab (the toolbar button pattern).
+    fn sync_tab_focus_handles(&mut self, cx: &mut Context<Self>) {
+        if self.tab_focus_handles.len() != self.tabs.len() {
+            self.tab_focus_handles = (0..self.tabs.len()).map(|_| tabbable(cx)).collect();
+        }
+    }
+
+    /// selectTab (UsagesTabs' onSelect): shows `index`'s search results.
+    pub fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some((_, tab)) = self.tabs.get(index) else { return };
+        let results = tab.results.clone();
+        self.active = Some(index);
+        self.results = results;
+        self.running = None;
+        cx.notify();
+    }
+
+    /// pinUsageTab (usages.ts:192): kept when a new search runs.
+    pub fn toggle_pin_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some((_, tab)) = self.tabs.get_mut(index) {
+            tab.pinned = !tab.pinned;
+            cx.notify();
+        }
+    }
+
+    /// closeUsageTab (usages.ts:196): drop the tab, pick the neighbour the
+    /// reference picks, fall back to the last.
+    pub fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(index);
+        if self.active == Some(index) {
+            self.active = self.tabs.get(index).map(|_| index).or(self.tabs.len().checked_sub(1));
+        } else if let Some(active) = self.active.filter(|&a| a > index) {
+            self.active = Some(active - 1);
+        }
+        if let Some(active) = self.active {
+            self.select_tab(active, cx);
+        } else {
+            self.results = UsagesResults::default();
+        }
+        self.sync_tab_focus_handles(cx);
+        cx.notify();
+    }
+
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    pub fn active_tab_index(&self) -> Option<usize> {
+        self.active
+    }
+
+    /// openUsageTab (usages.ts:170-178): a new search reuses the selected
+    /// unpinned tab in place or appends, then MAX_TABS drops the front.
+    fn push_or_reuse_tab(&mut self, symbol: &str) {
+        let reused = match self.active.and_then(|i| self.tabs.get(i)) {
+            Some((_, tab)) if !tab.pinned => self.active,
+            _ => None,
+        };
+        match reused {
+            Some(index) => {
+                self.tabs[index].0 = symbol.to_string();
+                self.tabs[index].1 = UsagesTab::default();
+                self.active = Some(index);
+            }
+            None => {
+                self.tabs.push((symbol.to_string(), UsagesTab::default()));
+                self.active = Some(self.tabs.len() - 1);
+                while self.tabs.len() > MAX_USAGES_TABS {
+                    self.tabs.remove(0);
+                    self.active = self.active.map(|a| a.saturating_sub(1));
+                }
+            }
+        }
+    }
+
     /// find.usages: searches the symbol at `query`, cancelling any in-flight
     /// run first (usages.ts searchUsages' cancel-and-replace).
     pub fn search(&mut self, query: UsagesQuery, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_running(cx);
+        self.push_or_reuse_tab(&query.symbol);
+        let active = self.active;
         self.results = UsagesResults { symbol: Some(query.symbol.clone()), ..Default::default() };
         self.last_query = Some(query.clone());
+        if let Some((_, tab)) = active.and_then(|active| self.tabs.get_mut(active)) {
+            tab.results = self.results.clone();
+        }
+        self.sync_tab_focus_handles(cx);
         let request = ipc::next_request_id();
         self.running = Some(request);
         cx.notify();
@@ -291,6 +394,9 @@ impl UsagesToolWindow {
                     return;
                 }
                 usages.running = None;
+                if let Some((_, tab)) = usages.active.and_then(|active| usages.tabs.get_mut(active)) {
+                    tab.running = None;
+                }
                 // The final reply wins; a cancelled op keeps the last partial.
                 match result {
                     Ok(final_refs) => usages.fold_refs(&final_refs, cx),
@@ -330,6 +436,9 @@ impl UsagesToolWindow {
         self.results.groups = groups;
         let note = refs.incomplete.as_ref().map(|i| incomplete_note(i, self.results.symbol.as_deref().unwrap_or("")));
         self.results.outcome = Some(UsagesOutcome::Complete(refs.clone()));
+        if let Some((_, tab)) = self.active.and_then(|active| self.tabs.get_mut(active)) {
+            tab.results = self.results.clone();
+        }
         let _ = note;
         let _ = host;
         cx.notify();
@@ -557,6 +666,109 @@ impl UsagesToolWindow {
     }
 }
 
+impl UsagesToolWindow {
+    /// UsagesTabs (UsagesView.tsx:88-137): one compact tab per search, its
+    /// title the searched symbol, pin dot and close ✕ per tab.
+    fn search_tabs(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let radius = IslandsTheme::RADIUS.small;
+        let tx = i18n::text_catalogs(cx);
+        if self.tab_focus_handles.len() != self.tabs.len() {
+            return div().id("usages-tabs-placeholder").into_any_element();
+        }
+        let mut row = div()
+            .id("usages-tabs")
+            .role(Role::TabList)
+            .aria_label(tx.tx("Usage searches", &[]))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .h(px(28.))
+            .overflow_x_scroll()
+            .border_b_1()
+            .border_color(theme.hairline());
+        for (index, (symbol, tab)) in self.tabs.iter().enumerate() {
+            let active = self.active == Some(index);
+            let title = tx.tx("Usages of '{symbol}'", &[("symbol", symbol.as_str())]);
+            let focus = self.tab_focus_handles[index].clone();
+            let mut el = div()
+                .id(SharedString::from(format!("usages-tab-{index}")))
+                .role(Role::Tab)
+                .aria_label(title.clone())
+                .aria_selected(active)
+                .track_focus(&focus)
+                .tab_index(0)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(spacing.one))
+                .h(px(20.))
+                .px(px(spacing.two))
+                .rounded(px(radius))
+                .text_color(if active { theme.ink() } else { theme.ink_secondary() })
+                .when(active, |el| {
+                    el.bg(theme.palette.bg_tab_selected).border_1().border_color(theme.palette.border_tab_selected)
+                })
+                .when(!active, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
+                .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                .on_click(cx.listener(move |usages, _: &ClickEvent, _, cx| usages.select_tab(index, cx)))
+                .on_key_down(cx.listener(move |usages, event: &KeyDownEvent, _, cx| {
+                    if matches!(event.keystroke.key.as_ref(), "enter" | "space") {
+                        usages.select_tab(index, cx);
+                    }
+                }))
+                .child(
+                    Label::new(title)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .whitespace_nowrap(),
+                );
+            if tab.pinned {
+                el = el.child(
+                    div()
+                        .id(SharedString::from(format!("usages-tab-pin-{index}")))
+                        .w(px(6.))
+                        .h(px(6.))
+                        .rounded_full()
+                        .bg(theme.accent()),
+                );
+            }
+            el = el.child(
+                div()
+                    .id(SharedString::from(format!("usages-tab-close-{index}")))
+                    .role(Role::Button)
+                    .aria_label(tx.tx("Close Tab", &[]))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .w(px(16.))
+                    .h(px(16.))
+                    .rounded(px(radius))
+                    .text_color(theme.ink_muted())
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover).text_color(theme.ink()))
+                    .on_click(cx.listener(move |usages, _event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        usages.close_tab(index, cx);
+                    }))
+                    .on_key_down(cx.listener(move |usages, _event: &KeyDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        usages.close_tab(index, cx);
+                    }))
+                    .child(Label::new("\u{d7}").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+            );
+            row = row.child(el);
+        }
+        row.into_any_element()
+    }
+}
+
 impl Render for UsagesToolWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
@@ -614,6 +826,7 @@ impl Render for UsagesToolWindow {
             .flex()
             .flex_col()
             .bg(theme.island())
+            .when(self.tabs.len() > 1, |el| el.child(self.search_tabs(cx)))
             .child(self.header(cx))
             .child(self.summary_row(cx))
             .child(
