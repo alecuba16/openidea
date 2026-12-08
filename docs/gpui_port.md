@@ -632,6 +632,20 @@ _browser slots), dialogs_render, panels (working copies format check
   at source per-id (86/86 registry grep, drain arms + notices spot
   checks). Diff 618 insertions, 3 files (actions/mod.rs, tree.rs,
   main.rs). Round-2 quorum HH/II/JJ next.
+  DATABASE CERTIFIED 87/87 (2026-12-08, round-2 quorum unanimous):
+  fresh reviewers HH (scorpion, TS-first), II (zebra, shell-first),
+  JJ (stallion, keymap-first) all PASS 87/87 — independent
+  enumerations converged (set-diffs empty both directions), 13 REAL
+  chains (12 dbfix + db.showToolWindow) + 74 INERT with honest
+  notices, 0 MISSING, 0 BROKEN CHAIN; the 52 previously-NotFound
+  keymap bindings all resolve (9 newly real: 8 tree rows +
+  db.execute; 43 inert). Boundary rulings stood, no reopeners.
+  Reports: database-parity-quorum/recheck-{hh,ii,jj}.md, fold at
+  fold-round2.md. SCOREBOARD CLOSED: VCS 230/230, Run 62/62,
+  Editor 122/122, Debugger 69/69, Database 87/87 — every area
+  certified by fresh unanimous quorums. Cadence cancelled. Next:
+  UX/UI parity reviewer round (USER directive, design staged at
+  uxui-parity-round/round-design.md).
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
