@@ -1307,7 +1307,7 @@ pub async fn vcs_commit_selection_changes(
 #[command(trust = always)]
 pub async fn vcs_branches(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Vec<Branch>> {
     let project = LogAccess::new(host, window, repo.as_deref());
-    blocking(move || match project.backend(repo.as_deref()) {
+    host.blocking(move || match project.backend(repo.as_deref()) {
         Some(backend) => backend.branches(),
         None => project.with_log_repo_at(repo.as_deref(), |r| r.branches()),
     })
@@ -1317,7 +1317,7 @@ pub async fn vcs_branches(host: &Host, window: &str, repo: Option<PathBuf>) -> I
 #[command(trust = always)]
 pub async fn vcs_stashes(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Vec<Stash>> {
     let project = host.project(window)?;
-    blocking(move || {
+    host.blocking(move || {
         if project.backend_at(repo.as_deref()).is_some() {
             return Ok(Vec::new());
         }
@@ -1330,13 +1330,13 @@ pub async fn vcs_stashes(host: &Host, window: &str, repo: Option<PathBuf>) -> Id
 pub async fn vcs_stage(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    blocking(move || per_backend(&project, &paths, None, |r, paths| r.stage(paths))).await
+    host.blocking(move || per_backend(&project, &paths, None, |r, paths| r.stage(paths))).await
 }
 
 #[command(trust = trusted)]
 pub async fn vcs_stage_without_content(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
     let project = host.project(window)?;
-    blocking(move || per_repo(&project, &paths, None, Repo::stage_without_content)).await
+    host.blocking(move || per_repo(&project, &paths, None, Repo::stage_without_content)).await
 }
 
 #[command(trust = trusted)]
