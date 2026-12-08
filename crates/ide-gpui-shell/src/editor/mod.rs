@@ -35,6 +35,7 @@ use crate::database::console::{ExecutionState, RunOutcome};
 use crate::debugger;
 use crate::debugger::breakpoints::{GutterClick, GutterClickButton};
 use crate::editor::find_strip::FindStrip;
+use crate::editor::find_strip::{preserve_case, remember_search};
 use crate::gutter::{BookmarkLineDecorations, BreakpointLineDecorations, GutterLineDecorations, GutterMark};
 use crate::theme::IslandsTheme;
 use gpui_kit::Focusable;
@@ -4074,14 +4075,49 @@ impl EditorPane {
     }
 
     /// FindBar.tsx:554-556 / :556: enter in the replace field replaces the
-    /// current match, cmd+enter (secondary) replaces all.
+    /// current match, cmd+enter (secondary) replaces all. Preserve Case
+    /// (FindBar.tsx:777-782, doReplace/doReplaceAll passing opts.preserveCase):
+    /// the vendor engine has no such mode, so the shell adjusts each
+    /// replacement to its match's case shape before handing it over -
+    /// all-upper matches upper-case the replacement, else the first
+    /// letter's case propagates to the head (search.ts:44-53).
     fn replace_matches(&mut self, replacement: &str, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let preserve = self.find_strip.as_ref().is_some_and(|strip| strip.read(cx).preserve_case());
+        if let Some(strip) = self.find_strip.as_ref() {
+            remember_search("replace", &strip.read(cx).replace_input().read(cx).value());
+        }
         if let PaneState::Ready { editor, .. } = &self.state {
             editor.update(cx, |state, cx| {
+                if !preserve {
+                    if all {
+                        state.replace_all_search_matches(replacement, window, cx);
+                    } else {
+                        state.replace_current_search_match(replacement, window, cx);
+                    }
+                    return;
+                }
+                let session = state.search_session();
+                let ranges = session.matcher.matched_ranges();
+                let text = state.text().clone();
                 if all {
-                    state.replace_all_search_matches(replacement, window, cx);
+                    // Replace-all rebuilds the whole text the same way the
+                    // vendor's own replace-all does (search.rs:335-351):
+                    // matches folded back-to-front, one silent write.
+                    let mut text = text;
+                    for range in ranges.iter().rev() {
+                        let found = text.slice(range.start..range.end).to_string();
+                        let adjusted = preserve_case(&found, replacement);
+                        text.replace(range.clone(), &adjusted);
+                    }
+                    let full = text.to_string();
+                    state.set_value(full, window, cx);
                 } else {
-                    state.replace_current_search_match(replacement, window, cx);
+                    let ix = session.matcher.current_match_index();
+                    if let Some(range) = ranges.get(ix) {
+                        let found = text.slice(range.start..range.end).to_string();
+                        let adjusted = preserve_case(&found, replacement);
+                        state.replace_current_search_match(&adjusted, window, cx);
+                    }
                 }
             });
         }
