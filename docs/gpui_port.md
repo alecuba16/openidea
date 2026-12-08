@@ -364,6 +364,19 @@ _browser slots), dialogs_render, panels (working copies format check
   directive (VCS) COMPLETE; 30-min parity cadence disarmed. NEXT:
   USER decides the next area (editor 262 ids, run 188, database 73,
   debugger 69) — no new area started unilaterally.
+  RUN AREA OPENED (2026-12-08): USER chose Run (188 ids per earlier
+  planning) as the next single-area target. Basis quorum (round-1)
+  DISPATCHED: reviewers M/N/O (bat/bird/bug, fresh eyes) running
+  independent censuses of user-invocable run.* action ids vs the
+  shell port at tip c29eca921; runAnything._, debugger._ and
+  terminal.* explicitly out of boundary. Shell run module uses
+  enum-indirect registration (RunAction arms, LogDepthAction
+  precedent). Reports recheck-{m,n,o}.md under run-parity-quorum
+  evidence dir; denominator gets ruled from the reconciled basis
+  (working hint: 96 distinct run.* TS literals excl. tests, 4
+  literal run.* ids in the central registry). Protocol from VCS
+  repeats: basis -> ruling -> fix rounds -> fresh quorum until
+  certified, 30-min cadence armed (sched_ee45f701a47fe70f0c5aa372f66e9c9d).
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
