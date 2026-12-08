@@ -10169,6 +10169,247 @@ impl Shell {
             // config); without an argument surface the row is
             // registered-inert like the hidden TS spec.
             A::AttachUnityProcess => {}
+            // debug.pause (actions.ts:1039): the running session, first
+            // thread from the host list (TS picks the selected thread, or
+            // the first one when none is selected; the port has no
+            // selection, the first is the same fallback).
+            A::DebugPause => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let running = debug
+                    .read(cx)
+                    .sessions()
+                    .iter()
+                    .find(|s| matches!(s.state, debugger::session::SessionState::Running))
+                    .map(|s| s.id);
+                let Some(id) = running else { return };
+                let host = ipc::host(cx);
+                cx.spawn(async move |_, _| {
+                    let thread = ide_host::ops::debug::debug_threads(&host, id)
+                        .await
+                        .ok()
+                        .and_then(|threads| threads.first().map(|t| t.id));
+                    if let Some(thread) = thread {
+                        let _ = ide_host::ops::debug::debug_pause(&host, id, thread).await;
+                    }
+                })
+                .detach();
+            }
+            // debug.runToCursor / debug.forceRunToCursor (actions.ts:1256/
+            // :1272): the paused session's stopped thread continues to the
+            // caret's line without planting a breakpoint (session.rs:679,
+            // the TS bodies' debug_run_to; `force` ignores breakpoints on
+            // the way).
+            A::DebugRunToCursor(force) => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let Some(pane) = self.ready_editor() else { return };
+                let paused = debug.read(cx).paused_session().map(|s| (s.id, s.current_thread));
+                let path = pane.read(cx).path().to_path_buf();
+                let line = pane.read(cx).cursor_position_for_dialog(cx).map(|(l, _)| l as u32);
+                if let Some((id, thread)) = paused
+                    && let Some(thread) = thread
+                    && let Some(line) = line
+                {
+                    let host = ipc::host(cx);
+                    debugger::session::run_to(
+                        &host,
+                        &host.runtime.clone(),
+                        id,
+                        thread,
+                        debugger::session::FrameLocation { path, line },
+                        force,
+                    );
+                }
+            }
+            // debug.resetFrame (actions.ts:1193): the paused session's
+            // selected frame, debug_restart_frame (session.rs:717).
+            A::DebugResetFrame => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let paused = debug.read(cx).paused_session().map(|s| (s.id, s.selected_frame_id));
+                if let Some((id, frame)) = paused
+                    && let Some(frame) = frame
+                {
+                    let host = ipc::host(cx);
+                    debugger::session::restart_frame(&host, &host.runtime.clone(), id, frame);
+                }
+            }
+            // debug.smartStepInto (actions.ts:1162): the paused session's
+            // selected frame yields the line's step-in targets
+            // (session.rs:701); one target steps into it directly, none is
+            // a plain step into (frames.rs smart_step's Single shape).
+            A::DebugSmartStepInto => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let paused = debug.read(cx).paused_session().map(|s| (s.id, s.current_thread, s.selected_frame_id));
+                if let Some((id, thread, frame)) = paused
+                    && let Some(thread) = thread
+                    && let Some(frame) = frame
+                {
+                    let host = ipc::host(cx);
+                    let runtime = host.runtime.clone();
+                    cx.spawn(async move |_, _| {
+                        let targets = debugger::session::step_in_targets(&host, id, frame).await.unwrap_or_default();
+                        match debugger::frames::smart_step(&targets) {
+                            debugger::frames::SmartStep::Single(target) => {
+                                if let Some(target) = target {
+                                    debugger::session::step_in_target(&host, &runtime, id, thread, target);
+                                } else {
+                                    debugger::session::step(&host, &runtime, id, thread, StepKind::Into);
+                                }
+                            }
+                            debugger::frames::SmartStep::Choose(_) => {}
+                        }
+                    })
+                    .detach();
+                }
+            }
+            // debug.forceStepOver (actions.ts:1129): the paused session's
+            // stopped thread, debug_force_step_over (ops/debug.rs:738).
+            A::DebugForceStepOver => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let paused = debug.read(cx).paused_session().map(|s| (s.id, s.current_thread));
+                if let Some((id, thread)) = paused
+                    && let Some(thread) = thread
+                {
+                    let host = ipc::host(cx);
+                    cx.spawn(async move |_, _| {
+                        let _ = ide_host::ops::debug::debug_force_step_over(&host, id, thread).await;
+                    })
+                    .detach();
+                }
+            }
+            // debug.stepOverInstruction / debug.stepIntoInstruction
+            // (actions.ts:1117/:1118): the step family's target with
+            // debug_step_instruction's kind (ops/debug.rs:590).
+            A::DebugStepInstruction(kind) => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let paused = debug.read(cx).paused_session().map(|s| (s.id, s.current_thread));
+                if let Some((id, thread)) = paused
+                    && let Some(thread) = thread
+                {
+                    let host = ipc::host(cx);
+                    cx.spawn(async move |_, _| {
+                        let _ = ide_host::ops::debug::debug_step_instruction(&host, id, thread, kind).await;
+                    })
+                    .detach();
+                }
+            }
+            // debug.rerun (actions.ts:1011): stop the live session then
+            // start the pane's held config again, the Debug pane's own
+            // restart shape (the stopped Terminated event cleans the
+            // session while the new launch runs).
+            A::DebugRerun => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                debug.update(cx, |pane, cx| pane.stop(cx));
+                let Some(config) = debug.read(cx).held_config() else { return };
+                let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) else { return };
+                let root = project.root.clone();
+                let files = self.debugger.lock().map(|lane| lane.breakpoints.to_backend_all()).unwrap_or_default();
+                debug.update(cx, |pane, cx| pane.start(config, root, files, window, cx));
+            }
+            // debug.showExecutionPoint (actions.ts:1171): the paused
+            // session's selected frame location, revealed in the editor
+            // (useExecutionPoint's reveal; goto_position takes 0-based
+            // lines like FrameLocation carries).
+            A::DebugShowExecutionPoint => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let Some(frame) = debug.read(cx).paused_session().and_then(|s| s.selected_frame()) else { return };
+                let Some(location) = frame.location() else { return };
+                self.show_bottom_window(BottomWindow::Debug, window, cx);
+                self.open_editor_at(location.path, location.line, 0, window, cx);
+            }
+            // debug.jumpToSource (actions.ts:1213): same reveal for the
+            // frames view's selected frame (the pane has no focused-view
+            // dispatch; the selected frame is the drain's target).
+            A::DebugJumpToSource => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let Some(frame) = debug.read(cx).paused_session().and_then(|s| s.selected_frame()) else { return };
+                let Some(location) = frame.location() else { return };
+                self.show_bottom_window(BottomWindow::Debug, window, cx);
+                self.open_editor_at(location.path, location.line, 0, window, cx);
+            }
+            // debug.reloadChangedClasses (actions.ts:836): HotSwap on the
+            // live session, debug_redefine_classes (ops/debug.rs:896).
+            A::DebugReloadChangedClasses => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let Some(id) = debug.read(cx).live_session().map(|s| s.id) else { return };
+                let host = ipc::host(cx);
+                cx.spawn(async move |_, _| {
+                    let _ = ide_host::ops::debug::debug_redefine_classes(&host, id).await;
+                })
+                .detach();
+            }
+            // debug.dumpThreads (actions.ts:877): the live session's thread
+            // dump lands in the pane's console (debug_jvm_thread_dump,
+            // ops/debug.rs:914; the TS result paints the Threads view).
+            A::DebugDumpThreads => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let Some(id) = debug.read(cx).live_session().map(|s| s.id) else { return };
+                let host = ipc::host(cx);
+                cx.spawn(async move |_, _| {
+                    let _ = ide_host::ops::debug::debug_jvm_thread_dump(&host, debugger::breakpoints::MAIN_WINDOW, id)
+                        .await;
+                })
+                .detach();
+            }
+            // debug.hotReload / debug.hotRestart (actions.ts:1057/:1069):
+            // the Dart ops on the live session (ops/debug.rs:575/:579).
+            A::DebugHotReload | A::DebugHotRestart => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let Some(id) = debug.read(cx).live_session().map(|s| s.id) else { return };
+                let host = ipc::host(cx);
+                let restart = matches!(action, A::DebugHotRestart);
+                cx.spawn(async move |_, _| {
+                    if restart {
+                        let _ = ide_host::ops::debug::debug_hot_restart(&host, id).await;
+                    } else {
+                        let _ =
+                            ide_host::ops::debug::debug_hot_reload(&host, id, ide_dap::HotReloadReason::Manual).await;
+                    }
+                })
+                .detach();
+            }
+            // debug.cancelHotSwap (actions.ts:1002): TS aborts the compile
+            // the hot-swap build owns; the port has no separate build
+            // lane, the pane's stop ends the wait (the honest equivalent).
+            A::DebugCancelHotSwap => {
+                if let ShellState::Ready { debug, .. } = &self.state {
+                    debug.update(cx, |pane, cx| pane.stop(cx));
+                }
+            }
+            // debug.viewBreakpoints (actions.ts:1394): the pane's dialog
+            // request, the same funnel the toolbar click takes
+            // (pane.request_open_breakpoints_dialog).
+            A::DebugViewBreakpoints => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                self.show_bottom_window(BottomWindow::Debug, window, cx);
+                debug.update(cx, |pane, cx| pane.request_open_breakpoints_dialog(window, cx));
+            }
+            // The session-tab rows (tabActions.ts:43-60): TS's
+            // closeSessionTab/lineage over the pane's session strip; the
+            // port has no per-tab selection, so close stops the session
+            // (closeOtherTabs keeps the first, closeAll stops every one).
+            A::DebugCloseTab => {
+                if let ShellState::Ready { debug, .. } = &self.state {
+                    debug.update(cx, |pane, cx| pane.stop(cx));
+                }
+            }
+            A::DebugCloseOtherTabs | A::DebugCloseAllTabs => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let keep = matches!(action, A::DebugCloseOtherTabs);
+                let ids: Vec<_> = debug
+                    .read(cx)
+                    .sessions()
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !(keep && *i == 0))
+                    .map(|(_, s)| s.id)
+                    .collect();
+                for id in ids {
+                    debugger::session::stop_session(&ipc::host(cx), &ipc::host(cx).runtime.clone(), id);
+                }
+            }
+            // debug.showToolWindow (actions.ts:1511): toolwindow.show's
+            // reveal shape, the same toggle the toolwindow.debug id takes.
+            A::DebugShowToolWindow => self.activate_bottom_window(BottomWindow::Debug, window, cx),
             // toolwindow.debug: activateToolWindow's toggle shape, same as
             // every other bottom window.
             A::ActivateDebug => self.activate_bottom_window(BottomWindow::Debug, window, cx),

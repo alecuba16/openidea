@@ -15,6 +15,7 @@
 
 use crate::search_everywhere::SeCategory;
 use gpui_kit::App;
+use ide_dap::StepKind;
 use ide_gpui::platform::actions::{self, ActionSpec};
 use std::sync::Mutex;
 
@@ -540,6 +541,43 @@ pub enum ShellAction {
     /// registered-inert like TS's hidden row without an argument surface.
     AttachToProcess,
     AttachUnityProcess,
+    /// The session control surface (session.rs): pause, run to cursor
+    /// (run_to), reset frame (restart_frame), smart step into
+    /// (step_in_targets + step_in_target), force step over
+    /// (debug_force_step_over), the instruction steps
+    /// (debug_step_instruction, kind Over/Into), rerun (pane.stop +
+    /// pane.start on the held config, actions.ts:1011's rerun body) and
+    /// showExecutionPoint (the selected frame's location reveal,
+    /// actions.ts:1171). One variant each: the drain resolves the paused
+    /// session and frame like the step family.
+    DebugPause,
+    DebugRunToCursor(bool),
+    DebugResetFrame,
+    DebugSmartStepInto,
+    DebugForceStepOver,
+    DebugStepInstruction(StepKind),
+    DebugRerun,
+    DebugShowExecutionPoint,
+    DebugJumpToSource,
+    /// The run-life cycle extensions over the live Debug pane: the JVM/
+    /// Flutter host ops (reloadChangedClasses = debug_redefine_classes,
+    /// dumpThreads = debug_jvm_thread_dump, hotReload/hotRestart =
+    /// debug_hot_reload/debug_hot_restart, cancelHotSwap = the pane's
+    /// stop like TS's abort), viewBreakpoints = the pane's dialog
+    /// request (pane.request_open_breakpoints_dialog), the session-tab
+    /// rows (tabActions.ts closeSessionTab over owners, the pane's
+    /// session strip) and showToolWindow (toolwindow.show, the same
+    /// toggle the toolwindow.debug id chains).
+    DebugReloadChangedClasses,
+    DebugDumpThreads,
+    DebugHotReload,
+    DebugHotRestart,
+    DebugCancelHotSwap,
+    DebugViewBreakpoints,
+    DebugCloseTab,
+    DebugCloseOtherTabs,
+    DebugCloseAllTabs,
+    DebugShowToolWindow,
     /// github.pullRequest.diff.previousComment / nextComment
     /// (diff/index.ts:55-68) and reviewMode/index.ts:150
     /// (github.pullRequest.reviewMode.showDiff): the review hook's palette
@@ -3247,12 +3285,10 @@ fn install_file(cx: &App) {
     );
 }
 
-/// debug.* line-breakpoint rows (features/debugger/actions.ts:1286-1420,
-/// intellij-macos.ts:382-386). Titles are the catalog keys, resolved at
-/// registration like every other row; the two caret rows are editor-gated
-/// (TS cursor() returns nothing without one), the two removeAll rows are
-/// pane-less like TS. toggleTemporary/viewBreakpoints/mute need C6-C7
-/// surfaces (their store fields/dialog), deferred to those lanes.
+/// debug.* rows (features/debugger/actions.ts + tabActions.ts). Titles
+/// are the catalog keys, resolved at registration like every other row;
+/// the two caret rows are editor-gated (TS cursor() returns nothing
+/// without one), the two removeAll rows are pane-less like TS.
 fn install_debug(cx: &App) {
     register(
         cx,
@@ -3316,6 +3352,214 @@ fn install_debug(cx: &App) {
             ShellAction::AttachUnityProcess,
         ),
     );
+    // The session control rows (actions.ts:1039-1295). Each chains the
+    // session.rs surface the drain resolves against the paused or live
+    // session; pause additionally gates on running (`debugSessionRunning`),
+    // rerun on `debugCanRerun`, the when clauses verbatim from TS.
+    register(cx, spec("debug.pause", "Pause Program", Some("debugSessionRunning"), None, ShellAction::DebugPause));
+    register(
+        cx,
+        spec(
+            "debug.rerun",
+            "Rerun",
+            Some("debugCanRerun"),
+            Some("activeToolWindow == 'debug'"),
+            ShellAction::DebugRerun,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "debug.runToCursor",
+            "Run to Cursor",
+            Some("debugSessionPaused"),
+            None,
+            ShellAction::DebugRunToCursor(false),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "debug.forceRunToCursor",
+            "Force Run to Cursor",
+            Some("debugSessionPaused"),
+            None,
+            ShellAction::DebugRunToCursor(true),
+        ),
+    );
+    register(
+        cx,
+        spec("debug.resetFrame", "Reset Frame", Some("debugSessionPaused"), None, ShellAction::DebugResetFrame),
+    );
+    register(
+        cx,
+        spec(
+            "debug.smartStepInto",
+            "Smart Step Into",
+            Some("debugSessionPaused"),
+            None,
+            ShellAction::DebugSmartStepInto,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "debug.forceStepOver",
+            "Force Step Over",
+            Some("debugSessionPaused"),
+            None,
+            ShellAction::DebugForceStepOver,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "debug.stepOverInstruction",
+            "Step Over Instruction",
+            Some("debugSessionPaused"),
+            None,
+            ShellAction::DebugStepInstruction(StepKind::Over),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "debug.stepIntoInstruction",
+            "Step Into Instruction",
+            Some("debugSessionPaused"),
+            None,
+            ShellAction::DebugStepInstruction(StepKind::Into),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "debug.showExecutionPoint",
+            "Show Execution Point",
+            Some("debugSessionPaused"),
+            None,
+            ShellAction::DebugShowExecutionPoint,
+        ),
+    );
+    register(
+        cx,
+        spec("debug.jumpToSource", "Jump to Source", Some("debugSessionPaused"), None, ShellAction::DebugJumpToSource),
+    );
+    // The run-life cycle rows (actions.ts:836-1069, JVM and Flutter).
+    // reloadChangedClasses chains debug_redefine_classes, dumpThreads
+    // debug_jvm_thread_dump, hotReload/hotRestart the Dart ops,
+    // cancelHotSwap the pane's stop (TS aborts the compile the pane
+    // owns here).
+    register(
+        cx,
+        spec(
+            "debug.reloadChangedClasses",
+            "Reload Changed Classes",
+            Some("debugCanHotSwap"),
+            None,
+            ShellAction::DebugReloadChangedClasses,
+        ),
+    );
+    register(
+        cx,
+        spec("debug.dumpThreads", "Dump Threads", Some("debugHasJvmMemory"), None, ShellAction::DebugDumpThreads),
+    );
+    register(cx, spec("debug.hotReload", "Hot Reload", Some("debugSessionRunning"), None, ShellAction::DebugHotReload));
+    register(
+        cx,
+        spec("debug.hotRestart", "Hot Restart", Some("debugSessionRunning"), None, ShellAction::DebugHotRestart),
+    );
+    register(
+        cx,
+        spec(
+            "debug.cancelHotSwap",
+            "Cancel Hot Swap Build",
+            Some("debugHotSwapBuilding"),
+            None,
+            ShellAction::DebugCancelHotSwap,
+        ),
+    );
+    // The pane surfaces (actions.ts:1394 viewBreakpoints, the toolbar's
+    // dialog request; tabActions.ts:43-67 the session-tab rows over the
+    // pane's strip; actions.ts:1511 showToolWindow, hidden in TS).
+    register(cx, spec("debug.viewBreakpoints", "View Breakpoints…", None, None, ShellAction::DebugViewBreakpoints));
+    register(cx, spec("debug.closeTab", "Close Tab", None, None, ShellAction::DebugCloseTab));
+    register(cx, spec("debug.closeOtherTabs", "Close Other Tabs", None, None, ShellAction::DebugCloseOtherTabs));
+    register(cx, spec("debug.closeAllTabs", "Close All Tabs", None, None, ShellAction::DebugCloseAllTabs));
+    register(
+        cx,
+        hidden_chain("debug.showToolWindow", "Show Debug Tool Window", "projectOpen", ShellAction::DebugShowToolWindow),
+    );
+    // registered-inert rows. Each id exists so its preset binding and the
+    // palette resolve, nothing runs: the shell has no honest surface for
+    // the behavior, the group notice names the gap (the editor-inert
+    // block style, actions/mod.rs:1726).
+    // The five bridge ids (actions.ts:608-811): hidden agent/run-driven
+    // rows invoked by features/mcp and features/run through executeAction;
+    // the shell has no argument surface nor agent bridge to chain, so
+    // they register inert naming the gap.
+    register(cx, hidden_spec_when("debug.pluginStart", "Debug Plugin Configuration", "projectOpen"));
+    register(cx, hidden_spec_when("debug.startConfig", "Debug…", "projectOpen"));
+    register(cx, hidden_spec_when("debug.mcpStart", "Debug Configuration for an Agent", "projectOpen"));
+    register(cx, hidden_spec_when("debug.mcpSetBreakpoint", "Set a Breakpoint for an Agent", "projectOpen"));
+    register(cx, hidden_spec_when("debug.mcpRemoveBreakpoints", "Remove Breakpoints for an Agent", "projectOpen"));
+    register(cx, hidden_spec_when("debug.mcpFlushBreakpoints", "Flush Agent Breakpoints", "projectOpen"));
+    register(cx, hidden_spec_when("debug.attach", "Attach Debugger", "projectOpen"));
+    register(cx, hidden_spec_when("debug.jvmAttachReady", "Check the JVM Debugger", "projectOpen"));
+    register(cx, hidden_spec("debug.debugInBrowser", "Debug in Browser"));
+    // The JVM memory / heap / stream-trace family (actions.ts:853-991,
+    // 1450-1493): no memory view, heap snapshot store nor stream trace
+    // session exists in the shell to chain; the host ops
+    // (debug_jvm_memory_*, heap, stream trace) have no pane surface yet.
+    for (id, title, when) in [
+        ("debug.memory.refresh", "Refresh Memory View", Some("debugHasJvmMemory")),
+        ("debug.heap.capture", "Capture Heap Snapshot", Some("debugHasJvmMemory")),
+        ("debug.heap.open", "Open Heap Dump…", Some("projectOpen")),
+        ("debug.heap.saveDump", "Save Heap Dump As…", Some("debugHeapSnapshotCaptured")),
+        ("debug.memory.showInstances", "Show Instances", Some("debugSessionPaused")),
+        ("debug.memory.jumpToSource", "Jump to Source", Some("projectOpen")),
+        ("debug.memory.showReferrers", "Show Referrers", Some("debugSessionPaused")),
+        ("debug.memory.closeInstances", "Close Instances", None),
+        ("debug.startPageProfile", "Start CPU Profile", Some("debugHasJsPage && !debugPageProfiled")),
+        ("debug.stopPageProfile", "Stop CPU Profile", Some("debugPageProfiled")),
+        ("debug.openDevTools", "Open Flutter DevTools in Browser", Some("debugHasVmService")),
+        ("debug.refreshDevTools", "Refresh Flutter DevTools", Some("flutterDevTools")),
+        ("debug.refreshWidgetPreview", "Refresh Flutter Widget Preview", Some("flutterDevTools")),
+        ("debug.traceStreamChain", "Trace Stream Chain", Some("debugCanTraceStream")),
+        ("debug.streamTrace.stopRecording", "Stop Recording", Some("debugAnyStreamTracing")),
+        ("debug.streamTrace.abort", "Abort Operation…", Some("debugAnyStreamTracing")),
+    ] {
+        match when {
+            Some(when) => register(cx, hidden_spec_when(id, title, when)),
+            None => register(cx, hidden_spec(id, title)),
+        }
+    }
+    // The breakpoint variants and console/evaluate rows (actions.ts:1121,
+    // 1147, 1316-1405, 1435, 1493, 1504): the store has no temporary
+    // flag, the disassembly page, the variables/watches focus surfaces,
+    // the memory view, the focused-view history walk nor the value hint;
+    // forceStepInto registers beside them (DAP has no ignore-filters
+    // flag, the TS body is the adapter-filter report).
+    for (id, title, when) in [
+        ("debug.showDisassembly", "Show Disassembly", Some("debugSessionActive")),
+        ("debug.forceStepInto", "Force Step Into", Some("debugSessionPaused")),
+        ("debug.toggleTemporaryBreakpoint", "Toggle Temporary Line Breakpoint", None),
+        ("debug.toggleMethodBreakpoint", "Toggle Method Breakpoint", None),
+        ("debug.toggleFieldWatchpoint", "Toggle Field Watchpoint", None),
+        ("debug.muteBreakpoints", "Mute Breakpoints", None),
+        ("debug.viewMemory", "View Memory", Some("debugSessionActive")),
+        ("debug.browseConsoleHistory", "Browse Console History", Some("debugSessionActive")),
+        ("debug.quickEvaluate", "Quick Evaluate Expression", Some("debugSessionPaused && textEditorActive")),
+        ("debug.setValue", "Set Value…", Some("debugSessionPaused")),
+    ] {
+        match when {
+            Some(when) => register(cx, hidden_spec_when(id, title, when)),
+            None => register(cx, hidden_spec(id, title)),
+        }
+    }
+    // The session-tab pin (tabActions.ts:67): the pane's strip has no
+    // pinned state to toggle.
+    register(cx, hidden_spec("debug.pinTab", "Pin / Unpin Tab"));
     register(cx, spec("toolwindow.debug", "Debug", None, None, ShellAction::ActivateDebug));
     // agents.showToolWindow (index.ts:504-511: when projectOpen, title
     // "Agents"), the right stripe's tool window.
