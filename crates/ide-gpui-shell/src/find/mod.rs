@@ -163,7 +163,7 @@ pub enum SearchOutcome {
 
 /// Accumulator for the search event stream. Fold File events in, then Done.
 /// Plain data, unit-testable against a real stream.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SearchResults {
     pub groups: Vec<FileGroup>,
     pub outcome: Option<SearchOutcome>,
@@ -613,6 +613,28 @@ pub fn spawn_replace_preview(
     })
 }
 
+/// windowStore.ts FindTab: one search's live state, what a rerun replays
+/// and what closing/pinning keeps.
+#[derive(Clone, Default)]
+struct FindTab {
+    title: String,
+    pattern: String,
+    case_sensitive: bool,
+    whole_word: bool,
+    is_regex: bool,
+    scope: Option<SearchScope>,
+    results: SearchResults,
+    running: Option<RequestId>,
+    /// Kept when a new search runs (windowStore.ts pinned).
+    pinned: bool,
+    marks: ReplaceMarks,
+    selected: Option<(usize, usize)>,
+    replace_outcome: Option<ReplaceOutcome>,
+}
+
+/// windowStore.ts MAX_TABS.
+const MAX_FIND_TABS: usize = 8;
+
 /// Find in Files tool window: header input + toggles, streamed results,
 /// summary/cancel/error/loading states, match rows that open the file, and
 /// replace mode (Replace Selected / Replace All + confirm) per FindToolWindow.tsx.
@@ -622,8 +644,6 @@ pub struct FindToolWindow {
     case_sensitive: bool,
     whole_word: bool,
     is_regex: bool,
-    running: Option<RequestId>,
-    results: SearchResults,
     /// Drain task while a search runs; holds it so it is not dropped.
     _drain: Option<Task<()>>,
     focus_handle: FocusHandle,
@@ -635,10 +655,6 @@ pub struct FindToolWindow {
     replace_input: Entity<InputState>,
     /// FindInFiles.tsx s.preserveCase (the replace field's Aa toggle, Alt+E).
     preserve_case: bool,
-    /// Lead row, the reference's `selected`: what Replace Selected acts on.
-    selected: Option<(usize, usize)>,
-    /// replaceFlow.ts ReplaceMarks: excluded (⌫) and already-replaced usages.
-    marks: ReplaceMarks,
     replace_running: Option<RequestId>,
     _replace_drain: Option<Task<()>>,
     /// Replacing… done/total while a replace runs, FindToolWindow.tsx progress.
@@ -658,6 +674,11 @@ pub struct FindToolWindow {
     /// find.inPath's directory scope (the Find in Files popup's scope
     /// field, a SearchScope::Directory); None = project-wide.
     scope: Option<SearchScope>,
+    /// One tab per search (windowStore.ts tabs); index into `tabs`.
+    tabs: Vec<FindTab>,
+    active: Option<usize>,
+    /// One focus handle per rendered tab, so the strip is keyboard-navigable.
+    tab_focus_handles: Vec<FocusHandle>,
 }
 
 impl FindToolWindow {
@@ -711,8 +732,6 @@ impl FindToolWindow {
             case_sensitive: false,
             whole_word: false,
             is_regex: false,
-            running: None,
-            results: SearchResults::default(),
             _drain: None,
             focus_handle: cx.focus_handle(),
             // Toolbar toggles/buttons are DOM controls, tab stops in the
@@ -723,8 +742,6 @@ impl FindToolWindow {
             replace_mode: false,
             replace_input,
             preserve_case: false,
-            selected: None,
-            marks: ReplaceMarks::default(),
             replace_running: None,
             _replace_drain: None,
             replace_progress: None,
@@ -736,6 +753,9 @@ impl FindToolWindow {
             confirm_cancel_focus_handle: tabbable(cx),
             scroll_handle: ScrollHandle::new(),
             scope: None,
+            tabs: Vec::new(),
+            active: None,
+            tab_focus_handles: Vec::new(),
         };
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|this, cx| {
@@ -758,6 +778,176 @@ impl FindToolWindow {
         self.scope.as_ref()
     }
 
+    /// The active tab, activeUsageSearch's shape: the selected one, else
+    /// the last (windowStore.ts active fallback).
+    fn active_tab(&self) -> Option<&FindTab> {
+        self.active.and_then(|i| self.tabs.get(i)).or_else(|| self.tabs.last())
+    }
+
+    fn active_tab_mut(&mut self) -> Option<&mut FindTab> {
+        let index = self.active.filter(|&i| i < self.tabs.len()).unwrap_or(self.tabs.len().saturating_sub(1));
+        self.tabs.get_mut(index)
+    }
+
+    /// selectTab (FindTabs' onSelect): shows `index`'s search, restoring its
+    /// query into the header input and toggles so the reference's toolbar
+    /// edits the shown tab.
+    pub fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.active = Some(index);
+        self.sync_header_from_tab(index, window, cx);
+        self.sync_tab_focus_handles(cx);
+        cx.notify();
+    }
+
+    /// pinFindTab (windowStore.ts:114): kept when a new search runs.
+    pub fn toggle_pin_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.pinned = !tab.pinned;
+            cx.notify();
+        }
+    }
+
+    /// rerunFindTab (windowStore.ts:125): replays the tab's stored query.
+    pub fn rerun_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.active = Some(index);
+        self.sync_header_from_tab(index, window, cx);
+        self.run_search(window, cx);
+    }
+
+    /// rerunActiveFindTab (windowStore.ts:118): the selected tab's search.
+    pub fn rerun_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.active.or_else(|| self.tabs.len().checked_sub(1)) {
+            self.rerun_tab(index, window, cx);
+        }
+    }
+
+    /// closeFindTab (windowStore.ts:134): cancel the tab's in-flight search,
+    /// drop it, select the neighbour the reference picks, hide with the last.
+    pub fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        if let Some(request) = self.tabs[index].running.take() {
+            ipc::host(cx).cancel_request(request);
+        }
+        self.tabs.remove(index);
+        if self.active == Some(index) {
+            self.active = self.tabs.get(index).map(|_| index).or(self.tabs.len().checked_sub(1));
+        } else if let Some(active) = self.active.filter(|&a| a > index) {
+            self.active = Some(active - 1);
+        }
+        self.sync_tab_focus_handles(cx);
+        cx.notify();
+    }
+
+    /// Close every tab but the selected one (the tab menu's Close Others,
+    /// FindToolWindow.tsx:105).
+    pub fn close_other_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some(keep) = self.active else { return };
+        let host = ipc::host(cx);
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            if index != keep
+                && let Some(request) = tab.running.take()
+            {
+                host.cancel_request(request);
+            }
+        }
+        let keep_tab = self.tabs.get(keep).cloned();
+        self.tabs = keep_tab.into_iter().collect();
+        self.active = if self.tabs.is_empty() { None } else { Some(0) };
+        self.sync_tab_focus_handles(cx);
+        cx.notify();
+    }
+
+    /// The tabs list, (index, title, pinned), for tests and the strip.
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    /// Keeps one focus handle per tab (the toolbar button pattern).
+    fn sync_tab_focus_handles(&mut self, cx: &mut Context<Self>) {
+        if self.tab_focus_handles.len() != self.tabs.len() {
+            self.tab_focus_handles = (0..self.tabs.len()).map(|_| tabbable(cx)).collect();
+        }
+    }
+
+    pub fn active_tab_index(&self) -> Option<usize> {
+        self.active
+    }
+
+    /// Restores the header's input, toggles and scope from `index`'s tab
+    /// (the reference keeps one header per tab; the shell has one, so it
+    /// re-syncs on switch, FindTabView's keyed remount).
+    fn sync_header_from_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let pattern = tab.pattern.clone();
+        self.case_sensitive = tab.case_sensitive;
+        self.whole_word = tab.whole_word;
+        self.is_regex = tab.is_regex;
+        self.scope = tab.scope.clone();
+        self.query_input.update(cx, |input, cx| input.set_value(pattern, window, cx));
+    }
+
+    /// openInFindWindow's tab accounting (windowStore.ts:68-103): a new
+    /// search reuses the selected unpinned tab in place or appends, then the
+    /// overflow drops the earliest unpinned one past MAX_TABS.
+    fn push_or_reuse_tab(&mut self, cx: &mut Context<Self>) {
+        let title = self.pattern(cx);
+        let reused = match self.active.and_then(|i| self.tabs.get(i)) {
+            Some(tab) if !tab.pinned => self.active,
+            _ => None,
+        };
+        match reused {
+            Some(index) => {
+                if let Some(request) = self.tabs[index].running.take() {
+                    ipc::host(cx).cancel_request(request);
+                }
+                let pinned = self.tabs[index].pinned;
+                self.tabs[index] = FindTab { title, pinned, ..Default::default() };
+                self.active = Some(index);
+            }
+            None => {
+                self.tabs.push(FindTab { title, ..Default::default() });
+                self.active = Some(self.tabs.len() - 1);
+                while self.tabs.len() > MAX_FIND_TABS {
+                    // The earliest unpinned spare, not the selected one
+                    // unless it is the last option (windowStore.ts:85-94).
+                    let selected = self.active;
+                    let spare = self
+                        .tabs
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, tab)| !tab.pinned && Some(*index) != selected)
+                        .map(|(index, _)| index)
+                        .next()
+                        .or_else(|| self.tabs.iter().position(|tab| !tab.pinned))
+                        .unwrap_or(0);
+                    if let Some(request) = self.tabs[spare].running.take() {
+                        ipc::host(cx).cancel_request(request);
+                    }
+                    self.tabs.remove(spare);
+                    if let Some(active) = self.active {
+                        self.active = if active == spare {
+                            None
+                        } else {
+                            Some(active.saturating_sub(if active > spare { 1 } else { 0 }))
+                        };
+                    }
+                    if self.active.is_none() {
+                        self.active = self.tabs.len().checked_sub(1);
+                    }
+                }
+                self.sync_tab_focus_handles(cx);
+            }
+        }
+    }
+
     fn pattern(&self, cx: &Context<Self>) -> String {
         self.query_input.read(cx).value().to_string()
     }
@@ -770,20 +960,40 @@ impl FindToolWindow {
             // An empty pattern matches nothing the UI can show honestly; do
             // not start an op that reports every line's zero ranges.
             self.cancel_running(cx);
-            self.results = SearchResults::default();
+            if let Some(tab) = self.active_tab_mut() {
+                tab.results = SearchResults::default();
+                tab.running = None;
+            }
             cx.notify();
             return;
         }
-        self.cancel_running(cx);
-        self.results = SearchResults::default();
-        let request = ipc::next_request_id();
-        self.running = Some(request);
-        cx.notify();
-
         let query = match self.scope.clone() {
             Some(scope) => build_query_scoped(&pattern, self.case_sensitive, self.whole_word, self.is_regex, scope),
             None => build_query(&pattern, self.case_sensitive, self.whole_word, self.is_regex),
         };
+        self.push_or_reuse_tab(cx);
+        let Some(active) = self.active else { return };
+        // Snapshot the query into the tab so Rerun and header re-syncs replay it.
+        {
+            let tab = &mut self.tabs[active];
+            tab.pattern = pattern.clone();
+            tab.case_sensitive = self.case_sensitive;
+            tab.whole_word = self.whole_word;
+            tab.is_regex = self.is_regex;
+            tab.scope = self.scope.clone();
+            tab.title = pattern.clone();
+            if let Some(request) = tab.running.take() {
+                ipc::host(cx).cancel_request(request);
+            }
+            tab.results = SearchResults::default();
+            tab.selected = None;
+            tab.marks = ReplaceMarks::default();
+            tab.replace_outcome = None;
+        }
+        let request = ipc::next_request_id();
+        self.tabs[active].running = Some(request);
+        cx.notify();
+
         let queue: EventQueue = Arc::default();
         let search = spawn_search(cx, request, query, queue.clone());
         let drain = cx.spawn_in(window, async move |this, cx| {
@@ -791,20 +1001,21 @@ impl FindToolWindow {
             // Fold the drained events in on the UI side.
             let events: Vec<SearchEvent> = std::mem::take(&mut *queue.lock().unwrap());
             let _ = this.update_in(cx, move |find, _window, cx| {
+                let Some(tab) = find.tabs.get_mut(active) else { return };
                 for event in events {
                     match event {
-                        SearchEvent::File { file } => find.results.push_file(&file),
-                        SearchEvent::Done { summary } => find.results.complete(summary),
+                        SearchEvent::File { file } => tab.results.push_file(&file),
+                        SearchEvent::Done { summary } => tab.results.complete(summary),
                     }
                 }
-                if find.running == Some(request) {
-                    find.running = None;
-                    if find.results.outcome.is_none() {
+                if tab.running == Some(request) {
+                    tab.running = None;
+                    if tab.results.outcome.is_none() {
                         let failed = match result {
                             Ok(()) => "search ended without a result".to_string(),
                             Err(e) => e.to_string(),
                         };
-                        find.results.outcome = Some(SearchOutcome::Failed(failed));
+                        tab.results.outcome = Some(SearchOutcome::Failed(failed));
                     }
                 }
                 cx.notify();
@@ -816,16 +1027,19 @@ impl FindToolWindow {
     /// Cancels the in-flight request through the host, honestly: the Done
     /// event then reports cancelled, the streamed rows stay.
     fn cancel_search(&mut self, cx: &mut Context<Self>) {
-        if let Some(request) = self.running.take() {
+        let Some(tab) = self.active_tab_mut() else { return };
+        if let Some(request) = tab.running.take() {
             ipc::host(cx).cancel_request(request);
-            self.results.outcome = Some(SearchOutcome::Cancelled);
+            tab.results.outcome = Some(SearchOutcome::Cancelled);
             cx.notify();
         }
     }
 
     fn cancel_running(&mut self, cx: &App) {
-        if let Some(request) = self.running.take() {
-            ipc::host(cx).cancel_request(request);
+        for tab in &mut self.tabs {
+            if let Some(request) = tab.running.take() {
+                ipc::host(cx).cancel_request(request);
+            }
         }
     }
 
@@ -845,9 +1059,14 @@ impl FindToolWindow {
     /// Whether every listed usage still shows: false once the search hit its
     /// limit (st.markCount capped), the reference's `allInScope` gate.
     fn all_in_scope(&self) -> bool {
-        matches!(&self.results.outcome, Some(SearchOutcome::Complete { matches, files })
-            if *matches > 0 && *files > 0)
-            && self.results.running_total < self.results.total_matches()
+        match self.active_tab() {
+            Some(tab) => {
+                matches!(&tab.results.outcome, Some(SearchOutcome::Complete { matches, files })
+                    if *matches > 0 && *files > 0)
+                    && tab.results.running_total < tab.results.total_matches()
+            }
+            None => false,
+        }
     }
 
     /// The replace request's query half, rebuilt from the current toggles so
@@ -876,8 +1095,11 @@ impl FindToolWindow {
         let preserve_case = self.preserve_case;
         let pattern = query.pattern.clone();
         let is_regex = query.is_regex;
-        let targets =
-            if all_in_scope { skip_targets(&self.results.groups, &self.marks) } else { replace_targets(usages) };
+        let empty_groups: Vec<FileGroup> = Vec::new();
+        let empty_marks = ReplaceMarks::default();
+        let groups_now = self.active_tab().map(|t| &t.results.groups).unwrap_or(&empty_groups);
+        let marks_now = self.active_tab().map(|t| &t.marks).unwrap_or(&empty_marks);
+        let targets = if all_in_scope { skip_targets(groups_now, marks_now) } else { replace_targets(usages) };
         let requested = usages.len() as u32;
         // Owned copy for the 'static drain closure; the borrow can't escape.
         let usages: Vec<Usage> = usages.to_vec();
@@ -908,9 +1130,9 @@ impl FindToolWindow {
                             || may_match_line_break(&pattern, is_regex)
                             || summary.replacements < requested;
                         find.replace_outcome = Some(ReplaceOutcome::Done { text: summary_text(cx, &summary), rerun });
-                        if !rerun {
+                        if !rerun && let Some(tab) = find.active_tab_mut() {
                             for u in usages {
-                                find.marks.done.insert(u.key());
+                                tab.marks.done.insert(u.key());
                             }
                         }
                     }
@@ -933,12 +1155,12 @@ impl FindToolWindow {
 
     /// Replace Selected, FindToolWindow.tsx: the lead row's pending usages.
     fn replace_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let groups = &self.results.groups;
-        let Some((group_idx, row_idx)) = self.selected else { return };
-        let Some(group) = groups.get(group_idx) else { return };
+        let Some((group_idx, row_idx)) = self.active_tab().and_then(|tab| tab.selected) else { return };
+        let Some(tab) = self.active_tab() else { return };
+        let Some(group) = tab.results.groups.get(group_idx) else { return };
         let Some(row) = group.matches.get(row_idx) else { return };
         let usage = Usage { path: group.path.clone(), line: row.line, col: row.range.0 };
-        if self.marks.excluded.contains(&usage.key()) || self.marks.done.contains(&usage.key()) {
+        if tab.marks.excluded.contains(&usage.key()) || tab.marks.done.contains(&usage.key()) {
             return;
         }
         self.replace_usages(std::slice::from_ref(&usage), false, window, cx);
@@ -948,11 +1170,12 @@ impl FindToolWindow {
     /// or every match in the scope past the search's limit. IDEA asks first
     /// when the results span more than one file (FindInFiles.tsx:323).
     fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pending = pending_usages(&self.results.groups, &self.marks);
+        let Some(active_tab) = self.active_tab() else { return };
+        let pending = pending_usages(&active_tab.results.groups, &active_tab.marks);
+        let all_in_scope = self.all_in_scope();
         if pending.is_empty() || self.replace_running.is_some() {
             return;
         }
-        let all_in_scope = self.all_in_scope();
         let (_, files) = count_usages(&pending);
         if all_in_scope || files > 1 {
             self.confirm_replace_all = true;
@@ -965,7 +1188,7 @@ impl FindToolWindow {
     /// The confirm's Replace button, ReplaceAllConfirmation.tsx ok: "Replace".
     fn confirm_replace_all_ok(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_replace_all = false;
-        let pending = pending_usages(&self.results.groups, &self.marks);
+        let pending = self.active_tab().map(|tab| pending_usages(&tab.results.groups, &tab.marks)).unwrap_or_default();
         self.replace_usages(&pending, self.all_in_scope(), window, cx);
     }
 
@@ -981,12 +1204,13 @@ impl FindToolWindow {
 
     /// ⌫ on the lead row, FindToolWindow.tsx exclude (⌫): toggle its exclusion.
     fn exclude_selected(&mut self, cx: &mut Context<Self>) {
-        let Some((group_idx, row_idx)) = self.selected else { return };
-        let Some(group) = self.results.groups.get(group_idx) else { return };
+        let Some(tab) = self.active_tab_mut() else { return };
+        let Some((group_idx, row_idx)) = tab.selected else { return };
+        let Some(group) = tab.results.groups.get(group_idx) else { return };
         let Some(row) = group.matches.get(row_idx) else { return };
         let key = Usage { path: group.path.clone(), line: row.line, col: row.range.0 }.key();
-        if !self.marks.excluded.remove(&key) {
-            self.marks.excluded.insert(key);
+        if !tab.marks.excluded.remove(&key) {
+            tab.marks.excluded.insert(key);
         }
         cx.notify();
     }
@@ -995,14 +1219,15 @@ impl FindToolWindow {
     /// row's before/after through the replace_preview op and emits it for the
     /// shell's diff surface (not in this file).
     fn preview_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((group_idx, row_idx)) = self.selected else { return };
-        let Some(group) = self.results.groups.get(group_idx) else { return };
+        let Some(tab) = self.active_tab() else { return };
+        let Some((group_idx, row_idx)) = tab.selected else { return };
+        let Some(group) = tab.results.groups.get(group_idx) else { return };
         let Some(row) = group.matches.get(row_idx) else { return };
         let path = group.path.clone();
         let line = row.line;
         // The preview shows the lead row's file with its pending usages
         // replaced (replaceFlow.ts loadReplacePreview's `only`).
-        let usages = pending_usages(std::slice::from_ref(group), &self.marks);
+        let usages = pending_usages(std::slice::from_ref(group), &tab.marks);
         let only = if usages.is_empty() {
             None
         } else {
@@ -1045,7 +1270,7 @@ impl FindToolWindow {
                 // Replace is cancellable between files, replaceFlow.ts cancel.
                 ipc::host(cx).cancel_request(request);
                 cx.notify();
-            } else if self.running.is_some() {
+            } else if self.active_tab().is_some_and(|tab| tab.running.is_some()) {
                 self.cancel_search(cx);
             }
             return;
@@ -1109,7 +1334,7 @@ impl FindToolWindow {
             };
             row = row.child(button);
         }
-        if self.running.is_some() {
+        if self.active_tab().is_some_and(|tab| tab.running.is_some()) {
             let cancel_focus = self.cancel_focus_handle.clone();
             row = row.child(
                 div()
@@ -1142,7 +1367,8 @@ impl FindToolWindow {
         // Rerun (FindToolWindow.tsx:509-518's per-tab Rerun arm, this
         // pane's single search): re-runs the current pattern and toggles
         // once a search finished; hidden while one runs (Cancel owns it).
-        if self.running.is_none() && self.results.outcome.is_some() && !self.pattern(cx).trim().is_empty() {
+        let tab_state = self.active_tab().map(|tab| (tab.running.is_none(), tab.results.outcome.is_some()));
+        if tab_state.is_some_and(|(idle, done)| idle && done) && !self.pattern(cx).trim().is_empty() {
             row = row.child(
                 div()
                     .id("rerun-search")
@@ -1178,7 +1404,8 @@ impl FindToolWindow {
     /// matches×files plural variant).
     fn summary_line(&self, cx: &App) -> Option<String> {
         let tx = i18n::text_catalogs(cx);
-        match &self.results.outcome {
+        let outcome = self.active_tab().and_then(|tab| tab.results.outcome.clone());
+        match &outcome {
             Some(SearchOutcome::Complete { matches, files }) => {
                 let (m, f) = (matches.to_string(), files.to_string());
                 let (key, params) = match (*matches, *files) {
@@ -1192,9 +1419,113 @@ impl FindToolWindow {
             }
             Some(SearchOutcome::Cancelled) => Some(tx.tx("Cancelled", &[])),
             Some(SearchOutcome::Failed(message)) => Some(tx.tx("Search failed: {message}", &[("message", message)])),
-            None if self.running.is_some() => Some(tx.tx("Searching…", &[])),
+            None if self.active_tab().is_some_and(|tab| tab.running.is_some()) => Some(tx.tx("Searching…", &[])),
             None => None,
         }
+    }
+
+    /// FindTabs (FindToolWindow.tsx:71-110): one compact tab per search,
+    /// pin dot, close ✕ per tab. Selection re-syncs the header from the
+    /// tab's stored query (FindTabView's keyed remount on the TS side).
+    fn search_tabs(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let radius = IslandsTheme::RADIUS.small;
+        let tx = i18n::text_catalogs(cx);
+        if self.tab_focus_handles.len() != self.tabs.len() {
+            return div().id("find-tabs-placeholder").into_any_element();
+        }
+        let mut row = div()
+            .id("find-tabs")
+            .role(Role::TabList)
+            .aria_label(tx.tx("Searches", &[]))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .h(px(28.))
+            .overflow_x_scroll()
+            .border_b_1()
+            .border_color(theme.hairline());
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let active = self.active_tab_index() == Some(index);
+            let focus = self.tab_focus_handles[index].clone();
+            let mut el = div()
+                .id(SharedString::from(format!("find-tab-{index}")))
+                .role(Role::Tab)
+                .aria_label(tab.title.clone())
+                .aria_selected(active)
+                .track_focus(&focus)
+                .tab_index(0)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(spacing.one))
+                .h(px(20.))
+                .px(px(spacing.two))
+                .rounded(px(radius))
+                .text_color(if active { theme.ink() } else { theme.ink_secondary() })
+                .when(active, |el| {
+                    el.bg(theme.palette.bg_tab_selected).border_1().border_color(theme.palette.border_tab_selected)
+                })
+                .when(!active, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
+                .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                .on_click(cx.listener(move |find, _: &ClickEvent, window, cx| find.select_tab(index, window, cx)))
+                .on_key_down(cx.listener(move |find, event: &KeyDownEvent, window, cx| {
+                    if key_activates(event) {
+                        find.select_tab(index, window, cx);
+                    }
+                }))
+                .child(
+                    Label::new(tab.title.clone())
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .whitespace_nowrap(),
+                );
+            if tab.pinned {
+                // The pinned marker, Tabs.tsx's pin glyph: a plain dot here.
+                el = el.child(
+                    div()
+                        .id(SharedString::from(format!("find-tab-pin-{index}")))
+                        .w(px(6.))
+                        .h(px(6.))
+                        .rounded_full()
+                        .bg(theme.accent()),
+                );
+            }
+            // The close ✕, Tabs.tsx's tab close button; title from the aria
+            // pattern of the editor strip's close.
+            el = el.child(
+                div()
+                    .id(SharedString::from(format!("find-tab-close-{index}")))
+                    .role(Role::Button)
+                    .aria_label(tx.tx("Close Tab", &[]))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .w(px(16.))
+                    .h(px(16.))
+                    .rounded(px(radius))
+                    .text_color(theme.ink_muted())
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover).text_color(theme.ink()))
+                    .on_click(cx.listener(move |find, _event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        find.close_tab(index, cx);
+                    }))
+                    .on_key_down(cx.listener(move |find, _event: &KeyDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        find.close_tab(index, cx);
+                    }))
+                    .child(Label::new("\u{d7}").font_family(typography.font_ui).text_size(px(typography.fs_small))),
+            );
+            row = row.child(el);
+        }
+        row.into_any_element()
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1361,7 +1692,7 @@ impl FindToolWindow {
                 }
             }
         } else {
-            let text_color = match &self.results.outcome {
+            let text_color = match &self.active_tab().and_then(|tab| tab.results.outcome.clone()) {
                 Some(SearchOutcome::Failed(_)) => theme.danger(),
                 Some(SearchOutcome::Complete { matches, files }) if *matches == 0 && *files == 0 => theme.ink_faint(),
                 _ => theme.ink_muted(),
@@ -1374,8 +1705,9 @@ impl FindToolWindow {
         // FindToolWindow.tsx: `· N excluded` while usages are excluded; the
         // separator is punctuation, not copy, so only `{count} excluded`
         // goes through the catalog.
-        if !self.marks.excluded.is_empty() {
-            let count = self.marks.excluded.len().to_string();
+        let excluded_count = self.active_tab().map(|tab| tab.marks.excluded.len()).unwrap_or(0);
+        if excluded_count > 0 {
+            let count = excluded_count.to_string();
             row = row.child(
                 Label::new(format!(
                     "· {}",
@@ -1395,7 +1727,8 @@ impl FindToolWindow {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
-        let group = &self.results.groups[group_idx];
+        let empty: Vec<FileGroup> = Vec::new();
+        let group = &self.active_tab().map(|tab| &tab.results.groups).unwrap_or(&empty)[group_idx];
         let row = &group.matches[row_idx];
         let path = group.path.clone();
         let (from, to) = row.range;
@@ -1424,11 +1757,10 @@ impl FindToolWindow {
         let (matched, after) = rest.split_at((end_char - start_char).min(rest.len()));
         // The lead row, the reference's `selected`: Replace Selected acts on it
         // and it takes the selection wash (FTW.module.css .tree selection).
-        let is_selected = self.selected == Some((group_idx, row_idx));
-        let excluded =
-            self.marks.excluded.contains(&Usage { path: group.path.clone(), line: row.line, col: row.range.0 }.key());
-        let done =
-            self.marks.done.contains(&Usage { path: group.path.clone(), line: row.line, col: row.range.0 }.key());
+        let is_selected = self.active_tab().is_some_and(|tab| tab.selected == Some((group_idx, row_idx)));
+        let usage_key = Usage { path: group.path.clone(), line: row.line, col: row.range.0 }.key();
+        let excluded = self.active_tab().is_some_and(|tab| tab.marks.excluded.contains(&usage_key));
+        let done = self.active_tab().is_some_and(|tab| tab.marks.done.contains(&usage_key));
         div()
             .id(SharedString::from(format!("find-match-{group_idx}-{row_idx}")))
             .h(px(ROW_HEIGHT))
@@ -1446,7 +1778,9 @@ impl FindToolWindow {
             // replaced ones fade out until the re-search lands.
             .when(excluded || done, |el| el.opacity(0.5))
             .on_click(cx.listener(move |find, event: &ClickEvent, _window, cx| {
-                find.selected = Some((group_idx, row_idx));
+                if let Some(tab) = find.active_tab_mut() {
+                    tab.selected = Some((group_idx, row_idx));
+                }
                 // Cmd-click only selects (the tree's modifier click); a plain
                 // click still opens the file.
                 let cmd = matches!(event, ClickEvent::Mouse(m) if m.up.modifiers.platform);
@@ -1494,7 +1828,8 @@ impl FindToolWindow {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
-        let group = &self.results.groups[group_idx];
+        let empty: Vec<FileGroup> = Vec::new();
+        let group = &self.active_tab().map(|tab| &tab.results.groups).unwrap_or(&empty)[group_idx];
         div()
             .flex()
             .flex_col()
@@ -1536,7 +1871,9 @@ impl Render for FindToolWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
-        let body = if self.running.is_some() && self.results.groups.is_empty() {
+        let groups_len = self.active_tab().map(|tab| tab.results.groups.len()).unwrap_or(0);
+        let running = self.active_tab().is_some_and(|tab| tab.running.is_some());
+        let body = if running && groups_len == 0 {
             div()
                 .flex_1()
                 .p(px(IslandsTheme::SPACING.two))
@@ -1547,15 +1884,15 @@ impl Render for FindToolWindow {
                         .text_color(theme.ink_muted()),
                 )
                 .into_any_element()
-        } else if self.results.groups.is_empty() {
+        } else if groups_len == 0 {
             let tx = i18n::text_catalogs(cx);
-            let note = match &self.results.outcome {
+            let note = match &self.active_tab().and_then(|tab| tab.results.outcome.clone()) {
                 Some(SearchOutcome::Failed(message)) => message.clone(),
                 Some(SearchOutcome::Complete { .. }) => tx.tx("No matches", &[]),
                 Some(SearchOutcome::Cancelled) => tx.tx("Cancelled", &[]),
                 None => tx.tx("Type a query and press Enter to search the project", &[]),
             };
-            let color = match &self.results.outcome {
+            let color = match &self.active_tab().and_then(|tab| tab.results.outcome.clone()) {
                 Some(SearchOutcome::Failed(_)) => theme.danger(),
                 _ => theme.ink_muted(),
             };
@@ -1575,7 +1912,7 @@ impl Render for FindToolWindow {
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .children((0..self.results.groups.len()).map(|idx| self.group_rows(idx, cx)))
+                .children((0..groups_len).map(|idx| self.group_rows(idx, cx)))
                 .into_any_element()
         };
         // The replace action bar, FindToolWindow.tsx styles.replaceActions:
@@ -1593,6 +1930,7 @@ impl Render for FindToolWindow {
             .flex()
             .flex_col()
             .bg(theme.island())
+            .when(self.tabs.len() > 1, |el| el.child(self.search_tabs(cx)))
             .child(self.header(cx))
             .when(self.replace_mode, |el| el.child(self.replace_field(cx)))
             .child(self.summary_row(cx))
@@ -1719,22 +2057,24 @@ impl FindToolWindow {
                 cx,
             ));
         }
-        let selected_pending = self.selected.map(|(g, r)| {
-            let group = &self.results.groups[g];
-            let row = &group.matches[r];
-            Usage { path: group.path.clone(), line: row.line, col: row.range.0 }
+        let selected_pending = self.active_tab().and_then(|tab| {
+            let (g, r) = tab.selected?;
+            let group = tab.results.groups.get(g)?;
+            let row = group.matches.get(r)?;
+            Some(Usage { path: group.path.clone(), line: row.line, col: row.range.0 })
         });
         let selected_disabled = busy
-            || selected_pending
-                .as_ref()
-                .is_none_or(|u| self.marks.excluded.contains(&u.key()) || self.marks.done.contains(&u.key()));
+            || selected_pending.as_ref().is_none_or(|u| {
+                self.active_tab()
+                    .is_none_or(|tab| tab.marks.excluded.contains(&u.key()) || tab.marks.done.contains(&u.key()))
+            });
         // Preview opens the diff, FindToolWindow.tsx Preview (ghost, before
         // Replace Selected); the event's consumer lives in the shell.
         bar = bar.child(self.action_button(
             "find-replace-preview",
             "Preview",
             self.confirm_replace_focus_handle.clone(),
-            busy || self.selected.is_none(),
+            busy || self.active_tab().is_none_or(|tab| tab.selected.is_none()),
             move |find, window, cx| find.preview_replace(window, cx),
             cx,
         ));
@@ -1748,8 +2088,9 @@ impl FindToolWindow {
         ));
         // Replace All waits for the search to finish (FindToolWindow.tsx:
         // st.status === "searching" disables it).
-        let all_pending = pending_usages(&self.results.groups, &self.marks);
-        let all_disabled = busy || all_pending.is_empty() || self.running.is_some();
+        let all_pending =
+            self.active_tab().map(|tab| pending_usages(&tab.results.groups, &tab.marks)).unwrap_or_default();
+        let all_disabled = busy || all_pending.is_empty() || self.active_tab().is_some_and(|tab| tab.running.is_some());
         bar = bar.child(self.action_button(
             "find-replace-all",
             "Replace All",
@@ -1768,7 +2109,7 @@ impl FindToolWindow {
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS.dialog;
-        let pending = pending_usages(&self.results.groups, &self.marks);
+        let pending = self.active_tab().map(|tab| pending_usages(&tab.results.groups, &tab.marks)).unwrap_or_default();
         let (usages, files) = count_usages(&pending);
         let all_in_scope = self.all_in_scope();
         let question = if all_in_scope {
@@ -1865,7 +2206,7 @@ impl FindToolWindow {
                             .text_color(theme.ink_faint()),
                         )
                     })
-                    .when(!self.marks.excluded.is_empty(), |el| {
+                    .when(self.active_tab().is_some_and(|tab| !tab.marks.excluded.is_empty()), |el| {
                         el.child(
                             Label::new(i18n::text_catalogs(cx).tx("Excluded usages are skipped.", &[]))
                                 .font_family(typography.font_ui)

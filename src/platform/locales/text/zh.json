@@ -13167,5 +13167,9 @@
   "Python executable or virtualenv folder:": "Python 可执行文件或 virtualenv 目录：",
   "Target: {path}": "目标：{path}",
   "Add a folder…": "添加文件夹…",
-  "No settings found": "未找到设置"
+  "No settings found": "未找到设置",
+  "No problems in the current file": "当前文件没有问题",
+  "Problems scope": "问题范围",
+  "TODO scope": "TODO 范围",
+  "Usage searches": "用法搜索"
 }

@@ -7273,5 +7273,9 @@
   "Force Step Into": "Force Step Into",
   "Force Step Over": "Force Step Over",
   "Smart Step Into": "Smart Step Into",
-  "Force Run to Cursor": "Force Run to Cursor"
+  "Force Run to Cursor": "Force Run to Cursor",
+  "Problems scope": "Problems scope",
+  "TODO scope": "TODO scope",
+  "No problems in the current file": "No problems in the current file",
+  "Usage searches": "Usage searches"
 }
