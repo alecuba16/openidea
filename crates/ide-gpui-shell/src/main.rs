@@ -155,6 +155,28 @@ struct Shell {
     run_chooser: Option<Entity<ide_gpui_shell::run::chooser::ConfigChooserOverlay>>,
     /// Where the chooser anchors (below the titlebar Run widget).
     run_chooser_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The statusbar Show-more popup (StatusBar.tsx's Popup): hidden right
+    /// widgets while the bar overflows.
+    statusbar_more_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    statusbar_more_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The indent widget's menu (StatusItems.tsx IndentStatus's Menu):
+    /// space widths, the Tab row, Configure Indents…
+    indent_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    indent_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// Live background tasks (tasks.ts's store): IdeEvent::Task folds here,
+    /// workbench.tasks paints from it. (id, cancellable-observed).
+    tasks: std::sync::Arc<std::sync::Mutex<Vec<statusbar::BackgroundTaskInfo>>>,
+    /// The overflow pass's current hidden right widgets (id, localized
+    /// title), the more popup's rows.
+    statusbar_more_hidden: Vec<(&'static str, String)>,
+    /// RunWidget.tsx's More Actions popup (the shell owns it like the
+    /// VCS fallback menu).
+    run_more_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    run_more_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// GearButton.tsx's menu (gearMenuItems): the rows the shell's
+    /// registry can run today.
+    gear_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    gear_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// The trust dialog (project-trust/index.tsx TrustDialog), shown over
     /// the workbench when the boot project is undecided.
     trust_overlay: Option<Entity<TrustOverlay>>,
@@ -3299,7 +3321,46 @@ impl Shell {
                 shell.open_branches_popup(window, cx);
             });
         });
-        [("vcs.statusBranch", branch)].into()
+        let shell_for_indent = cx.entity().downgrade();
+        let indent: statusbar::StatusbarClick = std::rc::Rc::new(move |event, window, cx| {
+            let at = gpui_kit::Point { x: event.position().x, y: event.position().y };
+            let _ = shell_for_indent.update(cx, |shell: &mut Shell, cx| {
+                shell.open_indent_menu(at, window, cx);
+            });
+        });
+        // workbench.tasks click (TaskStatus's BarButton): the tasks popup
+        // carries the same rows, so the widget routes through it.
+        let shell_for_tasks = cx.entity().downgrade();
+        let tasks: statusbar::StatusbarClick = std::rc::Rc::new(move |event, window, cx| {
+            let at = gpui_kit::Point { x: event.position().x, y: event.position().y };
+            let _ = shell_for_tasks.update(cx, |shell: &mut Shell, cx| {
+                shell.open_statusbar_more_popup(at, window, cx);
+            });
+        });
+        [("vcs.statusBranch", branch), ("editor.indent", indent), ("workbench.tasks", tasks)].into()
+    }
+
+    /// The indent widgets' feed: the effective editor settings' tab size /
+    /// spaces mode (StatusItems.tsx reads the active meta's indent; the
+    /// shell has no per-file override yet, so the global value feeds it).
+    fn statusbar_indent(&self, cx: &Context<Self>) -> Option<statusbar::IndentState> {
+        let settings = settings_get_global(&ide_gpui::platform::ipc::host(cx));
+        Some(statusbar::IndentState {
+            tab_size: settings.editor.tab_size,
+            insert_spaces: settings.editor.insert_spaces,
+        })
+    }
+
+    /// One right widget's current label, for the more popup's rows.
+    fn statusbar_widget_text(&self, id: &str, cx: &Context<Self>) -> Option<String> {
+        let tasks = self.tasks.lock().map(|t| t.clone()).unwrap_or_default();
+        let data = match &self.state {
+            ShellState::Ready { status, .. } => std::mem::take(&mut *status.clone()),
+            _ => statusbar::StatusData::default(),
+        }
+        .with_tasks(tasks)
+        .with_indent(self.statusbar_indent(cx));
+        statusbar::widget_registry().into_iter().find(|w| w.id == id).and_then(|w| statusbar::widget_text(&w, &data))
     }
 
     /// The titlebar's right widgets (mainToolbar.ts resolveToolbar's right
@@ -3456,18 +3517,219 @@ impl Shell {
         } else {
             return widgets;
         };
+        let shell_for_chooser = shell.clone();
         widgets.push(TitlebarWidget {
             id: "titlebar-run",
             label: run_label,
             tooltip: Some(tx.tx("Select Run/Debug Configuration…", &[])),
             chevron: true,
             on_click: std::rc::Rc::new(move |_, window, cx| {
-                let _ = shell.update(cx, |shell: &mut Shell, cx| {
+                let _ = shell_for_chooser.update(cx, |shell: &mut Shell, cx| {
                     shell.open_run_chooser(window, cx);
                 });
             }),
         });
+        // RunWidget.tsx's inline buttons: Run and Debug start the selected
+        // config (run.run / run.debug), Stop ends the live session
+        // (run.stop). The TS gates them on a selection and live state;
+        // the actions carry the same when-clauses, so the buttons stay
+        // enabled and the dispatch no-ops without one.
+        let shell_for_start = shell.clone();
+        widgets.push(TitlebarWidget {
+            id: "titlebar-run-start",
+            label: "▶".to_string(),
+            tooltip: Some(tx.tx("Run", &[])),
+            chevron: false,
+            on_click: std::rc::Rc::new(move |_, _window, cx| {
+                let _ = shell_for_start.update_in(cx, |shell: &mut Shell, window, cx| {
+                    shell.run_titlebar_run_action("run.run", window, cx);
+                });
+            }),
+        });
+        let shell_for_debug = shell.clone();
+        widgets.push(TitlebarWidget {
+            id: "titlebar-run-debug",
+            label: "◈".to_string(),
+            tooltip: Some(tx.tx("Debug", &[])),
+            chevron: false,
+            on_click: std::rc::Rc::new(move |_, _window, cx| {
+                let _ = shell_for_debug.update_in(cx, |shell: &mut Shell, window, cx| {
+                    shell.run_titlebar_run_action("run.debug", window, cx);
+                });
+            }),
+        });
+        let shell_for_stop = shell.clone();
+        widgets.push(TitlebarWidget {
+            id: "titlebar-run-stop",
+            label: "■".to_string(),
+            tooltip: Some(tx.tx("Stop", &[])),
+            chevron: false,
+            on_click: std::rc::Rc::new(move |_, _window, cx| {
+                let _ = shell_for_stop.update_in(cx, |shell: &mut Shell, window, cx| {
+                    shell.run_titlebar_run_action("run.stop", window, cx);
+                });
+            }),
+        });
+        // RunWidget.tsx's More Actions (moreItems): the config family's
+        // non-inline rows.
+        let shell_for_more = shell.clone();
+        widgets.push(TitlebarWidget {
+            id: "titlebar-run-more",
+            label: "⋯".to_string(),
+            tooltip: Some(tx.tx("More Actions", &[])),
+            chevron: false,
+            on_click: std::rc::Rc::new(move |event, window, cx| {
+                let at = gpui_kit::Point { x: event.position().x, y: event.position().y };
+                let _ = shell_for_more.update(cx, |shell: &mut Shell, cx| {
+                    shell.open_run_more_menu(at, window, cx);
+                });
+            }),
+        });
+        // GearButton.tsx (gearMenuItems): the gear opens the rows the
+        // shell's registry can run today (theme/keymap submenus and the
+        // customize entries stay deferred until those actions exist).
+        let shell_for_gear = shell.clone();
+        widgets.push(TitlebarWidget {
+            id: "titlebar-gear",
+            label: "⚙".to_string(),
+            tooltip: Some(tx.tx("Settings", &[])),
+            chevron: false,
+            on_click: std::rc::Rc::new(move |event, window, cx| {
+                let at = gpui_kit::Point { x: event.position().x, y: event.position().y };
+                let _ = shell_for_gear.update(cx, |shell: &mut Shell, cx| {
+                    shell.open_gear_menu(at, window, cx);
+                });
+            }),
+        });
         widgets
+    }
+
+    /// GearButton.tsx's menu (gearMenuItems): the rows the shell's
+    /// registry can run today.
+    fn open_gear_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.gear_menu.is_some() {
+            self.gear_menu = None;
+            cx.notify();
+            return;
+        }
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let rows: Vec<(&'static str, String)> = [
+            ("runAnything.show", tx.tx("Run Anything…", &[]).to_string()),
+            ("file.projectStructure", tx.tx("Project Structure…", &[]).to_string()),
+            ("file.settings", tx.tx("Settings…", &[]).to_string()),
+        ]
+        .into();
+        let weak = cx.entity().downgrade();
+        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            let mut menu = menu;
+            for (id, label) in rows {
+                let weak = weak.clone();
+                let id = id.to_string();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, cx| {
+                    let _ = weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                        shell.gear_menu = None;
+                        let id = id.clone();
+                        shell.run_titlebar_run_action_owned(id, window, cx);
+                    });
+                }));
+            }
+            menu
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.gear_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.gear_menu = Some(menu);
+        self.gear_menu_at = position;
+        cx.notify();
+    }
+
+    /// A Run-widget inline button's dispatch (run.run / run.debug /
+    /// run.stop): the same path a keymap binding takes, errors land in
+    /// the balloon stack like run_titlebar_vcs_action's.
+    fn run_titlebar_run_action(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot()).unwrap_or_default();
+        if let Err(e) = ide_gpui::platform::actions::execute_action(cx, id, &ctx) {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Error,
+                &i18n::text_catalogs(cx).tx("Command failed", &[]),
+                Some(e.to_string()),
+            );
+            self.refresh_balloons(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// RunWidget.tsx's More Actions menu (moreItems): the rows the shell's
+    /// registry can run today.
+    fn open_run_more_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.run_more_menu.is_some() {
+            self.run_more_menu = None;
+            cx.notify();
+            return;
+        }
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let rows: Vec<(&'static str, String)> = [
+            ("run.runContext", tx.tx("Run Context Configuration", &[]).to_string()),
+            ("run.debugContext", tx.tx("Debug Context Configuration", &[]).to_string()),
+            ("run.editConfigs", tx.tx("Edit Configurations…", &[]).to_string()),
+            ("run.reloadConfigs", tx.tx("Reload Configurations", &[]).to_string()),
+        ]
+        .into();
+        let weak = cx.entity().downgrade();
+        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            let mut menu = menu;
+            for (id, label) in rows {
+                let weak = weak.clone();
+                let id = id.to_string();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, cx| {
+                    let _ = weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                        shell.run_more_menu = None;
+                        let id = id.clone();
+                        shell.run_titlebar_run_action_owned(id, window, cx);
+                    });
+                }));
+            }
+            menu
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.run_more_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.run_more_menu = Some(menu);
+        self.run_more_menu_at = position;
+        cx.notify();
+    }
+
+    /// [`Self::run_titlebar_run_action`] for owned ids (menu rows carry
+    /// String ids from the loop).
+    fn run_titlebar_run_action_owned(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot()).unwrap_or_default();
+        if let Err(e) = ide_gpui::platform::actions::execute_action(cx, &id, &ctx) {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Error,
+                &i18n::text_catalogs(cx).tx("Command failed", &[]),
+                Some(e.to_string()),
+            );
+            self.refresh_balloons(window, cx);
+        }
+        cx.notify();
     }
 
     /// The titlebar VCS widget's click (BranchWidget.tsx:171-172): on a
@@ -3555,6 +3817,157 @@ impl Shell {
             );
             self.refresh_balloons(window, cx);
         }
+        cx.notify();
+    }
+
+    /// The statusbar Show-more popup (StatusBar.tsx:192-231): one row per
+    /// hidden right widget, running its click behaviour (the widgets keep
+    /// their ids, so the popup reuses the bar's click map).
+    fn open_statusbar_more_popup(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.statusbar_more_menu.is_some() {
+            self.statusbar_more_menu = None;
+            cx.notify();
+            return;
+        }
+        let clicks = self.statusbar_clicks(cx);
+        let labels: Vec<(&'static str, String)> = self
+            .statusbar_more_hidden
+            .iter()
+            .map(|(id, title)| {
+                let label = self
+                    .statusbar_widget_text(id, cx)
+                    .map(|text| format!("{title}: {text}"))
+                    .unwrap_or_else(|| title.clone());
+                (*id, label)
+            })
+            .collect();
+        let weak = cx.entity().downgrade();
+        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            let mut menu = menu;
+            for (id, label) in labels {
+                let Some(click) = clicks.get(id).cloned() else { continue };
+                let weak = weak.clone();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |event, _window, cx| {
+                    let _ = weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                        shell.statusbar_more_menu = None;
+                        cx.notify();
+                        click(event, window, cx);
+                    });
+                }));
+            }
+            menu
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.statusbar_more_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.statusbar_more_menu = Some(menu);
+        self.statusbar_more_menu_at = position;
+        cx.notify();
+    }
+
+    /// The indent widget's menu (StatusItems.tsx IndentStatus): space
+    /// widths, the Tab row (both settings_set), Configure Indents… opens
+    /// the settings dialog's Code Style page (file.settings).
+    fn open_indent_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.indent_menu.is_some() {
+            self.indent_menu = None;
+            cx.notify();
+            return;
+        }
+        let Some(statusbar::IndentState { tab_size, insert_spaces }) = self.statusbar_indent(cx) else {
+            return;
+        };
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let weak = cx.entity().downgrade();
+        let spaces = |width: u32| {
+            if width == 1 {
+                tx.tx("{width} space", &[("width", &width.to_string())])
+            } else {
+                tx.tx("{width} spaces", &[("width", &width.to_string())])
+            }
+        };
+        let tab_label = tx.tx("Tab ({tabSize})", &[("tabSize", &tab_size.to_string())]);
+        let mut widths: Vec<u32> = vec![2, 4, 8];
+        if insert_spaces && !widths.contains(&tab_size) {
+            widths.push(tab_size);
+            widths.sort_unstable();
+        }
+        let mut choices: Vec<(String, u32, bool)> = widths.into_iter().map(|w| (spaces(w), w, true)).collect();
+        choices.push((tab_label.clone(), tab_size, false));
+        let configure = tx.tx("Configure Indents…", &[]);
+        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            let mut menu = menu;
+            for (label, size, spaces) in choices {
+                let weak = weak.clone();
+                let checked =
+                    spaces && size == tab_size && insert_spaces || !spaces && !insert_spaces && size == tab_size;
+                menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(move |_, _window, cx| {
+                    let _ = weak.update(cx, |shell: &mut Shell, cx| {
+                        shell.indent_menu = None;
+                        shell.commit_indent(size, spaces, cx);
+                        cx.notify();
+                    });
+                }));
+            }
+            menu = menu.item(PopupMenuItem::separator());
+            let weak = weak.clone();
+            menu = menu.item(PopupMenuItem::new(configure).on_click(move |_, _window, cx| {
+                let _ = weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                    shell.indent_menu = None;
+                    shell.open_settings_page(ide_gpui_shell::settings::model::PageId::Editor, window, cx);
+                    cx.notify();
+                });
+            }));
+            menu
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.indent_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.indent_menu = Some(menu);
+        self.indent_menu_at = position;
+        cx.notify();
+    }
+
+    /// Writes editor.tabSize / editor.insertSpaces (Global scope, the same
+    /// settings_set route the row pages take) and refreshes the widgets
+    /// that read them.
+    fn commit_indent(&mut self, tab_size: u32, insert_spaces: bool, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        runtime.spawn_blocking(move || {
+            let _ = ide_host::ops::project::settings_set(
+                &host,
+                WindowRegistry::MAIN,
+                SettingsScope::Global,
+                "editor.tabSize".to_owned(),
+                tab_size.to_string(),
+            );
+            let _ = ide_host::ops::project::settings_set(
+                &host,
+                WindowRegistry::MAIN,
+                SettingsScope::Global,
+                "editor.insertSpaces".to_owned(),
+                insert_spaces.to_string(),
+            );
+        });
         cx.notify();
     }
 
@@ -15326,6 +15739,22 @@ impl Render for Shell {
                         let at = self.run_chooser_at;
                         this.child(div().id("run-chooser-anchor").absolute().top(at.y).left(at.x).child(chooser))
                     })
+                    .when_some(self.statusbar_more_menu.clone(), |this, menu| {
+                        let at = self.statusbar_more_menu_at;
+                        this.child(div().id("statusbar-more-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
+                    .when_some(self.indent_menu.clone(), |this, menu| {
+                        let at = self.indent_menu_at;
+                        this.child(div().id("indent-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
+                    .when_some(self.run_more_menu.clone(), |this, menu| {
+                        let at = self.run_more_menu_at;
+                        this.child(div().id("run-more-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
+                    .when_some(self.gear_menu.clone(), |this, menu| {
+                        let at = self.gear_menu_at;
+                        this.child(div().id("gear-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
                     .when_some(self.balloon_stack.clone(), |this, balloons| this.child(balloons))
                     .child(
                         div()
@@ -15350,13 +15779,56 @@ impl Render for Shell {
                             ),
                     );
                 let statusbar_clicks = self.statusbar_clicks(cx);
+                // StatusBar.tsx's overflow pass: right widgets that don't
+                // fit move into the Show-more button. The budget is the
+                // bar's inner width minus the left column's labels
+                // (StatusBar.tsx subtracts the rendered hosts); the port
+                // measures every visible right label the same way.
+                let overrides = settings_get_global(&ide_gpui::platform::ipc::host(cx)).appearance.status_bar_widgets;
+                let tasks_snapshot = self.tasks.lock().map(|t| t.clone()).unwrap_or_default();
+                let status_snapshot =
+                    (**status).clone().with_tasks(tasks_snapshot).with_indent(self.statusbar_indent(cx));
+                let measures = statusbar::right_widget_measures(window, &status_snapshot, &overrides, theme.clone());
+                let gap = spacing.two;
+                let left_width = statusbar::left_widget_width(window, &status_snapshot, &overrides, theme.clone());
+                let available =
+                    f32::from(window.bounds().size.width) - (spacing.two + spacing.half) * 2.0 - left_width - gap;
+                let overflow_ids = statusbar::overflowing_widget_ids(&measures, available, gap, 24.0);
+                let hidden: Vec<(&'static str, String)> = measures
+                    .iter()
+                    .filter(|(id, _, _)| overflow_ids.contains(id))
+                    .map(|(id, _, _)| {
+                        let title = statusbar::widget_registry()
+                            .into_iter()
+                            .find(|w| w.id == *id)
+                            .and_then(|w| w.title)
+                            .map(|t| ide_gpui::platform::i18n::text_catalogs(cx).tx(t, &[]).to_string())
+                            .unwrap_or_else(|| (*id).to_string());
+                        (*id, title)
+                    })
+                    .collect();
+                self.statusbar_more_hidden = hidden.clone();
+                let overflow = (!hidden.is_empty()).then(|| {
+                    let shell = cx.entity().downgrade();
+                    statusbar::StatusbarOverflow {
+                        hidden,
+                        more_label: ide_gpui::platform::i18n::text_catalogs(cx).tx("Show more", &[]).to_string(),
+                        on_more: std::rc::Rc::new(move |event, window, cx| {
+                            let at = gpui_kit::Point { x: event.position().x, y: event.position().y };
+                            let _ = shell.update(cx, |shell: &mut Shell, cx| {
+                                shell.open_statusbar_more_popup(at, window, cx);
+                            });
+                        }),
+                    }
+                });
                 let workbench = workbench.child(statusbar::status_bar_with_menu(
-                    theme,
-                    status,
-                    &ide_gpui::platform::ipc::host(cx),
+                    theme.clone(),
                     window,
-                    cx,
+                    &status_snapshot,
+                    &ide_gpui::platform::ipc::host(cx),
+                    &overrides,
                     statusbar_clicks,
+                    overflow,
                 ));
                 workbench.into_any_element()
             }
@@ -16376,6 +16848,34 @@ fn main() {
                                 }
                             }),
                         );
+                    // workbench.tasks (tasks.ts upsertTask over IdeEvent::Task,
+                    // tag "task"): the same queue/notify drain as "notify";
+                    // the fold replaces the task's row (done drops it on the
+                    // next drain, mirroring removeTask's DONE_LINGER sweep).
+                    type TaskQueue = Arc<Mutex<Vec<statusbar::BackgroundTaskInfo>>>;
+                    let task_pending: TaskQueue = Arc::default();
+                    let task_handler_pending = task_pending.clone();
+                    let task_wake = Arc::new(tokio::sync::Notify::new());
+                    let task_handler_wake = task_wake.clone();
+                    let _task_events = cx
+                        .global::<ipc::EventBus>()
+                        .subscribe(
+                            WindowRegistry::MAIN,
+                            "task",
+                            Arc::new(move |event: &IdeEvent| {
+                                if let IdeEvent::Task { id, title, message, fraction, done, cancellable } = event {
+                                    task_handler_pending.lock().unwrap().push(statusbar::BackgroundTaskInfo {
+                                        id: id.0,
+                                        title: title.clone(),
+                                        message: message.clone(),
+                                        fraction: *fraction,
+                                        done: *done,
+                                        cancellable: *cancellable,
+                                    });
+                                    task_handler_wake.notify_one();
+                                }
+                            }),
+                        );
                     let shell = Shell {
                         theme: ide_gpui::platform::theme::theme(cx).clone(),
                         state: ShellState::Opening,
@@ -16397,6 +16897,16 @@ fn main() {
                         edit_configs: None,
             run_chooser: None,
             run_chooser_at: gpui_kit::Point { x: gpui_kit::Pixels::ZERO, y: gpui_kit::Pixels::ZERO },
+            statusbar_more_menu: None,
+            statusbar_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            indent_menu: None,
+            indent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            tasks: std::sync::Arc::default(),
+            statusbar_more_hidden: Vec::new(),
+            run_more_menu: None,
+            run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            gear_menu: None,
+            gear_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             scratch_chooser: None,
                         recent_projects_popup: None,
                         scratch_recent: Vec::new(),
@@ -16564,6 +17074,30 @@ fn main() {
                                     ide_gpui_shell::notifications::notify(level, &title, body);
                                 }
                                 shell.refresh_balloons(window, cx);
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
+                    // The "task" fold loop (workbench.tasks): each queued update
+                    // replaces its row in the shell's task list, done rows drop
+                    // on the fold, the bar repaints off the next render.
+                    let task_drain_pending = task_pending.clone();
+                    let task_drain_wake = task_wake.clone();
+                    cx.spawn(async move |this, cx| {
+                        loop {
+                            task_drain_wake.notified().await;
+                            let batch: Vec<_> = std::mem::take(&mut *task_drain_pending.lock().unwrap());
+                            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                                let Ok(mut tasks) = shell.tasks.lock() else { return };
+                                for task in batch {
+                                    match tasks.iter_mut().find(|t| t.id == task.id) {
+                                        Some(row) => *row = task,
+                                        None if !task.done => tasks.push(task),
+                                        None => {}
+                                    }
+                                }
+                                tasks.retain(|t| !t.done);
                                 cx.notify();
                             });
                         }
@@ -17276,6 +17810,16 @@ mod tests {
             edit_configs: None,
             run_chooser: None,
             run_chooser_at: gpui_kit::Point { x: gpui_kit::Pixels::ZERO, y: gpui_kit::Pixels::ZERO },
+            statusbar_more_menu: None,
+            statusbar_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            indent_menu: None,
+            indent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            tasks: std::sync::Arc::default(),
+            statusbar_more_hidden: Vec::new(),
+            run_more_menu: None,
+            run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            gear_menu: None,
+            gear_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             trust_overlay: None,
             prompt_dialog: None,
             conflicts_dialog: None,

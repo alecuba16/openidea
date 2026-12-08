@@ -28,7 +28,7 @@ pub const STATUSBAR_HEIGHT: f32 = 30.0;
 pub const WIDGET_VISIBILITY_KEY: &str = "appearance.statusBarWidgets";
 
 /// What the bar renders. `None` means the widget is omitted, never faked.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct StatusData {
     pub project: String,
     /// The primary repository's branch; `None` = no repository, and
@@ -49,6 +49,32 @@ pub struct StatusData {
     /// Whether the open document is read-only; `None` = no editor open
     /// (ReadOnlyStatus hides without meta there too).
     pub read_only: Option<bool>,
+    /// The open document's indent (StatusItems.tsx IndentStatus's
+    /// meta.indent); `None` = no editor open, the widget hides.
+    pub indent: Option<IndentState>,
+    /// Live background tasks (workbench.tasks, upsertTask's store);
+    /// empty = the widget hides.
+    pub tasks: Vec<BackgroundTaskInfo>,
+}
+
+/// StatusItems.tsx IndentStatus's `{ tabSize, insertSpaces }`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndentState {
+    pub tab_size: u32,
+    pub insert_spaces: bool,
+}
+
+/// One background task (tasks.ts BackgroundTask) as the bar and its
+/// popup render it; `fraction` is `None` when indeterminate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BackgroundTaskInfo {
+    pub id: u32,
+    pub title: String,
+    pub message: Option<String>,
+    pub fraction: Option<f32>,
+    pub done: bool,
+    /// cancelTask's gate: only cancellable tasks get the stop button.
+    pub cancellable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +93,8 @@ impl StatusData {
             encoding: None,
             language: None,
             read_only: None,
+            indent: None,
+            tasks: Vec::new(),
         }
     }
 
@@ -89,6 +117,18 @@ impl StatusData {
         self.encoding = encoding;
         self.language = language;
         self.read_only = read_only;
+        self
+    }
+
+    /// The indent widget's feed (StatusItems.tsx IndentStatus).
+    pub fn with_indent(mut self, indent: Option<IndentState>) -> Self {
+        self.indent = indent;
+        self
+    }
+
+    /// The background-tasks widget's feed (workbench.tasks, TaskStatus).
+    pub fn with_tasks(mut self, tasks: Vec<BackgroundTaskInfo>) -> Self {
+        self.tasks = tasks;
         self
     }
 }
@@ -157,6 +197,13 @@ pub fn widget_registry() -> Vec<StatusWidget> {
         // no plain language widget, the data exists on every document);
         // untitled, always on and unlisted like app.projectName.
         StatusWidget::new("app.language", None, true, WidgetAlign::Right),
+        // workbench.tasks (activate.ts:92, right priority 0): the current
+        // background task's title + progress; untitled in TS (no title),
+        // always on and data-fed (no tasks = hidden).
+        StatusWidget::new("workbench.tasks", None, true, WidgetAlign::Right),
+        // editor.indent (editor/core/index.ts:134-139, right priority 50,
+        // title "Indentation", IndentStatus).
+        StatusWidget::new("editor.indent", Some("Indentation"), true, WidgetAlign::Right),
     ]
 }
 
@@ -191,8 +238,35 @@ pub fn widget_text(widget: &StatusWidget, data: &StatusData) -> Option<String> {
         "editor.encoding" => data.encoding.clone().filter(|s| !s.is_empty()),
         "editor.readOnly" => data.read_only.filter(|ro| *ro).map(|_| "Read-only".to_string()),
         "app.language" => data.language.clone().filter(|s| !s.is_empty()),
+        "editor.indent" => indent_label(data),
+        "workbench.tasks" => task_label(data),
         _ => None,
     }
+}
+
+/// StatusItems.tsx IndentStatus's label: "N spaces" ("1 space" when one)
+/// while inserting spaces, else "Tab (N)".
+pub fn indent_label(data: &StatusData) -> Option<String> {
+    let indent = data.indent?;
+    if indent.insert_spaces { Some(spaces_label(indent.tab_size)) } else { Some(format!("Tab ({})", indent.tab_size)) }
+}
+
+/// TS's `spaces` helper (StatusItems.tsx:683).
+fn spaces_label(width: u32) -> String {
+    if width == 1 { "1 space".to_string() } else { format!("{width} spaces") }
+}
+
+/// TaskStatus (StatusBar.tsx:324): the current task's title, a +N when
+/// more are running. The message rides the tooltip.
+pub fn task_label(data: &StatusData) -> Option<String> {
+    let running: Vec<_> = data.tasks.iter().filter(|t| !t.done).collect();
+    let current = running.iter().find(|t| t.fraction.is_some()).or_else(|| running.first())?;
+    let mut label = current.title.clone();
+    let more = running.len().saturating_sub(1);
+    if more > 0 {
+        label.push_str(&format!(" +{more}"));
+    }
+    Some(label)
 }
 
 /// StatusItems.tsx EOL_LABEL: lf = "LF", crLf = "CRLF", cr = "CR".
@@ -259,8 +333,18 @@ fn widget_tooltip(widget: &StatusWidget, data: &StatusData) -> Option<&'static s
         // ReadOnlyStatus: the lock's action label (the widget only shows
         // while read-only, so the tooltip is always "Make file writable").
         "editor.readOnly" if data.read_only == Some(true) => Some("Make file writable"),
+        // IndentStatus: "Indentation".
+        "editor.indent" if indent_label(data).is_some() => Some("Indentation"),
         _ => None,
     }
+}
+
+/// The task widget's tooltip (StatusBar.tsx:332): the current task's
+/// message, else its title. Dynamic text, resolved at paint.
+fn task_tooltip(data: &StatusData) -> Option<String> {
+    let running: Vec<_> = data.tasks.iter().filter(|t| !t.done).collect();
+    let current = running.iter().find(|t| t.fraction.is_some()).or_else(|| running.first())?;
+    Some(current.message.clone().unwrap_or_else(|| current.title.clone()))
 }
 
 /// The bar's painted text, the labels a render with these overrides would
@@ -339,23 +423,71 @@ fn is_widget_visible_by_id(inner: &std::sync::Arc<ide_host::Host>, id: &str) -> 
     widget_registry().into_iter().find(|w| w.id == id).map(|w| is_widget_visible(&w, &overrides)).unwrap_or(false)
 }
 
+/// overflowingStatusItems (StatusBar.tsx:43-60): right widgets that
+/// don't fit in `available` px move into the overflow button
+/// (`more_width` wide); the lowest priorities overflow first, each item
+/// takes one `gap`. Measured widths: (id, priority, width).
+pub fn overflowing_widget_ids(
+    items: &[(&'static str, i32, f32)],
+    available: f32,
+    gap: f32,
+    more_width: f32,
+) -> Vec<&'static str> {
+    let shown: Vec<_> = items.iter().filter(|(_, _, width)| *width > 0.0).collect();
+    let mut total: f32 = shown.iter().map(|(_, _, w)| w + gap).sum();
+    if total <= available {
+        return Vec::new();
+    }
+    let budget = available - more_width - gap;
+    let mut ordered = shown;
+    ordered.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
+    let mut out = Vec::new();
+    for (id, _, width) in ordered {
+        if total <= budget {
+            break;
+        }
+        out.push(*id);
+        total -= width + gap;
+    }
+    out
+}
+
 /// A click the widget's shell owner runs (TitlebarClick's pattern): the
 /// bar stays renderable without a Shell context, the closure carries
 /// whatever opening the popup needs.
 pub type StatusbarClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// The bar's overflow and popup wiring (StatusBar.tsx:192-231): the
+/// hidden right widgets' rows for the more popup, and the more button's
+/// click. `None` = no overflow this frame (the button hides).
+pub struct StatusbarOverflow {
+    /// The hidden widgets in bar order: (id, localized title).
+    pub hidden: Vec<(&'static str, String)>,
+    /// The localized "Show more" label (the bar has no App to resolve it).
+    pub more_label: String,
+    /// The more button's click (toggles the popup).
+    #[allow(clippy::type_complexity)]
+    pub on_more: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+}
+
 /// Renders the strip. Widgets come from the registry filtered by the
 /// visibility map; a widget whose data is `None` this frame is skipped too.
 /// `clicks` carries per-id click handlers; a widget with one renders as a
 /// button, without one it stays a plain label (the port's pre-wave-3 look).
+/// `overflow`, when given, renders the Show-more button and hides the
+/// widgets it lists (its rows live in the popup the shell owns).
 pub fn status_bar(
     theme: Theme,
+    _window: &mut Window,
     data: &StatusData,
     overrides: &BTreeMap<String, bool>,
     clicks: Option<&BTreeMap<&'static str, StatusbarClick>>,
+    overflow: Option<StatusbarOverflow>,
 ) -> Stateful<Div> {
     let typography = Theme::TYPOGRAPHY;
     let spacing = Theme::SPACING;
+    let hidden_ids: Vec<&'static str> =
+        overflow.as_ref().map(|o| o.hidden.iter().map(|(id, _)| *id).collect()).unwrap_or_default();
     let mut left = div().id("status-left").flex().items_center().gap(px(spacing.two));
     let mut right = div().id("status-right").flex().items_center().gap(px(spacing.two));
     for widget in widget_registry() {
@@ -365,39 +497,45 @@ pub fn status_bar(
         let Some(text) = widget_text(&widget, data) else {
             continue;
         };
-        let label = Label::new(text)
+        let label = Label::new(text.clone())
             .font_family(typography.font_ui)
             .text_size(px(typography.fs_ui))
             .text_color(theme.ink_muted());
         // Per-widget tooltip (StatusBar.tsx BarButton tooltip): the text goes
         // through the catalog at show time, so the locale follows the app.
-        let tooltip = widget_tooltip(&widget, data).map(|tip| {
-            move |window: &mut Window, cx: &mut App| {
+        type Tip = Box<dyn Fn(&mut Window, &mut App) -> gpui_kit::gpui::AnyView + 'static>;
+        let tooltip: Option<Tip> = widget_tooltip(&widget, data).map(|tip| {
+            Box::new(move |window: &mut Window, cx: &mut App| {
                 let text = crate::platform::i18n::text_catalogs(cx).tx(tip, &[]);
                 Tooltip::new(text).build(window, cx)
-            }
+            }) as Tip
         });
+        let tooltip = if widget.id == "workbench.tasks" {
+            task_tooltip(data).map(|tip| {
+                Box::new(move |window: &mut Window, cx: &mut App| Tooltip::new(tip.clone()).build(window, cx)) as Tip
+            })
+        } else {
+            tooltip
+        };
         let Some(click) = clicks.and_then(|map| map.get(widget.id).cloned()) else {
             // No click handler: the plain label the bar always painted,
             // wrapped in a stateless trigger when a tooltip applies.
+            let node = match tooltip {
+                Some(tip) => div().id(widget.id).child(label).tooltip(tip).into_any_element(),
+                None => label.into_any_element(),
+            };
             match widget.align {
-                WidgetAlign::Left => {
-                    left = left.child(match tooltip {
-                        Some(tip) => div().id(widget.id).child(label).tooltip(tip).into_any_element(),
-                        None => label.into_any_element(),
-                    })
-                }
+                WidgetAlign::Left => left = left.child(node),
                 WidgetAlign::Right => {
-                    right = right.child(match tooltip {
-                        Some(tip) => div().id(widget.id).child(label).tooltip(tip).into_any_element(),
-                        None => label.into_any_element(),
-                    })
+                    if !hidden_ids.contains(&widget.id) {
+                        right = right.child(node);
+                    }
                 }
             }
             continue;
         };
-        // vcs.statusBranch (BranchWidget.tsx:108-133): the widget is a
-        // button that opens the branches popup, not a bare label.
+        // BranchWidget.tsx:108-133 / IndentStatus: the widget is a button
+        // that opens a popup, not a bare label.
         let mut button = div()
             .id(widget.id)
             .role(gpui_kit::gpui::accesskit::Role::Button)
@@ -415,8 +553,47 @@ pub fn status_bar(
         let button = button.child(label);
         match widget.align {
             WidgetAlign::Left => left = left.child(button),
-            WidgetAlign::Right => right = right.child(button),
+            WidgetAlign::Right => {
+                if !hidden_ids.contains(&widget.id) {
+                    right = right.child(button);
+                }
+            }
         }
+    }
+    // Show more (StatusBar.tsx:196-210): the overflow button renders only
+    // while something is hidden.
+    if let Some(overflow) = &overflow
+        && !overflow.hidden.is_empty()
+    {
+        let on_more = overflow.on_more.clone();
+        let overflow_label = overflow.more_label.clone();
+        let tip = {
+            move |window: &mut Window, cx: &mut App| {
+                let text = crate::platform::i18n::text_catalogs(cx).tx("Show more", &[]);
+                Tooltip::new(text).build(window, cx)
+            }
+        };
+        right = right.child(
+            div()
+                .id("statusbar-show-more")
+                .role(gpui_kit::gpui::accesskit::Role::Button)
+                .tab_index(0)
+                .aria_label(overflow_label)
+                .flex()
+                .items_center()
+                .h(px(STATUSBAR_HEIGHT - spacing.one - spacing.one))
+                .px(px(spacing.one))
+                .rounded(px(Theme::RADIUS.toolbar_button))
+                .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                .on_click(move |event: &ClickEvent, window, cx| on_more(event, window, cx))
+                .tooltip(tip)
+                .child(
+                    Label::new("⋯")
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink_muted()),
+                ),
+        );
     }
     div()
         .id("status-bar")
@@ -429,22 +606,112 @@ pub fn status_bar(
         .child(div().id("status-spacer").flex_1())
         .child(right)
 }
+/// The bar's right-widget widths for the overflow pass (StatusBar.tsx's
+/// measured hosts): one (id, priority, width) per visible, data-fed right
+/// widget. The shell calls this with the painted texts to run
+/// [`overflowing_widget_ids`] against its own width budget.
+pub fn right_widget_measures(
+    window: &mut Window,
+    data: &StatusData,
+    overrides: &BTreeMap<String, bool>,
+    theme: Theme,
+) -> Vec<(&'static str, i32, f32)> {
+    let typography = Theme::TYPOGRAPHY;
+    widget_registry()
+        .into_iter()
+        .filter(|widget| widget.align == WidgetAlign::Right)
+        .filter(|widget| is_widget_visible(widget, overrides))
+        .filter_map(|widget| {
+            let text = widget_text(&widget, data)?;
+            let style = window.text_style();
+            let font = style.font();
+            let run = gpui_kit::gpui::TextRun {
+                len: text.len().max(1),
+                font: font.clone(),
+                color: theme.ink_muted(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = window.text_system().shape_line(
+                gpui_kit::gpui::SharedString::from(text),
+                px(typography.fs_ui),
+                &[run],
+                None,
+            );
+            let priority =
+                RIGHT_WIDGET_PRIORITIES.iter().find(|(id, _)| *id == widget.id).map(|(_, p)| *p).unwrap_or(50);
+            Some((widget.id, priority, f32::from(shaped.width())))
+        })
+        .collect()
+}
+
+/// The reference's right-side priorities (orderStatusItems sorts by them,
+/// activate.ts / editor/core/index.ts / features/vcs/index.ts).
+const RIGHT_WIDGET_PRIORITIES: [(&str, i32); 7] = [
+    ("workbench.tasks", 0),
+    ("editor.caret", 20),
+    ("editor.lineEnding", 30),
+    ("editor.encoding", 40),
+    ("editor.indent", 50),
+    ("editor.readOnly", 55),
+    ("vcs.statusBranch", 60),
+];
+
+/// The left column's total width: each visible left widget's label plus
+/// one gap per label (StatusBar.tsx sums the rendered left hosts' min
+/// widths and gaps for the overflow budget).
+pub fn left_widget_width(
+    window: &mut Window,
+    data: &StatusData,
+    overrides: &BTreeMap<String, bool>,
+    theme: Theme,
+) -> f32 {
+    let typography = Theme::TYPOGRAPHY;
+    let spacing = Theme::SPACING;
+    widget_registry()
+        .into_iter()
+        .filter(|widget| widget.align == WidgetAlign::Left)
+        .filter(|widget| is_widget_visible(widget, overrides))
+        .filter_map(|widget| {
+            let text = widget_text(&widget, data)?;
+            let style = window.text_style();
+            let run = gpui_kit::gpui::TextRun {
+                len: text.len().max(1),
+                font: style.font().clone(),
+                color: theme.ink_muted(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = window.text_system().shape_line(
+                gpui_kit::gpui::SharedString::from(text),
+                px(typography.fs_ui),
+                &[run],
+                None,
+            );
+            Some(f32::from(shaped.width()) + spacing.two)
+        })
+        .sum()
+}
+
 /// The bar with its right-click toggle menu wired (StatusBar.tsx:170-174:
 /// the footer's onContextMenu opens statusBarMenu). The host handle lives
 /// in the menu rows' click closures, so a click persists the flip.
 /// `clicks` feeds [`status_bar`]'s per-widget buttons (vcs.statusBranch's
-/// branches popup today).
+/// branches popup, editor.indent's menu today). `overflow`, when given,
+/// carries the Show-more wiring the shell measured.
 pub fn status_bar_with_menu(
     theme: Theme,
+    window: &mut Window,
     data: &StatusData,
     host: &std::sync::Arc<ide_host::Host>,
-    _window: &mut Window,
-    _cx: &mut App,
+    overrides: &BTreeMap<String, bool>,
     clicks: BTreeMap<&'static str, StatusbarClick>,
+    overflow: Option<StatusbarOverflow>,
 ) -> impl IntoElement {
-    let overrides = settings_get_global(host).appearance.status_bar_widgets;
-    let rows = context_menu_rows(host, &overrides);
-    status_bar(theme, data, &overrides, Some(&clicks)).context_menu(move |menu, _, _| {
+    let rows = context_menu_rows(host, overrides);
+    status_bar(theme, window, data, overrides, Some(&clicks), overflow).context_menu(move |menu, _, _| {
         let mut menu = menu;
         for row in &rows {
             menu = menu.item(row.menu_item());
@@ -512,6 +779,8 @@ mod tests {
                 "editor.encoding",
                 "editor.readOnly",
                 "app.language",
+                "workbench.tasks",
+                "editor.indent",
             ]
         );
         // Defaults match the reference declarations.
@@ -523,9 +792,11 @@ mod tests {
         assert!(!branch.default_visible);
         assert_eq!(branch.title, Some("Git Branch"));
         // editor/core/index.ts:117-145: the document widgets ship default-on.
-        for id in ["editor.lineEnding", "editor.encoding", "editor.readOnly"] {
+        for id in ["editor.lineEnding", "editor.encoding", "editor.readOnly", "editor.indent"] {
             assert!(registry_widget(id).default_visible, "{id}");
         }
+        // workbench.tasks is untitled (activate.ts:92 has no title).
+        assert!(registry_widget("workbench.tasks").title.is_none());
     }
 
     #[test]
@@ -556,7 +827,7 @@ mod tests {
         // statusBarMenu: titled widgets in bar order, checked = visible.
         let overrides = [("vcs.statusBranch".to_string(), true)].into();
         let rows = widget_menu_rows(&overrides);
-        assert_eq!(rows.len(), 5, "untitled widgets are not listed");
+        assert_eq!(rows.len(), 6, "untitled widgets are not listed");
         assert_eq!(rows[0], ("editor.caret", "Line:Column Number", true));
         assert_eq!(rows[1], ("vcs.statusBranch", "Git Branch", true));
     }
@@ -593,9 +864,8 @@ mod tests {
     /// Honest skips, reference widgets with no port data source (registry of
     /// the reference: contributions.ts StatusItemContribution, each feature's
     /// registerStatusItem):
-    /// - workbench.tasks / workbench.info: no background-task engine or
-    ///   transient status bus in the port yet.
-    /// - editor.breadcrumbs, editor.indent: no host ops feed these.
+    /// - workbench.info: no transient status bus in the port yet.
+    /// - editor.breadcrumbs: no host op feeds it.
     /// - editor-lsp.usagesStatus, agents.status, macros.recording,
     ///   mcp.background, code-insight.servers, remote.*: features absent.
     /// - perf.memory: no memory HUD in the port.
@@ -625,19 +895,86 @@ mod tests {
     #[test]
     fn honest_skips_are_documented() {}
 
-    fn noop_click(_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut App) {}
+    #[test]
+    fn indent_label_matches_the_reference_forms() {
+        let spaces = StatusData::new("proj", None).with_indent(Some(IndentState { tab_size: 4, insert_spaces: true }));
+        assert_eq!(indent_label(&spaces).as_deref(), Some("4 spaces"));
+        let one = StatusData::new("proj", None).with_indent(Some(IndentState { tab_size: 1, insert_spaces: true }));
+        assert_eq!(indent_label(&one).as_deref(), Some("1 space"));
+        let tabs = StatusData::new("proj", None).with_indent(Some(IndentState { tab_size: 8, insert_spaces: false }));
+        assert_eq!(indent_label(&tabs).as_deref(), Some("Tab (8)"));
+        // No editor: the widget stays hidden.
+        assert_eq!(indent_label(&data(None)), None);
+    }
 
     #[test]
-    fn status_bar_accepts_widget_clicks() {
-        // Wave 3: the render takes the click map without changing the
-        // painted text; the harness cannot click, so the shape is the
-        // seam's contract (a widget id maps to one handler).
-        let theme = Theme::light();
+    fn task_label_shows_the_current_task_and_more_count() {
+        let task = |title: &str, done: bool| BackgroundTaskInfo {
+            id: 1,
+            title: title.to_string(),
+            message: None,
+            fraction: Some(0.5),
+            done,
+            cancellable: true,
+        };
+        let one = StatusData::new("proj", None).with_tasks(vec![task("Indexing", false)]);
+        assert_eq!(task_label(&one).as_deref(), Some("Indexing"));
+        let two = StatusData::new("proj", None).with_tasks(vec![task("Indexing", false), task("Scanning", false)]);
+        assert_eq!(task_label(&two).as_deref(), Some("Indexing +1"));
+        // Only finished tasks: the widget hides (TaskStatus returns null).
+        let done = StatusData::new("proj", None).with_tasks(vec![task("Done", true)]);
+        assert_eq!(task_label(&done), None);
+    }
+
+    #[test]
+    fn overflowing_widget_ids_move_the_lowest_priority_first() {
+        // StatusBar.test.tsx's shape: caret (priority 1 in the test there,
+        // the reference's 20 here) overflows before enc.
+        let items = [("editor.caret", 20, 40.0), ("editor.encoding", 40, 50.0)];
+        // Everything fits: nothing overflows.
+        assert!(overflowing_widget_ids(&items, 200.0, 4.0, 24.0).is_empty());
+        // Narrow: caret (lowest priority) moves into the more button and
+        // the rest fits (budget 66 after the button, total 54 once caret
+        // drops).
+        assert_eq!(overflowing_widget_ids(&items, 90.0, 4.0, 24.0), vec!["editor.caret"]);
+        // Nothing fits: both overflow, lowest priority first.
+        let out = overflowing_widget_ids(&items, 10.0, 4.0, 24.0);
+        assert_eq!(out, vec!["editor.caret", "editor.encoding"]);
+    }
+
+    fn noop_click(_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut App) {}
+
+    struct StatusHarness(StatusData, BTreeMap<&'static str, StatusbarClick>, Option<StatusbarOverflow>);
+
+    impl gpui_kit::gpui::Render for StatusHarness {
+        fn render(&mut self, window: &mut Window, cx: &mut gpui_kit::gpui::Context<Self>) -> impl IntoElement {
+            let theme = crate::platform::theme::theme(cx).clone();
+            let overrides = BTreeMap::new();
+            let data = self.0.clone();
+            let clicks = self.1.clone();
+            let overflow = self.2.take();
+            status_bar(theme, window, &data, &overrides, Some(&clicks), overflow)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn status_bar_accepts_widget_clicks_and_overflow(cx: &mut gpui_kit::TestAppContext) {
+        // Wave 3's seam contract (a widget id maps to one handler) plus
+        // the Show-more wiring: the bar renders with a click map and a
+        // non-empty hidden list without touching the painted text.
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::platform::theme::init(cx, crate::platform::theme::Theme::light());
+        });
         let data = StatusData::new("proj", Some(BranchState::On("main".into())));
-        let overrides = [("vcs.statusBranch".to_string(), true)].into();
         let clicks: BTreeMap<&'static str, StatusbarClick> =
             [("vcs.statusBranch", std::rc::Rc::new(noop_click) as StatusbarClick)].into();
-        let bar = status_bar(theme, &data, &overrides, Some(&clicks));
-        let _ = bar;
+        let overflow = StatusbarOverflow {
+            hidden: vec![("editor.indent", "Indentation".to_string())],
+            more_label: "Show more".to_string(),
+            on_more: std::rc::Rc::new(noop_click),
+        };
+        let (_, cx) = cx.add_window_view(move |_, _| StatusHarness(data, clicks, Some(overflow)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 }

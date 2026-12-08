@@ -4756,6 +4756,7 @@
   "Run Anything": "运行任何内容",
   "{group} could not run {line}": "{group} 无法运行 {line}",
   "Run Anything…": "运行任何内容…",
+  "Reload Configurations": "重新加载配置",
   "Run a command, configuration or goal": "运行命令、配置或目标",
   "Run Anything entries": "“运行任何内容”条目",
   "Press Enter to run the command in the project directory": "按 Enter 在项目目录中运行命令",
