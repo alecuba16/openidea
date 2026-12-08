@@ -445,6 +445,29 @@ _browser slots), dialogs_render, panels (working copies format check
   pre-existing (agent_automations pair plus scheduled_runs, both
   failing in pre-session a1-nav logs too, ide-sdk virtualenv). Shell
   suite fully green. Round-2 quorum V/W/X vs cb1a6e8e5 PENDING.
+  EDITOR CERTIFIED 122/122 (2026-12-08, round-2 unanimous): fresh
+  reviewers V (buffalo, TS-side route), W (butterfly, shell-first
+  route), X (badger, keymap-first route) all returned PASS at
+  122/122, each reconciling the denominator independently (V:
+  TS enumeration 122; W: registry 122 equals TS boundary 122,
+  both-direction diff empty; X: keymap 99 bound ids all resolve
+  plus TS route 149 raw minus 27 exclusions equals 122). 0 MISSING,
+  0 BROKEN CHAIN. Real/inert split variance recorded (W 69/53,
+  X about 74/48, inside the same 122 REGISTERED total). Rulings on
+  flagged items (fold-round2.md): inlineCompletion.next/previous
+  placeholder-with-notice stands per marks precedent (first
+  candidate if a later round wants stricter honesty);
+  closeReadOnlyTabs honest approximation stands; editor.gotoLine
+  overlay rides navigate.gotoLine. Path corrections for the record:
+  presets.json lives in ide-gpui (86 dead of 107 missing plus 13
+  already-registered equals 99 bound, X's 99/23 is full-scope);
+  NotFound arm at ide-gpui actions.rs:398, not a shell dispatch.rs.
+  Round history: basis 15/122 (S/T/U plus ox diff), fix lane 1
+  44a11bf7f merged cb1a6e8e5, round-2 unanimous PASS. Status:
+  single-area directive (EDITOR) COMPLETE; Editor cadence
+  disarmed. Scoreboard: VCS 230/230, Run 62/62, Editor 122/122.
+  NEXT: USER decides the next area (database 73, debugger 69) —
+  no new area started unilaterally.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
