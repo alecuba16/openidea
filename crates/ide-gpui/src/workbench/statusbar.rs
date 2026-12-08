@@ -13,6 +13,7 @@ use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::gpui::{App, Div, IntoElement, Stateful, Window};
 use gpui_kit::{InteractiveElement, ParentElement, Styled, div, px};
 use ide_host::ops::project::{settings_get_global, settings_set};
+use ide_text::LineEnding;
 use ide_workspace::settings::SettingsScope;
 use std::collections::BTreeMap;
 
@@ -35,6 +36,17 @@ pub struct StatusData {
     /// editor open, the Ln/Col widget is omitted (StatusBar.tsx hides it
     /// without an editor too).
     pub caret: Option<(u32, u32)>,
+    /// The open document's line ending, editor.lineEnding's data
+    /// (StatusItems.tsx LineEndingStatus); `None` = no editor open.
+    pub line_ending: Option<LineEnding>,
+    /// The open document's encoding label, editor.encoding's data
+    /// (StatusItems.tsx EncodingStatus); `None` = no editor open.
+    pub encoding: Option<String>,
+    /// The open document's language display name; `None` = no editor open.
+    pub language: Option<String>,
+    /// Whether the open document is read-only; `None` = no editor open
+    /// (ReadOnlyStatus hides without meta there too).
+    pub read_only: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,12 +57,36 @@ pub enum BranchState {
 
 impl StatusData {
     pub fn new(project: impl Into<String>, branch: Option<BranchState>) -> Self {
-        Self { project: project.into(), branch, caret: None }
+        Self {
+            project: project.into(),
+            branch,
+            caret: None,
+            line_ending: None,
+            encoding: None,
+            language: None,
+            read_only: None,
+        }
     }
 
     /// Caret readout for the bar; `None` keeps the widget hidden.
     pub fn with_caret(mut self, caret: Option<(u32, u32)>) -> Self {
         self.caret = caret;
+        self
+    }
+
+    /// The open-document widgets' feed (line ending, encoding, language,
+    /// read-only); `None` fields keep their widgets hidden.
+    pub fn with_document(
+        mut self,
+        line_ending: Option<LineEnding>,
+        encoding: Option<String>,
+        language: Option<String>,
+        read_only: Option<bool>,
+    ) -> Self {
+        self.line_ending = line_ending;
+        self.encoding = encoding;
+        self.language = language;
+        self.read_only = read_only;
         self
     }
 }
@@ -104,6 +140,21 @@ pub fn widget_registry() -> Vec<StatusWidget> {
         // (features/vcs/branchesPopupState.ts:12), right side priority 60
         // (features/vcs/index.ts:141).
         StatusWidget::new("vcs.statusBranch", Some("Git Branch"), false, WidgetAlign::Right),
+        // editor.lineEnding, title "Line Separator", right priority 30
+        // (editor/core/index.ts:117-121); hidden without an editor like the
+        // caret (data-fed visibility, not preference).
+        StatusWidget::new("editor.lineEnding", Some("Line Separator"), true, WidgetAlign::Right),
+        // editor.encoding, title "File Encoding", right priority 40
+        // (editor/core/index.ts:125-129).
+        StatusWidget::new("editor.encoding", Some("File Encoding"), true, WidgetAlign::Right),
+        // editor.readOnly, title "Read-only Attribute", right priority 55
+        // (editor/core/index.ts:141-145); the TS widget paints a lock icon,
+        // the port paints the localized label.
+        StatusWidget::new("editor.readOnly", Some("Read-only Attribute"), true, WidgetAlign::Right),
+        // Port-only: the open document's language name (the reference has
+        // no plain language widget, the data exists on every document);
+        // untitled, always on and unlisted like app.projectName.
+        StatusWidget::new("app.language", None, true, WidgetAlign::Right),
     ]
 }
 
@@ -134,8 +185,22 @@ pub fn widget_text(widget: &StatusWidget, data: &StatusData) -> Option<String> {
         "app.projectName" => Some(data.project.clone()).filter(|s| !s.is_empty()),
         "editor.caret" => caret_label(data),
         "vcs.statusBranch" => branch_label(data),
+        "editor.lineEnding" => line_ending_label(data),
+        "editor.encoding" => data.encoding.clone().filter(|s| !s.is_empty()),
+        "editor.readOnly" => data.read_only.filter(|ro| *ro).map(|_| "Read-only".to_string()),
+        "app.language" => data.language.clone().filter(|s| !s.is_empty()),
         _ => None,
     }
+}
+
+/// StatusItems.tsx EOL_LABEL: lf = "LF", crLf = "CRLF", cr = "CR".
+/// `None` keeps the widget hidden (no editor open).
+pub fn line_ending_label(data: &StatusData) -> Option<String> {
+    data.line_ending.map(|le| match le {
+        LineEnding::Lf => "LF".to_string(),
+        LineEnding::CrLf => "CRLF".to_string(),
+        LineEnding::Cr => "CR".to_string(),
+    })
 }
 
 /// The caret label, 1-based "X:Y" like the reference bar (the kit
@@ -355,7 +420,18 @@ mod tests {
     #[test]
     fn registry_covers_exactly_the_widgets_the_port_feeds() {
         let ids: Vec<_> = widget_registry().iter().map(|w| w.id).collect();
-        assert_eq!(ids, vec!["app.projectName", "editor.caret", "vcs.statusBranch"]);
+        assert_eq!(
+            ids,
+            vec![
+                "app.projectName",
+                "editor.caret",
+                "vcs.statusBranch",
+                "editor.lineEnding",
+                "editor.encoding",
+                "editor.readOnly",
+                "app.language",
+            ]
+        );
         // Defaults match the reference declarations.
         let caret = registry_widget("editor.caret");
         assert!(caret.default_visible);
@@ -364,6 +440,10 @@ mod tests {
         let branch = registry_widget("vcs.statusBranch");
         assert!(!branch.default_visible);
         assert_eq!(branch.title, Some("Git Branch"));
+        // editor/core/index.ts:117-145: the document widgets ship default-on.
+        for id in ["editor.lineEnding", "editor.encoding", "editor.readOnly"] {
+            assert!(registry_widget(id).default_visible, "{id}");
+        }
     }
 
     #[test]
@@ -394,7 +474,7 @@ mod tests {
         // statusBarMenu: titled widgets in bar order, checked = visible.
         let overrides = [("vcs.statusBranch".to_string(), true)].into();
         let rows = widget_menu_rows(&overrides);
-        assert_eq!(rows.len(), 2, "untitled project widget is not listed");
+        assert_eq!(rows.len(), 5, "untitled widgets are not listed");
         assert_eq!(rows[0], ("editor.caret", "Line:Column Number", true));
         assert_eq!(rows[1], ("vcs.statusBranch", "Git Branch", true));
     }
@@ -403,13 +483,26 @@ mod tests {
     fn widget_text_feeds_only_what_the_data_has() {
         let registry = widget_registry();
         let empty = StatusData::default();
-        // No project name, no editor, no repo: all three widgets stay dark.
+        // No project name, no editor, no repo: all widgets stay dark.
         assert!(registry.iter().all(|w| widget_text(w, &empty).is_none()));
-        let full = StatusData::new("proj", Some(BranchState::On("main".into()))).with_caret(Some((3, 9)));
+        let full = StatusData::new("proj", Some(BranchState::On("main".into())))
+            .with_caret(Some((3, 9)))
+            .with_document(Some(LineEnding::CrLf), Some("UTF-8".to_string()), Some("Rust".to_string()), Some(false));
         let caret = registry.iter().find(|w| w.id == "editor.caret").unwrap();
         assert_eq!(widget_text(caret, &full).as_deref(), Some("4:10"));
         let branch = registry.iter().find(|w| w.id == "vcs.statusBranch").unwrap();
         assert_eq!(widget_text(branch, &full).as_deref(), Some("main"));
+        let eol = registry.iter().find(|w| w.id == "editor.lineEnding").unwrap();
+        assert_eq!(widget_text(eol, &full).as_deref(), Some("CRLF"));
+        let encoding = registry.iter().find(|w| w.id == "editor.encoding").unwrap();
+        assert_eq!(widget_text(encoding, &full).as_deref(), Some("UTF-8"));
+        let language = registry.iter().find(|w| w.id == "app.language").unwrap();
+        assert_eq!(widget_text(language, &full).as_deref(), Some("Rust"));
+        // Read-only paints only when the document is read-only.
+        let read_only = registry_widget("editor.readOnly");
+        assert_eq!(widget_text(&read_only, &full), None);
+        let locked = StatusData::new("proj", None).with_document(None, None, None, Some(true));
+        assert_eq!(widget_text(&read_only, &locked).as_deref(), Some("Read-only"));
         // A setting saying "visible" cannot conjure data: detached HEAD
         // still renders nothing (the React widget returns null there too).
         assert_eq!(widget_text(branch, &data(Some(BranchState::Detached))), None);
@@ -420,27 +513,31 @@ mod tests {
     /// registerStatusItem):
     /// - workbench.tasks / workbench.info: no background-task engine or
     ///   transient status bus in the port yet.
-    /// - editor.breadcrumbs, editor.encoding, editor.indent,
-    ///   editor.lineEnding, editor.readOnly: no host ops feed these.
+    /// - editor.breadcrumbs, editor.indent: no host ops feed these.
     /// - editor-lsp.usagesStatus, agents.status, macros.recording,
     ///   mcp.background, code-insight.servers, remote.*: features absent.
     /// - perf.memory: no memory HUD in the port.
     /// - plugin.*: no plugin runtime in the port.
+    ///
+    /// Click-to-open popups (branches, line separator, encoding, indent
+    /// menus) are interaction gaps on the port's plain labels.
     #[test]
     fn painted_text_matches_what_the_bar_renders() {
         // Default settings: the branch widget is off (branchesPopupState.ts:12),
         // so its data stays out of the painted text even when the repo has a
         // branch. The uitest status asserts share this helper, so they can
         // never pass on a hidden widget's data.
-        let full = StatusData::new("proj", Some(BranchState::On("main".into()))).with_caret(Some((3, 9)));
+        let full = StatusData::new("proj", Some(BranchState::On("main".into())))
+            .with_caret(Some((3, 9)))
+            .with_document(Some(LineEnding::Lf), Some("UTF-8".to_string()), Some("Rust".to_string()), None);
         let defaults = BTreeMap::new();
-        assert_eq!(painted_text(&full, &defaults), "proj 4:10");
+        assert_eq!(painted_text(&full, &defaults), "proj 4:10 LF UTF-8 Rust");
         // Turning the branch widget on adds its label, reference override map.
         let branch_on = [("vcs.statusBranch".to_string(), true)].into();
-        assert_eq!(painted_text(&full, &branch_on), "proj 4:10 main");
-        // Hiding the caret widget while turning the branch on: only proj + branch.
+        assert_eq!(painted_text(&full, &branch_on), "proj 4:10 main LF UTF-8 Rust");
+        // Hiding the caret widget while turning the branch on: proj + branch + document widgets.
         let caret_off_branch_on = [("editor.caret".to_string(), false), ("vcs.statusBranch".to_string(), true)].into();
-        assert_eq!(painted_text(&full, &caret_off_branch_on), "proj main");
+        assert_eq!(painted_text(&full, &caret_off_branch_on), "proj main LF UTF-8 Rust");
     }
 
     #[test]

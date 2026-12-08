@@ -279,6 +279,13 @@ impl RunPane {
         self.configs.get(self.selected).map(|c| c.id.clone())
     }
 
+    /// The selected config's name, the run widget's label
+    /// (RunWidget.tsx's selectedName); `None` without a selection, the
+    /// widget then shows the placeholder instead.
+    pub fn selected_config_name(&self) -> Option<String> {
+        self.configs.get(self.selected).map(|c| c.name.clone())
+    }
+
     /// Replaces the whole config list after a save (loadConfigs + the
     /// default pick). The pane's own list is private state; the shell hands
     /// the merged snapshot over the same seam open used.

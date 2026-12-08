@@ -26,8 +26,9 @@ pub enum NotificationLevel {
 }
 
 /// One notification, notificationStore.ts IdeNotification minus the
-/// React-only pieces (actions, balloon layout policy): level, title,
-/// body, read state, a stable id.
+/// React-only pieces (per-notification actions; the balloon's hover/blur
+/// clock pause is a port gap): level, title, body, read state, balloon
+/// visibility, a stable id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notification {
     pub id: u64,
@@ -35,6 +36,9 @@ pub struct Notification {
     pub title: String,
     pub body: Option<String>,
     pub read: bool,
+    /// Whether the balloon stack still shows it (dismissBalloon flips it
+    /// false; the history row keeps living in the store).
+    pub balloon: bool,
 }
 
 /// The queued store the shell owns; tool windows and error sites push into
@@ -60,8 +64,14 @@ impl NotificationStore {
     /// notificationStore.ts list never grows without bound).
     pub fn push(&mut self, level: NotificationLevel, title: String, body: Option<String>) -> Notification {
         self.next_id += 1;
-        let notification =
-            Notification { id: self.next_id, level, title, body, read: level != NotificationLevel::Error };
+        let notification = Notification {
+            id: self.next_id,
+            level,
+            title,
+            body,
+            read: level != NotificationLevel::Error,
+            balloon: true,
+        };
         self.items.insert(0, notification.clone());
         self.items.truncate(Self::MAX_ITEMS);
         notification
@@ -96,6 +106,20 @@ impl NotificationStore {
     pub fn dismiss(&mut self, id: u64) {
         self.items.retain(|n| n.id != id);
     }
+
+    /// dismissBalloon (Notifications.tsx): the balloon leaves the stack,
+    /// the history row keeps living.
+    pub fn dismiss_balloon(&mut self, id: u64) {
+        if let Some(item) = self.items.iter_mut().find(|n| n.id == id) {
+            item.balloon = false;
+        }
+    }
+
+    /// The items the balloon stack would show: balloon-marked, newest
+    /// first, at most MAX_BALLOONS (Notifications.tsx:107-111).
+    pub fn balloon_items(&self) -> Vec<Notification> {
+        self.items.iter().filter(|n| n.balloon).take(BalloonStack::MAX_BALLOONS).cloned().collect()
+    }
 }
 
 /// The process-wide store; host-op error sites on async spawns hold no
@@ -113,6 +137,159 @@ pub fn store_unread_count() -> usize {
 /// Pushes into the global store; the error-site one-liner.
 pub fn notify(level: NotificationLevel, title: &str, body: Option<String>) {
     let _ = global_store().lock().map(|mut store| store.push(level, title.to_string(), body));
+}
+
+/// IDEA fades balloons out after 10 s; errors are sticky (as IDEA's error
+/// groups), notificationStore.ts BALLOON_TIMEOUT.
+const BALLOON_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The bottom-right balloon stack (Notifications.tsx Balloons): newest
+/// first, at most 3 visible, X dismisses, info/warning auto-fade after
+/// 10 s while errors stay until dismissed. The hover/blur clock pause and
+/// per-notification actions are port gaps (no window-focus stream or
+/// action carrier in the store's push seam).
+pub struct BalloonStack {
+    theme: IslandsTheme,
+    /// The ids the stack last rendered, so a refresh can diff what is new
+    /// (the store is the single source; the entity holds no copy).
+    shown: Vec<u64>,
+}
+
+impl BalloonStack {
+    /// Notifications.tsx MAX_BALLOONS = 3.
+    pub const MAX_BALLOONS: usize = 3;
+
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self { theme: ide_gpui::platform::theme::theme(cx).clone(), shown: Vec::new() }
+    }
+
+    /// The store's balloon rows; also arms the auto-fade timer for ids the
+    /// stack had not shown yet (BALLOON_TIMEOUT, info/warning only - errors
+    /// are sticky per notificationStore.ts).
+    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = global_store().lock().map(|store| store.balloon_items()).unwrap_or_default();
+        let now: Vec<u64> = items.iter().map(|n| n.id).collect();
+        let fresh = items.iter().any(|n| !self.shown.contains(&n.id));
+        self.shown = now;
+        if fresh {
+            // The newest unread info/warning starts its fade clock. One
+            // timer covers the batch: the stack re-renders on every refresh
+            // and the oldest balloons leave first (take(MAX)).
+            let newest_fade = items.iter().find_map(|n| match n.level {
+                NotificationLevel::Error => None,
+                _ => Some(n.id),
+            });
+            if let Some(id) = newest_fade {
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(BALLOON_TIMEOUT).await;
+                    let _ = this.update_in(cx, |stack: &mut BalloonStack, _window, cx| {
+                        let _ = global_store().lock().map(|mut store| store.dismiss_balloon(id));
+                        stack.shown.retain(|shown| *shown != id);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    fn balloon(&self, index: usize, item: &Notification, cx: &Context<Self>) -> gpui_kit::gpui::AnyElement {
+        let theme = &self.theme;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let id = item.id;
+        let level_ink = match item.level {
+            NotificationLevel::Info => theme.ink_secondary(),
+            NotificationLevel::Warning => theme.warning(),
+            NotificationLevel::Error => theme.danger(),
+        };
+        let close_label = i18n::text_catalogs(cx).tx("Close", &[]);
+        div()
+            .id(("notification-balloon", index))
+            .role(gpui_kit::gpui::accesskit::Role::Alert)
+            .w(px(360.0))
+            .flex()
+            .flex_none()
+            .items_start()
+            .gap(px(spacing.two))
+            .px(px(spacing.two))
+            .py(px(spacing.one_half))
+            .bg(theme.island())
+            .border_1()
+            .border_color(theme.hairline())
+            .rounded(px(IslandsTheme::RADIUS.popup))
+            .shadow_lg()
+            .child(
+                div()
+                    .id(("notification-balloon-level", index))
+                    .flex_none()
+                    .mt(px(spacing.one_half))
+                    .size(px(8.0))
+                    .rounded_full()
+                    .bg(level_ink)
+                    .aria_label(level_label(item.level, cx)),
+            )
+            .child(
+                div()
+                    .id(("notification-balloon-body", index))
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(
+                        Label::new(item.title.clone())
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink()),
+                    )
+                    .children(item.body.clone().map(|body| {
+                        Label::new(body)
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_muted())
+                    })),
+            )
+            .child(
+                div()
+                    .id(("notification-balloon-close", index))
+                    .role(gpui_kit::gpui::accesskit::Role::Button)
+                    .tab_index(0)
+                    .ml_auto()
+                    .flex_none()
+                    .px(px(spacing.one))
+                    .rounded(px(IslandsTheme::RADIUS.small))
+                    .aria_label(close_label)
+                    .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        let _ = global_store().lock().map(|mut store| store.dismiss_balloon(id));
+                        this.shown.retain(|shown| *shown != id);
+                        this.refresh(window, cx);
+                    }))
+                    .child(
+                        Label::new("\u{00d7}")
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink_muted()),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for BalloonStack {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let items = global_store().lock().map(|store| store.balloon_items()).unwrap_or_default();
+        self.shown = items.iter().map(|n| n.id).collect();
+        div()
+            .id("balloon-stack")
+            .absolute()
+            .bottom(px(IslandsTheme::SPACING.two + IslandsTheme::SPACING.two))
+            .right(px(IslandsTheme::SPACING.two + IslandsTheme::SPACING.two))
+            .flex()
+            .flex_col()
+            .gap(px(IslandsTheme::SPACING.one))
+            .children(items.iter().enumerate().map(|(index, item)| self.balloon(index, item, cx)).collect::<Vec<_>>())
+    }
 }
 
 /// What the tool window tells the shell about; nothing today (rows have no
@@ -498,5 +675,26 @@ mod tests {
         notify(NotificationLevel::Error, "global failure", Some("detail".into()));
         let store = global_store().lock().unwrap();
         assert!(store.items().iter().any(|n| n.title == "global failure"));
+    }
+
+    #[test]
+    fn balloon_items_cap_at_three_newest_first() {
+        let mut store = NotificationStore::new();
+        for i in 0..5 {
+            store.push(NotificationLevel::Info, format!("note {i}"), None);
+        }
+        let balloons = store.balloon_items();
+        assert_eq!(balloons.len(), BalloonStack::MAX_BALLOONS);
+        // Newest first: ids 5, 4, 3.
+        assert_eq!(balloons.iter().map(|n| n.id).collect::<Vec<_>>(), vec![5, 4, 3]);
+    }
+
+    #[test]
+    fn dismiss_balloon_hides_it_but_keeps_the_history_row() {
+        let mut store = NotificationStore::new();
+        let id = store.push(NotificationLevel::Warning, "warn".into(), None).id;
+        store.dismiss_balloon(id);
+        assert!(store.balloon_items().is_empty());
+        assert_eq!(store.items().len(), 1);
     }
 }

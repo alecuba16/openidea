@@ -7190,5 +7190,18 @@
   "Mute Breakpoints": "Mute Breakpoints",
   "Execute Selection": "Execute Selection",
   "Add to Watches": "Add to Watches",
-  "No frames": "No frames"
+  "No frames": "No frames",
+  "Git Branch": "Git Branch",
+  "Clone Repository": "Clone Repository",
+  "More Actions": "More Actions",
+  "Select Configuration": "Select Configuration",
+  "File Encoding": "File Encoding",
+  "Read-only Attribute": "Read-only Attribute",
+  "Get from Version Control…": "Get from Version Control…",
+  "Edit Configurations…": "Edit Configurations…",
+  "Double Shift": "Double Shift",
+  "Local History": "Local History",
+  "Imported {count} project": "Imported {count} project",
+  "Imported {count} projects": "Imported {count} projects",
+  "Import failed": "Import failed"
 }

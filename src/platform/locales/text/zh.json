@@ -13137,5 +13137,9 @@
   "Stashes…": "Stashes…",
   "Watches": "Watches",
   "Execute Selection": "Execute Selection",
-  "No frames": "No frames"
+  "No frames": "No frames",
+  "Double Shift": "双击 Shift",
+  "Imported {count} project": "已导入 {count} 个项目",
+  "Imported {count} projects": "已导入 {count} 个项目",
+  "Import failed": "导入失败"
 }
