@@ -13171,5 +13171,8 @@
   "No problems in the current file": "当前文件没有问题",
   "Problems scope": "问题范围",
   "TODO scope": "TODO 范围",
-  "Usage searches": "用法搜索"
+  "Usage searches": "用法搜索",
+  "Not available in this port": "此移植版本暂不支持",
+  "{what} is not available in this port yet": "{what} 在此移植版本中暂不可用",
+  "Cannot open the file manager": "无法打开文件管理器"
 }

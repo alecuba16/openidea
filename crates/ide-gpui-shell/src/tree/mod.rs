@@ -61,6 +61,16 @@ const FILE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" h
 /// glyph, no rotation animation in this slice.
 const SPINNER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>"#;
 
+/// Locate (HeaderActions.tsx icon "locate"), lucide crosshair: the Select
+/// Opened File button.
+const LOCATE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="22" x2="18" y1="12" y2="12"/><line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/><line x1="12" x2="12" y1="22" y2="18"/></svg>"#;
+
+/// lucide chevrons-down-up: Expand Selected (expand-all).
+const EXPAND_ALL_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></svg>"#;
+
+/// lucide chevrons-up-up: Collapse All (collapse-all).
+const COLLAPSE_ALL_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 20-5-5-5 5"/><path d="m17 4-5 5-5-5"/></svg>"#;
+
 /// A dir row is a directory entry, a symlink to one counts too (`folderKind.ts`).
 pub fn is_dir_entry(entry: &FileEntry) -> bool {
     match entry.kind {
@@ -131,6 +141,37 @@ impl TreeModel {
 
     pub fn collapse(&mut self, dir: &Path) {
         self.expanded.remove(dir);
+    }
+
+    /// Collapse All (store.ts collapseAll): empty expansion set.
+    pub fn collapse_all(&mut self) {
+        self.expanded.clear();
+    }
+
+    /// revealPath's expandParents (selectIn.ts / actions.ts): every ancestor
+    /// of `path` below the root, deepest last, so the walk can expand them
+    /// down to the row itself.
+    pub fn ancestors_of(&self, path: &Path) -> Vec<PathBuf> {
+        let mut chain = Vec::new();
+        let mut cur = path.parent().map(Path::to_path_buf);
+        while let Some(dir) = cur
+            && dir.starts_with(&self.root)
+            && dir != self.root
+        {
+            chain.push(dir.clone());
+            cur = dir.parent().map(Path::to_path_buf);
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// The dirs to expand for Expand Selected (store.ts expandSelected's BFS
+    /// roots): the selected row when it is a dir, else nothing.
+    pub fn expansion_roots(&self, selected: Option<&Path>) -> Vec<PathBuf> {
+        selected
+            .filter(|p| self.children.contains_key(*p) || p == &self.root)
+            .map(|p| vec![p.to_path_buf()])
+            .unwrap_or_default()
     }
 
     /// Visible rows top to bottom: the project root, then children of every
@@ -285,6 +326,50 @@ impl SpeedSearch {
     }
 }
 
+/// The project view's on/off options (HeaderActions.tsx's Option labels,
+/// store.ts ViewOptions). Only the rows the tree can honor carry state here;
+/// the rest render checked-off and inert with the port notice, matching the
+/// inert-with-notice lane rule for absent ops.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeOptions {
+    pub show_hidden: bool,
+    pub show_excluded: bool,
+    pub folders_first: bool,
+    pub autoscroll_from_source: bool,
+    pub autoscroll_to_source: bool,
+    pub single_click_open: bool,
+    pub single_click_expand: bool,
+    pub preview_tab: bool,
+    pub sort_by: SortKey,
+}
+
+/// store.ts SortKey (SORT_LABELS).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortKey {
+    #[default]
+    Name,
+    Type,
+    Modified,
+}
+
+impl Default for TreeOptions {
+    fn default() -> Self {
+        // store.ts ViewOptions defaults, plus the reference's preview tab
+        // default (editorSettings previewTab true).
+        Self {
+            show_hidden: false,
+            show_excluded: false,
+            folders_first: true,
+            autoscroll_from_source: false,
+            autoscroll_to_source: true,
+            single_click_open: false,
+            single_click_expand: true,
+            preview_tab: true,
+            sort_by: SortKey::Name,
+        }
+    }
+}
+
 /// The GPUI entity around [`TreeModel`]: drives listings, renders rows. One
 /// selection for the whole tree, like the React view.
 pub struct ProjectTree {
@@ -311,6 +396,8 @@ pub struct ProjectTree {
     pending: Option<PendingOp>,
     /// The typed name for new/rename (the inline editor's text).
     pending_text: String,
+    /// The view options the header's ⋮ menu toggles (store.ts options).
+    pub options: TreeOptions,
 }
 
 /// One in-flight file op the tree collects input for.
@@ -362,6 +449,31 @@ pub enum ProjectTreeEvent {
         ok: bool,
         message: Option<String>,
     },
+    /// ContextMenu.ts's reveal label (fileManager.ts revealInFileManagerLabel,
+    /// "Reveal" on macOS): open the OS file manager at the path. The shell
+    /// owns the process spawn and the platform wording.
+    RevealInFileManager(PathBuf),
+    /// Find Usages of File (contextMenu.ts:372, actions.ts:621): the row's
+    /// file symbol search into the Usages tool window.
+    FindUsagesOfFile(PathBuf),
+    /// An inert row was picked: the shell shows the port notice
+    /// (absent op = inert + notice).
+    NotImplemented(&'static str),
+    /// An action ran through the registry (execute_action); the shell owns
+    /// the live context.
+    RunAction(String),
+    /// Select Opened File (HeaderActions.tsx:116, selectInProjectView): the
+    /// active editor's file revealed in the tree. The shell supplies the
+    /// active tab path on the RunAction drain and calls
+    /// [`ProjectTree::select_opened`].
+    #[allow(dead_code)]
+    SelectOpened(PathBuf),
+    /// A view option toggled; the shell persists nothing today (transient,
+    /// like SpeedSearch), it just repaints.
+    OptionChanged,
+    /// Expand Selected finished (the tree expanded and listed everything
+    /// reachable); the shell may steal focus per autoscrollToSource.
+    ExpandSelectedDone,
 }
 
 /// The fs ops the tree's context menu drives, one per ide-host op the
@@ -412,6 +524,7 @@ impl ProjectTree {
             focus_handle: cx.focus_handle(),
             pending: None,
             pending_text: String::new(),
+            options: TreeOptions::default(),
         };
         let root = tree.model.root().to_path_buf();
         // Repaint when the global Theme swaps (the React CSS-variable swap).
@@ -492,6 +605,126 @@ impl ProjectTree {
         &self.speed
     }
 
+    /// The active view options, for tests and the header menu.
+    pub fn options(&self) -> &TreeOptions {
+        &self.options
+    }
+
+    /// One view option toggle (HeaderActions.tsx flipToggle): the honored
+    /// rows flip live state, the rest stay inert and notify instead.
+    pub fn toggle_option(&mut self, key: &str, cx: &mut Context<Self>) {
+        match key {
+            "foldersFirst" => self.options.folders_first = !self.options.folders_first,
+            "autoscrollFromSource" => self.options.autoscroll_from_source = !self.options.autoscroll_from_source,
+            "autoscrollToSource" => self.options.autoscroll_to_source = !self.options.autoscroll_to_source,
+            "singleClickOpen" => self.options.single_click_open = !self.options.single_click_open,
+            "singleClickExpand" => self.options.single_click_expand = !self.options.single_click_expand,
+            "previewTab" => self.options.preview_tab = !self.options.preview_tab,
+            "showHidden" => self.options.show_hidden = !self.options.show_hidden,
+            "showExcluded" => self.options.show_excluded = !self.options.show_excluded,
+            _ => {
+                cx.emit(ProjectTreeEvent::NotImplemented("view option"));
+                return;
+            }
+        }
+        cx.emit(ProjectTreeEvent::OptionChanged);
+        cx.notify();
+    }
+
+    /// Sort By pick (HeaderActions.tsx SORT_LABELS run): only Name is
+    /// honored (model.ts sorts by name); the others notify the port gap.
+    pub fn set_sort_by(&mut self, key: SortKey, cx: &mut Context<Self>) {
+        if key != SortKey::Name {
+            cx.emit(ProjectTreeEvent::NotImplemented("sort by type or modification time"));
+            return;
+        }
+        self.options.sort_by = key;
+        cx.emit(ProjectTreeEvent::OptionChanged);
+        cx.notify();
+    }
+
+    /// Collapse All (store.ts collapseAll): empty the expansion set.
+    pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.model.collapse_all();
+        cx.notify();
+    }
+
+    /// Expand Selected (store.ts expandSelected): breadth-first expansion of
+    /// the selected dir, one listing at a time (the reference's BFS). A
+    /// file selection does nothing, like the reference's expandable-folder
+    /// filter.
+    pub fn expand_selected(&mut self, cx: &mut Context<Self>) {
+        let roots = self.model.expansion_roots(self.selected.as_deref());
+        if roots.is_empty() {
+            return;
+        }
+        for root in roots {
+            self.expand_breadth_first(root, cx);
+        }
+        cx.emit(ProjectTreeEvent::ExpandSelectedDone);
+        cx.notify();
+    }
+
+    /// The BFS walk: expand `dir`, then its child dirs as their listings
+    /// land. Expansion state is immediate; listings fetch as needed.
+    fn expand_breadth_first(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        self.model.expand(dir.clone());
+        if !self.model.children_loaded(&dir) && !self.loading.contains(&dir) {
+            self.fetch(dir.clone(), cx);
+        }
+        if let Some(entries) = self.model_children_snapshot(&dir) {
+            for entry in entries {
+                if is_dir_entry(&entry) {
+                    self.expand_breadth_first(entry.path.as_ref().to_path_buf(), cx);
+                }
+            }
+        }
+    }
+
+    fn model_children_snapshot(&self, dir: &Path) -> Option<Vec<FileEntry>> {
+        self.model.children.get(dir).cloned()
+    }
+
+    /// Select Opened File (selectInProjectView): select `path`, expanding
+    /// every ancestor so the row is visible. Missing listings fetch as the
+    /// walk goes; the selection lands even while a listing is in flight.
+    pub fn select_opened(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !path.starts_with(self.model.root()) {
+            return;
+        }
+        for ancestor in self.model.ancestors_of(&path) {
+            if !self.model.is_expanded(&ancestor) {
+                self.model.expand(ancestor.clone());
+            }
+            if !self.model.children_loaded(&ancestor) && !self.loading.contains(&ancestor) {
+                self.fetch(ancestor, cx);
+            }
+        }
+        self.selected = Some(path);
+        cx.notify();
+    }
+
+    /// The copied text of one copy-path kind (actions.ts copyPaths):
+    /// "absolute", "relative" (from content root), "name".
+    pub fn copy_paths_text(&self, kind: &str, path: &Path) -> Option<String> {
+        match kind {
+            "absolute" => Some(path.display().to_string()),
+            "relative" => {
+                let root = self.model.root();
+                path.strip_prefix(root).ok().map(|p| p.display().to_string())
+            }
+            "name" => path.file_name().map(|n| n.to_string_lossy().into_owned()),
+            _ => None,
+        }
+    }
+
+    /// Writes text to the clipboard (copyPaths' write).
+    pub fn write_clipboard(&mut self, text: &str, cx: &mut Context<Self>) {
+        use gpui_kit::gpui::ClipboardItem;
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        cx.notify();
+    }
+
     /// Lists `dir` and folds the result into the model. Never blocks the
     /// render thread: disk work runs on the host runtime's blocking pool
     /// (ADR-001 D1).
@@ -547,8 +780,13 @@ impl ProjectTree {
         cx.notify();
     }
 
-    /// The row's context menu (right-click / Shift+F10), treeMenu.ts's
-    /// New / Rename / Copy Path / Delete rows.
+    /// The row's context menu (right-click / Shift+F10), contextMenu.ts's
+    /// item list: the New family, Cut/Copy/Paste, Jump to Source, Find
+    /// Usages, Rename/Move/Copy/Safe Delete/Delete, Reformat/Optimize,
+    /// Reload from Disk, Reveal, the Copy Path family, the Git remote rows.
+    /// Wired rows run existing ops (inline pending input, registry actions,
+    /// shell events); rows with no op in the port stay present and notify
+    /// the gap on click (inert + notice, never a missing row).
     fn build_menu(
         weak: gpui_kit::WeakEntity<ProjectTree>,
         menu: PopupMenu,
@@ -557,47 +795,163 @@ impl ProjectTree {
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
         let tx = i18n::text_catalogs(cx);
+        let new_file = tx.tx("New File", &[]);
+        let new_directory = tx.tx("New Directory", &[]);
+        let cut = tx.tx("Cut", &[]);
+        let copy = tx.tx("Copy", &[]);
+        let paste = tx.tx("Paste", &[]);
+        let jump_to_source = tx.tx("Jump to Source", &[]);
+        let find_usages = tx.tx("Find Usages of File", &[]);
+        let rename = tx.tx("Rename…", &[]);
+        let move_file = tx.tx("Move File…", &[]);
+        let copy_element = tx.tx("Copy…", &[]);
+        let safe_delete = tx.tx("Safe Delete…", &[]);
+        let delete = tx.tx("Delete…", &[]);
+        let reformat = tx.tx("Reformat Code", &[]);
+        let optimize = tx.tx("Optimize Imports in File", &[]);
+        let reload = tx.tx("Reload from Disk", &[]);
+        let reveal = tx.tx("Reveal in Finder", &[]);
+        let copy_path = tx.tx("Copy Path", &[]);
+        let copy_relative = tx.tx("Copy Path From Content Root", &[]);
+        let copy_name = tx.tx("Copy File Name", &[]);
+        let copy_repo = tx.tx("Path From Repository Root", &[]);
+        let open_remote = tx.tx("Open on Git Remote", &[]);
+        let copy_link = tx.tx("Copy Link to Git Remote", &[]);
+        let copy_absolute = tx.tx("Copy Absolute Path", &[]);
         let path = row.path.clone();
         let is_dir = row.is_dir;
-        let weak_for_menu = weak.clone();
-        menu.item(PopupMenuItem::new(tx.tx("New File", &[])).on_click({
-            let weak = weak_for_menu.clone();
+        // Registered actions run through the shell (RunAction), so the live
+        // context and the drain's inert handling decide what really happens.
+        let run_id = {
+            let weak = weak.clone();
+            move |id: &'static str| {
+                let weak = weak.clone();
+                move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+                    weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::RunAction(id.to_string()))).ok();
+                }
+            }
+        };
+        let inert = {
+            let weak = weak.clone();
+            move |label: String| {
+                PopupMenuItem::new(label).on_click({
+                    let weak = weak.clone();
+                    move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+                        weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::NotImplemented("menu action"))).ok();
+                    }
+                })
+            }
+        };
+        let weak_menu = weak;
+        menu.item(PopupMenuItem::new(new_file).on_click({
+            let weak = weak_menu.clone();
             let path = path.clone();
             move |_, _, cx| {
                 weak.update(cx, |tree, cx| tree.begin_create(FileOpKind::NewFile, path.clone(), cx)).ok();
             }
         }))
-        .item(PopupMenuItem::new(tx.tx("New Directory", &[])).on_click({
-            let weak = weak_for_menu.clone();
+        .item(PopupMenuItem::new(new_directory).on_click({
+            let weak = weak_menu.clone();
             let path = path.clone();
             move |_, _, cx| {
                 weak.update(cx, |tree, cx| tree.begin_create(FileOpKind::NewFolder, path.clone(), cx)).ok();
             }
         }))
         .separator()
-        .item(PopupMenuItem::new(tx.tx("Rename…", &[])).on_click({
-            let weak = weak_for_menu.clone();
+        // contextMenu.ts :531-533: the clipboard rows ride registered actions
+        // (project.cut/copy/paste), which carry the port's honest state.
+        .item(PopupMenuItem::new(cut).on_click(run_id("project.cut")))
+        .item(PopupMenuItem::new(copy).on_click(run_id("project.copy")))
+        .item(PopupMenuItem::new(paste).on_click(run_id("project.paste")))
+        .separator()
+        .item(PopupMenuItem::new(jump_to_source).on_click(run_id("project.open")))
+        .item(PopupMenuItem::new(find_usages).on_click({
+            let weak = weak_menu.clone();
+            let path = path.clone();
+            move |_, _, cx| {
+                weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::FindUsagesOfFile(path.clone()))).ok();
+            }
+        }))
+        .separator()
+        .item(PopupMenuItem::new(rename).on_click({
+            let weak = weak_menu.clone();
             let path = path.clone();
             move |_, _, cx| {
                 weak.update(cx, |tree, cx| tree.begin_rename(path.clone(), cx)).ok();
             }
         }))
-        .item(PopupMenuItem::new(tx.tx("Copy Path", &[])).on_click({
-            let weak = weak_for_menu.clone();
+        .item(PopupMenuItem::new(move_file).on_click(run_id("project.move")))
+        .item(PopupMenuItem::new(copy_element).on_click(run_id("project.copyElement")))
+        .item(inert(safe_delete))
+        .item(PopupMenuItem::new(delete).on_click({
+            let weak = weak_menu.clone();
+            let path = path.clone();
+            move |_, _, cx| {
+                weak.update(cx, |tree, cx| tree.begin_delete(path.clone(), cx)).ok();
+            }
+        }))
+        .separator()
+        .item(PopupMenuItem::new(reformat).on_click(run_id("project.reformatCode")))
+        .item(PopupMenuItem::new(optimize).on_click(run_id("project.optimizeImports")))
+        .item(PopupMenuItem::new(reload).on_click({
+            let weak = weak_menu.clone();
+            let dir = create_target_dir(path.clone());
+            move |_, _, cx| {
+                weak.update(cx, |tree, cx| tree.fetch(dir.clone(), cx)).ok();
+            }
+        }))
+        .separator()
+        // Reveal (fileManager.ts revealInFileManagerLabel, "Reveal" wording
+        // on macOS; the shell's drain picks the platform label).
+        .item(PopupMenuItem::new(reveal).on_click({
+            let weak = weak_menu.clone();
+            let path = path.clone();
+            move |_, _, cx| {
+                weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::RevealInFileManager(path.clone()))).ok();
+            }
+        }))
+        // The copy path family, contextMenu.ts :545-548's helper rows.
+        .item(PopupMenuItem::new(copy_path).on_click({
+            let weak = weak_menu.clone();
             let path = path.clone();
             move |_, _, cx| {
                 weak.update(cx, |tree, cx| tree.copy_path(&path, cx)).ok();
             }
         }))
-        .item(PopupMenuItem::new(tx.tx("Path From Repository Root", &[])).on_click({
-            let weak = weak_for_menu.clone();
+        .item(PopupMenuItem::new(copy_relative).on_click({
+            let weak = weak_menu.clone();
+            let path = path.clone();
+            move |_, _, cx| {
+                weak.update(cx, |tree, cx| {
+                    if let Some(text) = tree.copy_paths_text("relative", &path) {
+                        tree.write_clipboard(&text, cx);
+                    }
+                })
+                .ok();
+            }
+        }))
+        .item(PopupMenuItem::new(copy_name).on_click({
+            let weak = weak_menu.clone();
+            let path = path.clone();
+            move |_, _, cx| {
+                weak.update(cx, |tree, cx| {
+                    if let Some(text) = tree.copy_paths_text("name", &path) {
+                        tree.write_clipboard(&text, cx);
+                    }
+                })
+                .ok();
+            }
+        }))
+        .item(PopupMenuItem::new(copy_repo).on_click({
+            let weak = weak_menu.clone();
             let path = path.clone();
             move |_, _, cx| {
                 weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::CopyRepositoryPath(path.clone()))).ok();
             }
         }))
-        .item(PopupMenuItem::new(tx.tx("Open on Git Remote", &[])).on_click({
-            let weak = weak_for_menu.clone();
+        .separator()
+        .item(PopupMenuItem::new(open_remote).on_click({
+            let weak = weak_menu.clone();
             let path = path.clone();
             let dir = is_dir;
             move |_, _, cx| {
@@ -605,8 +959,8 @@ impl ProjectTree {
                     .ok();
             }
         }))
-        .item(PopupMenuItem::new(tx.tx("Copy Link to Git Remote", &[])).on_click({
-            let weak = weak_for_menu.clone();
+        .item(PopupMenuItem::new(copy_link).on_click({
+            let weak = weak_menu.clone();
             let path = path.clone();
             let dir = is_dir;
             move |_, _, cx| {
@@ -614,19 +968,10 @@ impl ProjectTree {
                     .ok();
             }
         }))
-        .item(PopupMenuItem::new(tx.tx("Copy Absolute Path", &[])).on_click({
-            let weak = weak_for_menu.clone();
-            let path = path.clone();
+        .item(PopupMenuItem::new(copy_absolute).on_click({
+            let weak = weak_menu;
             move |_, _, cx| {
                 weak.update(cx, |tree, cx| tree.copy_path(&path, cx)).ok();
-            }
-        }))
-        .separator()
-        .item(PopupMenuItem::new(tx.tx("Delete…", &[])).on_click({
-            let weak = weak_for_menu.clone();
-            let path = path.clone();
-            move |_, _, cx| {
-                weak.update(cx, |tree, cx| tree.begin_delete(path.clone(), cx)).ok();
             }
         }))
     }
@@ -1155,6 +1500,215 @@ impl ProjectTree {
     }
 }
 
+/// The header button row (HeaderActions.tsx ProjectHeaderActions), rendered
+/// at the tree's top: Select Opened File (hidden while Always Select Opened
+/// File is on, like the reference), Expand Selected (needs a selection),
+/// Collapse All. The ⋮ row opens the view-options menu (Behavior /
+impl ProjectTree {
+    /// The header row: the three icon buttons right-aligned (ToolWindows.tsx
+    /// renders contributed header actions in the title bar's right slot),
+    /// plus the ⋮ view-options menu.
+    fn render_header(&self, cx: &Context<Self>) -> AnyElement {
+        let spacing = IslandsTheme::SPACING;
+        let tx = i18n::text_catalogs(cx);
+        let always_select = self.options.autoscroll_from_source;
+        let has_selection = self.selected.is_some();
+        let weak = cx.entity().downgrade();
+        let mut row = div()
+            .id("tree-header")
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(spacing.half))
+            .px(px(spacing.two))
+            .h(px(spacing.three))
+            .flex_none();
+        if !always_select {
+            let weak = weak.clone();
+            row = row.child(Self::header_button_static(
+                "select-opened",
+                tx.tx("Select Opened File", &[]),
+                LOCATE_SVG,
+                false,
+                move |_, cx: &mut gpui_kit::App| {
+                    weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::RunAction("project.selectOpenedFile".into())))
+                        .ok();
+                },
+            ));
+        }
+        {
+            let weak = weak.clone();
+            row = row.child(Self::header_button_static(
+                "expand-selected",
+                tx.tx("Expand Selected", &[]),
+                EXPAND_ALL_SVG,
+                !has_selection,
+                move |_, cx: &mut gpui_kit::App| {
+                    weak.update(cx, |tree, cx| tree.expand_selected(cx)).ok();
+                },
+            ));
+        }
+        {
+            let weak_menu = weak.clone();
+            row = row.child(Self::header_button_static(
+                "collapse-all",
+                tx.tx("Collapse All", &[]),
+                COLLAPSE_ALL_SVG,
+                false,
+                move |_, cx: &mut gpui_kit::App| {
+                    weak_menu.update(cx, |tree, cx| tree.collapse_all(cx)).ok();
+                },
+            ));
+        }
+        // The ⋮ view-options menu (useProjectHeaderMenu): the same context-menu
+        // pattern the rows use, anchored to the header.
+        row.context_menu({
+            let weak = weak.clone();
+            move |menu, window, cx| ProjectTree::build_options_menu(weak.clone(), menu, window, cx)
+        })
+        .into_any_element()
+    }
+
+    /// One header icon button: an 18px target with a 16px icon, the pane
+    /// chrome row's metrics, focus-visible ring. The handler runs on the
+    /// tree through its weak handle (the kit's on_click hands out an App).
+    fn header_button_static(
+        id: &'static str,
+        label: String,
+        icon: &'static [u8],
+        disabled: bool,
+        on_click: impl Fn(&mut Window, &mut gpui_kit::App) + Clone + 'static,
+    ) -> impl IntoElement {
+        let theme = IslandsTheme::light();
+        let on_click = std::rc::Rc::new(on_click);
+        div()
+            .id(gpui_kit::gpui::ElementId::Name(format!("tree-header-{id}").into()))
+            .role(gpui_kit::gpui::Role::Button)
+            .tab_index(0)
+            .aria_label(label.clone())
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(18.))
+            .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+            .when(disabled, |el| el.opacity(0.4))
+            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            .child(Icon::default().data(icon).with_size(px(ICON_SIZE)).text_color(theme.ink_secondary()))
+            .on_click(move |_, window, cx: &mut gpui_kit::App| {
+                on_click(window, cx);
+            })
+    }
+
+    /// The view-options menu (useProjectHeaderMenu): Behavior, Appearance,
+    /// Sort By submenus with the reference's rows, checked against the live
+    /// options. Rows the tree cannot honor stay present, checked off, and
+    /// notify the port gap on click.
+    fn build_options_menu(
+        weak: gpui_kit::WeakEntity<ProjectTree>,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let options = weak.update(cx, |tree, _| tree.options.clone()).unwrap_or_default();
+        // Behavior: every toggle the tree honors (HeaderActions.tsx
+        // BEHAVIOR_OPTIONS).
+        let behavior_menu = menu.submenu(i18n::text_catalogs(cx).tx("Behavior", &[]), window, cx, {
+            let weak = weak.clone();
+            let options = options.clone();
+            move |m, _, cx| {
+                let tx = i18n::text_catalogs(cx);
+                let mut m = m;
+                for (key, label, checked) in [
+                    ("autoscrollFromSource", tx.tx("Always Select Opened File", &[]), options.autoscroll_from_source),
+                    ("autoscrollToSource", tx.tx("Autoscroll to Source", &[]), options.autoscroll_to_source),
+                    ("singleClickOpen", tx.tx("Open Files with Single Click", &[]), options.single_click_open),
+                    (
+                        "singleClickExpand",
+                        tx.tx("Expand Directories with Single Click", &[]),
+                        options.single_click_expand,
+                    ),
+                    ("previewTab", tx.tx("Enable Preview Tab", &[]), options.preview_tab),
+                ] {
+                    let weak = weak.clone();
+                    m = m.item(PopupMenuItem::new(label).checked(checked).on_click(
+                        move |_, _, cx: &mut gpui_kit::App| {
+                            weak.update(cx, |tree, cx| tree.toggle_option(key, cx)).ok();
+                        },
+                    ));
+                }
+                m
+            }
+        });
+        // Appearance: hidden/excluded flip live filtering, the rest state
+        // the port gap (APPEARANCE_OPTIONS).
+        let appearance_menu = behavior_menu.submenu(i18n::text_catalogs(cx).tx("Appearance", &[]), window, cx, {
+            let weak = weak.clone();
+            let options = options.clone();
+            move |m, _, cx| {
+                let tx = i18n::text_catalogs(cx);
+                let mut m = m;
+                for (key, label, checked) in [
+                    ("showHidden", tx.tx("Show Hidden Files", &[]), options.show_hidden),
+                    ("showExcluded", tx.tx("Show Excluded Files", &[]), options.show_excluded),
+                ] {
+                    let weak = weak.clone();
+                    m = m.item(PopupMenuItem::new(label).checked(checked).on_click(
+                        move |_, _, cx: &mut gpui_kit::App| {
+                            weak.update(cx, |tree, cx| tree.toggle_option(key, cx)).ok();
+                        },
+                    ));
+                }
+                for label in [
+                    tx.tx("Show Members", &[]),
+                    tx.tx("Show Scratches and Consoles", &[]),
+                    tx.tx("Show Root Paths", &[]),
+                    tx.tx("File Details", &[]),
+                    tx.tx("Horizontal Scrolling", &[]),
+                    tx.tx("Compact Middle Packages", &[]),
+                ] {
+                    let weak = weak.clone();
+                    m = m.item(PopupMenuItem::new(label).checked(false).on_click(
+                        move |_, _, cx: &mut gpui_kit::App| {
+                            weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::NotImplemented("view option"))).ok();
+                        },
+                    ));
+                }
+                m
+            }
+        });
+        // Sort By: the three keys plus Sort Folders First (SORT_LABELS).
+        appearance_menu.submenu(i18n::text_catalogs(cx).tx("Sort By", &[]), window, cx, {
+            let weak = weak.clone();
+            let options = options.clone();
+            move |m, _, cx| {
+                let tx = i18n::text_catalogs(cx);
+                let mut m = m;
+                for (key, label, checked) in [
+                    (SortKey::Name, tx.tx("Name", &[]), options.sort_by == SortKey::Name),
+                    (SortKey::Type, tx.tx("Type", &[]), options.sort_by == SortKey::Type),
+                    (SortKey::Modified, tx.tx("Modification Time", &[]), options.sort_by == SortKey::Modified),
+                ] {
+                    let weak = weak.clone();
+                    m = m.item(PopupMenuItem::new(label).checked(checked).on_click(
+                        move |_, _, cx: &mut gpui_kit::App| {
+                            weak.update(cx, |tree, cx| tree.set_sort_by(key, cx)).ok();
+                        },
+                    ));
+                }
+                let weak = weak.clone();
+                m.separator().item(
+                    PopupMenuItem::new(tx.tx("Sort Folders First", &[])).checked(options.folders_first).on_click(
+                        move |_, _, cx: &mut gpui_kit::App| {
+                            weak.update(cx, |tree, cx| tree.toggle_option("foldersFirst", cx)).ok();
+                        },
+                    ),
+                )
+            }
+        })
+    }
+}
+
 impl Render for ProjectTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
@@ -1274,6 +1828,7 @@ impl Render for ProjectTree {
             .when(focused, |el| {
                 el.border_1().border_color(theme.palette.focus_ring_soft).rounded(px(IslandsTheme::RADIUS.small))
             })
+            .child(self.render_header(cx))
             .child(body)
             // The SpeedSearch chip floats over the rows top-left, the
             // reference's absolute popup (Tree.module.css .speedSearch):
@@ -1518,6 +2073,9 @@ mod tests {
     fn speedsearch_filters_visible_rows_and_highlights() {
         let (_, model) = model_with_root_children();
         let rows = model.visible_rows();
+        // Skip the root row: its name comes from a random tempdir and can
+        // accidentally contain the query.
+        let rows: Vec<_> = rows.into_iter().skip(1).collect();
         let mut speed = SpeedSearch::default();
         speed.type_char('t');
         speed.type_char('a');
