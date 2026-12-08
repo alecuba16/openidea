@@ -11,6 +11,12 @@
 //! refetch) hops through the host runtime and folds back on the main
 //! thread, the run pane's start_config/started pattern (run/pane.rs).
 //!
+//! Extension view tabs (memory/disassembly/network, the TS extraTabs):
+//! deferred. The host ops exist (debug_read_memory ops/debug.rs:644,
+//! debug_disassemble :657) but the shell's DebugModel has no memory/
+//! disassembly state, no fetch fold, and the network tab is js-debug
+//! specific; building the views is its own lane, not a toolbar row.
+//!
 //! C6 scope, honestly: the toolbar (session name + status chip), the
 //! console output and the paused frame summary. The REPL input field,
 //! the full REPL surface beyond the `submit_repl` verb and the variables
@@ -320,6 +326,17 @@ pub struct DebugPane {
     /// Whether breakpoints are muted, pushed by the shell whenever the
     /// store flips (the pane never reads the shell's DebuggerState lock).
     breakpoints_muted: bool,
+    /// The More (⋮) toolbar menu (DebugToolWindow.tsx's MORE_ITEMS /
+    /// MoreActions, :90-130): open while the popup shows, `more_active`
+    /// the keyboard walk's row.
+    more_open: bool,
+    more_active: usize,
+    more_focus: FocusHandle,
+    /// The Watches view's Evaluate History popup (DebugToolWindow.tsx:903-912:
+    /// the shared expression history, recalled into the input).
+    eval_history_open: bool,
+    eval_history_active: usize,
+    eval_history_focus: FocusHandle,
 }
 
 /// The Set Value inline edit target (F1): the row's identity plus the
@@ -440,6 +457,12 @@ impl DebugPane {
             var_edit_input,
             mute_focus: cx.focus_handle(),
             breakpoints_muted: false,
+            more_open: false,
+            more_active: 0,
+            more_focus: cx.focus_handle(),
+            eval_history_open: false,
+            eval_history_active: 0,
+            eval_history_focus: cx.focus_handle(),
         }
     }
 
@@ -1330,6 +1353,10 @@ impl DebugPane {
             // (main.rs's A::Debug* matches), so the pane stays IPC-free.
             // Disabled buttons render at faint ink, no fake enables.
             .children(self.step_controls(cx))
+            // More (⋮) (DebugToolWindow.tsx's MoreActions, :90-130): the
+            // TS MORE_ITEMS rows; every entry queues its stable action,
+            // the shell's drain owns the host call.
+            .child(self.more_button(cx))
     }
 
     /// The step-control row (D3): one button per debug action, enabled by
@@ -1407,6 +1434,152 @@ impl DebugPane {
             row.push(button.into_any_element());
         }
         row
+    }
+
+    /// The More (⋮) toolbar button (MoreActions, DebugToolWindow.tsx:110-
+    /// 129): a real button opening the MORE_ITEMS menu; aria-expanded
+    /// mirrors the popup state.
+    fn more_button(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        div()
+            .id("debug-more-button")
+            .role(Role::Button)
+            .tab_index(0)
+            .track_focus(&self.more_focus)
+            .aria_label(i18n::text_catalogs(cx).tx("More", &[]))
+            .aria_expanded(self.more_open)
+            .flex()
+            .items_center()
+            .h(px(22.0))
+            .px(px(IslandsTheme::SPACING.one))
+            .rounded(px(IslandsTheme::RADIUS.control))
+            .text_color(if self.more_open { theme.ink() } else { theme.ink_secondary() })
+            .when(self.more_open, |el| el.bg(theme.palette.bg_tree_selected))
+            .when(!self.more_open, |el| el.hover(|s| s.bg(theme.palette.bg_tree_hover)))
+            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
+                pane.more_active = 0;
+                pane.more_open = !pane.more_open;
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
+                if key_activates(event) {
+                    pane.more_active = 0;
+                    pane.more_open = !pane.more_open;
+                    cx.notify();
+                }
+            }))
+            .child(
+                Label::new(i18n::text_catalogs(cx).tx("More", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small)),
+            )
+            .into_any_element()
+    }
+
+    /// The More menu's keyboard walk (the ConfigChooser's navigate shape).
+    fn more_navigate(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let len = crate::actions::debug_more_items().len();
+        if len == 0 {
+            return false;
+        }
+        let next = match key {
+            "down" | "arrow-down" => Some((self.more_active + 1).min(len - 1)),
+            "up" | "arrow-up" => Some(self.more_active.saturating_sub(1)),
+            _ => None,
+        };
+        if let Some(next) = next {
+            if next != self.more_active {
+                self.more_active = next;
+                cx.notify();
+            }
+            return true;
+        }
+        false
+    }
+
+    fn more_handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_ref();
+        if key == "escape" {
+            cx.stop_propagation();
+            self.more_open = false;
+            cx.notify();
+            return;
+        }
+        if key == "enter" {
+            if let Some(item) = crate::actions::debug_more_items().get(self.more_active) {
+                cx.stop_propagation();
+                crate::actions::push(item.action.clone());
+                self.more_open = false;
+                cx.notify();
+            }
+            return;
+        }
+        if self.more_navigate(key, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// The More popup (DebugToolWindow.tsx's Menu over the ⋮ anchor): one
+    /// row per TS MORE_ITEMS entry, the walk's active row highlighted, a
+    /// click runs the row's action and closes. Separator rows render as
+    /// hairlines.
+    fn more_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let mut list = div()
+            .id("debug-more-list")
+            .role(Role::ListBox)
+            .aria_label(tx.tx("More", &[]))
+            .flex()
+            .flex_col()
+            .py(px(IslandsTheme::SPACING.one))
+            .track_focus(&self.more_focus)
+            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| pane.more_handle_key(event, cx)));
+        let mut row_index = 0usize;
+        for item in crate::actions::debug_more_items() {
+            if item.separator {
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("debug-more-sep-{row_index}")))
+                        .h(px(1.0))
+                        .mx(px(IslandsTheme::SPACING.two))
+                        .my(px(IslandsTheme::SPACING.half))
+                        .bg(theme.hairline()),
+                );
+                row_index += 1;
+                continue;
+            }
+            let index = row_index;
+            let action = item.action.clone();
+            let label = tx.tx(item.title, &[]);
+            let active = index == self.more_active;
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("debug-more-{index}")))
+                    .role(Role::ListItem)
+                    .aria_selected(active)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .h(px(24.0))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .text_color(if active { theme.ink() } else { theme.ink_secondary() })
+                    .when(active, |row| row.bg(theme.palette.bg_tab_selected))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(move |pane, _e: &gpui_kit::ClickEvent, _window, cx| {
+                        crate::actions::push(action.clone());
+                        pane.more_open = false;
+                        cx.notify();
+                    }))
+                    .child(Label::new(label).font_family(typography.font_ui).text_size(px(typography.fs_small))),
+            );
+            row_index += 1;
+        }
+        list.into_any_element()
     }
 
     /// The watch input's Enter (DebugToolWindow.tsx:884's add): pins the
@@ -1884,7 +2057,11 @@ impl DebugPane {
                     .font_family(typography.font_mono)
                     .text_size(px(typography.fs_code))
                     .h(px(26.0)),
-            );
+            )
+            // Evaluate History (DebugToolWindow.tsx:903-912): the shared
+            // expression history popup, enabled while a frame is selected
+            // (the TS gates on `frame != null`).
+            .child(self.eval_history_button(cx));
         div()
             .id("debug-watches-wrap")
             .flex()
@@ -1894,6 +2071,173 @@ impl DebugPane {
             .child(list)
             .child(input_row)
             .into_any_element()
+    }
+
+    /// The History button beside the watch input (DebugToolWindow.tsx's
+    /// chevron-down IconButton, title "History").
+    fn eval_history_button(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let enabled = self.paused_session().is_some();
+        div()
+            .id("debug-eval-history-button")
+            .role(Role::Button)
+            .tab_index(0)
+            .track_focus(&self.eval_history_focus)
+            .aria_label(i18n::text_catalogs(cx).tx("History", &[]))
+            .aria_expanded(self.eval_history_open)
+            .flex()
+            .items_center()
+            .h(px(22.0))
+            .px(px(IslandsTheme::SPACING.one))
+            .rounded(px(IslandsTheme::RADIUS.control))
+            .text_color(if enabled && self.eval_history_open {
+                theme.ink()
+            } else if enabled {
+                theme.ink_secondary()
+            } else {
+                theme.ink_faint()
+            })
+            .when(enabled, |el| el.hover(|s| s.bg(theme.palette.bg_tree_hover)))
+            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            .when(enabled, |button| {
+                button
+                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
+                        pane.eval_history_active = 0;
+                        pane.eval_history_open = !pane.eval_history_open;
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
+                        if key_activates(event) {
+                            pane.eval_history_active = 0;
+                            pane.eval_history_open = !pane.eval_history_open;
+                            cx.notify();
+                        }
+                    }))
+            })
+            .child(
+                Label::new(i18n::text_catalogs(cx).tx("History", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small)),
+            )
+            .into_any_element()
+    }
+
+    /// The history walk (the More menu's navigate shape, capped at the
+    /// TS popup's 20 entries).
+    fn eval_history_navigate(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let len = self.recent_eval_history(20).len();
+        if len == 0 {
+            return false;
+        }
+        let next = match key {
+            "down" | "arrow-down" => Some((self.eval_history_active + 1).min(len - 1)),
+            "up" | "arrow-up" => Some(self.eval_history_active.saturating_sub(1)),
+            _ => None,
+        };
+        if let Some(next) = next {
+            if next != self.eval_history_active {
+                self.eval_history_active = next;
+                cx.notify();
+            }
+            return true;
+        }
+        false
+    }
+
+    fn eval_history_handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_ref();
+        if key == "escape" {
+            cx.stop_propagation();
+            self.eval_history_open = false;
+            cx.notify();
+            return;
+        }
+        if key == "enter"
+            && let Some(entry) = self.recent_eval_history(20).get(self.eval_history_active).cloned()
+        {
+            cx.stop_propagation();
+            self.eval_history_open = false;
+            self.watch_input.update(cx, |state, cx| state.set_value(entry, window, cx));
+            cx.notify();
+            return;
+        }
+        if self.eval_history_navigate(key, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// The shared evaluate history, single-line entries only, newest
+    /// first, capped at `limit` (the TS popup's `slice(0, 20)` filter,
+    /// DebugToolWindow.tsx:907-911).
+    fn recent_eval_history(&self, limit: usize) -> Vec<String> {
+        single_line_history(self.model.history.entries(), limit)
+    }
+
+    /// The Evaluate History popup (DebugToolWindow.tsx:902-944): one row
+    /// per single-line history entry, click/Enter recalls it into the
+    /// input; an empty history shows the TS "No history" row, disabled.
+    fn eval_history_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let entries = self.recent_eval_history(20);
+        let mut list = div()
+            .id("debug-eval-history-list")
+            .role(Role::ListBox)
+            .aria_label(tx.tx("Expression history", &[]))
+            .flex()
+            .flex_col()
+            .py(px(IslandsTheme::SPACING.one))
+            .on_key_down(
+                cx.listener(|pane, event: &KeyDownEvent, window, cx| pane.eval_history_handle_key(event, window, cx)),
+            );
+        if entries.is_empty() {
+            list = list.child(
+                div()
+                    .id("debug-eval-history-empty")
+                    .role(Role::ListItem)
+                    .flex()
+                    .items_center()
+                    .h(px(24.0))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .text_color(theme.ink_faint())
+                    .child(
+                        Label::new(tx.tx("No history", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            );
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            let active = index == self.eval_history_active;
+            let click_entry = entry.clone();
+            let shown_entry = entry.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("debug-eval-history-{index}")))
+                    .role(Role::ListItem)
+                    .aria_selected(active)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .h(px(24.0))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .text_color(if active { theme.ink() } else { theme.ink_secondary() })
+                    .when(active, |row| row.bg(theme.palette.bg_tab_selected))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(move |pane, _e: &gpui_kit::ClickEvent, window, cx| {
+                        pane.eval_history_open = false;
+                        pane.watch_input.update(cx, |state, cx| state.set_value(click_entry.clone(), window, cx));
+                        cx.notify();
+                    }))
+                    .child(
+                        Label::new(shown_entry).font_family(typography.font_mono).text_size(px(typography.fs_small)),
+                    ),
+            );
+        }
+        list.into_any_element()
     }
 
     /// The Frames body (D3): the paused session's frames; a row click
@@ -2129,7 +2473,62 @@ impl Render for DebugPane {
             })
             .when(self.variable_row_count() > 0, |row| row.child(self.scopes_section(cx)))
             .when(self.view == DebugView::Console, |row| row.child(self.repl_row(cx)))
+            .when(self.more_open, |row| {
+                row.child(
+                    div()
+                        .id("debug-more-overlay")
+                        .absolute()
+                        .right(px(0.0))
+                        .top(px(26.0))
+                        .w(px(220.0))
+                        .flex()
+                        .flex_col()
+                        .bg(self.theme.palette.bg_popup)
+                        .border_1()
+                        .border_color(self.theme.hairline())
+                        .rounded(px(IslandsTheme::RADIUS.popup))
+                        .overflow_hidden()
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(|_, _: &gpui_kit::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(self.more_menu(cx)),
+                )
+            })
+            .when(self.eval_history_open && self.view == DebugView::Watches, |row| {
+                row.child(
+                    div()
+                        .id("debug-eval-history-overlay")
+                        .absolute()
+                        .right(px(0.0))
+                        .bottom(px(30.0))
+                        .w(px(280.0))
+                        .max_h(px(240.0))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .bg(self.theme.palette.bg_popup)
+                        .border_1()
+                        .border_color(self.theme.hairline())
+                        .rounded(px(IslandsTheme::RADIUS.popup))
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(|_, _: &gpui_kit::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(self.eval_history_menu(cx)),
+                )
+            })
     }
+}
+
+/// The shared evaluate history's popup rows (DebugToolWindow.tsx:907-911):
+/// single-line entries only, newest first, capped at `limit`.
+fn single_line_history(entries: &[String], limit: usize) -> Vec<String> {
+    entries.iter().filter(|entry| !entry.contains('\r') && !entry.contains('\n')).take(limit).cloned().collect()
 }
 
 /// Enter/Space accept a row-button (the shell's problems pane helper).
@@ -2522,6 +2921,20 @@ mod tests {
         let _ = model.submit_repl("y");
         assert_eq!(model.history_pos, -1, "submit resets the cursor (DebugConsole.tsx:359)");
         assert_eq!(model.history_walk(true).as_deref(), Some("y"), "the new entry fronts the walk");
+    }
+
+    #[test]
+    fn eval_history_popup_keeps_single_lines_newest_first_capped() {
+        // DebugToolWindow.tsx:907-911: single-line entries only, newest
+        // first, capped at 20.
+        let entries: Vec<String> = (0..25).map(|i| format!("expr{i}")).collect();
+        let mut multi = entries.clone();
+        multi.push("a\nb".into());
+        let popup = single_line_history(&multi, 20);
+        assert_eq!(popup.len(), 20, "capped at the TS slice(0, 20)");
+        assert_eq!(popup[0], "expr0", "newest first (history push fronts)");
+        assert!(!popup.iter().any(|e| e.contains('\n')), "multi-line entries never show");
+        assert!(single_line_history(&[], 20).is_empty());
     }
 
     #[test]

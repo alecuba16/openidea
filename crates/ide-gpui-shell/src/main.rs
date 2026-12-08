@@ -13176,6 +13176,22 @@ impl Shell {
                     .detach();
                 }
             }
+            // debug.forceStepInto (actions.ts:1151): DAP has no
+            // ignore-filters flag, so the TS body is a plain step into
+            // on the stopped thread. The same honesty here.
+            A::DebugForceStepInto => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let paused = debug.read(cx).paused_session().map(|s| (s.id, s.current_thread));
+                if let Some((id, thread)) = paused
+                    && let Some(thread) = thread
+                {
+                    let host = ipc::host(cx);
+                    cx.spawn(async move |_, _| {
+                        let _ = ide_host::ops::debug::debug_step(&host, id, thread, StepKind::Into).await;
+                    })
+                    .detach();
+                }
+            }
             // debug.stepOverInstruction / debug.stepIntoInstruction
             // (actions.ts:1117/:1118): the step family's target with
             // debug_step_instruction's kind (ops/debug.rs:590).

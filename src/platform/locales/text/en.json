@@ -7264,5 +7264,11 @@
   "No TODO items found": "No TODO items found",
   "Search settings": "Search settings",
   "Settings scope": "Settings scope",
-  "No settings found": "No settings found"
+  "No settings found": "No settings found",
+  "More": "More",
+  "Expression history": "Expression history",
+  "Force Step Into": "Force Step Into",
+  "Force Step Over": "Force Step Over",
+  "Smart Step Into": "Smart Step Into",
+  "Force Run to Cursor": "Force Run to Cursor"
 }
