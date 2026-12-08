@@ -1,10 +1,11 @@
+use gpui_kit::base::ElementExt;
 use gpui_kit::component::input::RopeExt;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::gpui::{
-    AnyElement, AnyWindowHandle, AsyncApp, ClipboardItem, DragMoveEvent, FocusHandle, FontWeight, Hsla, IntoElement,
-    Pixels, Point, TitlebarOptions, WindowAppearance, WindowBounds, prelude::FluentBuilder, size,
+    AnyElement, AnyWindowHandle, AsyncApp, BoxShadow, ClipboardItem, DragMoveEvent, FocusHandle, FontWeight, Hsla,
+    IntoElement, Pixels, Point, TitlebarOptions, WindowAppearance, WindowBounds, prelude::FluentBuilder, size,
 };
 use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, KeyDownEvent,
@@ -209,6 +210,13 @@ struct Shell {
     /// The tab a reorder drag last hovered, the strip's drop target;
     /// consumed by the strip's on_drop (move_entry final-index semantics).
     drop_target_tab: Option<usize>,
+    /// Tabs.tsx overflow state: the strip's own bounds (on_prepaint of the
+    /// strip container) and each tab's right edge, both window-space, so
+    /// the render after a resize can tell which tabs the strip clipped.
+    strip_bounds: Option<Bounds<Pixels>>,
+    tab_edges: Vec<Option<Pixels>>,
+    /// The overflow dropdown is open (Tabs.tsx's HiddenTabsPopup).
+    overflow_open: bool,
     /// The bottom slot's visible window, `visible.bottom` in the
     /// reference's layout store. None while no bottom window is open
     /// (DEFAULT_VISIBLE, store.ts:41-49); showing a window sets it,
@@ -6598,6 +6606,60 @@ impl Shell {
         }
     }
 
+    /// editor.closeOtherTabs from the tab menu (closeOthers, tabs.ts:289):
+    /// keep `path` and the pinned ones, activate the survivor when the
+    /// visible file closed.
+    fn close_tab_others(&mut self, path: &PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let (closed, active) = match &mut self.state {
+            ShellState::Ready { tabs, .. } => tabs.close_others(path),
+            _ => return,
+        };
+        self.closed_tabs.record(closed);
+        let visible_changed = if let ShellState::Ready { editor, .. } = &self.state {
+            editor.as_ref().is_some_and(|p| p.read(cx).path() != path)
+        } else {
+            false
+        };
+        if visible_changed {
+            if let Some(next) = active {
+                self.open_editor(next, window, cx);
+            }
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// editor.closeAllTabs from the tab menu: everything closes (pinned
+    /// included, closeEverything), the pane drops.
+    fn close_tab_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = window;
+        let closed = match &mut self.state {
+            ShellState::Ready { tabs, .. } => tabs.close_all(),
+            _ => return,
+        };
+        self.closed_tabs.record(closed);
+        if let ShellState::Ready { editor, status, structure, .. } = &mut self.state {
+            *editor = None;
+            status.caret = None;
+            structure.update(cx, |structure, cx| structure.set_document(None, None, cx));
+        }
+        self.hovered_tab = None;
+        cx.notify();
+    }
+
+    /// editor.closeUnmodifiedTabs from the tab menu: the honest single-pane
+    /// form keeps the active tab (the list carries no per-tab dirty flag,
+    /// the same note close_unmodified itself carries).
+    fn close_tab_unmodified(&mut self, cx: &mut Context<Self>) {
+        let keep = self.ready_editor().map(|pane| pane.read(cx).path().to_path_buf());
+        let closed = match &mut self.state {
+            ShellState::Ready { tabs, .. } => tabs.close_unmodified(keep.as_deref()),
+            _ => return,
+        };
+        self.closed_tabs.record(closed);
+        cx.notify();
+    }
+
     /// editor.nextTab / editor.prevTab (intellij-macos Ctrl+Right/Left,
     /// Meta+Shift+]/[): cycle the active tab, tabs.ts cycleTab wraps modulo
     /// the list length.
@@ -9238,7 +9300,9 @@ impl Shell {
             .px(px(spacing.one))
             // Tabs.module.css .scroller: overflow-x auto with the scrollbar
             // hidden (scrollbar-width: none, ::-webkit-scrollbar display none);
-            // the overflow dropdown is a later lane, scrolling is the r9 part.
+            // Tabs.tsx:325-329's overflow flag is the strip's scrollWidth vs
+            // clientWidth, recorded here through on_prepaint: the bounds land
+            // one frame after a resize, the same lag a ResizeObserver gives.
             .overflow_x_scroll()
             .border_b_1()
             .border_color(theme.hairline())
@@ -9254,11 +9318,35 @@ impl Shell {
                     shell.drop_target_tab = None;
                     cx.notify();
                 }
-            }));
+            }))
+            // The strip's own bounds for the overflow math: same
+            // on_prepaint shape as the per-tab edges, one frame lag.
+            .on_prepaint({
+                let weak = cx.entity().downgrade();
+                move |bounds, _window, cx| {
+                    weak.update(cx, |shell, cx| {
+                        if shell.strip_bounds != Some(bounds) {
+                            shell.strip_bounds = Some(bounds);
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
+            });
         for (idx, entry) in tabs.entries().iter().enumerate() {
             let path = entry.path.clone();
             let close_path = entry.path.clone();
             let close_key_path = entry.path.clone();
+            // Tabs.tsx item.modified: the strip reads the pane's dirty flag
+            // (EditorPane::is_dirty, dirty until cmd+s succeeds), the one
+            // tab the list can ask about honestly - a background tab keeps
+            // no pane, so it shows no dot until it becomes visible.
+            let dirty = match &self.state {
+                ShellState::Ready { editor: Some(pane), .. } => {
+                    pane.read(cx).path() == path.as_path() && pane.read(cx).is_dirty()
+                }
+                _ => false,
+            };
             // The strip's label, tab_label (tabs.rs): the file name for
             // files, the kind's own title for kind tabs (agents/index.ts:195
             // "Agent", github/index.ts:349 "Timeline"), stripped of the
@@ -9328,6 +9416,24 @@ impl Shell {
                 .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
                     shell.open_editor(path.clone(), window, cx);
                 }))
+                // The tab's right edge for the overflow math (Tabs.tsx's
+                // hiddenTabs): recorded during prepaint, read on the next
+                // render. The weak update keeps the pane-repaint cycle honest
+                // (a moved bounds is the only change that notifies).
+                .on_prepaint({
+                    let weak = cx.entity().downgrade();
+                    let count = tabs.entries().len();
+                    move |bounds, _window, cx| {
+                        weak.update(cx, |shell, cx| {
+                            if shell.tab_edges.get(idx).copied().flatten() != Some(bounds.right()) {
+                                shell.tab_edges.resize(count, None);
+                                shell.tab_edges[idx] = Some(bounds.right());
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                    }
+                })
                 .child(
                     Label::new(label)
                         .id(("tab-label", idx))
@@ -9366,6 +9472,26 @@ impl Shell {
                             }
                         }))
                         .child(Icon::default().data(PIN_SVG).with_size(px(spacing.four)).text_color(theme.ink_faint())),
+                );
+            }
+            // Tabs.tsx:558-559 `item.modified && !showClose`: the dirty dot
+            // shares the close slot, shown with the same visibility rule as
+            // the X (hover or active). A pinned dirty tab keeps the pin and
+            // shows no dot (Tabs.tsx:446 pinModified is the separate-row
+            // setting's look, not the single strip's).
+            if dirty && close_x_visible(entry.active, self.hovered_tab == Some(idx)) && !entry.pinned {
+                tab = tab.child(
+                    div()
+                        .id(("tab-dirty", idx))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(spacing.four))
+                        .ml(px(spacing.one))
+                        .child(
+                            div().id(("tab-dirty-dot", idx)).size(px(spacing.one)).rounded_full().bg(theme.ink_faint()),
+                        ),
                 );
             }
             // The close X, Tabs.module.css .closeSlot/.close: a 16px slot with
@@ -9419,7 +9545,192 @@ impl Shell {
                         ),
                 );
             }
-            strip = strip.child(tab);
+            // controller.ts tabMenu (2678-2805), the single-pane slice: the
+            // Close family off the list itself, Copy Path / Copy Reference
+            // off the path and the pane, Split entries honest (no splits
+            // yet, disabled). The reference's contributed editorTab groups
+            // wait for the plugin menu-registry lane.
+            let menu_weak = cx.entity().downgrade();
+            let menu_path = entry.path.clone();
+            let menu_pinned = entry.pinned;
+            let menu_many = tabs.entries().len() > 1;
+            strip = strip.child(tab.context_menu({
+                let menu_path = menu_path.clone();
+                move |menu, _window, cx| {
+                    let tx = i18n::text_catalogs(cx);
+                    let path = menu_path.clone();
+                    let close = tx.tx("Close", &[]);
+                    let close_others = tx.tx("Close Other Tabs", &[]);
+                    let close_all = tx.tx("Close All Tabs", &[]);
+                    let close_unmodified = tx.tx("Close Unmodified Tabs", &[]);
+                    let copy_path = tx.tx("Copy Path", &[]);
+                    let copy_ref = tx.tx("Copy Reference", &[]);
+                    let split_right = tx.tx("Split Right", &[]);
+                    let split_down = tx.tx("Split Down", &[]);
+                    let unpin = tx.tx("Unpin Tab", &[]);
+                    let pin = tx.tx("Pin Tab", &[]);
+                    menu.item(PopupMenuItem::new(close).on_click({
+                        let weak = menu_weak.clone();
+                        let path = path.clone();
+                        move |_, window, cx| {
+                            weak.update(cx, |shell, cx| shell.close_tab_at(&path.clone(), window, cx)).ok();
+                        }
+                    }))
+                    .item(PopupMenuItem::new(close_others).disabled(!menu_many).on_click({
+                        let weak = menu_weak.clone();
+                        let path = path.clone();
+                        move |_, window, cx| {
+                            weak.update(cx, |shell, cx| shell.close_tab_others(&path.clone(), window, cx)).ok();
+                        }
+                    }))
+                    .item(PopupMenuItem::new(close_all).on_click({
+                        let weak = menu_weak.clone();
+                        move |_, window, cx| {
+                            weak.update(cx, |shell, cx| shell.close_tab_all(window, cx)).ok();
+                        }
+                    }))
+                    .item(PopupMenuItem::new(close_unmodified).on_click({
+                        let weak = menu_weak.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |shell, cx| shell.close_tab_unmodified(cx)).ok();
+                        }
+                    }))
+                    .separator()
+                    .item(PopupMenuItem::new(copy_path).on_click({
+                        let path = path.clone();
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(
+                                path.to_string_lossy().to_string(),
+                            ));
+                        }
+                    }))
+                    .item(PopupMenuItem::new(copy_ref).on_click({
+                        let weak = menu_weak.clone();
+                        let path = path.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |shell: &mut Shell, cx| {
+                                let pane = shell.ready_editor().filter(|pane| pane.read(cx).path() == path.as_path());
+                                if let Some(pane) = pane {
+                                    pane.update(cx, |pane, cx| pane.copy_reference_at_caret(cx));
+                                }
+                            })
+                            .ok();
+                        }
+                    }))
+                    .separator()
+                    // tabs.ts togglePin via the pin slot's semantics; the
+                    // label flips like Tabs.tsx's "Unpin Tab".
+                    .item(PopupMenuItem::new(if menu_pinned { unpin } else { pin }).on_click({
+                        let weak = menu_weak.clone();
+                        let path = path.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |shell: &mut Shell, cx| {
+                                if let ShellState::Ready { tabs, .. } = &mut shell.state {
+                                    tabs.toggle_pin(&path.clone());
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                        }
+                    }))
+                    // Split family: the shell has one pane (wave 2), so the
+                    // entries register disabled - present in the menu, no
+                    // dead promise.
+                    .separator()
+                    .item(PopupMenuItem::new(split_right).disabled(true))
+                    .item(PopupMenuItem::new(split_down).disabled(true))
+                }
+            }));
+        }
+        // Tabs.tsx:601-633: the overflow chevron shows when the strip clips
+        // (an edge past the strip's right), opens the HiddenTabsPopup listing
+        // the clipped tabs, a click activates. Editor strips list only the
+        // hidden ones (hiddenTabsOnly, Tabs.tsx:163).
+        let clipped: Vec<usize> = match self.strip_bounds {
+            Some(strip_bounds) => self
+                .tab_edges
+                .iter()
+                .enumerate()
+                .filter(|(_, edge)| edge.is_some_and(|right| right > strip_bounds.right()))
+                .map(|(idx, _)| idx)
+                .collect(),
+            None => Vec::new(),
+        };
+        if !clipped.is_empty() {
+            strip = strip.child(
+                div()
+                    .id("tab-overflow")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(spacing.four))
+                    .rounded(px(IslandsTheme::RADIUS.selection))
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                    .on_click(cx.listener(|shell, _: &ClickEvent, _, cx| {
+                        shell.overflow_open = !shell.overflow_open;
+                        cx.notify();
+                    }))
+                    .child(
+                        Label::new("\u{25BE}")
+                            .id("tab-overflow-caret")
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint()),
+                    ),
+            );
+            if self.overflow_open {
+                let mut list = div()
+                    .id("tab-overflow-popup")
+                    .absolute()
+                    .top(px(Self::TAB_HEIGHT))
+                    .right(px(spacing.one))
+                    .w(px(260.0))
+                    .max_h(px(300.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .py(px(spacing.half))
+                    .bg(theme.palette.bg_popup)
+                    .border_1()
+                    .border_color(theme.palette.border_popup)
+                    .rounded(px(IslandsTheme::RADIUS.popup_large))
+                    .shadow(vec![BoxShadow::new(px(0.), px(6.), theme.shadow_popup()).blur_radius(px(20.))]);
+                for idx in clipped {
+                    let Some(entry) = tabs.entries().get(idx) else { continue };
+                    let path = entry.path.clone();
+                    let label = tab_label(entry);
+                    list = list.child(
+                        div()
+                            .id(("tab-overflow-row", idx))
+                            .role(gpui_kit::gpui::accesskit::Role::Button)
+                            .tab_index(0)
+                            .flex()
+                            .items_center()
+                            .gap(px(spacing.one))
+                            .px(px(spacing.two))
+                            .h(px(spacing.four + spacing.one))
+                            .text_color(if entry.active { theme.ink() } else { theme.ink_secondary() })
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                            .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                                shell.overflow_open = false;
+                                shell.open_editor(path.clone(), window, cx);
+                            }))
+                            .child(
+                                Label::new(label)
+                                    .id(("tab-overflow-label", idx))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap(),
+                            ),
+                    );
+                }
+                strip = strip.child(list);
+            }
+            return strip;
         }
         strip
     }
@@ -13853,6 +14164,9 @@ fn main() {
                         stripe_focus: cx.focus_handle(),
                         hovered_tab: None,
                         drop_target_tab: None,
+                        strip_bounds: None,
+                        tab_edges: Vec::new(),
+                        overflow_open: false,
                         bottom_window: None,
                         left_window: LeftWindow::Project,
                         structure_visible: false,
@@ -14686,6 +15000,9 @@ mod tests {
             stripe_focus: cx.focus_handle(),
             hovered_tab: None,
             drop_target_tab: None,
+            strip_bounds: None,
+            tab_edges: Vec::new(),
+            overflow_open: false,
             bottom_window: None,
             left_window: LeftWindow::Project,
             right_window: None,

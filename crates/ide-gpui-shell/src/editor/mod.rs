@@ -42,6 +42,7 @@ use gpui_kit::component::input::{
     RangeDecorationCollection, Rope, RopeExt, TextDecoration, TextDecorationCollection,
 };
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _};
 use gpui_kit::gpui::AnyElement;
@@ -667,15 +668,69 @@ impl GotoTarget {
 
 /// The editor island before any file is open: an honest empty state, matching
 /// the React empty editor hint (emptyEditorHints), not a fake editor.
+/// workbench/EditorArea.tsx EmptyEditor (29-60): the no-file-open state
+/// lists hint rows, each a runnable action with its shortcut, not one
+/// static label. The TS rows that need surfaces the shell has no honest
+/// form of yet (Navigation Bar) stay out; the rest run through the same
+/// registry execute the palette takes.
 pub fn editor_placeholder(cx: &App) -> impl IntoElement {
     let theme = ide_gpui::platform::theme::theme(cx);
     let ty = &IslandsTheme::TYPOGRAPHY;
-    div().size_full().flex().items_center().justify_center().child(
-        Label::new(i18n::text_catalogs(cx).tx("Select a file in the project tree", &[]))
-            .font_family(ty.font_ui)
-            .text_size(px(ty.fs_ui))
-            .text_color(theme.ink_muted()),
-    )
+    let spacing = IslandsTheme::SPACING;
+    let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot()).unwrap_or_default();
+    // EmptyEditor's HINTS rows (workbench/EditorArea.tsx:12-19). The
+    // shortcut labels match the reference's own fallbacks ("Double ⇧");
+    // the rows without one ship keyless there too until the binding
+    // label API exposes per-action bindings.
+    let rows: [(&str, &str, &str); 5] = [
+        ("Search Everywhere", "navigate.searchEverywhere", "Double ⇧"),
+        ("Project", "toolwindow.project", ""),
+        ("Go to File", "navigate.gotoFile", ""),
+        ("Recent Files", "navigate.recentFiles", ""),
+        ("Settings…", "file.settings", ""),
+    ];
+    let mut hints = div().id("editor-placeholder-hints").flex().flex_col().items_center().gap(px(spacing.one));
+    for (row_index, (label, id, shortcut)) in rows.into_iter().enumerate() {
+        let text = i18n::text_catalogs(cx).tx(label, &[]);
+        let id = id.to_string();
+        let row = ("editor-placeholder-row", row_index);
+        let row_ctx = ctx.clone();
+        hints = hints.child(
+            div()
+                .id(row)
+                .flex()
+                .items_center()
+                .gap(px(spacing.two))
+                .px(px(spacing.two))
+                .py(px(spacing.half))
+                .rounded(px(IslandsTheme::RADIUS.selection))
+                .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                .on_mouse_down(gpui_kit::MouseButton::Left, move |_, _, cx| {
+                    let ctx = row_ctx.clone();
+                    let id = id.clone();
+                    cx.defer(move |cx| {
+                        if let Err(e) = ide_gpui::platform::actions::execute_action(cx, &id, &ctx) {
+                            tracing::warn!("editor placeholder: {e:?}");
+                        }
+                    });
+                })
+                .child(
+                    Label::new(text)
+                        .id(("editor-placeholder-label", row_index))
+                        .font_family(ty.font_ui)
+                        .text_size(px(ty.fs_ui))
+                        .text_color(theme.ink_secondary()),
+                )
+                .children((!shortcut.is_empty()).then(|| {
+                    Label::new(shortcut)
+                        .id(("editor-placeholder-keys", row_index))
+                        .font_family(ty.font_ui)
+                        .text_size(px(ty.fs_small))
+                        .text_color(theme.ink_faint())
+                })),
+        );
+    }
+    div().id("editor-placeholder").size_full().flex().items_center().justify_center().child(hints)
 }
 
 /// Queued diagnostics batches the handler pushes and the drain task takes.
@@ -925,6 +980,13 @@ pub struct EditorPane {
     /// toggle flips (TS's per-editor field, at pane granularity).
     soft_wrap: bool,
     show_whitespaces: bool,
+    /// The open gutter context menu (gutterMenu.ts's EditorGutterPopupMenu,
+    /// the shell's own PopupMenu at the press position). `None` = closed;
+    /// an item click or an outside press dismisses through the menu's own
+    /// DismissEvent subscription.
+    gutter_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    /// Where the open gutter menu anchors (window space, the right-click).
+    gutter_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// editor.increaseFontSize/decreaseFontSize (actions.ts:1663/:1671):
     /// the px delta over the theme's fs_code (prefs.ts fontZoom, -6..36).
     font_zoom: i32,
@@ -1169,6 +1231,8 @@ impl EditorPane {
             // marks off, base font size): the toggles flip these.
             soft_wrap: true,
             show_whitespaces: false,
+            gutter_menu: None,
+            gutter_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             font_zoom: 0,
         }
     }
@@ -1498,6 +1562,12 @@ impl EditorPane {
             PaneState::Ready { editor, .. } => editor.read(cx).cursor_position(),
             _ => Position::new(0, 0),
         }
+    }
+
+    /// Tabs.tsx `item.modified`: whether the pane has edits cmd+s has not
+    /// written yet (dirty until a save succeeds, the client-side flag above).
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
     }
 
     /// The file this pane shows; the tab strip's identity check.
@@ -2878,7 +2948,16 @@ impl EditorPane {
             GutterClick::Remove => self.toggle_breakpoint_at(path, line, window, cx),
             GutterClick::ToggleEnabled => self.toggle_breakpoint_enabled_at(path, line, window, cx),
             GutterClick::Edit => self.open_breakpoint_dialog(line, window, cx),
-            GutterClick::None => {}
+            // gutterMenu.ts's plain right-click with no breakpoint meaning
+            // left (inGutterMenuArea, fold icons excluded upstream): the
+            // EditorGutterPopupMenu - the appearance rows and settings links
+            // (gutterMenuItems :106-112). The earlier arms keep the
+            // contributed-group clicks (annotate, change markers).
+            GutterClick::None => {
+                if button == GutterClickButton::Right {
+                    self.open_gutter_menu(event.position, window, cx);
+                }
+            }
         }
     }
 
@@ -3982,6 +4061,159 @@ impl EditorPane {
         }
     }
 
+    /// gutterMenu.ts's whole open path: build the EditorGutterPopupMenu at
+    /// `position` and hold it for the render. The reference's contributed
+    /// groups (annotate, bookmarks) run as the pane's own earlier right-click
+    /// arms (the blame popup, the breakpoint dialogs), so the menu holds the
+    /// reference's own rows: Soft-Wrap, Configure Soft Wraps…, Render
+    /// Documentation Comments, then the Appearance submenu of the switches the
+    /// shell honors, all through `settings_set` like gutterMenu.ts's
+    /// setEditorSetting (kit writes ride along where the kit has a setter).
+    fn open_gutter_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = self.host.clone();
+        let soft_wrap = self.soft_wrap;
+        let show_whitespaces = self.show_whitespaces;
+        let settings = crate::database::console::effective_settings(&self.host);
+        let line_numbers = settings.editor.appearance.line_numbers;
+        let sticky_scroll = settings.editor.sticky_scroll;
+        let show_gutter_icons = settings.editor.show_gutter_icons;
+        let weak = std::rc::Rc::new(cx.entity().downgrade());
+        // gutterMenu.ts's setEditorSetting: one shared write helper, so every
+        // Appearance row runs the same settings_set path (cloned per closure).
+        // The Arc is cloned out before the spawn so the future stays Send.
+        let host_for_set = host.clone();
+        let set_global = std::rc::Rc::new(move |key: String, value: String| {
+            let host = host_for_set.clone();
+            let runtime = host.runtime.clone();
+            runtime.spawn(async move {
+                let _ = ide_host::ops::project::settings_set(
+                    &host,
+                    WindowRegistry::MAIN,
+                    ide_workspace::settings::SettingsScope::Global,
+                    key,
+                    value,
+                );
+            });
+        });
+        let menu = PopupMenu::build(window, cx, {
+            let weak = weak.clone();
+            let set_global = set_global.clone();
+            move |menu, window, cx| {
+                // All labels resolve up front: text_catalogs holds an
+                // immutable cx borrow, the submenu builders take it mutably.
+                let (soft_wrap_label, soft_wraps_config, appearance, gutter_icons_config) = {
+                    let tx = i18n::text_catalogs(cx);
+                    (
+                        tx.tx("Soft-Wrap", &[]),
+                        tx.tx("Configure Soft Wraps…", &[]),
+                        tx.tx("Appearance", &[]),
+                        tx.tx("Configure Gutter Icons…", &[]),
+                    )
+                };
+                menu
+                    // Soft-Wrap: the pane-local toggle the toolbar's action runs
+                    // (gutterMenu.ts reads model.softWrapOn, the pane owns it).
+                    .item(PopupMenuItem::new(soft_wrap_label).checked(soft_wrap).on_click({
+                        let weak = weak.clone();
+                        move |_, window, cx| {
+                            weak.update(cx, |pane, cx| pane.toggle_soft_wrap(window, cx)).ok();
+                        }
+                    }))
+                    .item(PopupMenuItem::new(soft_wraps_config).on_click(move |_, _, cx| {
+                        let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot())
+                            .unwrap_or_default();
+                        let _ = ide_gpui::platform::actions::execute_action(cx, "file.settings", &ctx);
+                    }))
+                    // Render Documentation Comments: the shell ships no rendered-docs
+                    // surface yet, so the row stays out rather than dead-promising.
+                    .separator()
+                    .submenu(appearance, window, cx, {
+                        let weak = weak.clone();
+                        let set_global = set_global.clone();
+                        move |menu, _window, cx| {
+                            let tx = i18n::text_catalogs(cx);
+                            menu.item(
+                                PopupMenuItem::new(tx.tx("Show Line Numbers", &[])).checked(line_numbers).on_click({
+                                    let weak = weak.clone();
+                                    move |_, window, cx| {
+                                        weak.update(cx, |pane, cx| pane.toggle_line_numbers(line_numbers, window, cx))
+                                            .ok();
+                                    }
+                                }),
+                            )
+                            .item(
+                                PopupMenuItem::new(tx.tx("Show Gutter Icons", &[]))
+                                    .checked(show_gutter_icons)
+                                    .on_click({
+                                        let set = set_global.clone();
+                                        move |_, _, _cx: &mut gpui_kit::App| {
+                                            set("editor.showGutterIcons".into(), (!show_gutter_icons).to_string());
+                                        }
+                                    }),
+                            )
+                            .item(PopupMenuItem::new(tx.tx("Show Sticky Lines", &[])).checked(sticky_scroll).on_click(
+                                {
+                                    let set = set_global.clone();
+                                    move |_, _, _cx: &mut gpui_kit::App| {
+                                        set("editor.stickyScroll".into(), (!sticky_scroll).to_string());
+                                    }
+                                },
+                            ))
+                            .item(
+                                PopupMenuItem::new(tx.tx("Show Whitespaces", &[])).checked(show_whitespaces).on_click(
+                                    {
+                                        let weak = weak.clone();
+                                        move |_, window, cx| {
+                                            weak.update(cx, |pane, cx| pane.toggle_whitespaces(window, cx)).ok();
+                                        }
+                                    },
+                                ),
+                            )
+                        }
+                    })
+                    .separator()
+                    .item(PopupMenuItem::new(gutter_icons_config).on_click(move |_, _, cx| {
+                        let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot())
+                            .unwrap_or_default();
+                        let _ = ide_gpui::platform::actions::execute_action(cx, "file.settings", &ctx);
+                    }))
+            }
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.gutter_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.gutter_menu = Some(menu);
+        self.gutter_menu_at = position;
+        cx.notify();
+    }
+
+    /// The Appearance submenu's line-numbers row: flip the setting
+    /// (appearanceSwitches.lineNumbers through settings_set) and the kit's
+    /// own gutter with it, so the editor repaints live like the TS toggle.
+    fn toggle_line_numbers(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        self.runtime.spawn(async move {
+            let _ = ide_host::ops::project::settings_set(
+                &host,
+                WindowRegistry::MAIN,
+                ide_workspace::settings::SettingsScope::Global,
+                "editor.appearance.lineNumbers".to_string(),
+                (!on).to_string(),
+            );
+        });
+        if let Some(kit) = self.kit_editor().cloned() {
+            kit.update(cx, |state, cx| state.set_line_number(!on, window, cx));
+        }
+    }
+
     /// editor.increaseFontSize / decreaseFontSize (actions.ts:1663/:1671,
     /// stepFontZoom): one px step on the editor's font, clamped -6..36.
     /// The pane's render applies the delta to its Editor element's
@@ -4329,6 +4561,22 @@ impl Render for EditorPane {
                         None => div().absolute().top(px(0.)).left(px(0.)).child(popup),
                     }
                 });
+                let gutter_menu = self.gutter_menu.clone().map(|menu| {
+                    let at = self.gutter_menu_at;
+                    div().id("editor-gutter-menu").absolute().top(at.y).left(at.x).child(menu)
+                });
+                // controller.ts :1015-1170's editor context menu (GAP 1): the
+                // text surface's right-click. The wrapper claims every right
+                // press that reaches it in the bubble phase; the pane's own
+                // gutter listener registers later (inner), so the gutter's
+                // meanings (annotate, breakpoints, appearance menu) run first
+                // and a stop there keeps this menu closed - the same ordering
+                // the TS hit-test imposes. Rows map to registered actions
+                // only: rows whose action the shell has not registered yet
+                // (Rename…, Refactor, Generate, Local History, Run/Debug)
+                // stay out rather than dead-promise.
+                let menu_editor = editor.clone();
+                let menu_read_only = editor.read(cx).presentation().is_readonly();
                 pane.child(
                     div()
                         .flex_1()
@@ -4411,7 +4659,176 @@ impl Render for EditorPane {
                             self.breakpoint_dialog
                                 .as_ref()
                                 .map(|dialog| div().absolute().size_full().top_0().left_0().child(dialog.clone())),
-                        ),
+                        )
+                        .children(gutter_menu)
+                        .context_menu({
+                            let editor = menu_editor.clone();
+                            let read_only = menu_read_only;
+                            move |menu, window, cx| {
+                                let has_selection = editor.read_with(cx, |state, _| state.is_copyable());
+                                let focus = editor.read(cx).focus_handle(cx).clone();
+                                // All labels resolve up front: text_catalogs holds
+                                // an immutable cx borrow, the submenu builders take
+                                // it mutably (the same hoist every strip uses).
+                                let (context_actions, cut, copy, paste, special, column, find_usages, go_to, folding) = {
+                                    let tx = i18n::text_catalogs(cx);
+                                    (
+                                        tx.tx("Show Context Actions", &[]),
+                                        tx.tx("Cut", &[]),
+                                        tx.tx("Copy", &[]),
+                                        tx.tx("Paste", &[]),
+                                        tx.tx("Copy / Paste Special", &[]),
+                                        tx.tx("Column Selection Mode", &[]),
+                                        tx.tx("Find Usages", &[]),
+                                        tx.tx("Go To", &[]),
+                                        tx.tx("Folding", &[]),
+                                    )
+                                };
+                                // controller.ts:1023-1071: Cut / Copy / Paste ride
+                                // the kit's own input actions (the execCommand
+                                // path), everything else runs a registered action.
+                                let run = std::rc::Rc::new({
+                                    let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot())
+                                        .unwrap_or_default();
+                                    move |cx: &mut gpui_kit::App, id: &str| {
+                                        let ctx = ctx.clone();
+                                        if let Err(e) = ide_gpui::platform::actions::execute_action(cx, id, &ctx) {
+                                            tracing::warn!("editor context menu: {e:?}");
+                                        }
+                                    }
+                                });
+                                let mut menu = menu.item(
+                                    PopupMenuItem::new(context_actions).on_click({
+                                        let run = run.clone();
+                                        move |_, _, cx| run(cx, "code.showIntentions")
+                                    }),
+                                );
+                                if has_selection {
+                                    menu = menu.separator().item(
+                                        PopupMenuItem::new(cut).disabled(read_only).on_click({
+                                            let focus = focus.clone();
+                                            move |_, window, cx| {
+                                                focus.dispatch_action(&gpui_kit::base::input::Cut, window, cx);
+                                            }
+                                        }),
+                                    ).item(
+                                        PopupMenuItem::new(copy).on_click({
+                                            let focus = focus.clone();
+                                            move |_, window, cx| {
+                                                focus.dispatch_action(&gpui_kit::base::input::Copy, window, cx);
+                                            }
+                                        }),
+                                    );
+                                }
+                                menu
+                                    .item(PopupMenuItem::new(paste).disabled(read_only).on_click({
+                                        let focus = focus.clone();
+                                        move |_, window, cx| {
+                                            focus.dispatch_action(&gpui_kit::base::input::Paste, window, cx);
+                                        }
+                                    }))
+                                    .separator()
+                                    // Copy / Paste Special (controller.ts:1051-1077): the
+                                    // shell's registered copy formats.
+                                    .submenu(special, window, cx, {
+                                        let run = run.clone();
+                                        move |menu, _, cx| {
+                                            let tx = i18n::text_catalogs(cx);
+                                            menu.item(
+                                                PopupMenuItem::new(tx.tx("Copy Reference", &[])).on_click({
+                                                    let run = run.clone();
+                                                    move |_, _, cx| run(cx, "editor.copyReference")
+                                                }),
+                                            )
+                                        }
+                                    })
+                                    .item(
+                                        PopupMenuItem::new(column).on_click({
+                                            let run = run.clone();
+                                            move |_, _, cx| run(cx, "editor.toggleColumnSelection")
+                                        }),
+                                    )
+                                    .separator()
+                                    .item(
+                                        PopupMenuItem::new(find_usages).on_click({
+                                            let run = run.clone();
+                                            move |_, _, cx| run(cx, "find.usages")
+                                        }),
+                                    )
+                                    // Go To (controller.ts:1084-1101): the registered
+                                    // navigation rows only.
+                                    .submenu(go_to, window, cx, {
+                                        let run = run.clone();
+                                        move |menu, _, cx| {
+                                            let tx = i18n::text_catalogs(cx);
+                                            menu.item(
+                                                PopupMenuItem::new(tx.tx("Declaration or Usages", &[])).on_click({
+                                                    let run = run.clone();
+                                                    move |_, _, cx| run(cx, "navigate.declaration")
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(tx.tx("Implementation(s)", &[])).on_click({
+                                                    let run = run.clone();
+                                                    move |_, _, cx| run(cx, "navigate.implementation")
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(tx.tx("Super Method", &[])).on_click({
+                                                    let run = run.clone();
+                                                    move |_, _, cx| run(cx, "navigate.superMethod")
+                                                }),
+                                            )
+                                            .separator()
+                                            .item(
+                                                PopupMenuItem::new(tx.tx("Call Hierarchy", &[])).on_click({
+                                                    let run = run.clone();
+                                                    move |_, _, cx| run(cx, "navigate.callHierarchy")
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(tx.tx("Type Hierarchy", &[])).on_click({
+                                                    let run = run.clone();
+                                                    move |_, _, cx| run(cx, "navigate.typeHierarchy")
+                                                }),
+                                            )
+                                        }
+                                    })
+                                    .separator()
+                                    // Folding (controller.ts:1102-1112): all four
+                                    // registered.
+                                    .submenu(folding, window, cx, {
+                                        let run = run.clone();
+                                        move |menu, _, cx| {
+                                            let tx = i18n::text_catalogs(cx);
+                                            menu.item(
+                                                PopupMenuItem::new(tx.tx("Expand", &[])).on_click({
+                                                    let run = run.clone();
+                                                    move |_, _, cx| run(cx, "code.unfold")
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(tx.tx("Collapse", &[])).on_click({
+                                                    let run = run.clone();
+                                                    move |_, _, cx| run(cx, "code.fold")
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(tx.tx("Expand All", &[])).on_click({
+                                                    let run = run.clone();
+                                                    move |_, _, cx| run(cx, "code.unfoldAll")
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(tx.tx("Collapse All", &[])).on_click({
+                                                    let run = run.clone();
+                                                    move |_, _, cx| run(cx, "code.foldAll")
+                                                }),
+                                            )
+                                        }
+                                    })
+                            }
+                        }),
                 )
             }
         }
