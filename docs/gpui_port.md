@@ -347,14 +347,16 @@ _browser slots), dialogs_render, panels (working copies format check
   (monkey/lizard drafting leftovers, no receiver anywhere) — removed,
   9dec2f8b6. Remaining acceptable failures: pre-existing zh
   '#{n}: {name}' i18n pair.
-  NEXT: round-5 fresh quorum DISPATCHED (2026-12-08): fix lane landed
-  as 63e3dfc4c (40 ids, all blocks A-I: real chains; resolveConflicts
-  wired to the conflicts dialog; deviation comment replaced with per-id
-  notices), merged 522ddad65, merged-tree gates fmt 0 / clippy 0 errors /
-  nextest 1651/1651. Reviewers G/H/I (stallion/dromedary/hog) running
-  independent censuses vs 522ddad65, reports recheck-{g,h,i}.md. PASS
-  = 230/230 certified, then USER decides next area (editor 262 ids,
-  run 188, database 73, debugger 69).
+  NEXT: round-6 fresh quorum DISPATCHED (2026-12-08): round-5 quorum
+  (G/H/I) folded — unanimous facts: 212/214 registered, zero broken
+  chains, 2 unregistered ids (vcs.commitChecks editor-contribution,
+  vcs.conflict editor-banner, same inert-notice class as
+  marks/changeMarkers/dialogs). Micro-fix landed as c803ae8b7 (both
+  ids registered hidden inert with honest notices), gates fmt 0 /
+  clippy 0 / nextest 1651/1651. Reviewers J/K/L (hatchling/wyvern/
+  calf) censusing vs c803ae8b7, reports recheck-{j,k,l}.md. PASS =
+  230/230 certified, then USER decides next area (editor 262 ids,
+  run 188, database 73, debugger 69). Fold: fold-round5.md.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
