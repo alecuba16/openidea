@@ -884,3 +884,46 @@ Shell lib-only round: `cargo nextest run -p ide-gpui-shell --lib` (1158 tests).
 ## 2026-12-06 — openidea_rust standalone split
 
 The rust shell binary is renamed to `openidea_rust` and is its own standalone app: `scripts/make-app.sh` now wraps it as `openidea_rust.app` (CFBundleIdentifier `dev.openidea.rust`), launched directly, not through the TS app. The TS app's Help menu launch entry is removed along the whole chain: menu item (`help.launchGpuiShell`), frontend action, `app_launch_gpui_shell` IPC command, locale keys, and dogfood bundling. Config dir moves to `$HOME/.openidea_rust`, with a fallback to the legacy `$HOME/.openidea-gpui` when only that one exists (keeps recent.json).
+
+## 2026-12-08 — UI element parity round, wave 1 (menus, dialogs, tool windows, editor chrome)
+
+Element census (workers M1-M4, census files in the scratch evidence dir
+ui-parity-round/): 369 elements classified, 160 MATCH / 158 GAP / 18 EXTRA /
+35 STYLE-ONLY. Wave 1 landed the highest-impact GAPs, functionality before
+style per directive:
+
+1. **Lane A, menus** `585208400` — native macOS menu bar built from the
+   backend menuModel via `App::set_menus` (crates/ide-gpui-shell/src/
+   menubar.rs). USER ruling: on macOS the menu bar is platform-native;
+   in-window bar, hamburger, lone-Alt open and arrow-key nav are out of
+   parity scope. Runtime-verified: all top-level menus, AppKit selectors in
+   Edit, Open Recent, Git menu hiding, Help > Find Action.
+2. **Lane C, dialogs** `6d5f423dd` (merge `ce155d77e`) — prompt/confirm/
+   chooseMany primitive plus Conflicts, LocalChangesReview, move/copy
+   refactor, new-file template chooser and paste-history overlays
+   (src/overlays/). Enter/Esc and focus restore follow the goto-dialog F2
+   pattern.
+3. **Lane D, tool windows** `46dfac401` (merge `fd335e8e9`) — pane chrome
+   (Options/Hide/Maximize), shared tab_strip.rs primitive, debug step
+   controls + Variables/Watches/Frames views, VCS commit toolbar depth
+   (Update Project, New Changelist, Stashes), database results fix. Locales
+   en.json + zh.json updated. Deferred on record: Run/Terminal multi-session
+   strip adoption, debug select_frame reveal.
+4. **Lane B, editor chrome** `910d5dfdd` (merge `d4b77bdc6`) — editor text,
+   tab and gutter context menus, tab dirty dot, overflow chevron, empty-state
+   hints. Static review confirmed every referenced action id is registered.
+
+Merged-tip gates: fmt 0, clippy 0, battery 9945 run / 9942 passed / 3 failed
+(exactly the known pre-existing set: agent_automations pair, ide-sdk
+virtualenv), 284 skipped.
+
+Out of scope on record: window group tabs (needs its own decision), minimap
+and plugin surfaces, frameless caption buttons on macOS. KIT-BLOCKED batch
+(code lenses, inlay hints, scrollbar marks, find word/regex toggles) waits on
+a vendor/gpui-base lane. Wave-2 backlog per fold-map.md: remaining GAP
+dialogs (About/Workspace/Connect/Askpass/CliSignIn, refactor family,
+MultiPush, Agents settings pages, PathFilter, run promptValue/Secret,
+debugger StreamAbort/Overrides/TableView, grid cell editing/export/diagram,
+notification balloons, toolbar widgets, 19 status widgets, Find Action
+Actions tab, SyncOverlay late focus), then phase-2 style lanes over the 35
+STYLE-ONLY items.
