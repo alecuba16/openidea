@@ -102,7 +102,42 @@ impl HistoryToolWindow {
                     summary: row.summary.clone(),
                 });
             }
-            // checkoutRevision (historyActions.tsx:473): checkoutDetached —
+            // refresh (historyActions.tsx:169): reload the log's first
+            // page (GitLog.tsx's toolbar refresh).
+            Refresh => {
+                self.refresh(cx);
+            }
+            // showBookmarkedCommits (historyActions.tsx:309): TS scopes the
+            // log filter to bookmarked revisions; without that filter in
+            // the pane, the first commit bookmark reveals - declared
+            // deviation, reported.
+            BookmarkedCommits => {
+                let Some(bookmark) = self.commit_bookmarks.first().cloned() else {
+                    self.note_info("No commit bookmarks yet", cx);
+                    return;
+                };
+                let Some((_, id)) = parse_commit_bookmark(&bookmark.path) else { return };
+                self.go_to_revision_public(id, cx);
+                self.note_info("Bookmark filter is not available in this build yet", cx);
+            }
+            // recentFilters (historyActions.tsx:127): TS reuses the last
+            // path/repo filters. The pane tracks no recent list - inert,
+            // honest notice, reported.
+            RecentFilters => {
+                self.note_info("Recent filters are not available in this build yet", cx);
+            }
+            // graphOptions (historyActions.tsx:152): the popup groups the
+            // log's option toggles; the shell has no popup surface here
+            // yet - the toggles run, declared in the report.
+            GraphOptions => {
+                self.note_info("Graph options run from the Log menu in this build", cx);
+            }
+            // viewOptions (CommitDetails.tsx:472): the details view's
+            // option menu; the toggles run, declared in the report.
+            ViewOptions => {
+                self.note_info("View options run from the Log menu in this build", cx);
+            }
+            // checkoutRevision (historyActions.tsx:473): checkoutDetached -
             // `vcs_checkout` with no branch/create, confirm dialog first.
             CheckoutRevision => {
                 let Some(row) = self.selected_row() else {
@@ -253,6 +288,58 @@ impl HistoryToolWindow {
                     return;
                 };
                 self.navigate_to_branch(row.name.clone(), cx);
+            }
+            // branches.updateSelected (logPaneActions.ts:196): pull for the
+            // pane selection - vcs_update on the branch, a confirm when
+            // the working tree is behind. The pane has no update flow yet
+            // (the branches popup's update owns it); honest notice,
+            // reported.
+            BranchesUpdateSelected => {
+                let Some(row) = self.branch_pane_selected() else {
+                    self.note_info("Select a branch in the Branches pane first", cx);
+                    return;
+                };
+                let _ = row;
+                self.note_info("Branch update runs from the branch popup in this build", cx);
+            }
+            // branches.refresh (logPaneActions.ts:219): reload the pane
+            // rows from `vcs_branches`.
+            BranchesRefresh => {
+                self.load_branch_pane(&host, cx);
+            }
+            // branches.expandAll/collapseAll (logPaneActions.ts:213/207):
+            // the favorites-only filter flips (the pane's collapse model).
+            BranchesExpandAll => {
+                self.branch_pane_favorites_only = false;
+                cx.notify();
+            }
+            BranchesCollapseAll => {
+                self.branch_pane_favorites_only = true;
+                cx.notify();
+            }
+            // branches.groupByRepository (logPaneActions.ts:231): one row
+            // group per repository; the single-repository pane has no
+            // grouping - inert, honest notice, reported.
+            BranchesGroupByRepository => {
+                self.note_info("Repository grouping is not available in this build yet", cx);
+            }
+            // changes.maximizeCommitMessage (logPaneActions.ts:245): the
+            // same dialog as the log's toolbar entry.
+            ChangesMaximizeMessage => {
+                let Some(row) = self.selected_row() else {
+                    self.note_info("Select a commit in the log first", cx);
+                    return;
+                };
+                cx.emit(HistoryToolWindowEvent::MaximizeCommitMessage {
+                    message: self.details.as_ref().map(|d| d.message.clone()).unwrap_or_else(|| row.summary.clone()),
+                    summary: row.summary.clone(),
+                });
+            }
+            // changes.expandAll/collapseAll (logPaneActions.ts:251/255):
+            // the directory groups of the changed-file list. The flat list
+            // has no groups yet - inert, honest notice, reported.
+            ChangesExpandAll | ChangesCollapseAll => {
+                self.note_info("File groups are not available in this build yet", cx);
             }
             // changes.showDiff (logPaneActions.ts:240): the selected
             // changed file's diff — the pane's existing

@@ -264,6 +264,8 @@ struct Shell {
     /// (DEFAULT_VISIBLE, store.ts:41-49); showing a window sets it,
     /// showing another replaces it (`visible[slot] = id`, store.ts:573-598).
     bottom_window: Option<BottomWindow>,
+    /// The Git tool window's shown content tab (gitTabs.ts's `tab`).
+    git_tab: GitTab,
     /// The left slot's visible window, `visible.left` (store.ts:41-49):
     /// Project at boot, Commit replaces it (both anchor "left").
     left_window: LeftWindow,
@@ -566,6 +568,17 @@ impl LeftWindow {
     }
 }
 
+/// The Git tool window's shown content tab (gitTabs.ts): the commit
+/// interface's own window takes Local Changes off the Git window, so
+/// the strip is Log | Console | Worktrees here; selectGitTab sets it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum GitTab {
+    #[default]
+    Log,
+    Console,
+    Worktrees,
+}
+
 /// The bottom slot's visible window, `visible.bottom` in the
 /// reference's layout store. None while no bottom window is open
 /// (DEFAULT_VISIBLE, store.ts:41-49); showing a window sets it,
@@ -637,6 +650,9 @@ const TREE_WIDTH: f32 = 240.0;
 /// Bottom dock height, DEFAULT_SIZES.bottom (store.ts:33); every bottom
 /// window shares it, the slot is one window at a time.
 const BOTTOM_HEIGHT: f32 = 280.0;
+/// The Git tool window's header tab row (GitTabs' compact variant), the
+/// same 28px the history pane's toolbar buttons use.
+const GIT_TAB_HEIGHT: f32 = 28.0;
 /// The Structure pane's height when its split slot shows; the reference's
 /// left split keeps the last window size per side (windowSizes),
 /// DEFAULT_SIZES has no split height, so a fixed share stands in.
@@ -11411,6 +11427,129 @@ impl Shell {
         island
     }
 
+    /// The Git tool window's body (GitTabs.tsx + GitToolWindow): the
+    /// header tab strip (Log | Console | Worktrees; the non-modal
+    /// commit interface keeps Local Changes in the Commit window) over
+    /// the shown tab's content. Log is the history pane; Console and
+    /// Worktrees open the surfaces this architecture has for them (the
+    /// remote console overlay and the Worktrees overlay) via their
+    /// actions from the empty panes' buttons, vcs.showConsole /
+    /// vcs.worktrees - declared deviations, reported.
+    fn git_window_element(
+        &self,
+        vcs: Entity<VcsToolWindow>,
+        history: Entity<HistoryToolWindow>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let t = i18n::text_catalogs(cx);
+        let active = self.git_tab;
+        let mut strip = div()
+            .id("git-window-tabs")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .h(px(GIT_TAB_HEIGHT))
+            .border_b_1()
+            .border_color(theme.hairline());
+        let tabs = [
+            (GitTab::Log, "log", "Log"),
+            (GitTab::Console, "console", "Console"),
+            (GitTab::Worktrees, "worktrees", "Worktrees"),
+        ];
+        for (tab, id, label_key) in tabs {
+            let selected = tab == active;
+            strip = strip.child(
+                div()
+                    .id(SharedString::from(format!("git-window-tab-{id}")))
+                    .h(px(GIT_TAB_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .px(px(spacing.two))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .when(selected, |s| s.bg(theme.palette.bg_tab_selected))
+                    .when(!selected, |s| s.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
+                    .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                        shell.git_tab = tab;
+                        shell.git_tab_shown(tab, window, cx);
+                        cx.notify();
+                    }))
+                    .child(
+                        Label::new(t.tx(label_key, &[]))
+                            .id(SharedString::from(format!("git-window-tab-{id}-label")))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(if selected { theme.ink() } else { theme.ink_secondary() }),
+                    ),
+            );
+        }
+        let body = match active {
+            GitTab::Log => history.into_any_element(),
+            GitTab::Console | GitTab::Worktrees => {
+                let (notice, action_title) = match active {
+                    GitTab::Console => ("The Git console opens as an overlay in this build", "Show Git Console"),
+                    _ => ("The Worktrees list opens as an overlay in this build", "Worktrees…"),
+                };
+                div()
+                    .id("git-window-tab-empty")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(spacing.two))
+                    .child(
+                        Label::new(t.tx(notice, &[]))
+                            .id("git-window-tab-empty-label")
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink_muted()),
+                    )
+                    .child(
+                        div()
+                            .id("git-window-tab-empty-button")
+                            .h(px(GIT_TAB_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .px(px(spacing.two))
+                            .rounded(px(IslandsTheme::RADIUS.control))
+                            .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                            .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                                shell.git_tab_shown(shell.git_tab, window, cx);
+                            }))
+                            .child(
+                                Label::new(t.tx(action_title, &[]))
+                                    .id("git-window-tab-empty-button-label")
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink_secondary()),
+                            ),
+                    )
+                    .into_any_element()
+            }
+        };
+        let _ = vcs;
+        div().id("git-window").size_full().flex().flex_col().child(strip).child(body).into_any_element()
+    }
+
+    /// selectGitTab's side effects (logStore.ts:506): a log tab shows
+    /// the Git tool window; the Console and Worktrees entries open
+    /// their overlay surfaces here (their panes do not exist yet).
+    fn git_tab_shown(&mut self, tab: GitTab, window: &mut Window, cx: &mut Context<Self>) {
+        match tab {
+            GitTab::Log => {}
+            GitTab::Console => {
+                self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::ShowConsole, window, cx);
+            }
+            GitTab::Worktrees => self.open_worktrees(false, window, cx),
+        }
+    }
+
     /// The docked island (D1): the plain island's header plus the pane
     /// chrome row (Options ⋮ / Hide - / Maximize), the reference's
     /// ToolWindowFrame title bar.
@@ -15120,7 +15259,7 @@ impl Render for Shell {
                         BottomWindow::Problems => problems.clone().into_any_element(),
                         BottomWindow::Todo => todo.clone().into_any_element(),
                         BottomWindow::Usages => shell_usages_element(self, cx),
-                        BottomWindow::Git => history.clone().into_any_element(),
+                        BottomWindow::Git => self.git_window_element(vcs.clone(), history.clone(), cx),
                         BottomWindow::Debug => debug.clone().into_any_element(),
                     };
                     let maximized_bottom = self.maximized_dock == Some(DockKind::Bottom(window_id));
@@ -16268,6 +16407,7 @@ fn main() {
                         tab_edges: Vec::new(),
                         overflow_open: false,
                         bottom_window: None,
+                        git_tab: GitTab::Log,
                         left_window: LeftWindow::Project,
                         structure_visible: false,
                         debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
@@ -17146,6 +17286,7 @@ mod tests {
             tab_edges: Vec::new(),
             overflow_open: false,
             bottom_window: None,
+            git_tab: GitTab::Log,
             left_window: LeftWindow::Project,
             right_window: None,
             maximized_dock: None,

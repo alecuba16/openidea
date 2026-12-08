@@ -7305,5 +7305,20 @@
   "Safe Delete…": "Safe Delete…",
   "Not available in this port": "Not available in this port",
   "{what} is not available in this port yet": "{what} is not available in this port yet",
-  "Cannot open the file manager": "Cannot open the file manager"
+  "Cannot open the file manager": "Cannot open the file manager",
+  "Bookmarked Commits": "Bookmarked Commits",
+  "Recent Filters": "Recent Filters",
+  "Graph Options": "Graph Options",
+  "Go to Ref…": "Go to Ref…",
+  "Show Only Affected": "Show Only Affected",
+  "Copy as Patch": "Copy as Patch",
+  "Accept Theirs": "Accept Theirs",
+  "Accept Yours": "Accept Yours",
+  "Add to .gitignore": "Add to .gitignore",
+  "Add to .git/info/exclude": "Add to .git/info/exclude",
+  "Already ignored": "Already ignored",
+  "Log": "Log",
+  "Local Changes": "Local Changes",
+  "The Git console opens as an overlay in this build": "The Git console opens as an overlay in this build",
+  "The Worktrees list opens as an overlay in this build": "The Worktrees list opens as an overlay in this build"
 }
