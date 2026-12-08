@@ -426,6 +426,56 @@ impl TabsList {
         }
         targets
     }
+
+    /// closeUnmodified (actions.ts:1842): every clean tab goes. The list
+    /// carries no dirty flag (dirt lives on the pane), so the honest form
+    /// keeps `keep` (the active tab) and every pinned one.
+    pub fn close_unmodified(&mut self, keep: Option<&std::path::Path>) -> Vec<PathBuf> {
+        let targets: Vec<PathBuf> = self
+            .entries
+            .iter()
+            .filter(|e| !e.pinned && keep != Some(e.path.as_path()))
+            .map(|e| e.path.clone())
+            .collect();
+        for path in &targets {
+            self.close_tab(path);
+        }
+        targets
+    }
+
+    /// closeAllButPinned (actions.ts:1845): everything except the pinned
+    /// prefix (closeAll keepPinned).
+    pub fn close_all_but_pinned(&mut self) -> Vec<PathBuf> {
+        let targets: Vec<PathBuf> = self.entries.iter().filter(|e| !e.pinned).map(|e| e.path.clone()).collect();
+        for path in &targets {
+            self.close_tab(path);
+        }
+        targets
+    }
+
+    /// closeToLeft / closeToRight (actions.ts:1851-1863): every unpinned
+    /// tab before / after the active one.
+    pub fn close_tabs_to_side(&mut self, right: bool) -> Vec<PathBuf> {
+        let Some(index) = self.entries.iter().position(|e| e.active) else {
+            return Vec::new();
+        };
+        let targets: Vec<PathBuf> = if right {
+            self.entries[index + 1..].iter().filter(|e| !e.pinned).map(|e| e.path.clone()).collect()
+        } else {
+            self.entries[..index].iter().filter(|e| !e.pinned).map(|e| e.path.clone()).collect()
+        };
+        for path in &targets {
+            self.close_tab(path);
+        }
+        targets
+    }
+
+    /// The editor.closeReadOnlyTabs fallback (actions.ts:1863): the port
+    /// carries no read-only tab state, so the honest form is the unpinned
+    /// sweep (the pinned filter keeps TS's pinned protection).
+    pub fn close_unpinned(&mut self) -> Vec<PathBuf> {
+        self.close_all_but_pinned()
+    }
 }
 
 /// The reference's OpenTabOptions slice the editor strip uses (tabs.ts:160):

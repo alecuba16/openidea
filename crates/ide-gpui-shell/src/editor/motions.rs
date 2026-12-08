@@ -17,6 +17,8 @@
 //! mod.rs hookpoint spec rhino applies — the same freeze the alt-click
 //! gesture lived under in the plan's S8 notes.
 
+use gpui_kit::component::input as input_actions;
+use gpui_kit::{App, Window};
 use ide_gpui::platform::keymap::{Binding, Modifier, MouseAction, Stroke};
 use ide_gpui::platform::keymaps;
 
@@ -82,6 +84,144 @@ fn held_modifiers(ctrl: bool, alt: bool, shift: bool, meta: bool) -> Vec<Modifie
 /// construction).
 fn same_mods(a: &[Modifier], b: &[Modifier]) -> bool {
     a.len() == b.len() && a.iter().all(|m| b.contains(m))
+}
+
+/// The kit's caret actions the editor.* motion ids dispatch to. The kit's
+/// Input element owns the handlers (gpui-base state.rs on_action rows), so
+/// dispatching the action is the whole chain: no shell method exists, the
+/// focused editor consumes it (the code.showIntentions drain's pattern).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KitMotion {
+    MoveUp,
+    MoveDown,
+    MoveLeft,
+    MoveRight,
+    MoveHome,
+    MoveEnd,
+    MovePageUp,
+    MovePageDown,
+    MoveToStart,
+    MoveToEnd,
+    MoveToStartOfLine,
+    MoveToEndOfLine,
+    SelectUp,
+    SelectDown,
+    SelectLeft,
+    SelectRight,
+    SelectToStartOfLine,
+    SelectToEndOfLine,
+    SelectToStart,
+    SelectToEnd,
+    SelectPageUp,
+    SelectPageDown,
+    AddCursorAbove,
+    AddCursorBelow,
+}
+
+/// Dispatch one kit motion action onto the window's focus path.
+/// actions.ts editor.up/down/... (:1268-1355) run CodeMirror commands on the
+/// focused view; here the kit action walks the same path, the focused
+/// editor's on_action row consumes it.
+pub fn dispatch_kit_motion(motion: KitMotion, window: &mut Window, cx: &mut App) {
+    use input_actions as input;
+    let action: Box<dyn gpui_kit::gpui::Action> = match motion {
+        KitMotion::MoveUp => Box::new(input::MoveUp),
+        KitMotion::MoveDown => Box::new(input::MoveDown),
+        KitMotion::MoveLeft => Box::new(input::MoveLeft),
+        KitMotion::MoveRight => Box::new(input::MoveRight),
+        KitMotion::MoveHome => Box::new(input::MoveHome),
+        KitMotion::MoveEnd => Box::new(input::MoveEnd),
+        KitMotion::MovePageUp => Box::new(input::MovePageUp),
+        KitMotion::MovePageDown => Box::new(input::MovePageDown),
+        KitMotion::MoveToStart => Box::new(input::MoveToStart),
+        KitMotion::MoveToEnd => Box::new(input::MoveToEnd),
+        KitMotion::MoveToStartOfLine => Box::new(input::MoveToStartOfLine),
+        KitMotion::MoveToEndOfLine => Box::new(input::MoveToEndOfLine),
+        KitMotion::SelectUp => Box::new(gpui_kit::base::actions::SelectUp),
+        KitMotion::SelectDown => Box::new(gpui_kit::base::actions::SelectDown),
+        KitMotion::SelectLeft => Box::new(gpui_kit::base::actions::SelectLeft),
+        KitMotion::SelectRight => Box::new(gpui_kit::base::actions::SelectRight),
+        KitMotion::SelectToStartOfLine => Box::new(input::SelectToStartOfLine),
+        KitMotion::SelectToEndOfLine => Box::new(input::SelectToEndOfLine),
+        KitMotion::SelectToStart => Box::new(input::SelectToStart),
+        KitMotion::SelectToEnd => Box::new(input::SelectToEnd),
+        KitMotion::SelectPageUp => Box::new(gpui_kit::base::actions::SelectPageUp),
+        KitMotion::SelectPageDown => Box::new(gpui_kit::base::actions::SelectPageDown),
+        KitMotion::AddCursorAbove => Box::new(gpui_kit::base::input::AddCursorAbove),
+        KitMotion::AddCursorBelow => Box::new(gpui_kit::base::input::AddCursorBelow),
+    };
+    window.dispatch_action(action, cx);
+}
+
+/// actions.ts scrollUp/scrollDown: one viewport-height step (cmScrollUnits,
+/// the editor scroll motion's page), caret stays.
+pub const SCROLL_STEP_VIEWPORTS: f64 = 0.9;
+
+/// The horizontal scroll step: one average char width (cmScrollUnits xunit).
+pub const SCROLL_STEP_CHARS: usize = 4;
+
+/// swapSelectionBoundaries (actions.ts:1541 via @codemirror/view): the
+/// active selection's head becomes its anchor. The kit keeps the head as
+/// `range.end` and the anchor as `range.start` with a `reversed` flag, so
+/// the swap flips the flag; a collapsed selection stays (nothing to swap).
+pub fn swap_boundaries_next_reversed(reversed: bool, range: std::ops::Range<usize>) -> bool {
+    if range.start == range.end { reversed } else { !reversed }
+}
+
+/// The open/close pairs matchBrace walks (actions.ts:1511 via
+/// @codemirror/autocomplete's matchbracket: (), [], {}).
+const BRACKET_PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+
+/// editor.matchBrace's scan (actions.ts:1511, cursorMatchBrace): the byte
+/// offset of the bracket paired with the one at `offset` (the char before it
+/// when the char at it is not a bracket, CodeMirror's rule). `None` when the
+/// offset carries no bracket or the pair never closes.
+pub fn matching_brace_offset(text: &gpui_kit::component::input::Rope, offset: usize) -> Option<usize> {
+    use gpui_kit::component::input::RopeExt;
+    let len = text.len();
+    let at = |i: usize| text.char_at(i.min(len));
+    let (open, close, forward) =
+        if let Some((o, c)) = BRACKET_PAIRS.iter().find(|(o, c)| at(offset) == Some(*o) || at(offset) == Some(*c)) {
+            (*o, *c, at(offset) == Some(*o))
+        } else if offset > 0 {
+            let prev = at(offset - 1)?;
+            let (o, c) = BRACKET_PAIRS.iter().find(|(o, c)| prev == *o || prev == *c)?;
+            (*o, *c, prev == *o)
+        } else {
+            return None;
+        };
+    let mut depth = 0usize;
+    if forward {
+        let mut i = offset;
+        while i < len {
+            match at(i) {
+                Some(ch) if ch == open => depth += 1,
+                Some(ch) if ch == close => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    } else {
+        let i = (0..=offset.min(len)).rev();
+        for j in i {
+            match at(j) {
+                Some(ch) if ch == close => depth += 1,
+                Some(ch) if ch == open => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(j);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 /// One caret/selection of the toggle model: byte offsets on the buffer,

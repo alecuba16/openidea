@@ -736,6 +736,57 @@ pub enum ShellAction {
     ZoomIn,
     ZoomOut,
     ResetZoom,
+    // ---- Editor parity lane (this slice) ----
+    /// editor.up/down/left/right and their WithSelection twins: the kit's
+    /// own caret actions, dispatched onto the focus path (motions.rs
+    /// KitMotion, the code.showIntentions drain's pattern).
+    KitMotion(crate::editor::motions::KitMotion),
+    /// editor.scrollToCenter (actions.ts:1359): caret row to viewport
+    /// middle, caret itself stays.
+    ScrollToCaretCenter,
+    /// editor.scrollUp / editor.scrollDown (actions.ts:1360-1361): one
+    /// viewport step without moving the caret.
+    ScrollByViewports(f64),
+    /// editor.scrollLeft / editor.scrollRight (actions.ts:1362-1363): the
+    /// horizontal unit step.
+    ScrollByColumns(f64),
+    /// editor.moveToPageTop / moveToPageBottom (actions.ts:1388-1389):
+    /// the caret to the first/last visible row.
+    MoveCaretToVisibleRow(bool),
+    /// editor.selectLine (actions.ts:1545): the caret's line selected.
+    SelectLineAtCaret,
+    /// editor.swapSelectionBoundaries (actions.ts:1541): flip the active
+    /// selection's direction.
+    SwapSelectionBoundaries,
+    /// editor.matchBrace (actions.ts:1511): caret to the paired bracket.
+    MoveToMatchingBrace,
+    /// editor.toggleSoftWrap (actions.ts:1179): flip the kit editor's wrap.
+    ToggleSoftWrap,
+    /// editor.toggleWhitespaces (actions.ts:1006): flip whitespace marks.
+    ToggleWhitespaces,
+    /// editor.increaseFontSize / decreaseFontSize (+All, actions.ts
+    /// :1631-1671): step the editor font size. The port owns one editor
+    /// pane, so the active editor is every editor.
+    StepFontSize(i32),
+    /// editor.resetFontSize (actions.ts:1631) and resetFontSizeAll (:1639):
+    /// back to the default.
+    ResetFontSize,
+    /// editor.copyPath (actions.ts:1990): absolute path to the clipboard.
+    CopyEditorPath,
+    /// editor.copyPathWithLineNumber (actions.ts:2012): `path:12` form.
+    CopyEditorPathWithLines(bool),
+    /// editor.copyReference (actions.ts:1153): the caret's word.
+    CopyReferenceAtCaret,
+    /// editor.closeUnmodifiedTabs (actions.ts:1842).
+    CloseUnmodifiedTabs,
+    /// editor.closeAllButPinned (actions.ts:1845).
+    CloseAllButPinned,
+    /// editor.closeTabsToLeft / closeTabsToRight (actions.ts:1851-1863).
+    CloseTabsToSide(bool),
+    /// editor.closeReadOnlyTabs (actions.ts:1863): close the pinned-out
+    /// file tabs (the port has no read-only tab state, the pinned filter
+    /// keeps TS's pinned protection).
+    CloseUnpinnedTabs,
 }
 
 static SHELL_ACTIONS: Mutex<Vec<ShellAction>> = Mutex::new(Vec::new());
@@ -821,6 +872,7 @@ pub fn install(cx: &mut App) {
     install_run(cx);
     install_navigate(cx);
     install_editor_keys(cx);
+    install_editor_parity(cx);
     install_vcs(cx);
     install_diff(cx);
     install_local_history(cx);
@@ -1328,6 +1380,462 @@ fn install_editor_keys(cx: &App) {
         ActionSpec {
             id: "editor.addOrRemoveCaret".to_string(),
             title: "Add or Remove Caret".to_string(),
+            when: Some("textEditorActive".to_string()),
+            keymap: true,
+            ..Default::default()
+        },
+    );
+}
+
+/// The editor-area parity rows (the fix lane): the 107 missing
+/// user-invocable editor.* ids. Real chains where a shell surface exists
+/// (the kit's caret actions, the pane's scroll/copy/tab arms), hidden
+/// inert with an honest notice where none does (the addOrRemoveCaret
+/// precedent). Titles mirror the TS registrations (actions.ts lines in
+/// each block's comments); the 86 preset-bound ids go live through these
+/// rows, the remaining 21 are palette-only.
+fn install_editor_parity(cx: &App) {
+    use crate::editor::motions::KitMotion;
+    // Motions: actions.ts:1268-1355. The kit's own caret actions carry the
+    // behavior (motions.rs dispatches them onto the focus path), TS's
+    // sticky-selection and completion-open branches are the kit's input
+    // state's own concern.
+    let motion =
+        |id: &str, title: &str, kit: KitMotion| spec(id, title, Some(EDITOR_WHEN), None, ShellAction::KitMotion(kit));
+    register(cx, motion("editor.up", "Move Caret Up", KitMotion::MoveUp));
+    register(cx, motion("editor.down", "Move Caret Down", KitMotion::MoveDown));
+    register(cx, motion("editor.left", "Move Caret Left", KitMotion::MoveLeft));
+    register(cx, motion("editor.right", "Move Caret Right", KitMotion::MoveRight));
+    // actions.ts lineStart (:1306): smartHome's boundary form; the kit's
+    // Home/End handlers are the same boundary moves.
+    register(cx, motion("editor.lineStart", "Move Caret to Line Start", KitMotion::MoveHome));
+    register(cx, motion("editor.lineEnd", "Move Caret to Line End", KitMotion::MoveEnd));
+    register(cx, motion("editor.textStart", "Move Caret to Text Start", KitMotion::MoveToStart));
+    register(cx, motion("editor.textEnd", "Move Caret to Text End", KitMotion::MoveToEnd));
+    register(cx, motion("editor.upWithSelection", "Move Caret Up with Selection", KitMotion::SelectUp));
+    register(cx, motion("editor.downWithSelection", "Move Caret Down with Selection", KitMotion::SelectDown));
+    register(cx, motion("editor.leftWithSelection", "Move Caret Left with Selection", KitMotion::SelectLeft));
+    register(cx, motion("editor.rightWithSelection", "Move Caret Right with Selection", KitMotion::SelectRight));
+    register(
+        cx,
+        motion(
+            "editor.lineStartWithSelection",
+            "Move Caret to Line Start with Selection",
+            KitMotion::SelectToStartOfLine,
+        ),
+    );
+    register(
+        cx,
+        motion("editor.lineEndWithSelection", "Move Caret to Line End with Selection", KitMotion::SelectToEndOfLine),
+    );
+    register(
+        cx,
+        motion("editor.textStartWithSelection", "Move Caret to Text Start with Selection", KitMotion::SelectToStart),
+    );
+    register(
+        cx,
+        motion("editor.textEndWithSelection", "Move Caret to Text End with Selection", KitMotion::SelectToEnd),
+    );
+    register(cx, motion("editor.moveToPageTop", "Move Caret to Page Top", KitMotion::MovePageUp));
+    register(cx, motion("editor.moveToPageBottom", "Move Caret to Page Bottom", KitMotion::MovePageDown));
+    register(
+        cx,
+        motion("editor.moveToPageTopWithSelection", "Move Caret to Page Top with Selection", KitMotion::SelectPageUp),
+    );
+    register(
+        cx,
+        motion(
+            "editor.moveToPageBottomWithSelection",
+            "Move Caret to Page Bottom with Selection",
+            KitMotion::SelectPageDown,
+        ),
+    );
+    // actions.ts:1509-1510, cloneCaretAbove/Below: the kit's AddCursor
+    // actions (multi_cursor.rs's gesture model, key-driven arm).
+    register(cx, motion("editor.cloneCaretAbove", "Clone Caret Above", KitMotion::AddCursorAbove));
+    register(cx, motion("editor.cloneCaretBelow", "Clone Caret Below", KitMotion::AddCursorBelow));
+    // Scroll: actions.ts:1359-1387, 1416-1417. The pane arms compute off
+    // the kit's line height and viewport (motions.rs's step constants).
+    register(
+        cx,
+        spec("editor.scrollToCenter", "Scroll to Center", Some(EDITOR_WHEN), None, ShellAction::ScrollToCaretCenter),
+    );
+    register(
+        cx,
+        spec(
+            "editor.scrollUp",
+            "Scroll Up",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::ScrollByViewports(-crate::editor::motions::SCROLL_STEP_VIEWPORTS),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.scrollDown",
+            "Scroll Down",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::ScrollByViewports(crate::editor::motions::SCROLL_STEP_VIEWPORTS),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.scrollLeft",
+            "Scroll Left",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::ScrollByColumns(-(crate::editor::motions::SCROLL_STEP_CHARS as f64)),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.scrollRight",
+            "Scroll Right",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::ScrollByColumns(crate::editor::motions::SCROLL_STEP_CHARS as f64),
+        ),
+    );
+    // actions.ts:1364/:1367 scrollUpAndMove/DownAndMove and :1370/:1371
+    // moveUpAndScroll/moveDownAndScroll (+WithSelection :1375/:1381): the
+    // kit's caret move plus the scroll; the move's own reveal covers the
+    // scroll half, the same honest nearest the kit offers.
+    for (id, title, kit) in [
+        ("editor.scrollUpAndMove", "Scroll Up and Move if Necessary", KitMotion::MoveUp),
+        ("editor.scrollDownAndMove", "Scroll Down and Move if Necessary", KitMotion::MoveDown),
+        ("editor.moveUpAndScroll", "Move Up and Scroll", KitMotion::MoveUp),
+        ("editor.moveDownAndScroll", "Move Down and Scroll", KitMotion::MoveDown),
+        ("editor.moveUpAndScrollWithSelection", "Move Up and Scroll with Selection", KitMotion::SelectUp),
+        ("editor.moveDownAndScrollWithSelection", "Move Down and Scroll with Selection", KitMotion::SelectDown),
+    ] {
+        register(cx, motion(id, title, kit));
+    }
+    register(
+        cx,
+        spec(
+            "editor.scrollToTop",
+            "Scroll to Top",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::KitMotion(KitMotion::MoveToStart),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.scrollToBottom",
+            "Scroll to Bottom",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::KitMotion(KitMotion::MoveToEnd),
+        ),
+    );
+    // Selection edits: actions.ts:1511/:1541/:1545, real pane arms.
+    register(
+        cx,
+        spec(
+            "editor.matchBrace",
+            "Move Caret to Matching Brace",
+            Some(EDITOR_WHEN),
+            Some("editorTextFocus"),
+            ShellAction::MoveToMatchingBrace,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.swapSelectionBoundaries",
+            "Swap Selection Boundaries",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::SwapSelectionBoundaries,
+        ),
+    );
+    register(
+        cx,
+        spec("editor.selectLine", "Select Line at Caret", Some(EDITOR_WHEN), None, ShellAction::SelectLineAtCaret),
+    );
+    // Font zoom: actions.ts:1631-1671, the pane's font_zoom px delta.
+    // The port owns one editor pane, so the All twins share the arm
+    // (every editor is the active one).
+    register(
+        cx,
+        spec("editor.increaseFontSize", "Increase Font Size", Some("projectOpen"), None, ShellAction::StepFontSize(1)),
+    );
+    register(
+        cx,
+        spec("editor.decreaseFontSize", "Decrease Font Size", Some("projectOpen"), None, ShellAction::StepFontSize(-1)),
+    );
+    register(
+        cx,
+        spec(
+            "editor.increaseFontSizeAll",
+            "Increase Font Size in All Editors",
+            Some("projectOpen"),
+            None,
+            ShellAction::StepFontSize(1),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.decreaseFontSizeAll",
+            "Decrease Font Size in All Editors",
+            Some("projectOpen"),
+            None,
+            ShellAction::StepFontSize(-1),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.resetFontSize",
+            "Reset Font Size",
+            Some("projectOpen || lightEdit"),
+            None,
+            ShellAction::ResetFontSize,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.resetFontSizeAll",
+            "Reset Font Size in All Editors",
+            Some("projectOpen"),
+            None,
+            ShellAction::ResetFontSize,
+        ),
+    );
+    // Copy rows: actions.ts:1990-2034 (copyPath :1990,
+    // copyPathWithLineNumber :2012, copyAbsolutePathWithLineNumber :2026,
+    // copyReference :1153), controller.ts:1045 copyPathReference.
+    register(
+        cx,
+        spec(
+            "editor.copyPath",
+            "Absolute Path",
+            Some("textEditorActive"),
+            Some("editorFocus || !toolWindowFocus"),
+            ShellAction::CopyEditorPath,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.copyPathWithLineNumber",
+            "Copy Path with Line Number",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::CopyEditorPathWithLines(false),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.copyAbsolutePathWithLineNumber",
+            "Copy Absolute Path with Line Number",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::CopyEditorPathWithLines(true),
+        ),
+    );
+    register(
+        cx,
+        spec("editor.copyReference", "Copy Reference", Some(EDITOR_WHEN), None, ShellAction::CopyReferenceAtCaret),
+    );
+    // Copy-path popup row (controller.ts:1045): the port has no popup
+    // chooser surface, registered-inert so the id and its binding resolve;
+    // the four real copy arms above carry every format the popup offers.
+    register(cx, hidden_spec_when("editor.copyPathReference", "Copy Path/Reference…", "textEditorActive"));
+    // Tab variants: actions.ts:1842-1863, closeTabs rows. Real arms over
+    // TabsList (tabs.rs), the same record-to-reopen-ring discipline the
+    // closeOtherTabs drain uses.
+    register(
+        cx,
+        spec(
+            "editor.closeUnmodifiedTabs",
+            "Close Unmodified Tabs",
+            Some(TABS_WHEN),
+            None,
+            ShellAction::CloseUnmodifiedTabs,
+        ),
+    );
+    register(
+        cx,
+        spec("editor.closeAllButPinned", "Close All but Pinned", Some(TABS_WHEN), None, ShellAction::CloseAllButPinned),
+    );
+    register(
+        cx,
+        spec(
+            "editor.closeTabsToLeft",
+            "Close Tabs to the Left",
+            Some(TABS_WHEN),
+            None,
+            ShellAction::CloseTabsToSide(false),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.closeTabsToRight",
+            "Close Tabs to the Right",
+            Some(TABS_WHEN),
+            None,
+            ShellAction::CloseTabsToSide(true),
+        ),
+    );
+    // actions.ts:1863 closeReadOnlyTabs: the port's tabs carry no read-only
+    // state, so the arm sweeps the unpinned ones (the pinned filter keeps
+    // TS's pinned protection); the notice lives at the drain.
+    register(
+        cx,
+        spec(
+            "editor.closeReadOnlyTabs",
+            "Close All Read-Only Tabs",
+            Some(TABS_WHEN),
+            None,
+            ShellAction::CloseUnpinnedTabs,
+        ),
+    );
+    // Appearance toggles with a real surface: actions.ts:1179 toggleSoftWrap
+    // (the pane's wrap flag + the kit setter) and :1006 toggleWhitespaces.
+    register(
+        cx,
+        spec(
+            "editor.toggleSoftWrap",
+            "Soft-Wrap",
+            Some("textEditorActive || softWrapSurfaceFocus"),
+            None,
+            ShellAction::ToggleSoftWrap,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.toggleWhitespaces",
+            "Show Whitespaces",
+            Some("textEditorActive"),
+            None,
+            ShellAction::ToggleWhitespaces,
+        ),
+    );
+    // registered-inert blocks. Each id exists so its preset binding and the
+    // palette resolve, nothing runs: the shell has no honest surface for
+    // the behavior, the group notice names the gap (the addOrRemoveCaret
+    // precedent, actions/mod.rs:1322).
+    // Code-block and paragraph motions (actions.ts:1401-1431): the kit has
+    // no code-block or paragraph walk, and no brace/blank-line scanner
+    // exists in the shell to chain one through.
+    for (id, title) in [
+        ("editor.codeBlockStart", "Move Caret to Code Block Start"),
+        ("editor.codeBlockEnd", "Move Caret to Code Block End"),
+        ("editor.codeBlockStartWithSelection", "Move Caret to Code Block Start with Selection"),
+        ("editor.codeBlockEndWithSelection", "Move Caret to Code Block End with Selection"),
+        ("editor.paragraphForward", "Move Caret Forward a Paragraph"),
+        ("editor.paragraphBackward", "Move Caret Backward a Paragraph"),
+        ("editor.paragraphForwardWithSelection", "Move Caret Forward a Paragraph with Selection"),
+        ("editor.paragraphBackwardWithSelection", "Move Caret Backward a Paragraph with Selection"),
+    ] {
+        register(cx, hidden_spec_when(id, title, EDITOR_WHEN));
+    }
+    // Different-humps word motions (actions.ts:1440-1463): the kit's word
+    // walk is not camel-hump aware, no shell scanner splits identifiers.
+    for (id, title) in [
+        ("editor.nextWordInDifferentHumpsMode", "Move Caret to Next Word in Different \"CamelHumps\" Mode"),
+        ("editor.previousWordInDifferentHumpsMode", "Move Caret to Previous Word in Different \"CamelHumps\" Mode"),
+        (
+            "editor.nextWordInDifferentHumpsModeWithSelection",
+            "Move Caret to Next Word in Different \"CamelHumps\" Mode with Selection",
+        ),
+        (
+            "editor.previousWordInDifferentHumpsModeWithSelection",
+            "Move Caret to Previous Word in Different \"CamelHumps\" Mode with Selection",
+        ),
+    ] {
+        register(cx, hidden_spec_when(id, title, EDITOR_WHEN));
+    }
+    // Sticky/overwrite/column modes (actions.ts:1516/:1524/:1586): no kit
+    // mode exists for sticky selection, overwrite or columnar selection.
+    for (id, title, when) in [
+        ("editor.toggleInsertState", "Toggle Insert/Overwrite", EDITOR_WHEN),
+        ("editor.toggleStickySelection", "Toggle Sticky Selection", EDITOR_WHEN),
+        ("editor.toggleColumnSelection", "Column Selection Mode", "textEditorActive"),
+    ] {
+        register(cx, hidden_spec_when(id, title, when));
+    }
+    // Splits (actions.ts:1905-1980): the port owns one editor pane, no
+    // splitter tree exists (editorSplit publishes false).
+    for (id, title, when) in [
+        ("editor.splitRight", "Split Right", "editorTabsOpen"),
+        ("editor.splitDown", "Split Down", "editorTabsOpen"),
+        ("editor.splitAndMoveRight", "Split and Move Right", TABS_WHEN),
+        ("editor.splitAndMoveDown", "Split and Move Down", TABS_WHEN),
+        ("editor.nextSplitter", "Go to Next Splitter", "editorSplit"),
+        ("editor.prevSplitter", "Go to Previous Splitter", "editorSplit"),
+        ("editor.moveToOppositeGroup", "Move to Opposite Group", "editorSplit"),
+        ("editor.openInOppositeGroup", "Open in Opposite Group", TABS_WHEN),
+        ("editor.unsplit", "Unsplit", "editorSplit"),
+        ("editor.unsplitAll", "Unsplit All", "editorSplit"),
+        ("editor.changeSplitOrientation", "Change Splitter Orientation", "editorSplit"),
+        ("editor.maximizeInSplit", "Maximize Editor / Normalize Splits", "editorSplit"),
+    ] {
+        register(cx, hidden_spec_when(id, title, when));
+    }
+    // Appearance toggles with no shell surface (actions.ts:983-1014,
+    // :1041/:1055, :1198-1234): the kit editor exposes no gutter-icons,
+    // breadcrumbs, code-vision, rendered-docs, semantic-highlight or
+    // rainbow-bracket runtime switch the shell could flip.
+    for (id, title) in [
+        ("editor.toggleSemanticHighlighting", "Semantic Highlighting"),
+        ("editor.toggleRainbowBrackets", "Rainbow Brackets"),
+        ("editor.toggleLineNumbers", "Show Line Numbers"),
+        ("editor.toggleIndentGuides", "Show Indent Guides"),
+        ("editor.toggleStickyLines", "Show Sticky Lines"),
+        ("editor.disableStickyLinesForLanguage", "Disable Sticky Lines for Language"),
+        ("editor.toggleLocalLineNumbers", "Show Line Numbers (Current File)"),
+        ("editor.toggleLocalWhitespaces", "Show Whitespaces (Current File)"),
+        ("editor.toggleLocalGutterIcons", "Show Gutter Icons (Current File)"),
+        ("editor.toggleLocalIndentGuides", "Show Indent Guides (Current File)"),
+        ("editor.toggleBreadcrumbs", "Show Breadcrumbs"),
+        ("editor.toggleCodeVision", "Code Vision"),
+        ("editor.toggleRenderedDocs", "Render Documentation Comments"),
+        ("editor.toggleRenderedDocsForAll", "Render All Doc Comments"),
+        ("editor.toggleRenderedView", "Toggle Rendered View"),
+    ] {
+        register(cx, hidden_spec(id, title));
+    }
+    // Misc rows with no shell surface: editor.contextInfo (actions.ts:1468,
+    // the path/status readout), editor.showHint (lsp/actions.ts:612, the
+    // transient caret hint), editor.toggleZen (distractionFree.ts:104, the
+    // distraction-free layout), the library-sources trio
+    // (librarySources.ts:114-140, the jar download flows) and the
+    // paste-history overlay pair (PasteHistoryDialog.tsx:49/:57, the port
+    // has no paste-history ring). TS itself hides the last five.
+    for (id, title) in [
+        ("editor.contextInfo", "Context Info"),
+        ("editor.showHint", "Show Editor Hint"),
+        ("editor.toggleZen", "Enter Distraction Free Mode"),
+        ("editor.downloadSources", "Download Sources"),
+        ("editor.chooseSources", "Choose Sources…"),
+        ("editor.cancelSourceDownload", "Cancel"),
+        ("editor.pasteHistory.paste", "Paste"),
+        ("editor.pasteHistory.remove", "Delete"),
+    ] {
+        register(cx, hidden_spec(id, title));
+    }
+    // actions.ts:1500 createRectangularSelectionOnMouseDrag: the mouse
+    // selection style owns the drag, TS's own run() is a no-op; the kit's
+    // alt+shift columnar drag covers the gesture (motions.rs's modifier
+    // note). Registered-inert so the binding resolves, no drain arm.
+    register(
+        cx,
+        ActionSpec {
+            id: "editor.createRectangularSelectionOnMouseDrag".to_string(),
+            title: "Create Rectangular Selection on Mouse Drag".to_string(),
             when: Some("textEditorActive".to_string()),
             keymap: true,
             ..Default::default()

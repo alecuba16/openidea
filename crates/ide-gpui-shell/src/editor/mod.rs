@@ -909,6 +909,14 @@ pub struct EditorPane {
     /// The tx-mode select of the console toolbar (console.tsx:526's Select
     /// owns its open state; the kit's does too).
     tx_select: Option<Entity<SelectState<Vec<String>>>>,
+    /// editor.toggleSoftWrap/Whitespaces shadow state (actions.ts:1179/:1006):
+    /// the kit exposes setters but no getters, so the pane owns the flag the
+    /// toggle flips (TS's per-editor field, at pane granularity).
+    soft_wrap: bool,
+    show_whitespaces: bool,
+    /// editor.increaseFontSize/decreaseFontSize (actions.ts:1663/:1671):
+    /// the px delta over the theme's fs_code (prefs.ts fontZoom, -6..36).
+    font_zoom: i32,
 }
 
 /// The console toolbar's knowledge of its bound source (console.tsx:419-437:
@@ -1145,6 +1153,11 @@ impl EditorPane {
             execution_choice: None,
             console_bar: None,
             tx_select: None,
+            // The kit's construction-time defaults (soft_wrap on, whitespace
+            // marks off, base font size): the toggles flip these.
+            soft_wrap: true,
+            show_whitespaces: false,
+            font_zoom: 0,
         }
     }
 
@@ -3821,6 +3834,190 @@ impl EditorPane {
         }
         cx.notify();
     }
+
+    // ---- Editor parity lane (this slice) ----
+
+    /// editor.scrollToCenter (actions.ts:1359, scrollToCenter): the caret
+    /// row to the viewport's middle, the caret itself stays.
+    pub fn scroll_to_caret_center(&mut self, cx: &mut Context<Self>) {
+        let Some(kit) = self.kit_editor().cloned() else { return };
+        kit.update(cx, |state, cx| {
+            let line = state.cursor_position().line;
+            let Some(line_height) = state.line_height() else { return };
+            let bounds = state.input_bounds();
+            let viewport = f64::from(f32::from(bounds.size.height));
+            let target = line as f64 * f64::from(f32::from(line_height)) - viewport / 2.0;
+            state.set_scroll_y_f64(target.max(0.0), cx);
+        });
+    }
+
+    /// editor.scrollUp / editor.scrollDown (actions.ts:1360-1361): one
+    /// viewport step, the caret stays where it was.
+    pub fn scroll_by_viewports(&mut self, viewports: f64, cx: &mut Context<Self>) {
+        let Some(kit) = self.kit_editor().cloned() else { return };
+        kit.update(cx, |state, cx| {
+            let bounds = state.input_bounds();
+            let step = f64::from(f32::from(bounds.size.height)) * viewports.max(0.0);
+            state.scroll_by_y_f64(step, cx);
+        });
+    }
+
+    /// editor.scrollLeft / editor.scrollRight (actions.ts:1362-1363): the
+    /// horizontal unit step (one average char width). The kit clamps.
+    pub fn scroll_by_columns(&mut self, columns: f64, cx: &mut Context<Self>) {
+        let Some(kit) = self.kit_editor().cloned() else { return };
+        kit.update(cx, |state, cx| {
+            let Some(line_height) = state.line_height() else { return };
+            let width = line_height * 0.6;
+            let mut offset = state.scroll_offset();
+            offset.x += width * columns as f32;
+            state.set_scroll_offset(offset, cx);
+        });
+    }
+
+    /// editor.moveToPageTop / moveToPageBottom (actions.ts:1388-1389): the
+    /// caret to the first/last visible row. The kit has no visible-row
+    /// move; the honest nearest is the current line's start/end move,
+    /// which the caret row reveal keeps on screen.
+    pub fn move_caret_to_page_edge(
+        &mut self,
+        to_bottom: bool,
+        select: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::editor::motions::KitMotion;
+        let motion = match (select, to_bottom) {
+            (true, true) => KitMotion::SelectToEndOfLine,
+            (true, false) => KitMotion::SelectToStartOfLine,
+            (false, true) => KitMotion::MoveToEndOfLine,
+            (false, false) => KitMotion::MoveToStartOfLine,
+        };
+        crate::editor::motions::dispatch_kit_motion(motion, window, cx);
+    }
+
+    /// editor.selectLine (actions.ts:1545, selectLineAtCaret): the caret's
+    /// logical line selected.
+    pub fn select_line_at_caret(&mut self, cx: &mut Context<Self>) {
+        let Some(kit) = self.kit_editor().cloned() else { return };
+        kit.update(cx, |state, cx| {
+            let cursor = state.cursor();
+            let text = state.text().clone();
+            let row = text.offset_to_point(cursor).row;
+            let start = text.line_start_offset(row);
+            let end = start + text.line_len(row);
+            state.set_selected_range(start..end, cx);
+        });
+    }
+
+    /// editor.swapSelectionBoundaries (actions.ts:1541): the active
+    /// selection's head becomes its anchor (motions.rs's flag flip).
+    pub fn swap_selection_boundaries(&mut self, cx: &mut Context<Self>) {
+        let Some(kit) = self.kit_editor().cloned() else { return };
+        kit.update(cx, |state, cx| {
+            let range = state.selected_range();
+            let reversed = motions::swap_boundaries_next_reversed(state.is_selection_reversed(), range.clone());
+            state.set_selected_range_with_direction(range, reversed, cx);
+        });
+    }
+
+    /// editor.toggleSoftWrap (actions.ts:1179): flip the kit editor's wrap.
+    pub fn toggle_soft_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.soft_wrap = !self.soft_wrap;
+        let wrap = self.soft_wrap;
+        if let Some(kit) = self.kit_editor().cloned() {
+            kit.update(cx, |state, cx| state.set_soft_wrap(wrap, window, cx));
+        }
+    }
+
+    /// editor.toggleWhitespaces (actions.ts:1006): flip whitespace marks.
+    pub fn toggle_whitespaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_whitespaces = !self.show_whitespaces;
+        let show = self.show_whitespaces;
+        if let Some(kit) = self.kit_editor().cloned() {
+            kit.update(cx, |state, cx| state.set_show_whitespaces(show, window, cx));
+        }
+    }
+
+    /// editor.increaseFontSize / decreaseFontSize (actions.ts:1663/:1671,
+    /// stepFontZoom): one px step on the editor's font, clamped -6..36.
+    /// The pane's render applies the delta to its Editor element's
+    /// text_size, the kit's measurement follows the element's cascade.
+    pub fn step_font_size(&mut self, delta: i32, cx: &mut Context<Self>) {
+        self.font_zoom = (self.font_zoom + delta).clamp(-6, 36);
+        cx.notify();
+    }
+
+    /// editor.resetFontSize (actions.ts:1631): back to the base size.
+    pub fn reset_font_size(&mut self, cx: &mut Context<Self>) {
+        self.font_zoom = 0;
+        cx.notify();
+    }
+
+    /// The pane's font-zoom px delta for its render (0 = fs_code as-is).
+    pub fn font_zoom_delta(&self) -> i32 {
+        self.font_zoom
+    }
+
+    /// editor.matchBrace (actions.ts:1511, cursorMatchBrace): the caret to
+    /// the bracket paired with the one at it (motions.rs's scan).
+    pub fn move_to_matching_brace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(kit) = self.kit_editor().cloned() else { return };
+        kit.update(cx, |state, cx| {
+            let Some(offset) = motions::matching_brace_offset(state.text(), state.cursor()) else {
+                return;
+            };
+            let point = state.text().offset_to_point(offset);
+            let pos = Position::new(point.row as u32, point.column as u32);
+            state.set_cursor_position(pos, window, cx);
+        });
+    }
+
+    /// editor.copyPath family (actions.ts:1990-2034): the path forms to
+    /// the clipboard. `absolute` picks the absolute form, `with_lines`
+    /// appends the `:12` (or `:12-18`) line suffix (pathWithLines).
+    pub fn copy_path_to_clipboard(&self, absolute: bool, with_lines: bool, cx: &mut Context<Self>) {
+        if self.kit_editor().is_none() {
+            return;
+        }
+        let path = self.path();
+        let display = if absolute {
+            std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        } else {
+            path.to_path_buf()
+        };
+        let mut text = display.display().to_string();
+        if with_lines {
+            let (first, last) = self.selected_line_range(cx);
+            if last > first {
+                text.push_str(&format!(":{first}-{last}"));
+            } else {
+                text.push_str(&format!(":{first}"));
+            }
+        }
+        cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(text));
+    }
+
+    /// The selected lines' 1-based first/last (selectedLines, actions.ts
+    /// :695-703): the caret's line when nothing is selected.
+    fn selected_line_range(&self, cx: &mut Context<Self>) -> (u32, u32) {
+        let Some(kit) = self.kit_editor() else { return (1, 1) };
+        let state = kit.read(cx);
+        let range = state.selected_range();
+        let text = state.text().clone();
+        let first = text.offset_to_point(range.start).row;
+        let last = text.offset_to_point(range.end.saturating_sub(1).max(range.start)).row;
+        (first as u32 + 1, last as u32 + 1)
+    }
+
+    /// editor.copyReference (actions.ts:1153): the word at the caret.
+    pub fn copy_reference_at_caret(&self, cx: &mut Context<Self>) {
+        let Some(kit) = self.kit_editor() else { return };
+        let (word,) = kit.read_with(cx, |state, _| (state.text().word_at(state.cursor()),));
+        if !word.is_empty() {
+            cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(word));
+        }
+    }
 }
 
 impl Render for EditorPane {
@@ -4089,8 +4286,11 @@ impl Render for EditorPane {
                                 // pane owns the island's vertical extent.
                                 .h(relative(1.))
                                 .font_family(ty.font_mono)
-                                .text_size(px(ty.fs_code))
-                                .line_height(relative(ty.lh_code / ty.fs_code))
+                                .text_size(px(ty.fs_code + self.font_zoom_delta() as f32))
+                                .line_height(relative(
+                                    (ty.lh_code + self.font_zoom_delta() as f32 * 1.6)
+                                        / (ty.fs_code + self.font_zoom_delta() as f32),
+                                ))
                                 // tokens.css --fg-line-number / current: the gutter's
                                 // numbers, themed like every other ink.
                                 .gutter_style(

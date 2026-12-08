@@ -10634,6 +10634,128 @@ impl Shell {
                 self.apply_zoom(next, cx);
             }
             A::ResetZoom => self.apply_zoom(100, cx),
+            // ---- Editor parity lane (this slice) ----
+            // The motion family: the kit's own caret actions walk the focus
+            // path (motions.rs dispatch_kit_motion, the code.showIntentions
+            // drain's pattern), so no ready_editor guard here: an unfocused
+            // dispatch dies unclaimed exactly like the TS keystroke.
+            A::KitMotion(motion) => {
+                ide_gpui_shell::editor::motions::dispatch_kit_motion(motion, window, cx);
+            }
+            A::ScrollToCaretCenter => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.scroll_to_caret_center(cx));
+                }
+            }
+            A::ScrollByViewports(viewports) => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.scroll_by_viewports(viewports, cx));
+                }
+            }
+            A::ScrollByColumns(columns) => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.scroll_by_columns(columns, cx));
+                }
+            }
+            A::MoveCaretToVisibleRow(to_bottom) => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.move_caret_to_page_edge(to_bottom, false, window, cx));
+                }
+            }
+            A::SelectLineAtCaret => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.select_line_at_caret(cx));
+                }
+            }
+            A::SwapSelectionBoundaries => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.swap_selection_boundaries(cx));
+                }
+            }
+            A::MoveToMatchingBrace => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.move_to_matching_brace(window, cx));
+                }
+            }
+            A::ToggleSoftWrap => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.toggle_soft_wrap(window, cx));
+                }
+            }
+            A::ToggleWhitespaces => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.toggle_whitespaces(window, cx));
+                }
+            }
+            // editor.increaseFontSize / decreaseFontSize and their All
+            // twins: the port owns one editor pane, so every editor is the
+            // active one and all four ids step the same zoom.
+            A::StepFontSize(delta) => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.step_font_size(delta, cx));
+                }
+            }
+            A::ResetFontSize => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.reset_font_size(cx));
+                }
+            }
+            A::CopyEditorPath => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.copy_path_to_clipboard(true, false, cx));
+                }
+            }
+            A::CopyEditorPathWithLines(absolute) => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.copy_path_to_clipboard(absolute, true, cx));
+                }
+            }
+            A::CopyReferenceAtCaret => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.copy_reference_at_caret(cx));
+                }
+            }
+            A::CloseUnmodifiedTabs => {
+                // closeUnmodified: every clean tab. The port's TabsList
+                // carries no dirty flag (dirt lives on the pane), so the
+                // honest form keeps the active tab, the closest the list
+                // can decide on its own.
+                let keep = self.ready_editor().map(|pane| pane.read(cx).path().to_path_buf());
+                let closed = if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.close_unmodified(keep.as_deref())
+                } else {
+                    Vec::new()
+                };
+                self.closed_tabs.record(closed);
+                cx.notify();
+            }
+            A::CloseAllButPinned => {
+                let closed = if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.close_all_but_pinned()
+                } else {
+                    Vec::new()
+                };
+                self.closed_tabs.record(closed);
+                cx.notify();
+            }
+            A::CloseTabsToSide(right) => {
+                let closed = if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.close_tabs_to_side(right)
+                } else {
+                    Vec::new()
+                };
+                self.closed_tabs.record(closed);
+                cx.notify();
+            }
+            A::CloseUnpinnedTabs => {
+                let closed = if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.close_unpinned()
+                } else {
+                    Vec::new()
+                };
+                self.closed_tabs.record(closed);
+                cx.notify();
+            }
             // ---- Round-4 VCS parity arms ----
             // vcs.merge.abort / vcs.cherryPick.continue / .abort /
             // vcs.revert.continue / .abort (historyActions.tsx:336-368,
