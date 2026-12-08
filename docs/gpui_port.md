@@ -524,6 +524,25 @@ _browser slots), dialogs_render, panels (working copies format check
   gates: fmt 0, clippy 0, full battery no-fail-fast 9913/9916, 3
   failed all pre-existing (agent_automations pair, ide-sdk
   virtualenv). Round-2 quorum BB/CC/DD vs 4e53bd312 PENDING.
+  DEBUGGER CERTIFIED 69/69 (2026-12-08, round-2 unanimous): fresh
+  reviewers BB (swan, TS-first), CC (t-rex, shell-first), DD
+  (tiger, keymap-first) all returned PASS at 69/69, each deriving
+  the denominator independently (BB: 60 literal plus 5 helper-built
+  plus 4 tabActions; CC: shell set and TS set both 69, diff
+  identical; DD: keymap leg 23 bound ids all resolve, no NotFound
+  hits). 0 MISSING, 0 BROKEN CHAIN. Real/inert split variance
+  recorded (BB 32 plus 1 hidden_chain plus 36 inert, CC 36/33, DD
+  32/36/1, attachUnity bucket judgment, fold-round2.md). Rulings:
+  attachUnity real-with-gap stands (pre-existing shape, honest
+  notice at the drain, main.rs:10171; hidden_spec consistency
+  noted as future polish), debugInBrowser inert-with-notice stands
+  (marks precedent), run.debug and toolwindow.debug stay other
+  areas' owner ids. Round history: basis 12/69 (Y/Z/AA), fix lane 1
+  602aba34b merged 4e53bd312, round-2 unanimous PASS. Status:
+  single-area directive (DEBUGGER) COMPLETE; Debugger cadence
+  disarmed. Scoreboard: VCS 230/230, Run 62/62, Editor 122/122,
+  Debugger 69/69. NEXT: USER decides whether Database (73, the
+  last area) starts — no new area started unilaterally.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
