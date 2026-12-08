@@ -388,12 +388,19 @@ _browser slots), dialogs_render, panels (working copies format check
   IN). MISSING 58 (8 with partial shell behavior, real chains
   preferred there). O open questions recorded: ide-host/menu.rs:678-691
   advertises 12 run ids unregistered in the shell; presets.json binds
-  ~13 run ids into nothing; run.debug held-config delta. Fold:
-  fold-basis.md. Fix lane DISPATCHED: builder (cat) in worktree
-  ../runfix1 (branch runfix1 at 3b02d6d67), 58 ids, real chains where
-  surfaces exist, inert+notice marks-precedent otherwise, gates
-  fmt/clippy/nextest, NO commit (coordinator commits+merges), then
-  round-2 fresh quorum vs the landed tip, denominator 62.
+  ~13 run ids into nothing; run.debug held-config delta. Basis fold:
+  fold-basis.md. RUN FIX LANE LANDED (2026-12-08): 58 ids registered in lane worktree
+  runfix1, committed 8eace8c98, clean merge 0125d6f6b. 9 real chains
+  (run.run/stop/stopProcess via pane start_selected/stop,
+  chooseDebugConfig/debugConfig via debug pane pick-or-start,
+  reloadConfigs via reload_run_configs, createConfig plus the two
+  import ids via the Edit Configurations dialog), 49 hidden inert with
+  group notices naming the real gaps (marks precedent; arg-channel
+  gap declared for the ids carrying run/config args). Merged-tree
+  gates: fmt EXIT=0, clippy EXIT=0, nextest 1483/1483. Worktree
+  removed, builder stopped. Round-2 fresh quorum DISPATCHED:
+  reviewers P/Q/R vs tip 0125d6f6b, denominator 62, reports
+  recheck-{p,q,r}.md under run-parity-quorum evidence dir.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
