@@ -415,6 +415,8 @@ pub struct HistoryToolWindow {
     branch_pane_rows: Vec<logdepth::BranchPaneRow>,
     /// The Branches pane's selected row (useBranchesPane.selected[0]).
     branch_pane_selected: Option<usize>,
+    /// The pane collapsed to favorites-only (useBranchesPane's filter).
+    branch_pane_favorites_only: bool,
     /// The selected row's selected changed file (the changes.* actions'
     /// target); None = the first file.
     selected_file: Option<usize>,
@@ -477,6 +479,7 @@ impl HistoryToolWindow {
             commit_bookmarks: Vec::new(),
             branch_pane_rows: Vec::new(),
             branch_pane_selected: None,
+            branch_pane_favorites_only: false,
             selected_file: None,
             _depth_pane_load: None,
             _depth_op: None,
@@ -1407,6 +1410,16 @@ impl HistoryToolWindow {
             .flex_col()
             .gap(px(spacing.one))
             .child(
+                div()
+                    .id("history-details-toolbar")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(spacing.one))
+                    .child(self.details_toolbar_buttons(cx)),
+            )
+            .child(
                 Label::new(details.message.clone())
                     .id("history-details-message")
                     .font_family(typography.font_ui)
@@ -1698,32 +1711,105 @@ impl Render for HistoryToolWindow {
                     .px(px(spacing.two))
                     .border_b_1()
                     .border_color(theme.hairline())
-                    .child(
-                        div()
-                            .id("history-refresh")
-                            .h(px(BUTTON_HEIGHT))
-                            .flex()
-                            .items_center()
-                            .px(px(spacing.two))
-                            .rounded(px(IslandsTheme::RADIUS.control))
-                            .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
-                            .role(Role::Button)
-                            .on_click(cx.listener(|history, _: &ClickEvent, _, cx| {
-                                history.refresh(cx);
-                            }))
-                            .child(
-                                Label::new(i18n::text_catalogs(cx).tx("Refresh", &[]))
-                                    .id("history-refresh-label")
-                                    .font_family(typography.font_ui)
-                                    .text_size(px(typography.fs_small))
-                                    .text_color(theme.ink_secondary()),
-                            ),
-                    ),
+                    .child(self.toolbar_buttons(cx)),
             )
             .child(self.filter_bar(cx))
             .child(self.body(cx))
             .child(self.details_pane(cx))
             .child(self.dialog_overlay(cx))
+    }
+}
+
+impl HistoryToolWindow {
+    /// GitLog's toolbar (historyActions.tsx): Refresh + the ported log
+    /// actions. Each button is one LogDepthAction through
+    /// run_log_depth_action; missing host surfaces get the action's honest
+    /// notice.
+    fn toolbar_buttons(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let t = i18n::text_catalogs(cx);
+        let mut row = div().id("history-toolbar-buttons").flex().items_center().gap(px(spacing.one));
+        let entries: [(&str, &str, logdepth::LogDepthAction); 6] = [
+            ("refresh", "Refresh", logdepth::LogDepthAction::Refresh),
+            ("goto-ref", "Go to Ref…", logdepth::LogDepthAction::GoToRef),
+            ("open-external", "Open External Git Log…", logdepth::LogDepthAction::OpenExternal),
+            ("bookmarked", "Bookmarked Commits", logdepth::LogDepthAction::BookmarkedCommits),
+            ("recent-filters", "Recent Filters", logdepth::LogDepthAction::RecentFilters),
+            ("graph-options", "Graph Options", logdepth::LogDepthAction::GraphOptions),
+        ];
+        for (id, label_key, action) in entries {
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("history-toolbar-{id}")))
+                    .h(px(BUTTON_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .px(px(spacing.two))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                    .role(Role::Button)
+                    .on_click(cx.listener(move |history, _: &ClickEvent, window, cx| {
+                        history.run_log_depth_action(action, window, cx);
+                    }))
+                    .child(
+                        Label::new(t.tx(label_key, &[]).clone())
+                            .id(SharedString::from(format!("history-toolbar-{id}-label")))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_secondary()),
+                    ),
+            );
+        }
+        row
+    }
+
+    /// CommitDetails' toolbar (CommitDetails.tsx:472-547): Show Diff,
+    /// Create Patch, Copy as Patch, Revert, Show Only Affected, View
+    /// Options, Maximize Commit Message, Expand/Collapse All - each a
+    /// `vcs.log.changes.*` id through run_log_depth_action.
+    fn details_toolbar_buttons(&self, cx: &Context<Self>) -> impl IntoElement {
+        use logdepth::LogDepthAction as D;
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let t = i18n::text_catalogs(cx);
+        let entries: [(&str, &str, D); 8] = [
+            ("show-diff", "Show Diff", D::ChangesShowDiff),
+            ("create-patch", "Create Patch…", D::ChangesCreatePatch),
+            ("copy-patch", "Copy as Patch", D::ChangesCopyPatch),
+            ("revert", "Revert Selected Changes", D::ChangesRevert),
+            ("show-only-affected", "Show Only Affected", D::ShowOnlyAffected),
+            ("view-options", "View Options", D::ViewOptions),
+            ("maximize-message", "Maximize Commit Message", D::ChangesMaximizeMessage),
+            ("expand-all", "Expand All", D::ChangesExpandAll),
+        ];
+        let mut row = div().id("history-details-toolbar-buttons").flex().items_center().gap(px(spacing.one));
+        for (id, label_key, action) in entries {
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("history-details-{id}")))
+                    .h(px(BUTTON_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .px(px(spacing.two))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                    .role(Role::Button)
+                    .on_click(cx.listener(move |history, _: &ClickEvent, window, cx| {
+                        history.run_log_depth_action(action, window, cx);
+                    }))
+                    .child(
+                        Label::new(t.tx(label_key, &[]).clone())
+                            .id(SharedString::from(format!("history-details-{id}-label")))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_secondary()),
+                    ),
+            );
+        }
+        row
     }
 }
 

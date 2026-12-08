@@ -36,6 +36,7 @@ use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable, checkbox::Checkbox};
 use gpui_kit::gpui::Entity;
@@ -362,6 +363,81 @@ pub enum VcsToolWindowEvent {
 }
 
 impl EventEmitter<VcsToolWindowEvent> for VcsToolWindow {}
+
+/// One accept-a-side click of the row menu's conflict entries
+/// (CommitView.tsx:563-582 acceptConflictSide): `vcs_accept_conflict_side`
+/// on the row's path, then the pane's refresh.
+fn accept_side(
+    weak: gpui_kit::WeakEntity<VcsToolWindow>,
+    path: PathBuf,
+    side: ide_vcs::ConflictSide,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
+    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+        let host = ipc::host(cx);
+        let _ = window;
+        weak.update(cx, |this, cx| {
+            if this._row_action.is_some() {
+                return;
+            }
+            let path = path.clone();
+            let task = cx.spawn(async move |pane, cx| {
+                let result =
+                    ide_host::ops::vcs::vcs_accept_conflict_side(&host, WindowRegistry::MAIN, vec![path], side).await;
+                let _ = pane.update(cx, |pane: &mut VcsToolWindow, cx| {
+                    pane.finish_row_action(result.map_err(|e| e.to_string()), cx);
+                });
+            });
+            this._row_action = Some(task);
+            cx.notify();
+        })
+        .ok();
+    }
+}
+
+/// One ignore-entry click of the row menu (CommitView.tsx:505-510:
+/// vcs.ignoreShared / vcs.ignoreLocal on the row's path).
+fn ignore_row(
+    weak: gpui_kit::WeakEntity<VcsToolWindow>,
+    path: PathBuf,
+    destination: ide_vcs::IgnoreDestination,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
+    move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+        let host = ipc::host(cx);
+        weak.update(cx, |this, cx| {
+            if this._row_action.is_some() {
+                return;
+            }
+            let path = path.clone();
+            let task = cx.spawn(async move |pane, cx| {
+                let result =
+                    ide_host::ops::vcs::vcs_add_to_ignore(&host, WindowRegistry::MAIN, vec![path], destination).await;
+                let _ = pane.update(cx, |pane: &mut VcsToolWindow, cx| {
+                    match result {
+                        Ok(files) if files.is_empty() => {
+                            crate::notifications::notify(
+                                crate::notifications::NotificationLevel::Info,
+                                &i18n::text_catalogs(cx).tx("Already ignored", &[]),
+                                None,
+                            );
+                        }
+                        Ok(_) => pane.refresh_now(cx),
+                        Err(e) => {
+                            crate::notifications::notify(
+                                crate::notifications::NotificationLevel::Error,
+                                &e.to_string(),
+                                None,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+            this._row_action = Some(task);
+            cx.notify();
+        })
+        .ok();
+    }
+}
 
 /// Spawns `vcs_status` on the host runtime (never a GPUI executor thread) and
 /// converts the ide-vcs rows into this module's `FileRow`s.
@@ -1729,6 +1805,144 @@ impl VcsToolWindow {
         true
     }
 
+    /// The commit view's row context menu (CommitView.tsx:448-650
+    /// nodeMenu): the entries the shell has real flows for, in the TS
+    /// order - Show Diff, Show Diff in New Window (the aux window is a
+    /// declared gap, honest notice), Jump to Source, Copy Path, Copy
+    /// File Name, Rollback…, Resolve Conflicts/Accept Theirs/Accept
+    /// Yours on conflicted rows, Stage/Unstage per side, ignore. The
+    /// menu acts on its row (the pane's selected_row takes it before
+    /// every op, the standing row-scope ruling).
+    fn build_row_menu(
+        weak: gpui_kit::WeakEntity<Self>,
+        menu: PopupMenu,
+        row: &FileRow,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let t = i18n::text_catalogs(cx);
+        let conflicted = row.effective_kind() == Some(ChangeKind::Conflicted);
+        let select_row = {
+            let weak = weak.clone();
+            let row = row.clone();
+            move |cx: &mut gpui_kit::gpui::App| {
+                weak.update(cx, |this, cx| {
+                    this.selected_row = Some(row.clone());
+                    cx.notify();
+                })
+                .ok();
+            }
+        };
+        let mut menu = menu
+            .item(PopupMenuItem::new(t.tx("Show Diff", &[])).on_click({
+                let weak = weak.clone();
+                let row = row.clone();
+                move |_, _window, cx| {
+                    weak.update(cx, |this, cx| this.activate_row(&row, cx)).ok();
+                }
+            }))
+            .item(PopupMenuItem::new(t.tx("Show Diff in New Window", &[])).on_click(|_, _, cx| {
+                crate::notifications::notify(
+                    crate::notifications::NotificationLevel::Info,
+                    &i18n::text_catalogs(cx).tx("Diffs in a separate window are not available in this build yet", &[]),
+                    None,
+                );
+            }))
+            .item(PopupMenuItem::new(t.tx("Jump to Source", &[])).on_click({
+                let weak = weak.clone();
+                let path = row.path.clone();
+                move |_, _window, cx| {
+                    weak.update(cx, |_this, cx| cx.emit(VcsToolWindowEvent::OpenFile(path.clone()))).ok();
+                }
+            }))
+            .item(PopupMenuItem::new(t.tx("Copy Path", &[])).on_click({
+                let path = row.path.clone();
+                move |_, _window, cx| {
+                    cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(
+                        path.to_string_lossy().to_string(),
+                    ));
+                }
+            }))
+            .item(PopupMenuItem::new(t.tx("Copy File Name", &[])).on_click({
+                let name = row.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                move |_, _window, cx| {
+                    cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(name.clone()));
+                }
+            }))
+            .separator()
+            .item(PopupMenuItem::new(t.tx("Rollback…", &[])).on_click({
+                let weak = weak.clone();
+                let row = row.clone();
+                move |_, _window, cx| {
+                    weak.update(cx, |this, cx| {
+                        this.selected_row = Some(row.clone());
+                        this.open_rollback_for(vec![row.path.clone()], cx);
+                    })
+                    .ok();
+                }
+            }));
+        if conflicted {
+            let weak_conflicts = weak.clone();
+            let path = row.path.clone();
+            menu = menu
+                .item(PopupMenuItem::new(t.tx("Resolve Conflicts…", &[])).on_click(move |_, _, _cx| {
+                    crate::actions::push(crate::actions::ShellAction::ResolveConflicts);
+                    let _ = (&path, &weak_conflicts);
+                }))
+                .item(
+                    PopupMenuItem::new(t.tx("Accept Theirs", &[]))
+                        .on_click({ accept_side(weak.clone(), row.path.clone(), ide_vcs::ConflictSide::Theirs) }),
+                )
+                .item(
+                    PopupMenuItem::new(t.tx("Accept Yours", &[]))
+                        .on_click({ accept_side(weak.clone(), row.path.clone(), ide_vcs::ConflictSide::Ours) }),
+                )
+                .separator();
+        }
+        // Stage / Unstage per the row's sides (stageOperation,
+        // CommitView.tsx:639): a staged side offers Unstage, an unstaged
+        // side Stage.
+        if row.staged.is_some() {
+            menu = menu.item(PopupMenuItem::new(t.tx("Unstage", &[])).on_click({
+                let weak = weak.clone();
+                let row = row.clone();
+                move |_, window, cx| {
+                    weak.update(cx, |this, cx| {
+                        this.selected_row = Some(row.clone());
+                        this.unstage_selected(window, cx);
+                    })
+                    .ok();
+                }
+            }));
+        }
+        if row.unstaged.is_some() {
+            menu = menu.item(PopupMenuItem::new(t.tx("Stage", &[])).on_click({
+                let weak = weak.clone();
+                let row = row.clone();
+                move |_, window, cx| {
+                    weak.update(cx, |this, cx| {
+                        this.selected_row = Some(row.clone());
+                        this.stage_selected(window, cx);
+                    })
+                    .ok();
+                }
+            }));
+        }
+        // Add to .gitignore (CommitView.tsx:505-510's submenu): the
+        // shared .gitignore or the local exclude, the row's path.
+        if row.unstaged == Some(ChangeKind::Untracked) {
+            menu =
+                menu.separator()
+                    .item(PopupMenuItem::new(t.tx("Add to .gitignore", &[])).on_click({
+                        ignore_row(weak.clone(), row.path.clone(), ide_vcs::IgnoreDestination::Gitignore)
+                    }))
+                    .item(PopupMenuItem::new(t.tx("Add to .git/info/exclude", &[])).on_click({
+                        ignore_row(weak.clone(), row.path.clone(), ide_vcs::IgnoreDestination::LocalExclude)
+                    }));
+        }
+        select_row(cx);
+        menu
+    }
+
     /// vcs.rollbackUnstaged (actions.tsx:840, unstagedRollbackFiles →
     /// showRollbackDialog("unstaged")): the same confirm dialog, scoped to
     /// the unstaged-only rows of the checked selection (the TS filter keeps
@@ -2193,6 +2407,12 @@ impl VcsToolWindow {
                 ),
         );
         element
+            .context_menu({
+                let weak = cx.entity().downgrade();
+                let menu_row = row.clone();
+                move |menu, _window, cx| Self::build_row_menu(weak.clone(), menu, &menu_row, cx)
+            })
+            .into_any_element()
     }
 
     fn body(&self, cx: &Context<Self>) -> impl IntoElement {

@@ -7264,5 +7264,21 @@
   "No TODO items found": "No TODO items found",
   "Search settings": "Search settings",
   "Settings scope": "Settings scope",
-  "No settings found": "No settings found"
+  "No settings found": "No settings found",
+  "Bookmarked Commits": "Bookmarked Commits",
+  "Recent Filters": "Recent Filters",
+  "Graph Options": "Graph Options",
+  "Go to Ref…": "Go to Ref…",
+  "Show Only Affected": "Show Only Affected",
+  "Copy as Patch": "Copy as Patch",
+  "Copy File Name": "Copy File Name",
+  "Accept Theirs": "Accept Theirs",
+  "Accept Yours": "Accept Yours",
+  "Add to .gitignore": "Add to .gitignore",
+  "Add to .git/info/exclude": "Add to .git/info/exclude",
+  "Already ignored": "Already ignored",
+  "Log": "Log",
+  "Local Changes": "Local Changes",
+  "The Git console opens as an overlay in this build": "The Git console opens as an overlay in this build",
+  "The Worktrees list opens as an overlay in this build": "The Worktrees list opens as an overlay in this build"
 }
