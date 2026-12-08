@@ -20,7 +20,7 @@ impl DocumentObserver for Recorder {
     fn changed(&self, _: DocId, _: &Path, version: u32, changes: &[AppliedChange], full: &dyn Fn() -> String) {
         self.log.lock().push(format!("change v{version} n{} {:?}", changes.len(), full()));
     }
-    fn saved(&self, _: DocId, _: &Path, text: &str) {
+    fn saved(&self, _: DocId, _: &Path, text: &str, _: &[u8]) {
         self.log.lock().push(format!("save {text:?}"));
     }
     fn closed(&self, _: DocId, _: &Path) {
