@@ -333,6 +333,8 @@ struct Shell {
     remotes_overlay: Option<Entity<ide_gpui_shell::vcs::remotes_edit::RemotesOverlay>>,
     /// The Clone overlay (round-2): vcs.clone / vcs.cloneProject.
     clone_overlay: Option<Entity<ide_gpui_shell::vcs::clone::CloneOverlay>>,
+    /// The New Project wizard overlay (wave-3): file.newProject.
+    new_project_overlay: Option<Entity<ide_gpui_shell::new_project::NewProjectOverlay>>,
     /// The Fetch/Pull/Push overlay (A5-5): `vcs.fetch` opens it on a
     /// fetch, `vcs.push` / `vcs.pull` on their dialogs.
     remote_overlay: Option<Entity<ide_gpui_shell::vcs::remote::RemoteOverlay>>,
@@ -4142,6 +4144,44 @@ impl Shell {
         self.clone_overlay = Some(overlay);
         cx.notify();
     }
+
+    /// file.newProject (wave-3): mount the New Project wizard. A created
+    /// folder opens as the project (openCloned's routes); the wizard stays
+    /// on its progress view when a create fails.
+    fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_project_overlay.is_some() {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let overlay = cx.new(|cx| ide_gpui_shell::new_project::NewProjectOverlay::new(host, window, cx));
+        cx.subscribe_in(
+            &overlay,
+            window,
+            |shell, _, event: &ide_gpui_shell::new_project::NewProjectEvent, window, cx| match event {
+                ide_gpui_shell::new_project::NewProjectEvent::Created { dir } => {
+                    shell.new_project_overlay = None;
+                    let path = std::path::PathBuf::from(dir.clone());
+                    match &shell.state {
+                        ShellState::Welcome(_) => shell.open_from_welcome(path, window, cx),
+                        ShellState::Ready { .. } => shell.open_recent_switch(path, window, cx),
+                        _ => {}
+                    }
+                }
+                ide_gpui_shell::new_project::NewProjectEvent::Failed { .. } => {
+                    // The wizard keeps the error on its progress view.
+                    cx.notify();
+                }
+                ide_gpui_shell::new_project::NewProjectEvent::Closed => {
+                    shell.new_project_overlay = None;
+                    shell.focus_editor_after_overlay(window, cx);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        self.new_project_overlay = Some(overlay);
+        cx.notify();
+    }
     /// vcs.fetch / vcs.push / vcs.pull (actions.tsx:574/599/685, A5-5):
     /// mount the remote overlay. `fetch` starts the fetch op at once
     /// (FetchButton's vcs.fetch); `push` / `pull` land on their dialogs
@@ -5014,6 +5054,7 @@ impl Shell {
             // The Clone Repository button: the same Clone overlay the VCS
             // menu opens (clone.tsx runs it welcome-side too).
             WelcomeEvent::OpenClone => self.open_clone(window, cx),
+            WelcomeEvent::OpenNewProject => self.open_new_project(window, cx),
             // The more menu's Import row: recentProjects.xml picker, then
             // the import + welcome refresh on the background executor.
             WelcomeEvent::ImportJetBrainsRecents => self.import_jetbrains_recents(cx),
@@ -11572,6 +11613,7 @@ impl Shell {
             A::OpenRemotes => self.open_remotes(false, window, cx),
             A::OpenDefineRemote => self.open_remotes(true, window, cx),
             A::OpenClone => self.open_clone(window, cx),
+            A::OpenNewProject => self.open_new_project(window, cx),
             A::CreateRepository => {
                 let host = ide_gpui::platform::ipc::host(cx);
                 let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
@@ -14483,6 +14525,11 @@ impl Render for Shell {
                 self.clone_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.new_project_overlay
+                    .clone()
+                    .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.remote_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
@@ -15273,6 +15320,7 @@ fn main() {
                         worktrees_overlay: None,
                         remotes_overlay: None,
                         clone_overlay: None,
+                        new_project_overlay: None,
                         remote_overlay: None,
                         merge_overlay: None,
                         reset_overlay: None,
@@ -16147,6 +16195,7 @@ mod tests {
             worktrees_overlay: None,
             remotes_overlay: None,
             clone_overlay: None,
+            new_project_overlay: None,
             remote_overlay: None,
             merge_overlay: None,
             reset_overlay: None,

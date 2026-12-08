@@ -7221,5 +7221,15 @@
   "Local History": "Local History",
   "Imported {count} project": "Imported {count} project",
   "Imported {count} projects": "Imported {count} projects",
-  "Import failed": "Import failed"
+  "Import failed": "Import failed",
+  "New Project…": "New Project…",
+  "Browse…": "Browse…",
+  "Create Git repository": "Create Git repository",
+  "Invalid value": "Invalid value",
+  "Enter a project name": "Enter a project name",
+  "The name contains characters a folder name cannot have": "The name contains characters a folder name cannot have",
+  "Use letters, digits, spaces, hyphens and underscores, starting with a letter, digit or underscore": "Use letters, digits, spaces, hyphens and underscores, starting with a letter, digit or underscore",
+  "Detecting…": "Detecting…",
+  "Project will be created in: {path}": "Project will be created in: {path}",
+  "Xcode Project": "Xcode Project"
 }
