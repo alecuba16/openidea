@@ -13167,5 +13167,8 @@
   "Python executable or virtualenv folder:": "Python 可执行文件或 virtualenv 目录：",
   "Target: {path}": "目标：{path}",
   "Add a folder…": "添加文件夹…",
-  "No settings found": "未找到设置"
+  "No settings found": "未找到设置",
+  "Not available in this port": "此移植版本暂不支持",
+  "{what} is not available in this port yet": "{what} 在此移植版本中暂不可用",
+  "Cannot open the file manager": "无法打开文件管理器"
 }

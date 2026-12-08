@@ -83,6 +83,15 @@ pub enum ShellAction {
     /// project.newFile / project.newInThisDirectory's popup form
     /// (actions.ts:318's showNewPopup, NewPopup.tsx): the typed create.
     OpenNewPopup,
+    /// project.selectOpenedFile (HeaderActions.tsx:116): the active
+    /// editor's file revealed in the tree (selectInProjectView).
+    TreeSelectOpenedFile,
+    /// project.expandSelected (HeaderActions.tsx:124, store.ts:1906):
+    /// BFS expansion of the selected dir.
+    TreeExpandSelected,
+    /// project.collapseAll (HeaderActions.tsx:131, store.ts:2054):
+    /// clear the expansion set.
+    TreeCollapseAll,
     /// vcs.reviewLocalChanges (reviewLocalChanges, checkout/merge
     /// blocked): the changed-files review surface.
     ReviewLocalChanges,
@@ -1013,6 +1022,12 @@ fn hidden_chain(id: &str, title: &str, when: &str, action: ShellAction) -> Actio
         run: Some(Box::new(move |_| push(action.clone()))),
         ..hidden_spec(id, title)
     }
+}
+
+/// `hidden_chain` plus the TS `keyWhen` gate (the collapse-all chord's
+/// projectViewFocus pair, treeActions.ts:371-375's shape).
+fn hidden_chain_gated(id: &str, title: &str, when: &str, key_when: &str, action: ShellAction) -> ActionSpec {
+    ActionSpec { key_when: Some(key_when.to_string()), ..hidden_chain(id, title, when, action) }
 }
 
 /// Register one spec. A malformed when clause is a developer error
@@ -4737,10 +4752,59 @@ fn install_f1_registry(cx: &App) {
     // :687-692 expandAll, :727-732 collapseAll (keyWhen FOCUS gates the
     // shared Meta+= / Meta+- chords to the tree).
     register(cx, hidden_spec_gated("project.expandAll", "Expand All", "projectOpen", "projectViewFocus"));
-    register(cx, hidden_spec_gated("project.collapseAll", "Collapse All", "projectOpen", "projectViewFocus"));
+    register(
+        cx,
+        hidden_chain_gated(
+            "project.collapseAll",
+            "Collapse All",
+            "projectOpen",
+            "projectViewFocus",
+            ShellAction::TreeCollapseAll,
+        ),
+    );
     // :301-307 selectOpenedFile, :336-343 newInThisDirectory, :373-382 open.
-    register(cx, hidden_spec_when("project.selectOpenedFile", "Select Opened File", "projectOpen"));
+    register(
+        cx,
+        hidden_chain(
+            "project.selectOpenedFile",
+            "Select Opened File",
+            "projectOpen",
+            ShellAction::TreeSelectOpenedFile,
+        ),
+    );
     register(cx, hidden_spec_when("project.newInThisDirectory", "New in This Directory…", "projectOpen"));
+    // actions.ts:699-706 expandSelected: the header button's action row.
+    register(
+        cx,
+        hidden_chain("project.expandSelected", "Expand Selected", "projectOpen", ShellAction::TreeExpandSelected),
+    );
+    // actions.ts :241-249 OPTION_LABELS: every project.option.* toggle
+    // (the ⋮ menu's rows through the palette; the tree's own menu runs
+    // them directly).
+    for (key, title) in [
+        ("showHidden", "Show Hidden Files"),
+        ("showExcluded", "Show Excluded Files"),
+        ("showMembers", "Show Members"),
+        ("showScratches", "Show Scratches and Consoles"),
+        ("showRootPaths", "Show Root Paths"),
+        ("showFileDetails", "File Details"),
+        ("horizontalScroll", "Horizontal Scrolling"),
+        ("compact", "Compact Middle Packages"),
+        ("foldersFirst", "Sort Folders First"),
+        ("autoscrollFromSource", "Always Select Opened File"),
+        ("autoscrollToSource", "Autoscroll to Source"),
+        ("singleClickOpen", "Open Files with Single Click"),
+        ("singleClickExpand", "Expand Directories with Single Click"),
+        ("previewTab", "Enable Preview Tab"),
+    ] {
+        register(cx, hidden_spec_when(&format!("project.option.{key}"), title, "projectOpen"));
+    }
+    // actions.ts :262-267 SORT_LABELS: the palette rows for the Sort By
+    // picks.
+    for (key, title) in [("name", "Sort by Name"), ("type", "Sort by Type"), ("modified", "Sort by Modification Time")]
+    {
+        register(cx, hidden_spec_when(&format!("project.sortBy.{key}"), title, "projectOpen"));
+    }
     // actions.ts:318-334 project.newFile: with the tree focused the
     // New popup opens (showNewPopup); the shell's typed form.
     register(cx, hidden_chain("project.newFile", "New File", "projectViewFocus", ShellAction::OpenNewPopup));

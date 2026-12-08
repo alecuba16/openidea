@@ -1248,6 +1248,57 @@ impl Shell {
                     shell.refresh_notifications(cx);
                 }
             }
+            ProjectTreeEvent::RevealInFileManager(path) => {
+                // fileManager.ts revealInFileManager: Finder/Explorer/Files
+                // at the path. The desktop-only op the TS plugin owns; the
+                // shell spawns the OS opener, the reference's fallback shape.
+                shell.reveal_in_file_manager(path, cx);
+            }
+            ProjectTreeEvent::FindUsagesOfFile(path) => {
+                // project.findUsages (actions.ts:621): the file's own page in
+                // the Usages tool window. The shell's usages search needs an
+                // editor symbol, so the file-level port opens the file and
+                // runs the editor search at its head.
+                shell.open_editor(path.clone(), window, cx);
+                if let Some(pane) = shell.ready_editor()
+                    && let Some((doc, line, col, symbol)) = pane.read(cx).caret_context(cx)
+                {
+                    shell.ensure_usages_pane(window, cx);
+                    let query = ide_gpui_shell::usages::UsagesQuery { doc, pos: ide_core::Pos::new(line, col), symbol };
+                    if let Some(usages) = shell.usages.clone() {
+                        shell.show_bottom_window(BottomWindow::Usages, window, cx);
+                        usages.update(cx, |usages, cx| usages.search(query, window, cx));
+                    }
+                }
+            }
+            ProjectTreeEvent::NotImplemented(what) => {
+                // The inert-with-notice rule: an absent op's row states the
+                // gap instead of silently doing nothing.
+                let tx = i18n::text_catalogs(cx);
+                ide_gpui_shell::notifications::notify(
+                    NotificationLevel::Info,
+                    &tx.tx("Not available in this port", &[]),
+                    Some(tx.tx("{what} is not available in this port yet", &[("what", what)])),
+                );
+                shell.refresh_notifications(cx);
+            }
+            ProjectTreeEvent::RunAction(id) => {
+                // The menu row's registered action, the titlebar menu's
+                // execute path (live context, registry resolution).
+                let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot()).unwrap_or_default();
+                if let Err(e) = ide_gpui::platform::actions::execute_action(cx, id, &ctx) {
+                    tracing::warn!("project tree menu action {id}: {e:?}");
+                }
+            }
+            ProjectTreeEvent::SelectOpened(path) => {
+                if let ShellState::Ready { tree, .. } = &shell.state {
+                    tree.update(cx, |tree, cx| tree.select_opened(path.clone(), cx));
+                }
+            }
+            ProjectTreeEvent::OptionChanged | ProjectTreeEvent::ExpandSelectedDone => {
+                // The tree repaints itself; nothing shell-side to do
+                // (autoscrollToSource focus steal is a phase-2 style row).
+            }
         })
         .detach();
         let status_host = ide_gpui::platform::ipc::host(cx);
@@ -8524,6 +8575,35 @@ impl Shell {
         cx.notify();
     }
 
+    /// revealInFileManager (fileManager.ts): the OS file manager at the
+    /// path. macOS `open -R` selects the row, the other platforms open the
+    /// parent folder (the plugin-opener's revealItemInDir behavior, the
+    /// std-process fallback the shell owns).
+    fn reveal_in_file_manager(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let (program, args): (&str, Vec<String>) = if cfg!(target_os = "macos") {
+            ("open", vec!["-R".into(), path.display().to_string()])
+        } else if cfg!(target_os = "windows") {
+            ("explorer", vec![path.display().to_string()])
+        } else {
+            let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| path.to_path_buf());
+            ("xdg-open", vec![dir.display().to_string()])
+        };
+        let spawned = std::process::Command::new(program)
+            .args(&args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        if spawned.is_err() {
+            let message = i18n::text_catalogs(cx).tx("Cannot open the file manager", &[]);
+            ide_gpui_shell::notifications::notify(
+                ide_gpui_shell::notifications::NotificationLevel::Error,
+                &message,
+                None,
+            );
+            self.refresh_notifications(cx);
+        }
+    }
+
     /// Opens a terminal link's URL in the system browser (session.ts:200-222
     /// openExternal: the https? gate, then the OS opener; failure surfaces
     /// the reference's "Cannot open link" notification). The pane emits the
@@ -11947,6 +12027,29 @@ impl Shell {
                 });
                 if let Some(at) = at {
                     self.open_new_popup(at, window, cx);
+                }
+            }
+            A::TreeSelectOpenedFile => {
+                // project.selectOpenedFile: the active tab's file revealed in
+                // the tree (selectInProjectView with the editor's path).
+                if let ShellState::Ready { tree, tabs, .. } = &self.state
+                    && let Some(entry) = tabs.entries().iter().find(|e| e.active)
+                {
+                    let path = entry.path.clone();
+                    let tree = tree.clone();
+                    tree.update(cx, |tree, cx| tree.select_opened(path, cx));
+                }
+            }
+            A::TreeExpandSelected => {
+                // project.expandSelected: BFS expansion of the selected dir.
+                if let ShellState::Ready { tree, .. } = &self.state {
+                    tree.update(cx, |tree, cx| tree.expand_selected(cx));
+                }
+            }
+            A::TreeCollapseAll => {
+                // project.collapseAll: clear the expansion set.
+                if let ShellState::Ready { tree, .. } = &self.state {
+                    tree.update(cx, |tree, cx| tree.collapse_all(cx));
                 }
             }
             A::ReviewLocalChanges => {
