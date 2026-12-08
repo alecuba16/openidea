@@ -26,6 +26,11 @@ const EDITOR_WHEN: &str = "textEditorActive && (editorFocus || !toolWindowFocus)
 /// Tab cycling's clause, TS's `TABS_WHEN` verbatim (actions.ts:184).
 const TABS_WHEN: &str = "editorTabsOpen && !toolWindowFocus";
 
+/// The text-action clause, TS's `TEXT_WHEN` verbatim (actions.ts:196-198):
+/// Find Action keeps text actions runnable while a popup holds focus, so it
+/// is wider than EDITOR_WHEN.
+const TEXT_WHEN: &str = "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus";
+
 /// An intent a `run` handler queues for the Shell. Payloads per the prereq
 /// precheck (macaque's three findings, absorbed): the queue stays
 /// `RunFn`-shaped (no window/cx at push time), the drain (main.rs render
@@ -906,6 +911,16 @@ fn hidden_spec_when(id: &str, title: &str, when: &str) -> ActionSpec {
     ActionSpec { when: Some(when.to_string()), ..hidden_spec(id, title) }
 }
 
+/// Like `hidden_spec_when`, plus the TS registration's `keyWhen` — the
+/// full TS gate pair. `keyWhen` orders binding resolution
+/// (BindingTable::candidates, dispatch.rs) and `is_key_enabled_with`
+/// evaluates it against the raw context, so an unpublisable key reads
+/// false and the preset binding passes through (the F3/F4 shape:
+/// treeActions.ts:371-375's projectOpen/databaseViewFocus pair).
+fn hidden_spec_gated(id: &str, title: &str, when: &str, key_when: &str) -> ActionSpec {
+    ActionSpec { when: Some(when.to_string()), key_when: Some(key_when.to_string()), ..hidden_spec(id, title) }
+}
+
 /// A hidden spec that still chains (the vcs.toggleStagedRepositories
 /// shape): `when` stays verbatim, the run pushes a ShellAction the
 /// drain resolves.
@@ -1060,9 +1075,15 @@ fn install_run(cx: &App) {
     register(cx, hidden_spec_when("run.withExecutor", "Run with Executor", "projectOpen"));
     register(cx, hidden_spec_when("run.mcpStart", "Run Configuration for an Agent", "projectOpen"));
     register(cx, hidden_spec_when("run.pluginStart", "Run Plugin Configuration", "projectOpen"));
-    register(cx, hidden_spec("run.pluginStop", "Stop Plugin Run"));
-    register(cx, hidden_spec("run.pluginUpsert", "Save Plugin Run Configuration"));
-    register(cx, hidden_spec("run.agentStart", "Run Agent Command"));
+    // run.pluginStop/pluginUpsert/agentStart carry when "projectOpen"
+    // (run/index.ts); the rest have no TS gate.
+    for (id, title) in [
+        ("run.pluginStop", "Stop Plugin Run"),
+        ("run.pluginUpsert", "Save Plugin Run Configuration"),
+        ("run.agentStart", "Run Agent Command"),
+    ] {
+        register(cx, hidden_spec_when(id, title, "projectOpen"));
+    }
     // run.sampleOutput (index.ts:584, dev-only perf harness): no perf
     // harness runs in the shell; the gap is declared here.
     register(cx, hidden_spec("run.sampleOutput", "Stream Sample Output"));
@@ -1319,12 +1340,19 @@ fn install_editor_keys(cx: &App) {
             ShellAction::TriggerInlineCompletion,
         ),
     );
+    // inlineCompletion.ts:288 VISIBLE = "editorTextFocus && inlineCompletionVisible",
+    // the shown() gate all five ghost actions share (inlineCompletion.ts:318-
+    // 324). The port publishes inlineCompletionVisible from the focused
+    // pane's render, so the weak EDITOR_WHEN no longer claims Escape in
+    // dialogs with focused inputs (when_context_for_key clears editorTextFocus
+    // there, keymap.ts:706-712 D4).
+    let inline_when = "editorTextFocus && inlineCompletionVisible";
     register(
         cx,
         spec(
             "editor.inlineCompletion.accept",
             "Insert Inline Proposal",
-            Some(EDITOR_WHEN),
+            Some(inline_when),
             None,
             ShellAction::AcceptInlineCompletion,
         ),
@@ -1334,7 +1362,7 @@ fn install_editor_keys(cx: &App) {
         spec(
             "editor.inlineCompletion.acceptWord",
             "Insert Inline Proposal: Next Word",
-            Some(EDITOR_WHEN),
+            Some(inline_when),
             None,
             ShellAction::AcceptInlineCompletion,
         ),
@@ -1344,7 +1372,7 @@ fn install_editor_keys(cx: &App) {
         spec(
             "editor.inlineCompletion.dismiss",
             "Hide Inline Proposal",
-            Some(EDITOR_WHEN),
+            Some(inline_when),
             None,
             ShellAction::DismissInlineCompletion,
         ),
@@ -1354,7 +1382,7 @@ fn install_editor_keys(cx: &App) {
         spec(
             "editor.inlineCompletion.next",
             "Show Next Inline Proposal",
-            Some(EDITOR_WHEN),
+            Some(inline_when),
             None,
             ShellAction::DismissInlineCompletion,
         ),
@@ -1364,7 +1392,7 @@ fn install_editor_keys(cx: &App) {
         spec(
             "editor.inlineCompletion.previous",
             "Show Previous Inline Proposal",
-            Some(EDITOR_WHEN),
+            Some(inline_when),
             None,
             ShellAction::DismissInlineCompletion,
         ),
@@ -1851,48 +1879,74 @@ fn install_editor_parity(cx: &App) {
     ] {
         register(cx, hidden_spec_when(id, title, when));
     }
-    // Appearance toggles with no shell surface (actions.ts:983-1014,
-    // :1041/:1055, :1198-1234): the kit editor exposes no gutter-icons,
+    // Appearance toggles with no shell surface (actions.ts:920-1014, :1041/
+    // :1055, :1198-1234): the kit editor exposes no gutter-icons,
     // breadcrumbs, code-vision, rendered-docs, semantic-highlight or
-    // rainbow-bracket runtime switch the shell could flip.
+    // rainbow-bracket runtime switch the shell could flip. The when
+    // clauses come from each TS helper: localAppearanceSwitch :931-944
+    // ("textEditorActive"), the text() default :977-989 (TEXT_WHEN);
+    // rows whose TS registration carries no gate stay bare hidden_spec.
+    register(
+        cx,
+        hidden_spec_when(
+            "editor.disableStickyLinesForLanguage",
+            "Disable Sticky Lines for Language",
+            "textEditorActive",
+        ),
+    );
+    register(cx, hidden_spec_when("editor.toggleBreadcrumbs", "Show Breadcrumbs", "textEditorActive"));
+    register(cx, hidden_spec_when("editor.toggleRenderedDocs", "Render Documentation Comments", "textEditorActive"));
+    for (id, title) in
+        [("editor.toggleCodeVision", "Code Vision"), ("editor.toggleRenderedDocsForAll", "Render All Doc Comments")]
+    {
+        register(cx, hidden_spec(id, title));
+    }
+    // actions.ts:977-989 text(): TEXT_WHEN.
+    register(cx, hidden_spec_when("editor.toggleRenderedView", "Toggle Rendered View", TEXT_WHEN));
+    // actions.ts:946-954 schemeSwitch and :920-928 appearanceSwitch carry
+    // no when/keyWhen in TS, so they stay as-is.
     for (id, title) in [
         ("editor.toggleSemanticHighlighting", "Semantic Highlighting"),
         ("editor.toggleRainbowBrackets", "Rainbow Brackets"),
         ("editor.toggleLineNumbers", "Show Line Numbers"),
         ("editor.toggleIndentGuides", "Show Indent Guides"),
         ("editor.toggleStickyLines", "Show Sticky Lines"),
-        ("editor.disableStickyLinesForLanguage", "Disable Sticky Lines for Language"),
+    ] {
+        register(cx, hidden_spec(id, title));
+    }
+    // actions.ts:931-944 localAppearanceSwitch: when "textEditorActive".
+    for (id, title) in [
         ("editor.toggleLocalLineNumbers", "Show Line Numbers (Current File)"),
         ("editor.toggleLocalWhitespaces", "Show Whitespaces (Current File)"),
         ("editor.toggleLocalGutterIcons", "Show Gutter Icons (Current File)"),
         ("editor.toggleLocalIndentGuides", "Show Indent Guides (Current File)"),
-        ("editor.toggleBreadcrumbs", "Show Breadcrumbs"),
-        ("editor.toggleCodeVision", "Code Vision"),
-        ("editor.toggleRenderedDocs", "Render Documentation Comments"),
-        ("editor.toggleRenderedDocsForAll", "Render All Doc Comments"),
-        ("editor.toggleRenderedView", "Toggle Rendered View"),
     ] {
-        register(cx, hidden_spec(id, title));
+        register(cx, hidden_spec_when(id, title, "textEditorActive"));
     }
-    // Misc rows with no shell surface: editor.contextInfo (actions.ts:1468,
-    // the path/status readout), editor.showHint (lsp/actions.ts:612, the
-    // transient caret hint), editor.toggleZen (distractionFree.ts:104, the
-    // distraction-free layout), the library-sources trio
-    // (librarySources.ts:114-140, the jar download flows) and the
-    // paste-history overlay pair (PasteHistoryDialog.tsx:49/:57, the port
-    // has no paste-history ring). TS itself hides the last five.
+    // Misc rows with no shell surface: editor.contextInfo (actions.ts:1553,
+    // text() → TEXT_WHEN, actions.ts:986), the library-sources trio
+    // (librarySources.ts:114-140, hidden + no gate) and editor.showHint
+    // (lsp/actions.ts:612, hidden + no gate). TS itself hides the last four.
+    register(cx, hidden_spec_when("editor.contextInfo", "Context Info", TEXT_WHEN));
     for (id, title) in [
-        ("editor.contextInfo", "Context Info"),
         ("editor.showHint", "Show Editor Hint"),
-        ("editor.toggleZen", "Enter Distraction Free Mode"),
         ("editor.downloadSources", "Download Sources"),
         ("editor.chooseSources", "Choose Sources…"),
         ("editor.cancelSourceDownload", "Cancel"),
-        ("editor.pasteHistory.paste", "Paste"),
-        ("editor.pasteHistory.remove", "Delete"),
     ] {
         register(cx, hidden_spec(id, title));
     }
+    // The paste-history overlay pair (PasteHistoryDialog.tsx:49-53/:57-
+    // 62): hidden + when pasteHistoryOpen + keyWhen pasteHistoryListFocus.
+    // The port has no paste-history ring, so both keys stay unpublished and
+    // the gates read false — bare Enter (db.execute/pasteHistory.paste
+    // collision, F3) passes through to the focused dialog.
+    for (id, title) in [("editor.pasteHistory.paste", "Paste"), ("editor.pasteHistory.remove", "Delete")] {
+        register(cx, hidden_spec_gated(id, title, "pasteHistoryOpen", "pasteHistoryListFocus"));
+    }
+    // editor.toggleZen: distractionFree.ts:99-108 registers it without a
+    // gate (no when/keyWhen in the Action), so the hidden row stays as-is.
+    register(cx, hidden_spec("editor.toggleZen", "Enter Distraction Free Mode"));
     // actions.ts:1500 createRectangularSelectionOnMouseDrag: the mouse
     // selection style owns the drag, TS's own run() is a no-op; the kit's
     // alt+shift columnar drag covers the gesture (motions.rs's modifier
@@ -3570,6 +3624,10 @@ fn install_debug(cx: &App) {
     // flag, the TS body is the adapter-filter report).
     for (id, title, when) in [
         ("debug.showDisassembly", "Show Disassembly", Some("debugSessionActive")),
+        // forceStepInto and setValue carry TS when `paused` (actions.ts:1151/
+        // :1209 — `debugSessionPaused && !debugStreamTracing`; the port has no
+        // stream tracing, so bare `debugSessionPaused`), setValue plus
+        // keyWhen debugVariablesFocus (:1208).
         ("debug.forceStepInto", "Force Step Into", Some("debugSessionPaused")),
         ("debug.toggleTemporaryBreakpoint", "Toggle Temporary Line Breakpoint", None),
         ("debug.toggleMethodBreakpoint", "Toggle Method Breakpoint", None),
@@ -3585,6 +3643,17 @@ fn install_debug(cx: &App) {
             None => register(cx, hidden_spec(id, title)),
         }
     }
+    // setValue splits its gates (debugger/actions.ts:1204-1210): when
+    // `paused`, keyWhen debugVariablesFocus only. The variables surface
+    // never mounts in the shell, so the binding passes through; register
+    // replaces the map entry, so the keyWhen must ride this one spec.
+    register(
+        cx,
+        ActionSpec {
+            key_when: Some("debugVariablesFocus".to_string()),
+            ..hidden_spec_when("debug.setValue", "Set Value…", "debugSessionPaused")
+        },
+    );
     // The session-tab pin (tabActions.ts:67): the pane's strip has no
     // pinned state to toggle.
     register(cx, hidden_spec("debug.pinTab", "Pin / Unpin Tab"));
@@ -3935,31 +4004,44 @@ fn install_database(cx: &App) {
         ("db.renameSourceFolder", "Rename Data Source Folder…"),
         ("db.deleteSourceFolder", "Delete Data Source Folder…"),
     ] {
-        register(cx, hidden_spec(id, title));
+        // treeActions.ts:371-375's wrapper: when projectOpen, keyWhen
+        // databaseViewFocus. The port's Database tree publishes
+        // activeToolWindow "database" but not databaseViewFocus, so the
+        // keyWhen reads false everywhere and the preset bindings
+        // (db.rename Shift+F6, db.goToDdl Meta+B, …) pass through outside
+        // the tree, TS parity.
+        register(cx, hidden_spec_gated(id, title, "projectOpen", "databaseViewFocus"));
     }
 
-    // The source/console chooser rows (index.ts and treeActions.ts):
-    // openConsole/newConsole/queryWorkspace/queryHistory need the
-    // console-file and console-session surfaces (no shell equivalent of
-    // openInput { kind: "db-workspace" } or the history dialog), new /
-    // newDataSource need the source dialog, disconnect has no tree-menu
-    // entry in the port and pluginConnect is plugin-arg-driven.
+    // The source/console chooser rows. index.ts (:421/:441/:391/:566) gives
+    // openConsole/newConsole/queryWorkspace/queryHistory and newDataSource
+    // when "projectOpen" (no keyWhen); treeActions.ts's wrapper gates the
+    // disconnect/new/pluginConnect trio with the databaseViewFocus
+    // keyWhen. These need the console-file and console-session surfaces (no
+    // shell equivalent of openInput { kind: "db-workspace" } or the history
+    // dialog), the source dialog or a tree-menu entry the port lacks, so
+    // they stay hidden.
     for (id, title) in [
-        ("db.disconnect", "Deactivate"),
-        ("db.new", "New…"),
-        ("db.newDataSource", "New Data Source…"),
         ("db.newConsole", "New Query Console"),
         ("db.openConsole", "Query Console"),
-        ("db.pluginConnect", "Connect Plugin Data Source"),
         ("db.queryWorkspace", "Query Workspace"),
         ("db.queryHistory", "Browse Query History"),
+        ("db.newDataSource", "New Data Source…"),
     ] {
-        register(cx, hidden_spec(id, title));
+        register(cx, hidden_spec_when(id, title, "projectOpen"));
+    }
+    for (id, title) in
+        [("db.disconnect", "Deactivate"), ("db.new", "New…"), ("db.pluginConnect", "Connect Plugin Data Source")]
+    {
+        register(cx, hidden_spec_gated(id, title, "projectOpen", "databaseViewFocus"));
     }
 
-    // The cell-grid rows (cellActions.ts, keyWhen dbCellGridFocus): the
-    // results grid renders only inside TS's DataView; the shell has no
-    // focused-cell grid surface, so the keyWhen key never publishes.
+    // The cell-grid rows (cellActions.ts:79-136, keyWhen dbCellGridFocus,
+    // no when): the results grid renders only inside TS's DataView; the
+    // shell has no focused-cell grid surface, so the keyWhen key never
+    // publishes and the preset bindings pass through. A whenless row stays
+    // palette-enabled while the keymap defers to keyWhen
+    // (is_key_enabled_with, actions.rs).
     for (id, title) in [
         ("db.toggleBooleanCell", "Toggle Boolean Cell"),
         ("db.setCellNull", "Set NULL"),
@@ -3974,21 +4056,20 @@ fn install_database(cx: &App) {
         ("db.copyRowsAsTsv", "Copy Rows as TSV"),
         ("db.copyRowsAsCsv", "Copy Rows as CSV"),
     ] {
-        register(cx, hidden_spec(id, title));
+        register(cx, ActionSpec { key_when: Some("dbCellGridFocus".to_string()), ..hidden_spec(id, title) });
     }
 
-    // The JSON value-editor rows (valueEditorActions.ts, when
-    // dbJsonValueFocus family): no shell value-editor surface.
-    for (id, title) in
-        [("db.reformatValue", "Reformat"), ("db.findInValue", "Find"), ("db.openValueWindow", "Open in Window")]
-    {
-        register(cx, hidden_spec(id, title));
-    }
+    // The JSON value-editor rows (valueEditorActions.ts:36-57, when
+    // dbJsonValueFocus family, no keyWhen): no shell value-editor
+    // surface, so the whens never publish and every gate reads false.
+    register(cx, hidden_spec_when("db.reformatValue", "Reformat", "dbJsonValueFocus && dbJsonValueEditable"));
+    register(cx, hidden_spec_when("db.findInValue", "Find", "dbJsonValueFocus"));
+    register(cx, hidden_spec_when("db.openValueWindow", "Open in Window", "dbJsonValueCanOpenWindow"));
 
-    // The result-tab rows (resultTabActions.ts, keyWhen
-    // `dbResultsFocus && !popupOpen`): ResultsModel holds the tabs but
-    // no results pane renders in the shell, so dbResultsFocus never
-    // publishes and no drain target exists.
+    // The result-tab rows (resultTabActions.ts:65-138, keyWhen
+    // `dbResultsFocus && !popupOpen`, no when): ResultsModel holds the
+    // tabs but no results pane renders in the shell, so dbResultsFocus
+    // never publishes and the keymap passes the bindings through.
     for (id, title) in [
         ("db.closeResultTab", "Close"),
         ("db.closeOtherResultTabs", "Close Others"),
@@ -3999,12 +4080,19 @@ fn install_database(cx: &App) {
         ("db.nextResultTab", "Select Next Tab"),
         ("db.previousResultTab", "Select Previous Tab"),
     ] {
-        register(cx, hidden_spec(id, title));
+        register(
+            cx,
+            ActionSpec { key_when: Some("dbResultsFocus && !popupOpen".to_string()), ..hidden_spec(id, title) },
+        );
     }
 
-    // The table-editor rows (index.ts:530 TABLE_COMMANDS, keyWhen
-    // dbTableEditorFocus): no table-data editor surface in the shell
-    // (data.rs's TableViewState is model-only).
+    // The table-editor rows (index.ts:530 TABLE_COMMANDS + goToColumn/
+    // submit/revert): reloadPage..revertSelected carry keyWhen
+    // dbTableEditorFocus only; goToColumn when dbTableEditorFocus, submit
+    // and revert when dbTableEditorFocus && dbTableEditorChanges. No
+    // table-data editor surface in the shell (data.rs's TableViewState is
+    // model-only), so the keys never publish and the bindings pass
+    // through (db.nextPage Meta+Alt+Down, F4).
     for (id, title) in [
         ("db.reloadPage", "Reload Page"),
         ("db.firstPage", "First Page"),
@@ -4016,24 +4104,34 @@ fn install_database(cx: &App) {
         ("db.restoreRows", "Restore Rows"),
         ("db.revertSelected", "Revert Selected"),
         ("db.exportData", "Export Data"),
-        ("db.goToColumn", "Go to Column"),
-        ("db.submitChanges", "Submit"),
-        ("db.revertChanges", "Revert"),
     ] {
-        register(cx, hidden_spec(id, title));
+        register(cx, ActionSpec { key_when: Some("dbTableEditorFocus".to_string()), ..hidden_spec(id, title) });
     }
+    register(cx, hidden_spec_when("db.goToColumn", "Go to Column", "dbTableEditorFocus"));
+    register(cx, hidden_spec_when("db.submitChanges", "Submit", "dbTableEditorFocus && dbTableEditorChanges"));
+    register(cx, hidden_spec_when("db.revertChanges", "Revert", "dbTableEditorFocus && dbTableEditorChanges"));
 
-    // The diagram rows (treeActions.ts:757/:765): diagram.rs holds the
-    // layout math, no diagram view mounts in the shell.
-    register(cx, hidden_spec("db.showDiagram", "Show Diagram"));
-    register(cx, hidden_spec("db.showDiagramPopup", "Show Diagram Popup"));
+    // The diagram rows (treeActions.ts:757/:765, the projectOpen/
+    // databaseViewFocus wrapper): diagram.rs holds the layout math, no
+    // diagram view mounts in the shell.
+    register(cx, hidden_spec_gated("db.showDiagram", "Show Diagram", "projectOpen", "databaseViewFocus"));
+    register(cx, hidden_spec_gated("db.showDiagramPopup", "Show Diagram Popup", "projectOpen", "databaseViewFocus"));
 
-    // The tree display toggles (treeActions.ts:812/:817): the settings
-    // keys the TS toggles write exist db-side, but the shell's tree has
-    // no preference surface reading them, so the toggle would flip a
-    // setting nothing renders from.
-    register(cx, hidden_spec("db.separateProceduresAndFunctions", "Separate Procedures and Functions"));
-    register(cx, hidden_spec("db.showTableComments", "Show Table Comments"));
+    // The tree display toggles (treeActions.ts:812/:817, the wrapper's
+    // projectOpen/databaseViewFocus pair): the settings keys the TS
+    // toggles write exist db-side, but the shell's tree has no preference
+    // surface reading them, so the toggle would flip a setting nothing
+    // renders from.
+    register(
+        cx,
+        hidden_spec_gated(
+            "db.separateProceduresAndFunctions",
+            "Separate Procedures and Functions",
+            "projectOpen",
+            "databaseViewFocus",
+        ),
+    );
+    register(cx, hidden_spec_gated("db.showTableComments", "Show Table Comments", "projectOpen", "databaseViewFocus"));
 }
 
 fn install_view(cx: &App) {

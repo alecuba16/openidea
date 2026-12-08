@@ -1155,8 +1155,10 @@ impl SearchEverywhereOverlay {
                 self.move_selection(key == "down", cx);
                 cx.stop_propagation();
             }
-            // PageUp/PageDown: a page of rows, not one.
-            "pageup" | "pagedown" => {
+            // PageUp/PageDown: a page of rows, not one. TS handles the
+            // bare keys only (SearchEverywhere.tsx's keymap), so modified
+            // chords (cmd+alt+pagedown etc.) pass through untouched.
+            "pageup" | "pagedown" if event.keystroke.modifiers == gpui_kit::Modifiers::default() => {
                 let forward = key == "pagedown";
                 let rows = self.visible_rows();
                 if let Some(next) = page_move(&rows, self.selected, forward, PAGE_STEP)
