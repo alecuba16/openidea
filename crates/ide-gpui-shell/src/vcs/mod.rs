@@ -827,7 +827,7 @@ impl VcsToolWindow {
     }
 
     /// The loaded rows, empty unless the status answered (the plan reads them).
-    fn rows(&self) -> Vec<FileRow> {
+    pub fn rows(&self) -> Vec<FileRow> {
         match &self.state {
             VcsState::Loaded(groups) => groups.groups.iter().flat_map(|(_, files)| files.iter().cloned()).collect(),
             _ => Vec::new(),
@@ -1616,6 +1616,77 @@ impl VcsToolWindow {
         self.rollback = Some(RollbackDialog::new(rows));
         cx.notify();
         true
+    }
+
+    /// vcs.rollbackUnstaged (actions.tsx:840, unstagedRollbackFiles →
+    /// showRollbackDialog("unstaged")): the same confirm dialog, scoped to
+    /// the unstaged-only rows of the checked selection (the TS filter keeps
+    /// rows whose staged side is empty). True when the dialog opened.
+    pub fn open_rollback_unstaged(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.rollback.is_some() {
+            return false;
+        }
+        let checked = self.checked_paths();
+        let rows: Vec<FileRow> = self
+            .rows()
+            .into_iter()
+            .filter(|row| checked.contains(&row.path) && row.staged.is_none() && row.unstaged.is_some())
+            .collect();
+        if rows.is_empty() {
+            return false;
+        }
+        self.rollback = Some(RollbackDialog::new(rows));
+        cx.notify();
+        true
+    }
+
+    /// vcs.runCommitChecks (actions.tsx:1524, runCommitChecks): the
+    /// before-commit checks on the included rows without the commit —
+    /// the commit pipeline's check half, landed in `checks_result` so the
+    /// panel renders the same problems surface.
+    pub fn run_commit_checks_standalone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let check_repo = commit::CheckRepo {
+            head_branch: match self.branch {
+                Some(BranchState::On(ref name)) => Some(name.clone()),
+                Some(BranchState::Detached) => None,
+                None => None,
+            },
+            operation: None,
+        };
+        let root_label = self.project_root_label();
+        let mut files: Vec<commit::CheckFile> = self
+            .rows()
+            .into_iter()
+            .filter(|row| self.check_of(row).is_on() && row.group().is_some())
+            .map(|row| {
+                let size = std::fs::metadata(&row.path).map(|m| m.len()).unwrap_or(0);
+                let crlf =
+                    std::fs::read(&row.path).map(|bytes| bytes.windows(2).any(|w| w == b"\r\n")).unwrap_or(false);
+                commit::CheckFile {
+                    rel_path: row.rel_path.clone(),
+                    size,
+                    kind: row.effective_kind().unwrap_or(ChangeKind::Modified),
+                    crlf,
+                }
+            })
+            .collect();
+        let host = ipc::host(cx);
+        let plan = self.commit_plan();
+        let options = commit::commit_options(&plan, &self.settings, None);
+        let paths: Vec<std::path::PathBuf> = plan.stage.iter().map(|p| std::path::PathBuf::from(p.as_str())).collect();
+        let limit = commit::DEFAULTS.large_file_limit();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let repo = commit::primary_repo(&host).await;
+            let (crlf, large) = commit::run_backend_commit_checks(&host, repo, paths, &options, limit).await;
+            let _ = this.update_in(cx, |vcs: &mut VcsToolWindow, _window, cx| {
+                commit::fold_backend_check_answers(&mut files, &crlf, &large);
+                let problems = commit::run_commit_checks(&files, &root_label, &check_repo, commit::DEFAULTS);
+                vcs.checks_result = if problems.is_empty() { None } else { Some(problems) };
+                vcs.committed_anyway = false;
+                cx.notify();
+            });
+        });
+        self._commit = Some(task);
     }
 
     /// The rollback dialog's confirm (RollbackChangesDialog.tsx:127-136):

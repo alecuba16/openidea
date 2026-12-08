@@ -623,6 +623,21 @@ impl MergeOverlay {
         }
     }
 
+    /// vcs.*.continue / vcs.*.abort over a stopped merge/cherry-pick/revert
+    /// (historyActions.tsx:336-368, controlOperation): the palette arm.
+    /// Continue is held back while conflicts remain (run_control's own
+    /// gate), the expected tag guards against acting on the wrong kind.
+    pub fn run_expected_control(&mut self, continue_op: bool, expected: &str, cx: &mut Context<Self>) -> bool {
+        match self.stopped.as_ref() {
+            Some(stopped) if stopped.operation == expected => {
+                let control = if continue_op { Control::Continue } else { Control::Abort };
+                self.run_control(control, cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn uitest_submit(&mut self, cx: &mut Context<Self>) {
         match self.view {
             MergeView::Merge => self.submit(OpKind::Merge, cx),

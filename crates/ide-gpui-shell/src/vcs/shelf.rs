@@ -812,6 +812,26 @@ impl ShelfOverlay {
         self.ask_delete(cx);
     }
 
+    /// vcs.shelf.delete (historyActions.tsx:788, hidden): the selected
+    /// row's delete with the danger confirm (deleteShelf).
+    pub fn ask_delete_selected(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.selected_entry().is_none() {
+            return false;
+        }
+        self.ask_delete(cx);
+        true
+    }
+
+    /// vcs.shelf.rename (historyActions.tsx:800, hidden): the selected
+    /// row's rename prompt (renameShelf) — palette-arm entry point.
+    pub fn open_rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.selected_entry().is_none() {
+            return false;
+        }
+        self.uitest_open_rename(window, cx);
+        true
+    }
+
     pub fn uitest_open_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.get(self.selected) {
             let name = row.entry.name.clone();
