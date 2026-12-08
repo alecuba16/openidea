@@ -124,6 +124,20 @@ pub enum ShellAction {
     ActivateCommit,
     ActivateGit,
     ActivateTerminal,
+    /// terminal.new (terminal/index.ts:213): a new session tab, the
+    /// pane's toolbar + action both spawn; ⌘T's keyWhen is terminalFocus.
+    TerminalNewTab,
+    /// terminal.splitRight / terminal.splitDown (terminal/index.ts:326/334,
+    /// store.ts:581 splitTab): the reference opens a second tab group
+    /// with a new session in the source tab's cwd; the shell's pane is a
+    /// flat session list (no GroupLayout yet), so the split honestly
+    /// opens the new session as a sibling tab instead, the gap named at
+    /// the registration.
+    TerminalSplit(bool),
+    /// terminal.splitAndMoveRight / terminal.splitAndMoveDown
+    /// (terminal/index.ts:342/349): true split-and-move needs the same
+    /// GroupLayout; registered inert with the gap named.
+    /// terminal.unsplit (terminal/index.ts:356): inert for the same reason.
     ActivateNotifications,
     ChooseRunConfig,
     RunEditConfigs,
@@ -4756,6 +4770,34 @@ fn install_f1_registry(cx: &App) {
             "terminalCommandRecognised",
         ),
     );
+    // terminal.new (terminal/index.ts:213, "New Terminal Tab", ⌘T under
+    // terminalFocus): the pane's spawn, the toolbar button's own action.
+    register(
+        cx,
+        spec(
+            "terminal.new",
+            "New Terminal Tab",
+            Some("projectOpen"),
+            Some("terminalFocus"),
+            ShellAction::TerminalNewTab,
+        ),
+    );
+    // terminal.splitRight / terminal.splitDown (terminal/index.ts:326/334):
+    // the reference splits into a second tab group (store.ts:581); the
+    // shell pane is a flat list, so the action opens the new session as a
+    // sibling tab, the documented honest equivalent until a GroupLayout
+    // surface exists.
+    register(
+        cx,
+        spec("terminal.splitRight", "Split Right", Some("projectOpen"), None, ShellAction::TerminalSplit(false)),
+    );
+    register(cx, spec("terminal.splitDown", "Split Down", Some("projectOpen"), None, ShellAction::TerminalSplit(true)));
+    // terminal.splitAndMoveRight / splitAndMoveDown (terminal/index.ts:342/349)
+    // and terminal.unsplit (:356): the move and the collapse need the same
+    // GroupLayout surface; inert ids so preset bindings resolve.
+    register(cx, hidden_spec_when("terminal.splitAndMoveRight", "Split and Move Right", "projectOpen"));
+    register(cx, hidden_spec_when("terminal.splitAndMoveDown", "Split and Move Down", "projectOpen"));
+    register(cx, hidden_spec_when("terminal.unsplit", "Unsplit", "projectOpen"));
     // toolwindow.services (contributions.ts SERVICES_WINDOW, registered
     // from the tool-window table like the family in install_toolwindows,
     // toolwindows/actions.ts:193): no Services view exists in the port.

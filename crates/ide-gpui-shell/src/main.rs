@@ -14116,6 +14116,21 @@ impl Shell {
             A::LocalHistoryAction(action) => self.run_local_history_action(action, window, cx),
             A::ActivateGit => self.activate_bottom_window(BottomWindow::Git, window, cx),
             A::ActivateTerminal => self.activate_bottom_window(BottomWindow::Terminal, window, cx),
+            A::TerminalNewTab => {
+                self.activate_bottom_window(BottomWindow::Terminal, window, cx);
+                if let ShellState::Ready { terminal, .. } = &self.state {
+                    terminal.update(cx, |pane, cx| pane.new_session_tab(window, cx));
+                }
+            }
+            // terminal.splitRight / splitDown (terminal/index.ts:326/334):
+            // the pane's flat-list honest split, the gap documented at the
+            // pane method.
+            A::TerminalSplit(_) => {
+                self.activate_bottom_window(BottomWindow::Terminal, window, cx);
+                if let ShellState::Ready { terminal, .. } = &self.state {
+                    terminal.update(cx, |pane, cx| pane.split_session_tab(window, cx));
+                }
+            }
             A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),
             A::ChooseRunConfig => {
                 if let ShellState::Ready { .. } = &self.state {

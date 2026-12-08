@@ -67,11 +67,21 @@ struct TerminalTab {
     exit_code: Option<Option<i32>>,
     scroll: f32,
     preedit: Option<String>,
+    /// The user-given name (store.ts:514 renameTab's `customName`), shown
+    /// over the session's title until renamed back to empty.
+    custom_name: Option<String>,
 }
 
 impl TerminalTab {
     fn new() -> Self {
-        Self { session: None, state: TerminalSessionState::Spawning, exit_code: None, scroll: 0.0, preedit: None }
+        Self {
+            session: None,
+            state: TerminalSessionState::Spawning,
+            exit_code: None,
+            scroll: 0.0,
+            preedit: None,
+            custom_name: None,
+        }
     }
 
     fn running(&self) -> bool {
@@ -136,6 +146,11 @@ pub struct TerminalPane {
     /// The cell currently hovered, when it holds a link (underline + pointer
     /// cursor, xterm's hover state).
     hovered_link: Option<(usize, usize)>,
+    /// The inline tab rename (TerminalView.tsx:263 RenamePopup over the
+    /// tab, double-click at :481-488): the tab index and the draft text;
+    /// Enter commits, Escape cancels, a grid click closes it like the
+    /// popup's outside click.
+    renaming: Option<(usize, String)>,
 }
 
 /// Drag-select range in absolute grid coords: anchor where the button went
@@ -208,6 +223,7 @@ impl TerminalPane {
             tab_close_focus: Vec::new(),
             published_focus: false,
             hovered_link: None,
+            renaming: None,
         };
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|pane, cx| {
@@ -223,6 +239,20 @@ impl TerminalPane {
     /// (the run pane's pattern, run/pane.rs:192).
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    /// The shell's `terminal.new` drain target: the same spawn the toolbar
+    /// button runs.
+    pub fn new_session_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.spawn_session(window, cx);
+    }
+
+    /// The shell's `terminal.splitRight` / `terminal.splitDown` drain target.
+    /// The reference (store.ts:581 splitTab) opens a second tab group with a
+    /// new session in the source tab's cwd; the shell pane is a flat session
+    /// list, so this honestly opens the new session as a sibling tab.
+    pub fn split_session_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.spawn_session(window, cx);
     }
 
     /// Whether the pane subtree holds focus: the root or the toolbar's
@@ -528,6 +558,65 @@ impl TerminalPane {
         cx.notify();
     }
 
+    /// Starts the inline rename of tab `idx` pre-filled with its current
+    /// label (TerminalView.tsx:481-488's double-click, the popup's input).
+    fn begin_rename(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        let default = i18n::text_catalogs(cx).tx("Terminal", &[]).clone();
+        let current = self
+            .tabs
+            .get(idx)
+            .map(|tab| tab.custom_name.clone().unwrap_or_else(|| default_tab_label(tab, default)))
+            .unwrap_or_default();
+        self.renaming = Some((idx, current));
+        cx.notify();
+    }
+
+    /// Commits the rename draft (RenamePopup's submit, store.ts:514: trimmed
+    /// empty restores the default name, `customName: null`).
+    fn accept_rename(&mut self, cx: &mut Context<Self>) {
+        if let Some((idx, draft)) = self.renaming.take() {
+            let trimmed = draft.trim().to_string();
+            if let Some(tab) = self.tabs.get_mut(idx) {
+                tab.custom_name = (!trimmed.is_empty()).then_some(trimmed);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Cancels the rename (the popup's Escape / close).
+    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        self.renaming = None;
+        cx.notify();
+    }
+
+    /// Keys while the rename input is open: the reference's Popup traps
+    /// focus, so the pane intercepts before the grid sees anything.
+    fn handle_rename_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let key = event.keystroke.key.as_ref();
+        match key {
+            "escape" => self.cancel_rename(cx),
+            "enter" => self.accept_rename(cx),
+            "backspace" => {
+                if let Some((_, draft)) = self.renaming.as_mut() {
+                    draft.pop();
+                }
+                cx.notify();
+            }
+            _ => {
+                if let Some(text) = event.keystroke.key_char.as_ref().filter(|c| !c.chars().any(char::is_control)) {
+                    if let Some((_, draft)) = self.renaming.as_mut() {
+                        draft.push_str(text);
+                    }
+                    cx.notify();
+                }
+            }
+        }
+    }
+
     /// Kills the running session of the active tab; the exit lands through
     /// the event watch.
     fn kill_session(&mut self, cx: &mut Context<Self>) {
@@ -819,6 +908,11 @@ impl TerminalPane {
     /// double-click grabs the word (ts:584), triple-click the line (ts:595).
     fn handle_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
+        // A click outside the tab's input closes the rename (Popup's
+        // outside-click close).
+        if self.renaming.is_some() {
+            self.cancel_rename(cx);
+        }
         let Some(tab_idx) = self.active_idx() else { return };
         let Some(session) = self.tabs.get(tab_idx).and_then(|tab| tab.session.as_ref()) else { return };
         let Some(cell) = self.cell_at(session, event.position) else { return };
@@ -999,7 +1093,7 @@ impl TerminalPane {
         let close_aria = tx.tx("Close tab", &[]);
         let mut row = crate::tab_strip::strip_row(&theme, "terminal-session-strip");
         for (idx, tab) in self.tabs.iter().enumerate() {
-            let label = tab.session.as_ref().map(|s| s.title.clone()).unwrap_or_else(|| tx.tx("Terminal", &[]));
+            let label = tab.custom_name.clone().unwrap_or_else(|| default_tab_label(tab, tx.tx("Terminal", &[])));
             let running = tab.running();
             let strip_tab = crate::tab_strip::TabStripTab {
                 id: tab.session.as_ref().map(|s| s.id.0 as u64).unwrap_or(idx as u64),
@@ -1019,7 +1113,14 @@ impl TerminalPane {
                 close_focus,
                 close_aria,
             )
-            .on_click(cx.listener(move |pane, _: &ClickEvent, window, cx| pane.select_tab(idx, window, cx)))
+            .on_click(cx.listener(move |pane, event: &ClickEvent, window, cx| {
+                // Double-click opens the rename (TerminalView.tsx:481-488).
+                if event.click_count() >= 2 {
+                    pane.begin_rename(idx, cx);
+                } else {
+                    pane.select_tab(idx, window, cx);
+                }
+            }))
             .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, window, cx| {
                 if crate::tab_strip::key_activates(event) {
                     pane.select_tab(idx, window, cx);
@@ -1056,6 +1157,34 @@ impl TerminalPane {
                                 .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
                                 .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
                                 .text_color(theme.ink_secondary()),
+                        ),
+                )
+            } else {
+                cell
+            };
+            // While renaming this tab, the draft replaces its label
+            // (RenamePopup anchors on the tab, Input pre-filled).
+            let cell = if self.renaming.as_ref().is_some_and(|(r, _)| *r == idx) {
+                let draft = self.renaming.as_ref().map(|(_, d)| d.clone()).unwrap_or_default();
+                cell.child(
+                    div()
+                        .id(gpui_kit::gpui::ElementId::Name(format!("terminal-session-rename-{}", idx).into()))
+                        .flex()
+                        .items_center()
+                        .h(px(18.0))
+                        .min_w(px(40.0))
+                        .max_w(px(120.0))
+                        .px(px(2.0))
+                        .rounded(px(crate::theme::IslandsTheme::RADIUS.control))
+                        .bg(theme.palette.bg_popup)
+                        .border_1()
+                        .border_color(theme.focus_ring())
+                        .overflow_hidden()
+                        .child(
+                            Label::new(draft)
+                                .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
+                                .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                                .text_color(theme.ink()),
                         ),
                 )
             } else {
@@ -1345,6 +1474,13 @@ impl TerminalPane {
     }
 }
 
+/// The tab's label when the user gave it none: the session's own title
+/// (the shell name the PTY reported), else the localized default
+/// (tabTitle's `tab.name` fallback, store.ts:218-228).
+fn default_tab_label(tab: &TerminalTab, default: String) -> String {
+    tab.session.as_ref().map(|s| s.title.clone()).unwrap_or(default)
+}
+
 /// The selection's text, one line per grid row, trailing blanks trimmed
 /// (xterm's getSelection). A collapsed range copies nothing. Wrapped-line
 /// joins aren't tracked by the grid yet, so a soft-wrapped line copies as
@@ -1566,7 +1702,15 @@ impl Render for TerminalPane {
         div()
             .id("terminal-tool-window")
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| pane.handle_key(event, window, cx)))
+            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                // The rename input owns the keyboard while open (the
+                // reference's Popup traps focus).
+                if pane.renaming.is_some() {
+                    pane.handle_rename_key(event, cx);
+                    return;
+                }
+                pane.handle_key(event, window, cx);
+            }))
             .size_full()
             .flex()
             .flex_col()
