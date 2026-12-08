@@ -29,6 +29,7 @@ use ide_sdk::{Sdk, SdkKind};
 use std::sync::Arc;
 
 pub mod sdk_ops;
+pub mod status;
 
 use crate::interpreters::sdk_ops::{
     LogQueue, jdk_download, jdk_download_location, jdk_download_releases, jdk_download_vendors, remember_jdk,

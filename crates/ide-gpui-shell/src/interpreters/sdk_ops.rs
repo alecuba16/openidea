@@ -33,6 +33,20 @@ impl LogQueue {
     }
 }
 
+/// sdk_python_effective (ops/sdk.rs:210), the status widget's resolved
+/// interpreter.
+pub async fn sdk_python_effective(
+    host: &std::sync::Arc<ide_host::Host>,
+    near: Option<std::path::PathBuf>,
+) -> ide_core::IdeResult<Option<ide_core::IpcPath>> {
+    let host = std::sync::Arc::clone(host);
+    let runtime = host.runtime.clone();
+    runtime
+        .spawn(async move { sdk::sdk_python_effective(&host, WindowRegistry::MAIN, near).await })
+        .await
+        .map_err(|e| ide_core::IdeError::internal(e.to_string()))?
+}
+
 /// sdk_detect on the host runtime (ops/sdk.rs:40).
 pub async fn sdk_detect(host: &std::sync::Arc<ide_host::Host>, kind: SdkKind) -> ide_core::IdeResult<Vec<Sdk>> {
     let host = std::sync::Arc::clone(host);

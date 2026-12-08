@@ -166,6 +166,12 @@ struct Shell {
     /// Live background tasks (tasks.ts's store): IdeEvent::Task folds here,
     /// workbench.tasks paints from it. (id, cancellable-observed).
     tasks: std::sync::Arc<std::sync::Mutex<Vec<statusbar::BackgroundTaskInfo>>>,
+    /// The interpreter widget's model (PythonStatus.tsx's Status), kept in
+    /// step by refresh_interpreter_status; the bar and its popup read it.
+    interpreter_status: ide_gpui_shell::interpreters::status::InterpreterStatus,
+    /// The interpreter widget's menu (PythonStatus.tsx's Menu).
+    interpreter_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    interpreter_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// The overflow pass's current hidden right widgets (id, localized
     /// title), the more popup's rows.
     statusbar_more_hidden: Vec<(&'static str, String)>,
@@ -450,6 +456,8 @@ struct Shell {
     _debug_events: Option<ipc::Subscription>,
     /// The "notify" EventBus subscription (H4's drain); same Drop rule.
     _notify_events: Option<ipc::Subscription>,
+    /// The settingsChanged subscription feeding the interpreter drain.
+    _interp_events: Option<ipc::Subscription>,
     /// The "askpass" / "askpassDone" drains (W4-3); same Drop rule.
     _askpass_events: Option<ipc::Subscription>,
     _askpass_done_events: Option<ipc::Subscription>,
@@ -1473,6 +1481,9 @@ impl Shell {
                 {
                     **status = StatusData::new(name.clone(), branch);
                 }
+                // The interpreter widget's first refresh rides the same
+                // open event (PythonStatus.tsx's refresh on mount).
+                shell.refresh_interpreter_status(cx);
                 cx.notify();
             })
             .ok();
@@ -3820,7 +3831,21 @@ impl Shell {
                 shell.open_statusbar_more_popup(at, window, cx);
             });
         });
-        [("vcs.statusBranch", branch), ("editor.indent", indent), ("workbench.tasks", tasks)].into()
+        // python.interpreter click (PythonStatus.tsx's BarButton menu).
+        let shell_for_interp = cx.entity().downgrade();
+        let interpreter: statusbar::StatusbarClick = std::rc::Rc::new(move |event, window, cx| {
+            let at = gpui_kit::Point { x: event.position().x, y: event.position().y };
+            let _ = shell_for_interp.update(cx, |shell: &mut Shell, cx| {
+                shell.open_interpreter_menu(at, window, cx);
+            });
+        });
+        [
+            ("vcs.statusBranch", branch),
+            ("editor.indent", indent),
+            ("workbench.tasks", tasks),
+            ("python.interpreter", interpreter),
+        ]
+        .into()
     }
 
     /// The indent widgets' feed: the effective editor settings' tab size /
@@ -3832,6 +3857,40 @@ impl Shell {
             tab_size: settings.editor.tab_size,
             insert_spaces: settings.editor.insert_spaces,
         })
+    }
+
+    /// The interpreter widget's bar/popup feed off the model
+    /// (PythonStatus.tsx's Status): localized label, the effective path
+    /// and the popup rows, `None` while the widget's rule hides it.
+    fn interpreter_status_snapshot(&self, cx: &Context<Self>) -> Option<statusbar::InterpreterStatusInfo> {
+        if !self.interpreter_status.visible {
+            return None;
+        }
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let status = &self.interpreter_status;
+        Some(statusbar::InterpreterStatusInfo {
+            label: status.label(tx),
+            python: status.python.clone(),
+            sdks: status
+                .sdks
+                .iter()
+                .map(|sdk| statusbar::SdkRow { path: sdk.path.clone(), name: sdk.name.clone() })
+                .collect(),
+        })
+    }
+
+    /// One interpreter refresh (PythonStatus.tsx's refresh): resolves on
+    /// the host runtime, folds into the Shell on the UI thread.
+    fn refresh_interpreter_status(&mut self, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let status = ide_gpui_shell::interpreters::status::InterpreterStatus::refresh(host).await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                shell.interpreter_status = status;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// One right widget's current label, for the more popup's rows.
@@ -4426,6 +4485,70 @@ impl Shell {
         menu.read(cx).focus_handle(cx).focus(window, cx);
         self.indent_menu = Some(menu);
         self.indent_menu_at = position;
+        cx.notify();
+    }
+
+    /// The interpreter widget's menu (PythonStatus.tsx's Menu): the
+    /// discovered interpreter rows (checkmark on the effective one), then
+    /// Add New Interpreter… and Interpreter Settings… like the TS popup.
+    fn open_interpreter_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.interpreter_menu.is_some() {
+            self.interpreter_menu = None;
+            cx.notify();
+            return;
+        }
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let rows = self.interpreter_status.menu_rows();
+        let add_label = tx.tx("Add New Interpreter…", &[]);
+        let settings_label = tx.tx("Interpreter Settings…", &[]);
+        let host = ide_gpui::platform::ipc::host(cx);
+        let weak = cx.entity().downgrade();
+        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            let mut menu = menu;
+            for (name, path, checked) in rows {
+                let weak = weak.clone();
+                let host = host.clone();
+                menu = menu.item(PopupMenuItem::new(name).checked(checked).on_click(move |_, _window, cx| {
+                    let _ = weak.update(cx, |shell: &mut Shell, cx| {
+                        shell.interpreter_menu = None;
+                        ide_gpui_shell::interpreters::status::InterpreterStatus::select(&host, &path, cx);
+                        cx.notify();
+                    });
+                }));
+            }
+            menu = menu.item(PopupMenuItem::separator());
+            let weak_add = weak.clone();
+            menu = menu.item(PopupMenuItem::new(add_label).on_click(move |_, _window, cx| {
+                let _ = weak_add.update_in(cx, |shell: &mut Shell, window, cx| {
+                    shell.interpreter_menu = None;
+                    shell.open_add_interpreter(window, cx);
+                    cx.notify();
+                });
+            }));
+            let weak_settings = weak.clone();
+            menu = menu.item(PopupMenuItem::new(settings_label).on_click(move |_, _window, cx| {
+                let _ = weak_settings.update_in(cx, |shell: &mut Shell, window, cx| {
+                    shell.interpreter_menu = None;
+                    shell.open_settings_page(ide_gpui_shell::settings::model::PageId::Python, window, cx);
+                    cx.notify();
+                });
+            }));
+            menu
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.interpreter_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.interpreter_menu = Some(menu);
+        self.interpreter_menu_at = position;
         cx.notify();
     }
 
@@ -13127,6 +13250,9 @@ impl Shell {
             A::OpenNavBarPopup => self.open_nav_bar_popup(window, cx),
             A::OpenAddInterpreterDialog => self.open_add_interpreter(window, cx),
             A::OpenInterpreterPathsDialog => self.open_interpreter_paths(window, cx),
+            A::OpenPythonSettings => {
+                self.open_settings_page(ide_gpui_shell::settings::model::PageId::Python, window, cx)
+            }
             A::OpenDownloadJdkDialog => self.open_download_jdk(window, cx),
             A::OpenNewPopup => {
                 let at = if let ShellState::Ready { tree, .. } = &self.state {
@@ -16306,6 +16432,10 @@ impl Render for Shell {
                         let at = self.indent_menu_at;
                         this.child(div().id("indent-menu").absolute().top(at.y).left(at.x).child(menu))
                     })
+                    .when_some(self.interpreter_menu.clone(), |this, menu| {
+                        let at = self.interpreter_menu_at;
+                        this.child(div().id("interpreter-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
                     .when_some(self.run_more_menu.clone(), |this, menu| {
                         let at = self.run_more_menu_at;
                         this.child(div().id("run-more-menu").absolute().top(at.y).left(at.x).child(menu))
@@ -16345,8 +16475,12 @@ impl Render for Shell {
                 // measures every visible right label the same way.
                 let overrides = settings_get_global(&ide_gpui::platform::ipc::host(cx)).appearance.status_bar_widgets;
                 let tasks_snapshot = self.tasks.lock().map(|t| t.clone()).unwrap_or_default();
-                let status_snapshot =
-                    (**status).clone().with_tasks(tasks_snapshot).with_indent(self.statusbar_indent(cx));
+                let interpreter_snapshot = self.interpreter_status_snapshot(cx);
+                let status_snapshot = (**status)
+                    .clone()
+                    .with_tasks(tasks_snapshot)
+                    .with_indent(self.statusbar_indent(cx))
+                    .with_interpreter(interpreter_snapshot);
                 let measures = statusbar::right_widget_measures(window, &status_snapshot, &overrides, theme.clone());
                 let gap = spacing.two;
                 let left_width = statusbar::left_widget_width(window, &status_snapshot, &overrides, theme.clone());
@@ -17452,6 +17586,43 @@ fn main() {
                                 }
                             }),
                         );
+                    // python.interpreter (PythonStatus.tsx's settingsChanged /
+                    // useSdks reactivity): a settings write re-resolves the
+                    // interpreter widget. Same queue/notify drain as "task".
+                    type InterpRefreshQueue = Arc<Mutex<bool>>;
+                    let interp_pending: InterpRefreshQueue = Arc::default();
+                    let interp_handler_pending = interp_pending.clone();
+                    let interp_wake = Arc::new(tokio::sync::Notify::new());
+                    let interp_handler_wake = interp_wake.clone();
+                    let _interp_events = cx
+                        .global::<ipc::EventBus>()
+                        .subscribe(
+                            WindowRegistry::MAIN,
+                            "settingsChanged",
+                            Arc::new(move |event: &IdeEvent| {
+                                if let IdeEvent::SettingsChanged { key } = event
+                                    && key.starts_with("languages.python.")
+                                {
+                                    *interp_handler_pending.lock().unwrap() = true;
+                                    interp_handler_wake.notify_one();
+                                }
+                            }),
+                        );
+                    let interp_drain_pending = interp_pending.clone();
+                    let interp_drain_wake = interp_wake.clone();
+                    cx.spawn(async move |this, cx| {
+                        loop {
+                            interp_drain_wake.notified().await;
+                            if !*interp_drain_pending.lock().unwrap() {
+                                continue;
+                            }
+                            *interp_drain_pending.lock().unwrap() = false;
+                            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                                shell.refresh_interpreter_status(cx);
+                            });
+                        }
+                    })
+                    .detach();
                     let shell = Shell {
                         theme: ide_gpui::platform::theme::theme(cx).clone(),
                         state: ShellState::Opening,
@@ -17477,6 +17648,9 @@ fn main() {
             run_chooser_at: gpui_kit::Point { x: gpui_kit::Pixels::ZERO, y: gpui_kit::Pixels::ZERO },
             statusbar_more_menu: None,
             statusbar_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            interpreter_status: ide_gpui_shell::interpreters::status::InterpreterStatus::default(),
+            interpreter_menu: None,
+            interpreter_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             indent_menu: None,
             indent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             tasks: std::sync::Arc::default(),
@@ -17577,6 +17751,7 @@ fn main() {
                         // it for its lifetime.
                         _debug_events: Some(bp_events_guard),
                         _notify_events: Some(_notify_events),
+                        _interp_events: Some(_interp_events),
                     };
                     // The Shell's own theme copy follows the global too (its
                     // render and the tab strip read it directly).
@@ -18397,6 +18572,9 @@ mod tests {
             run_chooser_at: gpui_kit::Point { x: gpui_kit::Pixels::ZERO, y: gpui_kit::Pixels::ZERO },
             statusbar_more_menu: None,
             statusbar_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            interpreter_status: ide_gpui_shell::interpreters::status::InterpreterStatus::default(),
+            interpreter_menu: None,
+            interpreter_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             indent_menu: None,
             indent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             tasks: std::sync::Arc::default(),
@@ -18501,6 +18679,7 @@ mod tests {
             // alive (drop = unsubscribe), and no test emits debug events.
             _debug_events: None,
             _notify_events: None,
+            _interp_events: None,
             _askpass_events: None,
             _askpass_done_events: None,
         }

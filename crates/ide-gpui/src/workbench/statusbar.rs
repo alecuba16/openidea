@@ -55,6 +55,34 @@ pub struct StatusData {
     /// Live background tasks (workbench.tasks, upsertTask's store);
     /// empty = the widget hides.
     pub tasks: Vec<BackgroundTaskInfo>,
+    /// The Python interpreter widget's display state
+    /// (PythonStatus.tsx's Status); `None` = no Python files and no
+    /// configured interpreter, the widget hides like the TS one.
+    pub interpreter: Option<InterpreterStatusInfo>,
+}
+
+/// The interpreter widget's display state: the label the bar paints and
+/// the popup's rows (PythonStatus.tsx's label + interpreterChoices). The
+/// shell localizes the label before it lands here.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct InterpreterStatusInfo {
+    /// The interpreter's name, "No interpreter", "Invalid interpreter" or
+    /// the `target:` string (PythonStatus.tsx:184-189). Empty hides the
+    /// widget.
+    pub label: String,
+    /// The backend's resolved interpreter executable; the popup's
+    /// checkmark. `None` while a `target:` run target is configured.
+    pub python: Option<String>,
+    /// Discovered + remembered interpreters, hidden ones removed
+    /// (PythonStatus.tsx's choices).
+    pub sdks: Vec<SdkRow>,
+}
+
+/// One interpreter row of the popup (Sdk as PythonStatus.tsx renders it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SdkRow {
+    pub path: String,
+    pub name: String,
 }
 
 /// StatusItems.tsx IndentStatus's `{ tabSize, insertSpaces }`.
@@ -95,6 +123,7 @@ impl StatusData {
             read_only: None,
             indent: None,
             tasks: Vec::new(),
+            interpreter: None,
         }
     }
 
@@ -129,6 +158,12 @@ impl StatusData {
     /// The background-tasks widget's feed (workbench.tasks, TaskStatus).
     pub fn with_tasks(mut self, tasks: Vec<BackgroundTaskInfo>) -> Self {
         self.tasks = tasks;
+        self
+    }
+
+    /// The interpreter widget's feed (PythonStatus.tsx's Status).
+    pub fn with_interpreter(mut self, interpreter: Option<InterpreterStatusInfo>) -> Self {
+        self.interpreter = interpreter;
         self
     }
 }
@@ -204,6 +239,16 @@ pub fn widget_registry() -> Vec<StatusWidget> {
         // editor.indent (editor/core/index.ts:134-139, right priority 50,
         // title "Indentation", IndentStatus).
         StatusWidget::new("editor.indent", Some("Indentation"), true, WidgetAlign::Right),
+        // vim.mode (vim/index.ts:71-77, right priority 45, title "Vim",
+        // defaultVisible): the port has no vim emulation engine, so the
+        // widget stays data-dark (widget_text answers None); the menu row
+        // resolves like the reference's toggle list, nothing renders.
+        StatusWidget::new("vim.mode", Some("Vim"), true, WidgetAlign::Right),
+        // python.interpreter (PythonStatus.tsx:248-254, right priority 90,
+        // title "Python Interpreter", defaultVisible): hidden without
+        // data (no Python files, no configured interpreter) like the TS
+        // widget's own rule.
+        StatusWidget::new("python.interpreter", Some("Python Interpreter"), true, WidgetAlign::Right),
     ]
 }
 
@@ -240,6 +285,9 @@ pub fn widget_text(widget: &StatusWidget, data: &StatusData) -> Option<String> {
         "app.language" => data.language.clone().filter(|s| !s.is_empty()),
         "editor.indent" => indent_label(data),
         "workbench.tasks" => task_label(data),
+        // vim.mode: no engine in the port, the widget stays dark.
+        "vim.mode" => None,
+        "python.interpreter" => data.interpreter.as_ref().map(|i| i.label.clone()).filter(|l| !l.is_empty()),
         _ => None,
     }
 }
@@ -335,6 +383,10 @@ fn widget_tooltip(widget: &StatusWidget, data: &StatusData) -> Option<&'static s
         "editor.readOnly" if data.read_only == Some(true) => Some("Make file writable"),
         // IndentStatus: "Indentation".
         "editor.indent" if indent_label(data).is_some() => Some("Indentation"),
+        // PythonStatus: the widget's menu title.
+        "python.interpreter" if data.interpreter.as_ref().is_some_and(|i| !i.label.is_empty()) => {
+            Some("Python Interpreter")
+        }
         _ => None,
     }
 }
@@ -648,14 +700,16 @@ pub fn right_widget_measures(
 
 /// The reference's right-side priorities (orderStatusItems sorts by them,
 /// activate.ts / editor/core/index.ts / features/vcs/index.ts).
-const RIGHT_WIDGET_PRIORITIES: [(&str, i32); 7] = [
+const RIGHT_WIDGET_PRIORITIES: [(&str, i32); 9] = [
     ("workbench.tasks", 0),
     ("editor.caret", 20),
     ("editor.lineEnding", 30),
     ("editor.encoding", 40),
+    ("vim.mode", 45),
     ("editor.indent", 50),
     ("editor.readOnly", 55),
     ("vcs.statusBranch", 60),
+    ("python.interpreter", 90),
 ];
 
 /// The left column's total width: each visible left widget's label plus
@@ -781,6 +835,8 @@ mod tests {
                 "app.language",
                 "workbench.tasks",
                 "editor.indent",
+                "vim.mode",
+                "python.interpreter",
             ]
         );
         // Defaults match the reference declarations.
@@ -797,6 +853,14 @@ mod tests {
         }
         // workbench.tasks is untitled (activate.ts:92 has no title).
         assert!(registry_widget("workbench.tasks").title.is_none());
+        // vim.mode (vim/index.ts:71-77) and python.interpreter
+        // (PythonStatus.tsx:248-254) ship defaultVisible with titles.
+        let vim = registry_widget("vim.mode");
+        assert!(vim.default_visible);
+        assert_eq!(vim.title, Some("Vim"));
+        let interp = registry_widget("python.interpreter");
+        assert!(interp.default_visible);
+        assert_eq!(interp.title, Some("Python Interpreter"));
     }
 
     #[test]
@@ -827,7 +891,7 @@ mod tests {
         // statusBarMenu: titled widgets in bar order, checked = visible.
         let overrides = [("vcs.statusBranch".to_string(), true)].into();
         let rows = widget_menu_rows(&overrides);
-        assert_eq!(rows.len(), 6, "untitled widgets are not listed");
+        assert_eq!(rows.len(), 8, "untitled widgets are not listed");
         assert_eq!(rows[0], ("editor.caret", "Line:Column Number", true));
         assert_eq!(rows[1], ("vcs.statusBranch", "Git Branch", true));
     }
@@ -859,6 +923,18 @@ mod tests {
         // A setting saying "visible" cannot conjure data: detached HEAD
         // still renders nothing (the React widget returns null there too).
         assert_eq!(widget_text(branch, &data(Some(BranchState::Detached))), None);
+        // The interpreter widget paints its label, but only when data
+        // exists (PythonStatus's own visibility rule).
+        let interp = registry_widget("python.interpreter");
+        assert_eq!(widget_text(&interp, &full), None);
+        let no_interpreter = StatusData::new("proj", None).with_interpreter(Some(InterpreterStatusInfo {
+            label: "No interpreter".to_string(),
+            python: None,
+            sdks: Vec::new(),
+        }));
+        assert_eq!(widget_text(&interp, &no_interpreter).as_deref(), Some("No interpreter"));
+        // vim.mode stays dark in the port (no emulation engine).
+        assert_eq!(widget_text(&registry_widget("vim.mode"), &full), None);
     }
 
     /// Honest skips, reference widgets with no port data source (registry of
