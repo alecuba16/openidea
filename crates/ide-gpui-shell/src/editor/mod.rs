@@ -3691,6 +3691,11 @@ impl EditorPane {
         (!crumbs.is_empty()).then_some(crumbs)
     }
 
+    /// The file's cached outline (the NavBar popup's symbol chain source).
+    pub fn outline_snapshot(&self) -> Vec<ide_core::text::OutlineItem> {
+        self.outline.clone()
+    }
+
     /// actions.ts:1232 code.foldAll (⇧⌘-): every candidate, nested included
     /// (collapseAllEffects); the kit's fold_all sets the folded set whole.
     pub fn fold_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {

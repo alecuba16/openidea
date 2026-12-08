@@ -13149,5 +13149,19 @@
   "Double Shift": "双击 Shift",
   "Imported {count} project": "已导入 {count} 个项目",
   "Imported {count} projects": "已导入 {count} 个项目",
-  "Import failed": "导入失败"
+  "Import failed": "导入失败",
+  "Abort {noun}": "中止{noun}",
+  "Continue {noun}": "继续{noun}",
+  "Environment name:": "环境名称：",
+  "Existing interpreter": "现有解释器",
+  "Inherit packages of the base interpreter": "继承基础解释器的包",
+  "Interpreter added": "已添加解释器",
+  "JDK added": "已添加 JDK",
+  "No base interpreter found": "未找到基础解释器",
+  "Operation aborted": "操作已中止",
+  "Operation continued": "操作已继续",
+  "Paths saved": "路径已保存",
+  "Python executable or virtualenv folder:": "Python 可执行文件或 virtualenv 目录：",
+  "Target: {path}": "目标：{path}",
+  "Add a folder…": "添加文件夹…"
 }

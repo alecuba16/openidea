@@ -11,6 +11,7 @@ pub mod github;
 pub mod gutter;
 pub mod hierarchy;
 pub mod history;
+pub mod interpreters;
 pub mod menubar;
 pub mod navigation;
 pub mod notifications;
@@ -42,7 +43,7 @@ pub mod zoom;
 /// same. `Palette`/`ThemeMode`/`Density` re-export from the same module;
 /// colors are `Hsla` now, not the deleted `theme::Color` wrapper.
 pub mod theme {
-    pub use ide_gpui::platform::theme::{Density, Palette, Theme, ThemeMode, Typography};
+    pub use ide_gpui::platform::theme::{Density, Palette, Spacing, Theme, ThemeMode, Typography};
 
     /// The Islands workbench theme, `ide_gpui::platform::theme::Theme`.
     pub type IslandsTheme = Theme;

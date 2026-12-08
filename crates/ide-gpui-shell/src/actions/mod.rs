@@ -62,6 +62,18 @@ pub enum ShellAction {
     /// editor.pasteFromHistory (clipboardHistory's Paste from History,
     /// ⇧⌘V): the ring dialog over the focused editor.
     OpenPasteHistory,
+    /// navigate.navigationBar (core/actions.ts:1790): the breadcrumbs
+    /// popup (NavBarPopup.tsx) over the editor's location chain.
+    OpenNavBarPopup,
+    /// python.addInterpreter (PythonStatus.tsx:290): the Add Python
+    /// Interpreter dialog (AddInterpreterDialog.tsx).
+    OpenAddInterpreterDialog,
+    /// python.showInterpreterPaths (PythonInterpretersPage.tsx:156's
+    /// interpreter-paths surface, InterpreterPathsDialog.tsx).
+    OpenInterpreterPathsDialog,
+    /// java.downloadJdk (platform/jdk.ts:11 DOWNLOAD_JDK_ACTION):
+    /// the Download JDK dialog (DownloadJdkDialog.tsx).
+    OpenDownloadJdkDialog,
     /// project.newFile / project.newInThisDirectory's popup form
     /// (actions.ts:318's showNewPopup, NewPopup.tsx): the typed create.
     OpenNewPopup,
@@ -4463,13 +4475,19 @@ fn install_f1_registry(cx: &App) {
     // navigate.findAction (search/index.ts:399): the actions palette; the
     // drain chains SE on its All tab, which hosts the action rows.
     register(cx, spec("navigate.findAction", "Find Action…", None, None, ShellAction::OpenSearchEverywhereActions));
-    // navigate.navigationBar (core/actions.ts:1790): the breadcrumbs popup;
-    // the port renders a static breadcrumb strip with no popup.
+    // navigate.navigationBar (core/actions.ts:1790): the breadcrumbs popup
+    // (NavBarPopup.tsx) over the editor's location chain.
     register(
         cx,
         ActionSpec {
             key_when: Some("!popupOpen".into()),
-            ..hidden_spec_when("navigate.navigationBar", "Jump to Navigation Bar", "projectOpen")
+            ..spec(
+                "navigate.navigationBar",
+                "Jump to Navigation Bar",
+                Some("projectOpen"),
+                None,
+                ShellAction::OpenNavBarPopup,
+            )
         },
     );
     // navigate.toggleBookmark1 (search/index.ts:608-615 digit loop): the
@@ -4512,6 +4530,36 @@ fn install_f1_registry(cx: &App) {
             "editorLangId == python",
             "editorTextFocus",
         ),
+    );
+    // python.addInterpreter (PythonStatus.tsx:290): the Add Python
+    // Interpreter dialog (AddInterpreterDialog.tsx).
+    register(
+        cx,
+        spec(
+            "python.addInterpreter",
+            "Add Python Interpreter…",
+            Some("python.interpreters"),
+            None,
+            ShellAction::OpenAddInterpreterDialog,
+        ),
+    );
+    // python.showInterpreterPaths (PythonInterpretersPage.tsx:156's
+    // paths button, InterpreterPathsDialog.tsx's overlay).
+    register(
+        cx,
+        spec(
+            "python.showInterpreterPaths",
+            "Interpreter Paths…",
+            Some("python.interpreters"),
+            None,
+            ShellAction::OpenInterpreterPathsDialog,
+        ),
+    );
+    // java.downloadJdk (platform/jdk.ts:11 DOWNLOAD_JDK_ACTION,
+    // ServerStatus.tsx's JDK rows): the Download JDK dialog.
+    register(
+        cx,
+        spec("java.downloadJdk", "Download JDK…", Some("java.ready"), None, ShellAction::OpenDownloadJdkDialog),
     );
     // refactor.extractVariable (lsp/actions.ts:528 via editorAction).
     register(cx, hidden_spec_when("refactor.extractVariable", "Introduce Variable…", EDITOR_WHEN));
