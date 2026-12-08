@@ -708,6 +708,38 @@ _browser slots), dialogs_render, panels (working copies format check
   corrected run EXIT=0. F1 lane dispatched after: register the
   94 dead keymap ids in f1reg1 (gated pattern established
   above), coordinator commits + merges on delivery.
+  F1 REGISTRATION LANDED (2026-12-08, builder guppy, lane
+  commit 42a24b5e5 merged as b8e248184): all 94 keymap-bound
+  TS ids from uxb-keymap-unregistered.md now register in the
+  shell registry — 10 REAL chains (file.saveAs → save sweep;
+  find.rerun/usages.rerun/github.refresh → RerunSearchPane over
+  the live panes; navigate.findAction/searchText → SE All/Text
+  tabs; window.toggleFullScreen → gpui-fast Window::toggle_
+  fullscreen; window.nextTab/previousTab → cycle_tab;
+  toolwindow.hideAll → dock-clear + editor refocus) and 84
+  INERT hidden rows with honest-notice comments citing TS
+  file:line. Gates verbatim from TS: project.rename /
+  navigate.navigationBar carry BOTH when and keyWhen via
+  ActionSpec overrides (project-tree/actions.ts:415-416,
+  core/actions.ts:1794-1796); build rows projectOpen &&
+  !build.running; commentLine via edit()'s TEXT_WHEN ||
+  diffEditorFocus || embeddedEditorFocus; web.openInBrowser
+  keyWhen editorLangId == html. navigate.toggleBookmark1 is the
+  TS digit-loop id (search/index.ts:608-615), index 1 per the
+  list. Unpublished keys (projectViewFocus, findPopupOpen,
+  dbCellGridFocus) read false → bindings pass through, the
+  honest-gate shape. Lane gates fmt/clippy/shell-nextest
+  EXIT=0; coordinator per-id grep 94/94 + sampled gate checks
+  at source all verbatim. Merged-tree fmt 0, clippy 0, battery
+  (no-fail-fast) 9917 run / 9916 passed / 1 failed — only the
+  deterministic pre-existing ide-sdk virtualenv (the
+  agent_automations pair passed this run), zero failures in
+  the F1 range; log merged-f1reg-nextest.log. Runtime
+  regressions on the merged tip (all three lanes together,
+  binary rebuilt at b8e248184, BUILD_EXIT=0): goto-esc,
+  goto-enter, goto-enter-diag, db-bindings-pass-through all
+  EXIT=0 (f1merged-regress.log) — F2/F3/F4/F4b behaviors
+  hold with the 94 new registrations in place.
   FULL-WORKSPACE BATTERY VERDICT (no-fail-fast, quiet machine):
   9916 run, 9913 passed, 3 failed — all pre-existing, zero failures
   attributable to the round-3 range: agent_automations pair (fails on
