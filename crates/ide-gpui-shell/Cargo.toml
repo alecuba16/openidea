@@ -16,6 +16,7 @@ ide-dap = { path = "../ide-dap" }
 ide-heap = { path = "../ide-heap" }
 ide-gpui = { path = "../ide-gpui" }
 ide-notebook = { path = "../ide-notebook" }
+uuid.workspace = true
 ide-db = { path = "../ide-db" }
 ide-docker = { path = "../ide-docker" }
 ide-index = { path = "../ide-index" }

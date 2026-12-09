@@ -19,6 +19,8 @@ use ide_notebook::{NotebookCell, NotebookEdit, NotebookSnapshot};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+type SnapshotCell = (String, String);
+
 /// An `.ipynb` path opens the notebook editor (NotebookEditor.tsx:28-31,
 /// fileKinds.ts: the notebook kind wins over every viewer).
 pub fn is_notebook_path(path: &Path) -> bool {
@@ -1094,6 +1096,185 @@ impl NotebookPane {
 }
 
 // ---------------------------------------------------------------------------
+// Convert to Python File / Convert to Jupyter Notebook (convert.ts, script.ts)
+// ---------------------------------------------------------------------------
+
+fn commented(text: &str) -> String {
+    text.split('\n')
+        .map(|line| if line.is_empty() { "#".into() } else { format!("# {line}") })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// codeCell (script.ts:23-29): a cell magic comments the whole cell, a
+/// line a plain python can't run (magics, shell escapes, help) is commented.
+fn code_cell(source: &str) -> String {
+    if source.trim_start().starts_with("%%") {
+        return commented(source);
+    }
+    source
+        .split('\n')
+        .map(|line| {
+            if line.starts_with('%') || line.starts_with('!') || line.starts_with('?') {
+                format!("# {line}")
+            } else {
+                line.into()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn notebook_to_script(cells: &[SnapshotCell]) -> String {
+    let parts: Vec<String> = cells
+        .iter()
+        .map(|(cell_type, source)| {
+            let source = source.replace("\r\n", "\n");
+            let source = source.trim_end_matches('\n');
+            if cell_type == "code" {
+                return if source.is_empty() { "# %%".into() } else { format!("# %%\n{}", code_cell(source)) };
+            }
+            let kind = if cell_type == "markdown" { "markdown" } else { "raw" };
+            if source.is_empty() { format!("# %% [{kind}]") } else { format!("# %% [{kind}]\n{}", commented(source)) }
+        })
+        .collect();
+    if parts.is_empty() { String::new() } else { format!("{}\n", parts.join("\n\n")) }
+}
+
+fn uncommented(lines: Vec<&str>) -> Vec<String> {
+    lines
+        .into_iter()
+        .map(|line| {
+            if let Some(rest) = line.strip_prefix("# ") {
+                rest.into()
+            } else if line == "#" {
+                String::new()
+            } else {
+                line.into()
+            }
+        })
+        .collect()
+}
+
+fn trim_blank(lines: &[String]) -> String {
+    let start = lines.iter().position(|l| !l.trim().is_empty());
+    let end = lines.iter().rposition(|l| !l.trim().is_empty());
+    match (start, end) {
+        (Some(s), Some(e)) => lines[s..=e].join("\n"),
+        _ => String::new(),
+    }
+}
+
+pub fn script_to_cells(text: &str) -> Vec<SnapshotCell> {
+    let mut cells = Vec::new();
+    let mut kind = "code".to_string();
+    let mut lines: Vec<&str> = Vec::new();
+    let mut marked = false;
+    // The `# %%` marker line, its bracketed kind when present (MARKER, script.ts:4).
+    let flush = |kind: &mut String, lines: &mut Vec<&str>, marked: &mut bool, cells: &mut Vec<SnapshotCell>| {
+        let body: Vec<String> = if *kind == "code" {
+            lines.iter().map(|l| l.to_string()).collect()
+        } else {
+            uncommented(std::mem::take(lines))
+        };
+        let source = trim_blank(&body);
+        if *marked || !source.is_empty() {
+            cells.push((kind.clone(), source));
+        }
+        *marked = true;
+    };
+    let normalized = text.replace("\r\n", "\n");
+    for line in normalized.split('\n') {
+        let marker = line
+            .strip_prefix("#")
+            .and_then(|rest| rest.strip_prefix(" %%").or_else(|| (rest.starts_with("%%")).then(|| &rest[1..])))
+            .map(str::trim);
+        let Some(rest) = marker else {
+            lines.push(line);
+            continue;
+        };
+        flush(&mut kind, &mut lines, &mut marked, &mut cells);
+        let rest = rest.to_lowercase();
+        let lower = rest.trim_start_matches('[');
+        kind = if lower.starts_with("markdown") || lower.starts_with("md") {
+            "markdown".into()
+        } else if lower.starts_with("raw") {
+            "raw".into()
+        } else {
+            "code".into()
+        };
+    }
+    flush(&mut kind, &mut lines, &mut marked, &mut cells);
+    cells
+}
+
+fn source_lines(source: &str) -> Vec<String> {
+    let lines: Vec<&str> = source.split('\n').collect();
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| if i < lines.len() - 1 { format!("{line}\n") } else { (*line).into() })
+        .collect()
+}
+
+pub fn script_to_notebook(text: &str) -> String {
+    let cells: Vec<serde_json::Value> = script_to_cells(text)
+        .into_iter()
+        .map(|(cell_type, source)| {
+            let mut cell = serde_json::json!({
+                "cell_type": cell_type,
+                "id": format!("cell-{}", uuid::Uuid::new_v4()),
+                "metadata": {},
+                "source": source_lines(&source),
+            });
+            if cell_type == "code" {
+                cell["execution_count"] = serde_json::Value::Null;
+                cell["outputs"] = serde_json::json!([]);
+            }
+            cell
+        })
+        .collect();
+    serde_json::json!({
+        "cells": cells,
+        "metadata": {
+            "kernelspec": { "display_name": "Python 3", "language": "python", "name": "python3" },
+            "language_info": { "name": "python" },
+        },
+        "nbformat": 4,
+        "nbformat_minor": 5,
+    })
+    .to_string()
+        + "\n"
+}
+
+/// Cells of an `.ipynb` file's text; Err unless it is nbformat 4
+/// (notebookCells, script.ts:107).
+pub fn notebook_cells_of(text: &str) -> Result<Vec<SnapshotCell>, String> {
+    const ONLY_NBFORMAT_4: &str = "Only nbformat 4 notebooks can be converted";
+    let root: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if root.get("nbformat").and_then(|v| v.as_u64()) != Some(4) {
+        return Err(ONLY_NBFORMAT_4.into());
+    }
+    let Some(cells) = root.get("cells").and_then(|v| v.as_array()) else {
+        return Err(ONLY_NBFORMAT_4.into());
+    };
+    Ok(cells
+        .iter()
+        .map(|cell| {
+            let cell_type = cell.get("cell_type").and_then(|v| v.as_str()).unwrap_or("raw").to_string();
+            let source = match cell.get("source") {
+                Some(serde_json::Value::Array(lines)) => {
+                    lines.iter().map(|l| l.as_str().unwrap_or_default()).collect::<String>()
+                }
+                Some(serde_json::Value::String(s)) => s.clone(),
+                _ => String::new(),
+            };
+            (cell_type, source)
+        })
+        .collect())
+}
+
+// ---------------------------------------------------------------------------
 // The Jupyter Variables tool window
 // ---------------------------------------------------------------------------
 
@@ -1271,5 +1452,49 @@ impl Render for JupyterVariablesPane {
             .overflow_y_scroll()
             .child(body)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod convert_tests {
+    use super::*;
+
+    #[test]
+    fn notebook_to_script_marks_cells() {
+        let cells = vec![("code".into(), "print(1)\n".into()), ("markdown".into(), "Title\n".into())];
+        assert_eq!(notebook_to_script(&cells), "# %%\nprint(1)\n\n# %% [markdown]\n# Title\n");
+    }
+
+    #[test]
+    fn notebook_to_script_comments_ipython_lines() {
+        let cells = vec![("code".into(), "%matplotlib inline\n!ls".into())];
+        assert_eq!(notebook_to_script(&cells), "# %%\n# %matplotlib inline\n# !ls\n");
+    }
+
+    #[test]
+    fn script_round_trip() {
+        let text = "print(1)\n\n# %% [markdown]\n# Hello\n";
+        let cells = script_to_cells(text);
+        assert_eq!(cells[0], ("code".into(), "print(1)".into()));
+        assert_eq!(cells[1], ("markdown".into(), "Hello".into()));
+        assert_eq!(notebook_to_script(&cells), text);
+    }
+
+    #[test]
+    fn script_to_notebook_is_nbformat4() {
+        let notebook: serde_json::Value = serde_json::from_str(&script_to_notebook("print(1)")).unwrap();
+        assert_eq!(notebook["nbformat"], 4);
+        let cell = &notebook["cells"][0];
+        assert_eq!(cell["cell_type"], "code");
+        assert_eq!(cell["source"][0], "print(1)");
+        assert!(cell["outputs"].is_array());
+    }
+
+    #[test]
+    fn notebook_cells_of_rejects_other_formats() {
+        let text = "{\"nbformat\": 3, \"cells\": []}";
+        assert!(notebook_cells_of(text).is_err());
+        let text = "{\"nbformat\": 4, \"cells\": [{\"cell_type\": \"markdown\", \"source\": [\"Hi\", \" there\"]}]}";
+        assert_eq!(notebook_cells_of(text).unwrap()[0], ("markdown".into(), "Hi there".into()));
     }
 }

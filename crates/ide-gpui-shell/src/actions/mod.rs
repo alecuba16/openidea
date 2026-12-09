@@ -833,6 +833,17 @@ pub enum ShellAction {
     /// keyWhen is the inertness mechanism itself.
     NotebookRunCell,
     NotebookRunCellSelectBelow,
+    /// The notebook tail (notebook/index.ts:84-121, convert.ts:71-95):
+    /// variables.show toggles the tool window, the convert pair writes
+    /// the file beside the source through fs_create_file_bytes and opens
+    /// it, debugCell/debug flows are inert (gap comments at the drain),
+    /// the jupyter-server rows are inert (no dialog surface).
+    NotebookVariablesShow,
+    NotebookConvertToPython,
+    NotebookConvertToNotebook,
+    NotebookDebugCell,
+    NotebookConnectJupyterServer,
+    NotebookRemoveJupyterServer,
     /// The Debug route (C6): `run.debug` starts the selected config's
     /// debug launch through the Debug pane (TS debugSelected,
     /// run/index.ts:328-340), `debug.stop`/`debug.resume` act on the
@@ -5761,6 +5772,69 @@ fn install_notebook(cx: &App) {
             Some("projectOpen"),
             Some("notebookFocus"),
             ShellAction::NotebookRunCellSelectBelow,
+        ),
+    );
+    // index.ts:84-117: the tool-window and jupyter-server rows share the
+    // plain projectOpen when, none hidden in TS. The jupyter-server rows
+    // keep their TS titles and the drain does nothing: the port has no
+    // server dialog (JupyterServerDialog.tsx; jupyter_server_add/
+    // jupyter_server_remove ops exist). remove's flow is the same dialog,
+    // remove-only (jupyterServer.tsx).
+    register(
+        cx,
+        spec(
+            "notebook.variables.show",
+            "Jupyter Variables",
+            Some("projectOpen"),
+            None,
+            ShellAction::NotebookVariablesShow,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "notebook.connectJupyterServer",
+            "Connect to Jupyter Server…",
+            Some("projectOpen"),
+            None,
+            ShellAction::NotebookConnectJupyterServer,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "notebook.removeJupyterServer",
+            "Remove Jupyter Server…",
+            Some("projectOpen"),
+            None,
+            ShellAction::NotebookRemoveJupyterServer,
+        ),
+    );
+    // index.ts:98: no keyWhen in TS (keymaps bind debugCell separately),
+    // so none here either.
+    register(cx, spec("notebook.debugCell", "Debug Cell", Some("projectOpen"), None, ShellAction::NotebookDebugCell));
+    // convert.ts:71-87: file-context rows on the same when. The port has
+    // no projectView context menu (registerMenuGroup id "notebook.convert",
+    // convert.ts:92), so the pair runs on the active tab's path (target's
+    // no-arg arm, convert.ts:15).
+    register(
+        cx,
+        spec(
+            "notebook.convertToPython",
+            "Convert to Python File",
+            Some("projectOpen"),
+            None,
+            ShellAction::NotebookConvertToPython,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "notebook.convertToNotebook",
+            "Convert to Jupyter Notebook",
+            Some("projectOpen"),
+            None,
+            ShellAction::NotebookConvertToNotebook,
         ),
     );
 }

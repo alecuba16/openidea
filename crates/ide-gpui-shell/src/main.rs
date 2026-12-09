@@ -3169,6 +3169,77 @@ impl Shell {
         }
     }
 
+    /// Convert to Python File / Convert to Jupyter Notebook (convert.ts:55
+    /// convert): the active tab's file becomes the other format, written
+    /// beside the source with writeBeside's `-1` retry, and opens as an
+    /// editor tab.
+    fn notebook_convert(&mut self, to_script: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::jupyter::{is_notebook_path, notebook_cells_of, notebook_to_script, script_to_notebook};
+        let Some(path) = self.active_tab_path(cx) else { return };
+        let accepts = if to_script {
+            is_notebook_path(&path)
+        } else {
+            path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+        };
+        // target(arg, isNotebook/isScript) (convert.ts:14-17): a mismatched
+        // active file is a no-op like TS.
+        if !accepts {
+            return;
+        }
+        let host = ipc::host(cx);
+        let title_key =
+            if to_script { "Could not convert to a Python file" } else { "Could not convert to a Jupyter notebook" };
+        let title = i18n::text_catalogs(cx).tx(title_key, &[]);
+        cx.spawn_in(window, async move |this, cx| {
+            let converted: Result<Option<std::path::PathBuf>, String> = async {
+                let text = ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, path.clone())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let ext = if to_script { "py" } else { "ipynb" };
+                let stem = path.with_extension("");
+                let data = if to_script {
+                    notebook_to_script(&notebook_cells_of(&text)?).into_bytes()
+                } else {
+                    script_to_notebook(&text).into_bytes()
+                };
+                // writeBeside (convert.ts:32): `<stem>-1`, `-2`, … while
+                // the create reports alreadyExists.
+                let mut written = None;
+                for n in 0.. {
+                    let candidate =
+                        if n == 0 { stem.with_extension(ext) } else { stem.with_extension(format!("{ext}-{n}")) };
+                    match ide_host::ops::fs::fs_create_file_bytes(
+                        &host,
+                        WindowRegistry::MAIN,
+                        candidate.clone(),
+                        ide_core::IpcBytes(data.clone()),
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            written = Some(candidate);
+                            break;
+                        }
+                        Err(e) if e.kind == ide_core::error::ErrorKind::AlreadyExists => continue,
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+                Ok(written)
+            }
+            .await;
+            match converted {
+                Ok(Some(written)) => {
+                    let _ = this.update_in(cx, |shell, window, cx| {
+                        shell.open_editor(written, window, cx);
+                    });
+                }
+                Ok(None) => {}
+                Err(body) => ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(body)),
+            }
+        })
+        .detach();
+    }
+
     /// Runs a Unit Tests pane decision (UnitTestsEvent): Run starts the
     /// project's config in the Run pane (runUnitTests' run branch,
     /// unitTests.ts:258), Debug hands the config to the debug pane
@@ -24183,6 +24254,30 @@ impl Shell {
             // active terminal becomes an editor tab.
             A::TerminalMoveToEditor => self.terminal_move_to_editor(window, cx),
             A::NotebookRunCell | A::NotebookRunCellSelectBelow => {}
+            // notebook.variables.show (notebook/index.ts:84): the tool
+            // window opens like any bottom pane.
+            A::NotebookVariablesShow => self.show_bottom_window(BottomWindow::JupyterVariables, window, cx),
+            // notebook.connectJupyterServer / removeJupyterServer
+            // (index.ts:91/:116): the port has no server dialog surface
+            // (TS connectJupyterServer/removeJupyterServer drive the
+            // registerOverlay id "notebook.jupyterServer",
+            // JupyterServerDialog.tsx; jupyter_server_add/
+            // jupyter_server_remove/jupyter_servers ops exist). Inert
+            // until a dialog shell exists.
+            A::NotebookConnectJupyterServer | A::NotebookRemoveJupyterServer => {}
+            // notebook.debugCell (index.ts:98): the selected code cell,
+            // else the first one, runs under notebook_debug_start
+            // (debugCell.ts); the shell has no debug-session surface for
+            // kernel sessions yet (the pane's own Debug Cell button has
+            // the same gap, jupyter.rs). Inert.
+            A::NotebookDebugCell => {}
+            // notebook.convertToPython / convertToNotebook (convert.ts:71/
+            // :82): the active tab's file converts into a new file beside
+            // it (writeBeside's `<stem>-1` retry on alreadyExists) and
+            // opens as an editor tab.
+            A::NotebookConvertToPython | A::NotebookConvertToNotebook => {
+                self.notebook_convert(matches!(action, A::NotebookConvertToPython), window, cx)
+            }
             // run.debug (run/index.ts:685 debugSelected): start the pane's
             // held config through the debug launch, showing the tool
             // window like the reference does (startDebug's show: true).
