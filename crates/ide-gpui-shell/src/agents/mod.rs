@@ -8,6 +8,7 @@ pub mod changes;
 pub mod composer;
 pub mod custom;
 pub mod home;
+pub mod icons;
 pub mod list;
 pub mod mcp;
 pub mod memory;

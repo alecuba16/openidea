@@ -7903,5 +7903,10 @@
   "Reload Gradle Project": "Reload Gradle Project",
   "Execute Gradle Task…": "Execute Gradle Task…",
   "Open build.gradle": "Open build.gradle",
-  "Open build.gradle.kts": "Open build.gradle.kts"
+  "Open build.gradle.kts": "Open build.gradle.kts",
+  "Thinking": "Thinking",
+  "Find in conversation": "Find in conversation",
+  "0 results": "0 results",
+  "Previous Occurrence": "Previous Occurrence",
+  "Next Occurrence": "Next Occurrence"
 }

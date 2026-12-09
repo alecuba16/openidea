@@ -89,6 +89,9 @@ pub struct ProviderOption {
     pub name: String,
     pub detail: Option<String>,
     pub installed: bool,
+    /// The built-in agent this one copies (`base`, model.ts:100's second
+    /// argument: a copy shows the logo of its base).
+    pub base: Option<String>,
 }
 
 impl HomeModel {
@@ -111,6 +114,7 @@ impl HomeModel {
                 name: p.name.clone(),
                 detail: if p.installed { version(p) } else { Some(p.command.clone()) },
                 installed: p.installed,
+                base: p.base.clone(),
             };
             if p.installed {
                 installed.push(row);
@@ -518,16 +522,19 @@ impl HomePane {
                 let id = row.id.clone();
                 let weak_for_row = weak.clone();
                 menu = menu.item(
-                    PopupMenuItem::new(label).checked(selected.as_deref() == Some(row.id.as_str())).on_click(
-                        move |_, _window, cx: &mut App| {
+                    PopupMenuItem::new(label)
+                        // providerIcon (model.ts:100): the agent's brand
+                        // logo, the generic agents sparkle for custom ones.
+                        .icon(super::icons::provider_menu_icon(&row.id, row.base.as_deref()))
+                        .checked(selected.as_deref() == Some(row.id.as_str()))
+                        .on_click(move |_, _window, cx: &mut App| {
                             weak_for_row
                                 .update(cx, |pane, cx| {
                                     pane.agent_menu = None;
                                     pane.choose_agent(&id, cx);
                                 })
                                 .ok();
-                        },
-                    ),
+                        }),
                 );
             }
             let weak_for_more = weak.clone();

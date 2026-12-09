@@ -18,11 +18,12 @@ use super::composer::{self, ComposerDraft, SendPath};
 use super::model::subagent_key;
 use super::session::SessionInput;
 use crate::theme::IslandsTheme;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::accesskit::Role;
-use gpui_kit::gpui::{AnyElement, ScrollHandle, prelude::FluentBuilder};
+use gpui_kit::gpui::{AnyElement, KeyDownEvent, ScrollHandle, SharedString, prelude::FluentBuilder};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
@@ -435,10 +436,138 @@ pub fn question_answer(questions: &[ide_agent::AgentQuestion], picked: &[Vec<Str
     serde_json::to_string(&serde_json::Value::Object(map)).ok()
 }
 
-/// The uitest verb arm's canned conversation (three rows: a user entry,
-/// an assistant entry, a thought — the same shapes the stream's tests
-/// seed). The shell's `open_agent_task` mounts the tab, seeds the store
-/// with these, and `expect_conversation_rows` reads the painted rows.
+/// `thoughtPreview`, toolEntries.tsx:29: the first non-blank line without
+/// its Markdown emphasis: what a folded thought was about.
+pub fn thought_preview(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let trimmed = line.trim();
+    let stripped = trimmed.strip_prefix("# ").or_else(|| trimmed.strip_prefix("#"));
+    let stripped = stripped.or_else(|| trimmed.strip_prefix("- ")).or_else(|| trimmed.strip_prefix("* "));
+    let mut out = String::new();
+    for ch in stripped.unwrap_or(trimmed).chars() {
+        if matches!(ch, '*' | '_' | '`') {
+            continue;
+        }
+        out.push(ch);
+    }
+    out.trim().to_owned()
+}
+
+/// One inline diff line (`InlineDiffOutput`, toolEntries.tsx:129-166): an
+/// add, delete, hunk header or plain context row of a unified diff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffLine {
+    Context,
+    Add,
+    Delete,
+    Hunk,
+}
+
+/// `looksLikeDiff`, toolEntries.tsx:130: hunk or file-header markers.
+fn looks_like_diff(output: &str) -> bool {
+    output.lines().any(|l| l.starts_with("@@ ") || l.starts_with("+++ ") || l.starts_with("--- "))
+}
+
+/// The class of one line of a unified diff (`isAdd`/`isDel`/`isHunk`,
+/// toolEntries.tsx:137-139; `+++`/`---` stay context).
+fn diff_line_kind(line: &str) -> DiffLine {
+    if line.starts_with('+') && !line.starts_with("+++") {
+        DiffLine::Add
+    } else if line.starts_with('-') && !line.starts_with("---") {
+        DiffLine::Delete
+    } else if line.starts_with("@@ ") {
+        DiffLine::Hunk
+    } else {
+        DiffLine::Context
+    }
+}
+
+/// `findAll`, conversation.ts:192: case-insensitive match offsets.
+pub fn find_all(text: &str, query: &str) -> Vec<usize> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let hay = text.to_lowercase();
+    let needle = query.to_lowercase();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(found) = hay[at..].find(&needle) {
+        out.push(at + found);
+        at += found + needle.len();
+    }
+    out
+}
+
+/// Every transcript match of `query`: entry text, tool title or output
+/// (`findRanges`, conversation.ts:214, over the row entries instead of the
+/// DOM). Each match is the row index carrying the text plus the hit offsets
+/// within it.
+pub fn transcript_find_matches(rows: &[ConversationRow], query: &str) -> Vec<(usize, Vec<usize>)> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    let query = query.trim();
+    let mut out = Vec::new();
+    for row in rows {
+        let mut hits: Vec<usize> = Vec::new();
+        for entry in row.entries() {
+            let texts: [&str; 3] = match entry {
+                AgentEntry::User { text, .. } => [text.as_str(), "", ""],
+                AgentEntry::Agent { text } => [text.as_str(), "", ""],
+                AgentEntry::Thought { text, .. } => [text.as_str(), "", ""],
+                AgentEntry::Tool { title, output, .. } => [title.as_str(), output.as_deref().unwrap_or(""), ""],
+                AgentEntry::Error { message } => [message.as_str(), "", ""],
+                _ => ["", "", ""],
+            };
+            for text in texts {
+                if text.is_empty() {
+                    continue;
+                }
+                hits.extend(find_all(text, query));
+            }
+        }
+        if !hits.is_empty() {
+            out.push((row.index(), hits));
+        }
+    }
+    out
+}
+
+/// `userTurns`, Stream.tsx:916: one marker per non-steered user entry row,
+/// numbered from 1 with an 80-char preview (whitespace folded).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnMarker {
+    pub row_index: usize,
+    pub turn_number: u32,
+    pub preview: String,
+}
+
+/// The preview fold of `userTurns` (Stream.tsx:922): trim, squeeze runs of
+/// whitespace to one space, cap at 80 chars with an ellipsis.
+fn turn_preview(text: &str) -> String {
+    let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() > 80 {
+        let cut: String = clean.chars().take(79).collect();
+        format!("{cut}\u{2026}")
+    } else {
+        clean
+    }
+}
+
+pub fn user_turns(rows: &[ConversationRow]) -> Vec<TurnMarker> {
+    let mut out: Vec<TurnMarker> = Vec::new();
+    for row in rows {
+        if let ConversationRow::Entry { index, entry } = row
+            && let AgentEntry::User { text, steered: false, .. } = entry
+        {
+            out.push(TurnMarker { row_index: *index, turn_number: out.len() as u32 + 1, preview: turn_preview(text) });
+        }
+    }
+    out
+}
+
+/// The canned conversation (three rows: user, agent, thought), plus two
+/// turns and an edit-tool output for the rail and find tests.
 pub fn canned_session_entries() -> Vec<AgentEntry> {
     vec![
         AgentEntry::User {
@@ -564,6 +693,14 @@ pub struct SessionStream {
     refetch_needed: bool,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
+    /// The FindBar's state (FindBar.tsx): open query, the matches over the
+    /// painted rows (row index, hit offsets), the stepped-to match.
+    find_open: bool,
+    find_input: Entity<InputState>,
+    find_current: usize,
+    /// The TurnRail's active row (Stream.tsx:930 `activeTurnRow`); the
+    /// last turn while unset.
+    active_turn_row: Option<usize>,
     _load: Option<Task<()>>,
     _drain: Option<Task<()>>,
 }
@@ -584,6 +721,8 @@ impl SessionStream {
         // the queued/steered variants land with S3's banners.
         let composer =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Reply to the agent", &[])));
+        let find_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Find in conversation", &[])));
         let stream = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             input,
@@ -598,6 +737,10 @@ impl SessionStream {
             refetch_needed: false,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            find_open: false,
+            find_input,
+            find_current: 0,
+            active_turn_row: None,
             _load: None,
             _drain: None,
         };
@@ -663,6 +806,78 @@ impl SessionStream {
             let start = history_start(entries, self.shown);
             self.shown = (entries.len() - start).max(self.shown) + ENTRY_BATCH;
         }
+    }
+
+    /// `agents.findInConversation` (index.ts:320, openFind): opens the
+    /// find bar and focuses its input.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_open = true;
+        self.find_input.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    /// The find bar's current query (its input's value).
+    pub fn find_query(&self, cx: &App) -> String {
+        self.find_input.read(cx).value().to_string()
+    }
+
+    /// The matches of the current query over the painted rows
+    /// (`transcript_find_matches`).
+    pub fn find_matches(&self, cx: &App) -> Vec<(usize, Vec<usize>)> {
+        transcript_find_matches(&self.rows(), &self.find_query(cx))
+    }
+
+    /// `step`, FindBar.tsx:86: Enter/Shift-Enter walk the matches, wrapping;
+    /// each step reveals the match's row (revealRange's row-level port: the
+    /// kit scroll reveals a child by index).
+    pub fn find_step(&mut self, back: bool, cx: &mut Context<Self>) {
+        let matches = self.find_matches(cx);
+        if matches.is_empty() {
+            return;
+        }
+        let next = if back {
+            (self.find_current + matches.len() - 1) % matches.len()
+        } else {
+            (self.find_current + 1) % matches.len()
+        };
+        self.find_current = next.min(matches.len() - 1);
+        self.reveal_row(matches[self.find_current].0, cx);
+        cx.notify();
+    }
+
+    /// The find bar's close (FindBar.tsx:83 `close`): back to the stream.
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_open = false;
+        self.find_current = 0;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// `jumpToTurn`, Stream.tsx:958: scroll the row into view and mark it
+    /// the active turn (the shell's rows are scroll children by order, so
+    /// the painted position is the row's rank).
+    fn reveal_row(&mut self, row_index: usize, _cx: &mut Context<Self>) {
+        let rows = self.rows();
+        if let Some(ix) = rows.iter().position(|r| r.index() == row_index) {
+            self.scroll.scroll_to_top_of_item(ix);
+            self.active_turn_row = Some(row_index);
+        }
+    }
+
+    /// The find bar is open (the uitest verb's read).
+    pub fn find_is_open(&self) -> bool {
+        self.find_open
+    }
+
+    /// The current match label (`{index}/{count}`, FindBar.tsx:60): the
+    /// 1-based current over the total, `0 results` when none.
+    pub fn find_count_label(&self, cx: &App) -> String {
+        let matches = self.find_matches(cx);
+        if matches.is_empty() {
+            return i18n::text_catalogs(cx).tx("0 results", &[]);
+        }
+        let index = self.find_current.min(matches.len() - 1);
+        format!("{}/{}", index + 1, matches.len())
     }
 
     /// `fetch`, the list.rs shape: `agent_entries` on the host runtime, then
@@ -1202,34 +1417,96 @@ impl SessionStream {
                         .font_family(typography.font_ui),
                 )
                 .into_any_element(),
-            AgentEntry::Tool { title, output, status, .. } => div()
-                .id("entry-tool")
-                .flex()
-                .flex_col()
-                .gap(px(spacing.half))
-                .child(
-                    Label::new(tx.tx(title, &[]))
-                        .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink_muted())
-                        .font_family(typography.font_ui),
-                )
-                .when(!matches!(status, AgentToolStatus::Completed), |el| {
-                    el.child(
-                        Label::new(tx.tx("Running", &[]))
+            AgentEntry::Tool { title, output, status, diffs, .. } => {
+                // The edit card (ToolEntry's `isEditCard`, toolEntries.tsx:234):
+                // title, per-diff diffstat chips, then the inline unified
+                // diff lines when the output is one (InlineDiffOutput,
+                // toolEntries.tsx:129).
+                let is_edit_card = !diffs.is_empty();
+                let mut card = div().id("entry-tool").flex().flex_col().gap(px(spacing.half)).child(
+                    div()
+                        .id("entry-tool-head")
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing.one))
+                        .child(
+                            Label::new(tx.tx(title, &[]))
+                                .text_size(px(typography.fs_ui))
+                                .text_color(theme.ink_muted())
+                                .font_family(typography.font_ui),
+                        )
+                        .children(diffs.iter().map(|d| {
+                            div()
+                                .id(SharedString::from(format!("entry-tool-diff:{}", d.path.to_string_lossy())))
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
+                                .when(d.added > 0, |el| {
+                                    el.child(
+                                        Label::new(format!("+{}", d.added))
+                                            .text_size(px(typography.fs_small))
+                                            .text_color(theme.palette.vcs_added)
+                                            .font_family(typography.font_ui),
+                                    )
+                                })
+                                .when(d.removed > 0, |el| {
+                                    el.child(
+                                        Label::new(format!("\u{2212}{}", d.removed))
+                                            .text_size(px(typography.fs_small))
+                                            .text_color(theme.danger())
+                                            .font_family(typography.font_ui),
+                                    )
+                                })
+                        }))
+                        .when(!matches!(status, AgentToolStatus::Completed), |el| {
+                            el.child(
+                                Label::new(tx.tx("Running", &[]))
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.accent())
+                                    .font_family(typography.font_ui),
+                            )
+                        }),
+                );
+                if let Some(out) = output.as_deref()
+                    && !out.is_empty()
+                {
+                    if is_edit_card && looks_like_diff(out) {
+                        card = card.child(self.render_inline_diff(out, cx));
+                    } else {
+                        card = card.child(
+                            Label::new(out.to_owned())
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_faint())
+                                .font_family(typography.font_ui),
+                        );
+                    }
+                }
+                card.into_any_element()
+            }
+            AgentEntry::Thought { text, .. } => {
+                // ThoughtEntry (toolEntries.tsx:47): the preview line in
+                // italics, the full text below (the TS Fold's open state
+                // rides the thinking setting; the shell keeps it open).
+                div()
+                    .id("entry-thought")
+                    .flex()
+                    .flex_col()
+                    .gap(px(spacing.half))
+                    .child(
+                        Label::new(thought_preview(text))
                             .text_size(px(typography.fs_small))
-                            .text_color(theme.accent())
-                            .font_family(typography.font_ui),
+                            .text_color(theme.ink_faint())
+                            .font_family(typography.font_ui)
+                            .italic(),
                     )
-                })
-                .when_some(output.as_deref(), |el, out| {
-                    el.child(
-                        Label::new(out.to_owned())
+                    .child(
+                        Label::new(text.clone())
                             .text_size(px(typography.fs_small))
                             .text_color(theme.ink_faint())
                             .font_family(typography.font_ui),
                     )
-                })
-                .into_any_element(),
+                    .into_any_element()
+            }
             AgentEntry::Plan { items } => div()
                 .id("entry-plan")
                 .flex()
@@ -1338,6 +1615,35 @@ impl SessionStream {
             .into_any_element()
     }
 
+    /// The inline unified diff body (`InlineDiffOutput`,
+    /// toolEntries.tsx:129-166): one row per line, adds over the theme's
+    /// diff-inserted fill, deletes over diff-deleted, hunk headers muted.
+    /// The TS hunk rows are clickable jumps; the shell keeps them inert
+    /// (openPathLink needs the editor hop).
+    fn render_inline_diff(&self, output: &str, _cx: &Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let mut lines = div().id("entry-tool-diff-body").flex().flex_col().max_h(px(240.0));
+        for (i, line) in output.lines().enumerate() {
+            let (bg, ink) = match diff_line_kind(line) {
+                DiffLine::Add => (theme.palette.diff_inserted, theme.ink()),
+                DiffLine::Delete => (theme.palette.diff_deleted, theme.ink()),
+                DiffLine::Hunk => (theme.palette.bg_elev, theme.ink_faint()),
+                DiffLine::Context => (gpui_kit::gpui::transparent_black(), theme.ink_secondary()),
+            };
+            lines = lines.child(
+                div().id(("entry-tool-diff-line", i)).px(px(spacing.three)).bg(bg).child(
+                    Label::new(if line.is_empty() { " ".to_owned() } else { line.to_owned() })
+                        .text_size(px(typography.fs_small))
+                        .text_color(ink)
+                        .font_family(typography.font_ui),
+                ),
+            );
+        }
+        lines.into_any_element()
+    }
+
     fn render_row(&self, row: &ConversationRow, plan_steps: Option<(u32, u32)>, cx: &Context<Self>) -> AnyElement {
         let spacing = IslandsTheme::SPACING;
         div()
@@ -1403,6 +1709,20 @@ impl Render for SessionStream {
                 .into_any_element()
         };
 
+        // TurnRail (Stream.tsx:1167): the right-edge ticks over the user
+        // turns, 3 or more (`userTurns.length >= 3`, Stream.tsx:1152),
+        // the active tick the last turn unless a jump marked another.
+        let turns = user_turns(&rows);
+        let rail: Vec<AnyElement> = if turns.len() >= 3 {
+            let active = self
+                .active_turn_row
+                .filter(|row| turns.iter().any(|t| t.row_index == *row))
+                .or_else(|| turns.last().map(|t| t.row_index));
+            self.render_turn_rail(&turns, active, cx)
+        } else {
+            Vec::new()
+        };
+
         div()
             .id("session-stream")
             .track_focus(&self.focus_handle)
@@ -1410,7 +1730,8 @@ impl Render for SessionStream {
             .relative()
             .flex()
             .flex_col()
-            .child(body)
+            .when(self.find_open, |el| el.child(self.render_find_bar(cx)))
+            .child(div().id("stream-body-wrap").flex_1().min_h_0().flex().child(body).children(rail))
             .child(self.render_composer(cx))
             .child(Scrollbar::vertical(&self.scroll).id("stream-scrollbar-thumb").styles(|styles| {
                 styles
@@ -1518,12 +1839,132 @@ impl SessionStream {
         .into_any_element()
     }
 
+    /// The find bar (FindBar.tsx:98): the query input with its match count,
+    /// previous/next step buttons and Close; Enter steps, Shift-Enter steps
+    /// back, Escape closes.
+    fn render_find_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let count = self.find_count_label(cx);
+        let icon_button = |id: &'static str, label: String, icon: &'static [u8]| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .tab_index(0)
+                .aria_label(label)
+                .flex()
+                .items_center()
+                .h(px(24.0))
+                .px(px(spacing.one))
+                .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                .text_color(theme.ink_muted())
+                .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                .child(Icon::default().data(icon).size(px(12.0)).text_color(theme.ink_muted()))
+        };
+        div()
+            .id("stream-find-bar")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .py(px(spacing.half))
+            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    pane.close_find(window, cx);
+                }
+            }))
+            .child(
+                div()
+                    .id("stream-find-input-wrap")
+                    .flex_1()
+                    .min_w_0()
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "enter" {
+                            pane.find_step(event.keystroke.modifiers.shift, cx);
+                        } else if event.keystroke.key == "escape" {
+                            pane.close_find(window, cx);
+                        }
+                    }))
+                    .child(Input::new(&self.find_input).h(px(24.0)).cleanable(false)),
+            )
+            .child(
+                Label::new(count)
+                    .text_size(px(typography.fs_tiny))
+                    .text_color(theme.ink_faint())
+                    .font_family(typography.font_ui),
+            )
+            .child(
+                icon_button("stream-find-prev", tx.tx("Previous Occurrence", &[]), CHEVRON_UP_SVG)
+                    .on_click(cx.listener(|pane, _e: &ClickEvent, _w, cx| pane.find_step(true, cx))),
+            )
+            .child(
+                icon_button("stream-find-next", tx.tx("Next Occurrence", &[]), CHEVRON_DOWN_SVG)
+                    .on_click(cx.listener(|pane, _e: &ClickEvent, _w, cx| pane.find_step(false, cx))),
+            )
+            .child(
+                icon_button("stream-find-close", tx.tx("Close", &[]), CLOSE_SVG)
+                    .on_click(cx.listener(|pane, _e: &ClickEvent, window, cx| pane.close_find(window, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// TurnRail (Stream.tsx:1167): one tick per user turn down the right
+    /// edge; the active tick carries the accent, a click jumps to its row
+    /// (jumpToTurn). The hover preview label rides later with tooltips.
+    fn render_turn_rail(&self, turns: &[TurnMarker], active: Option<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = self.theme.clone();
+        let tx = i18n::text_catalogs(cx);
+        vec![
+            div()
+                .id("stream-turn-rail")
+                .flex_none()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .gap(px(2.0))
+                .pr(px(2.0))
+                .py(px(8.0))
+                .aria_label(tx.tx("Conversation turns", &[]))
+                .children(turns.iter().map(|turn| {
+                    let active_tick = active == Some(turn.row_index);
+                    let row_index = turn.row_index;
+                    div()
+                        .id(("stream-turn-tick", turn.row_index))
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .aria_label(if turn.preview.is_empty() {
+                            tx.tx("Turn {turnNumber}", &[("turnNumber", &turn.turn_number.to_string())])
+                        } else {
+                            format!("#{} {}", turn.turn_number, turn.preview)
+                        })
+                        .w(px(10.0))
+                        .h(px(10.0))
+                        .rounded(px(2.0))
+                        .bg(if active_tick { theme.accent() } else { theme.palette.fg_muted })
+                        .hover(|s| s.bg(theme.accent().opacity(0.6)))
+                        .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                            pane.reveal_row(row_index, cx);
+                            cx.notify();
+                        }))
+                }))
+                .into_any_element(),
+        ]
+    }
+
     /// Folds the kit input's text into the draft (Composer.tsx's controlled
     /// `text` state).
     fn sync_draft(&mut self, cx: &App) {
         self.draft.text = self.composer.read(cx).value().to_string();
     }
 }
+
+/// FindBar step buttons (FindBar.tsx's lucide chevron-up/down and close).
+const CHEVRON_UP_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg>"#;
+const CHEVRON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#;
+const CLOSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"#;
 
 #[cfg(test)]
 mod tests {
@@ -1928,5 +2369,74 @@ mod tests {
         assert_eq!(grown("Hi", 5, "x"), None);
         // The copy already holds part of it.
         assert_eq!(grown("Hello", 3, "lo world").unwrap(), "Hello world");
+    }
+
+    #[test]
+    fn thought_preview_strips_markdown_emphasis() {
+        // thoughtPreview (toolEntries.tsx:29): first non-blank line, no
+        // heading/bullet markers, no emphasis characters.
+        assert_eq!(thought_preview("# Plan\nnext"), "Plan");
+        assert_eq!(thought_preview("- check *the* file"), "check the file");
+        assert_eq!(thought_preview("  \n`code` _here_"), "code here");
+        assert_eq!(thought_preview(""), "");
+    }
+
+    #[test]
+    fn diff_line_kind_and_looks_like_diff() {
+        assert!(looks_like_diff("@@ -1 +1 @@\n+a"));
+        assert!(looks_like_diff("+++ b/a.rs"));
+        assert!(!looks_like_diff("plain output"));
+        assert_eq!(diff_line_kind("+a"), DiffLine::Add);
+        assert_eq!(diff_line_kind("-b"), DiffLine::Delete);
+        assert_eq!(diff_line_kind("@@ -1 +1 @@"), DiffLine::Hunk);
+        assert_eq!(diff_line_kind("+++ b/a.rs"), DiffLine::Context);
+        assert_eq!(diff_line_kind("--- a/a.rs"), DiffLine::Context);
+        assert_eq!(diff_line_kind(" context"), DiffLine::Context);
+    }
+
+    #[test]
+    fn find_all_is_case_insensitive_with_all_offsets() {
+        // findAll, conversation.ts:192.
+        assert_eq!(find_all("aA bA", "a"), vec![0, 1, 4]);
+        assert_eq!(find_all("hello", ""), Vec::<usize>::new());
+        assert_eq!(find_all("abab", "abab"), vec![0]);
+    }
+
+    #[test]
+    fn transcript_find_matches_cover_rows_and_tool_output() {
+        let mut entries = vec![
+            user("fix the test"),
+            thought("the plan mentions the test"),
+            tool("t1", "edit", vec![diff("a.rs", 1, 0)]),
+            agent("fixed the test"),
+        ];
+        if let AgentEntry::Tool { output, .. } = &mut entries[2] {
+            *output = Some("the test output".to_owned());
+        }
+        let rows = conversation_rows(&entries, 0, true);
+        let matches = transcript_find_matches(&rows, "the test");
+        let row_indexes: Vec<usize> = matches.iter().map(|(row, _)| *row).collect();
+        // The folded run (thought + tool) is row 1; the plain rows 0 and 3.
+        assert!(row_indexes.contains(&0) && row_indexes.contains(&1) && row_indexes.contains(&3));
+        assert!(matches.iter().any(|(_, hits)| hits.len() == 1));
+        assert!(transcript_find_matches(&rows, "").is_empty());
+    }
+
+    #[test]
+    fn user_turns_number_non_steered_user_rows_with_previews() {
+        // userTurns, Stream.tsx:916: steered messages are not turn starts.
+        let mut steered = user("first");
+        if let AgentEntry::User { steered: s, .. } = &mut steered {
+            *s = true;
+        }
+        let long = "x".repeat(90);
+        let entries = vec![user("one"), agent("mid"), steered, user(&long)];
+        let rows = conversation_rows(&entries, 0, true);
+        let turns = user_turns(&rows);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0], TurnMarker { row_index: 0, turn_number: 1, preview: "one".to_owned() });
+        assert_eq!(turns[1].row_index, 3);
+        assert_eq!(turns[1].turn_number, 2);
+        assert_eq!(turns[1].preview.chars().count(), 80);
     }
 }
