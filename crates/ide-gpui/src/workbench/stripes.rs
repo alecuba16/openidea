@@ -213,6 +213,7 @@ pub fn more_windows() -> Vec<MoreWindow> {
         MoreWindow { id: "find", title: "Find", order: 5.0 },
         MoreWindow { id: "terminal", title: "Terminal", order: 10.0 },
         MoreWindow { id: "httpClient", title: "HTTP Client", order: 10.0 },
+        MoreWindow { id: "unitTests", title: "Unit Tests", order: 7.0 },
         MoreWindow { id: "pythonConsole", title: "Python Console", order: 27.0 },
         MoreWindow { id: "pythonPackages", title: "Python Packages", order: 28.0 },
         MoreWindow { id: "usages", title: "Find Usages", order: 35.0 },
@@ -1023,6 +1024,7 @@ mod tests {
             "profiler",
             "logcat",
             "nuget",
+            "unitTests",
             "coverage",
             "jupyterVariables",
         ] {

@@ -58,6 +58,7 @@ pub mod test_host;
 pub mod todo;
 pub mod tree;
 pub mod uitest;
+pub mod unit_tests;
 pub mod usages;
 pub mod vcs;
 pub mod viewers;

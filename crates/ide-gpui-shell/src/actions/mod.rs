@@ -334,6 +334,17 @@ pub enum ShellAction {
     /// toolwindow.nuget (dotnet/index.ts:48-56): the NuGet Packages tool
     /// window.
     ActivateNuGet,
+    /// toolwindow.unitTests (run/index.ts:619-627): the Unit Tests
+    /// tool window (stripe "onUse").
+    ActivateUnitTests,
+    /// unitTests.run (run/index.ts:633): the tests selected in the Unit
+    /// Tests window run, or all of them.
+    UnitTestsRun,
+    /// unitTests.debug (run/index.ts:642): the selected tests debug.
+    UnitTestsDebug,
+    /// unitTests.refresh (run/index.ts:664): the test projects build
+    /// and their tests list again.
+    UnitTestsRefresh,
     RefreshEndpoints,
     ChooseRunConfig,
     RunEditConfigs,
@@ -6314,6 +6325,25 @@ fn install_services_remote_data(cx: &App) {
     // toolwindow.nuget (dotnet/index.ts:48-56): the NuGet Packages tool
     // window (L16's pane; the package ops backend stays the pane's gap).
     register(cx, spec("toolwindow.nuget", "NuGet Packages", None, None, ShellAction::ActivateNuGet));
+    // toolwindow.unitTests (run/index.ts:619-627): the Unit Tests tool
+    // window (stripe "onUse", the pane from BL32).
+    register(cx, spec("toolwindow.unitTests", "Unit Tests", None, None, ShellAction::ActivateUnitTests));
+    // unitTests.* (run/index.ts:629-675): the window's rows. run/debug
+    // start every test project's config (the no-selection branch of
+    // runUnitTests, unitTests.ts:241; per-test selection needs the
+    // runDotnetDiscoverTests op the host lacks, the pane's gap);
+    // refresh reloads the projects (discover(true)). runWithCoverage
+    // (index.ts:651) and stopDiscovery (index.ts:672) stay hidden:
+    // the port has no coverage executor for dotnet-test and no
+    // cancellable discovery (the same missing op owns the RequestId).
+    register(cx, spec("unitTests.run", "Run Unit Tests", Some("projectOpen"), None, ShellAction::UnitTestsRun));
+    register(cx, spec("unitTests.debug", "Debug Unit Tests", Some("projectOpen"), None, ShellAction::UnitTestsDebug));
+    register(
+        cx,
+        spec("unitTests.refresh", "Refresh Unit Tests", Some("projectOpen"), None, ShellAction::UnitTestsRefresh),
+    );
+    register(cx, hidden_spec_when("unitTests.runWithCoverage", "Run Unit Tests with Coverage", "projectOpen"));
+    register(cx, hidden_spec_when("unitTests.stopDiscovery", "Stop Test Discovery", "projectOpen"));
     // plots (plots/index.ts:4-11): the Plots tool window over
     // IdeEvent::PlotAdded (ops/plots.rs backend; the pane consumes the
     // event, W11-E). Chains to the existing ActivatePlots arm.
@@ -6679,7 +6709,11 @@ fn install_app_chrome(cx: &App) {
     // uploadFolder, downloadRemoteInto) have no caller surface in the
     // port.
     for (id, title, action) in [
-        ("deployment.browseRemoteHost", "Browse Remote Host", ShellAction::BuildToolAction { id: "deployment.browseRemoteHost".into() }),
+        (
+            "deployment.browseRemoteHost",
+            "Browse Remote Host",
+            ShellAction::BuildToolAction { id: "deployment.browseRemoteHost".into() },
+        ),
         ("deployment.uploadToDefault", "Upload to Default Server", ShellAction::DeploymentUploadToDefault),
         ("deployment.uploadTo", "Upload to…", ShellAction::DeploymentUploadTo),
         ("deployment.downloadFromDefault", "Download from Default Server", ShellAction::DeploymentDownloadFromDefault),
