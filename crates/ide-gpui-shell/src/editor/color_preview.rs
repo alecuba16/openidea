@@ -1,11 +1,14 @@
 //! colorPreview.gutter (features/color-preview): a swatch in the gutter's
 //! icon column for each color literal of a line, painted in the literal's
 //! own color. The TS resolves `var()` usages against the project's CSS and
-//! opens a picker on click; the port has no CSS custom-property index or
-//! picker surface yet, so only the literals paint (colors.ts findColors'
+//! opens a picker on click; the port has no CSS custom-property index,
+//! so only the literals paint (colors.ts findColors'
 //! hex / rgb() / rgba() / hsl() / hsla() forms, MAX_SWATCHES per line) and
-//! clicks carry no meaning - declared gap, gutter.rs's diagnostic-marks
-//! pattern.
+//! a var() swatch stays unported (colors.ts varColors needs the sheet
+//! index; gutter.rs's diagnostic-marks pattern).
+//! A plain left click on a swatch row opens the color picker
+//! (gutter.ts pickColor) and Apply writes the new color back through the
+//! buffer in the literal's own format (colors.ts formatColor).
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -28,6 +31,9 @@ pub struct ColorSwatch {
     pub from: usize,
     pub to: usize,
     pub color: Hsla,
+    /// The literal as written (findColors' `text`), kept for the
+    /// format-preserving write-back (formatColor's `original`).
+    pub text: String,
 }
 
 /// The row-mapped mark the provider paints: the 0-based buffer line the
@@ -52,7 +58,7 @@ pub fn swatches(text: &str) -> Vec<ColorSwatch> {
             while found < MAX_SWATCHES {
                 let Some((at, len, color)) = literal_at(&line[idx..]) else { break };
                 let from = line_start + idx + at;
-                out.push(ColorSwatch { from, to: from + len, color });
+                out.push(ColorSwatch { from, to: from + len, color, text: line[idx + at..idx + at + len].to_string() });
                 found += 1;
                 idx += at + len;
             }
@@ -182,6 +188,148 @@ fn saturation_of(r: f32, g: f32, b: f32) -> f32 {
     if l <= 0.0 || l >= 1.0 { 0.0 } else { (d / (1.0 - (2.0 * l - 1.0).abs())).clamp(0.0, 1.0) }
 }
 
+/// The picker's working value (ui/colorPickerValues.ts Rgba): 0-255
+/// channels and 0-1 alpha.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RgbaValue {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+/// colorPickerValues.ts hex2: one channel as two lowercase hex digits.
+fn hex2(v: f32) -> String {
+    format!("{:02x}", v.clamp(0.0, 255.0).round() as u8)
+}
+
+/// colorPickerValues.ts toHex6: `#rrggbb`.
+pub fn to_hex6(v: RgbaValue) -> String {
+    format!("#{}{}{}", hex2(v.r), hex2(v.g), hex2(v.b))
+}
+
+/// colorPickerValues.ts toHex8: `#rrggbbaa`.
+pub fn to_hex8(v: RgbaValue) -> String {
+    format!("{}{}", to_hex6(v), hex2(v.a * 255.0))
+}
+
+/// colorPickerValues.ts fromHex: `#rgb`, `#rrggbb`, `#rrggbbaa` (case
+/// insensitive, leading `#` optional), six-digit is opaque.
+pub fn from_hex(hex: &str) -> Option<RgbaValue> {
+    let digits: String = hex.strip_prefix('#').unwrap_or(hex).chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    let channel = |from: usize, to: usize| u8::from_str_radix(&digits[from..to], 16).ok();
+    match digits.len() {
+        3 => {
+            let d = |i: usize| u8::from_str_radix(&digits[i..i + 1], 16).ok() as Option<u8>;
+            let expand = |i: usize| d(i).map(|v| v * 17);
+            Some(RgbaValue { r: expand(0)? as f32, g: expand(1)? as f32, b: expand(2)? as f32, a: 1.0 })
+        }
+        6 => Some(RgbaValue { r: channel(0, 2)? as f32, g: channel(2, 4)? as f32, b: channel(4, 6)? as f32, a: 1.0 }),
+        8 => Some(RgbaValue {
+            r: channel(0, 2)? as f32,
+            g: channel(2, 4)? as f32,
+            b: channel(4, 6)? as f32,
+            a: channel(6, 8)? as f32 / 255.0,
+        }),
+        _ => None,
+    }
+}
+
+/// colors.ts toHsl: hue 0-360, saturation and lightness 0-100.
+fn to_hsl(v: RgbaValue) -> (f32, f32, f32) {
+    let (r, g, b) = (v.r / 255.0, v.g / 255.0, v.b / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d.abs() < f32::EPSILON {
+        return (0.0, 0.0, l * 100.0);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs());
+    let h = if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (h * 60.0, s * 100.0, l * 100.0)
+}
+
+fn round(v: f32, digits: u32) -> String {
+    let factor = 10f32.powi(digits as i32);
+    format!("{}", ((v * factor).round() / factor))
+}
+
+/// colors.ts formatColor: `rgba` written back in the original literal's
+/// format - hex keeps its case and whether it had alpha (a short literal
+/// stays short when the new color allows it), a function keeps its name
+/// and separators, hsl gets hue and two percentage components. The port's
+/// swatches only cover hex, rgb()/rgba() and hsl()/hsla() (findColors'
+/// scanned forms), so those are the originals this handles; TS's int,
+/// name and modern-function originals have no swatch on the port side.
+pub fn format_color(rgba: RgbaValue, original: &str) -> String {
+    let upper = original.chars().any(|c| c.is_ascii_uppercase());
+    let alpha = rgba.a;
+    let has_alpha = alpha < 1.0;
+    if original.starts_with('#') {
+        let short = original.len() == 4 || original.len() == 5;
+        let had_alpha = original.len() == 5 || original.len() == 9;
+        let a = if had_alpha || has_alpha { hex2(alpha * 255.0) } else { String::new() };
+        let mut hex = format!("{}{}", to_hex6(rgba), a);
+        if short && hex.len() >= 5 {
+            let digits: Vec<char> = hex[1..].chars().collect();
+            let pairs: Vec<&[char]> = digits.chunks(2).collect();
+            if pairs.iter().all(|p| p.len() == 2 && p[0] == p[1]) {
+                hex = format!("#{}", pairs.iter().map(|p| p[0]).collect::<String>());
+            }
+        }
+        return if upper { hex.to_uppercase() } else { hex };
+    }
+    let name_len = original.find('(').unwrap_or(original.len());
+    let name = original[..name_len].trim();
+    let commas = original.contains(',');
+    // The original's fourth component is its alpha (colors.ts counts the
+    // NUMBER matches: >3 means the literal carried alpha).
+    let inner = original[name_len + 1..].trim_end_matches(')');
+    let number_count = inner
+        .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
+        .filter(|part| part.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.'))
+        .count();
+    let with_alpha = has_alpha || number_count > 3;
+    let parts: Vec<String> = if name.starts_with("hsl") {
+        let (h, s, l) = to_hsl(rgba);
+        vec![round(h, 0), format!("{}%", round(s, 1)), format!("{}%", round(l, 1))]
+    } else {
+        vec![rgba.r.round().to_string(), rgba.g.round().to_string(), rgba.b.round().to_string()]
+    };
+    let a = round(alpha, 2);
+    if commas {
+        format!("{}({}{})", name, parts.join(", "), if with_alpha { format!(", {a}") } else { String::new() })
+    } else {
+        format!("{}({}{})", name, parts.join(" "), if with_alpha { format!(" / {a}") } else { String::new() })
+    }
+}
+
+/// colors.ts/gutter.ts rgbaOf: the swatch color (Hsla, hue a turn)
+/// back to the picker's 0-255 channels.
+pub fn rgba_of(color: Hsla) -> RgbaValue {
+    let (h, s, l, a) = (color.h * 360.0, color.s, color.l, color.a);
+    // HSL to RGB (the standard three-segment interpolation).
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let hp = h / 60.0;
+    let x = c * (1.0 - (hp.rem_euclid(2.0) - 1.0).abs());
+    let (r1, g1, b1) = match hp.floor() as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    RgbaValue { r: (r1 + m) * 255.0, g: (g1 + m) * 255.0, b: (b1 + m) * 255.0, a }
+}
+
 /// The provider over the pane's shared row-marks vector, the
 /// diagnostic-marks pattern (gutter.rs GutterLineDecorations): the pane
 /// swaps the vector after each refresh, the kit asks for the visible rows
@@ -248,5 +396,61 @@ mod tests {
         assert_eq!(rows[1].row, 1);
         // rgb(1,2,3): L = (max+min)/2 = 2/255 in HSL terms.
         assert!((rows[1].color.l - 2.0 / 255.0).abs() < 1e-6, "lightness of rgb(1,2,3): {:?}", rows[1].color);
+    }
+
+    #[test]
+    fn swatches_keep_the_literal_text() {
+        let text = "a: #fff b: #000\nc: rgb(1, 2, 3)\n";
+        let found = swatches(text);
+        assert_eq!(found[0].text, "#fff");
+        assert_eq!(found[2].text, "rgb(1, 2, 3)");
+    }
+
+    #[test]
+    fn hex_stays_hex_in_the_original_shape() {
+        let next = RgbaValue { r: 18.0, g: 52.0, b: 86.0, a: 1.0 };
+        // colors.ts formatColor: case and length survive.
+        assert_eq!(format_color(next, "#1b766c"), "#123456");
+        assert_eq!(format_color(next, "#1B766C"), "#123456".to_uppercase());
+        assert_eq!(format_color(next, "#abc"), "#123456");
+        // A short literal stays short when the new color's channels double.
+        let gray = RgbaValue { r: 34.0, g: 34.0, b: 34.0, a: 1.0 };
+        assert_eq!(format_color(gray, "#abc"), "#222");
+        // Alpha: an opaque literal gains alpha only when the new color has one.
+        let half = RgbaValue { r: 18.0, g: 52.0, b: 86.0, a: 0.5 };
+        assert_eq!(format_color(half, "#1b766c"), "#12345680");
+        assert_eq!(format_color(half, "#1b766cdd"), "#12345680");
+        // An alpha literal with an opaque new color keeps its alpha slot
+        // with the new (opaque) alpha: colors.ts hex2(rgba[3] * 255).
+        assert_eq!(format_color(next, "#1b766cdd"), "#123456ff");
+    }
+
+    #[test]
+    fn rgb_and_hsl_keep_their_function_shape() {
+        let next = RgbaValue { r: 18.0, g: 52.0, b: 86.0, a: 1.0 };
+        // The name and separators survive; alpha rides the fourth slot.
+        assert_eq!(format_color(next, "rgb(12, 34, 56)"), "rgb(18, 52, 86)");
+        assert_eq!(format_color(next, "rgba(12, 34, 56, 0.5)"), "rgba(18, 52, 86, 1)");
+        let half = RgbaValue { r: 18.0, g: 52.0, b: 86.0, a: 0.5 };
+        assert_eq!(format_color(half, "rgb(12, 34, 56)"), "rgb(18, 52, 86, 0.5)");
+        assert_eq!(format_color(next, "rgb(12 34 56)"), "rgb(18 52 86)");
+        assert_eq!(format_color(half, "rgb(12 34 56)"), "rgb(18 52 86 / 0.5)");
+        // hsl: hue and two percentages, round() digit counts.
+        assert_eq!(format_color(next, "hsl(120, 50%, 40%)"), "hsl(210, 65.4%, 20.4%)");
+        assert_eq!(format_color(half, "hsla(120, 50%, 40%, 0.5)"), "hsla(210, 65.4%, 20.4%, 0.5)");
+    }
+
+    #[test]
+    fn from_hex_and_to_hex_round_trip() {
+        // colorPickerValues.ts fromHex/toHex6/toHex8.
+        let v = from_hex("#123").unwrap();
+        assert_eq!(v, RgbaValue { r: 17.0, g: 34.0, b: 51.0, a: 1.0 });
+        assert_eq!(to_hex6(v), "#112233");
+        assert_eq!(to_hex8(v), "#112233ff");
+        let v = from_hex("#1b766cdd").unwrap();
+        assert!((v.a - 221.0 / 255.0).abs() < 1e-6);
+        assert_eq!(to_hex8(v), "#1b766cdd");
+        assert!(from_hex("#12").is_none());
+        assert!(from_hex("nope").is_none());
     }
 }

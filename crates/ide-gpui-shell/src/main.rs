@@ -212,6 +212,20 @@ struct Shell {
     /// click on a target marker, rows Run '<name>' / Debug '<name>'.
     run_target_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     run_target_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The gutter color picker popup (features/color-preview/
+    /// ColorPicker.tsx over gutter.ts pickColor): left click on a
+    /// swatch row. Session-local recents stand in for the TS's
+    /// localStorage `openidea.colorPicker.recent.v1` key.
+    color_picker: Option<Entity<ide_gpui_shell::overlays::color_picker::ColorPickerPopup>>,
+    color_picker_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The pane whose literal the open picker edits; Apply (the TS's
+    /// onCommit -> formatColor) writes back through it and Cancel just
+    /// closes.
+    color_picker_pane: Option<Entity<EditorPane>>,
+    color_picker_swatch: Option<ide_gpui_shell::editor::color_preview::ColorSwatch>,
+    /// The picker's session-local recents (ui/ColorPicker.tsx's
+    /// localStorage-backed list, read on open, written on Apply).
+    recent_colors: ide_gpui_shell::overlays::color_picker::RecentColors,
     /// Live background tasks (tasks.ts's store): IdeEvent::Task folds here,
     /// workbench.tasks paints from it. (id, cancellable-observed).
     tasks: std::sync::Arc<std::sync::Mutex<Vec<statusbar::BackgroundTaskInfo>>>,
@@ -3727,6 +3741,16 @@ impl Shell {
             EditorPaneEvent::EntryMenuRequested { entry, at } => {
                 shell.open_entry_menu(entry.clone(), *at, window, cx);
             }
+            // gutter.ts pickColor: a swatch row's left click opens the
+            // color picker at the press position, seeded with the
+            // literal's parsed value and the session recents.
+            EditorPaneEvent::ColorPickerRequested { swatch, at } => {
+                shell.open_color_picker(pane.clone(), swatch.clone(), *at, window, cx);
+            }
+            // The picker's Apply rides the pane directly (the commit
+            // subscription below closes the popup; this arm only exists
+            // for completeness when a pane re-emits it).
+            EditorPaneEvent::ColorPickerCommitted { .. } => {}
             // :2424 explainConsole): resolve the caret's statement, run it
             // through the host's explain op with the console's scope, and
             // fold the plan into the path's results model as a plan tab
@@ -11655,6 +11679,81 @@ impl Shell {
         };
         self.show_bottom_window(BottomWindow::Run, window, cx);
         run.update(cx, |pane, cx| pane.run_temporary(config, window, cx));
+    }
+
+    /// gutter.ts pickColor / features/color-preview/ColorPicker.tsx:
+    /// open the picker popup at the swatch press position, seeded with
+    /// the literal's parsed channels and the session recents. A second
+    /// request over an open picker closes it (the TS toggling its own
+    /// popup). Apply folds the value back through the pane and into the
+    /// recents (rememberColor); Cancel or a background click just
+    /// closes.
+    fn open_color_picker(
+        &mut self,
+        pane: Entity<EditorPane>,
+        swatch: ide_gpui_shell::editor::color_preview::ColorSwatch,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.color_picker.is_some() {
+            self.color_picker = None;
+            self.color_picker_pane = None;
+            self.color_picker_swatch = None;
+            cx.notify();
+            return;
+        }
+        let initial = ide_gpui_shell::editor::color_preview::rgba_of(swatch.color);
+        let recent = self.recent_colors.hexes().to_vec();
+        let popup =
+            cx.new(|cx| ide_gpui_shell::overlays::color_picker::ColorPickerPopup::new(initial, recent, cx, window));
+        let weak_pane = pane.downgrade();
+        let weak_swatch = swatch.clone();
+        let window_handle = window.window_handle();
+        cx.subscribe(
+            &popup,
+            move |shell: &mut Shell, _, event: &ide_gpui_shell::overlays::color_picker::ColorPickerEvent, cx| {
+                match event {
+                    ide_gpui_shell::overlays::color_picker::ColorPickerEvent::Commit(value) => {
+                        // gutter.ts onCommit: write back in the literal's format
+                        // (colors.ts formatColor) and remember the color. The
+                        // pane's commit path needs the window, so it rides a
+                        // spawn that hands one back (the doc-replace seam's
+                        // window_handle.update pattern).
+                        let value = *value;
+                        shell.recent_colors.remember(value);
+                        let weak_pane = weak_pane.clone();
+                        let weak_swatch = weak_swatch.clone();
+                        cx.spawn(async move |_, cx| {
+                            if let Some(pane) = weak_pane.upgrade() {
+                                let _ = window_handle.update(cx, |_, window, cx| {
+                                    pane.update(cx, |pane, cx| {
+                                        pane.apply_color_commit(&weak_swatch, value, window, cx)
+                                    });
+                                });
+                            }
+                        })
+                        .detach();
+                        shell.color_picker = None;
+                        shell.color_picker_pane = None;
+                        shell.color_picker_swatch = None;
+                        cx.notify();
+                    }
+                    ide_gpui_shell::overlays::color_picker::ColorPickerEvent::Cancelled => {
+                        shell.color_picker = None;
+                        shell.color_picker_pane = None;
+                        shell.color_picker_swatch = None;
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+        self.color_picker = Some(popup);
+        self.color_picker_at = position;
+        self.color_picker_pane = Some(pane);
+        self.color_picker_swatch = Some(swatch);
+        cx.notify();
     }
 
     /// The entry gutter's row menu: Run / Debug for a profile, a single
@@ -24814,6 +24913,10 @@ impl Render for Shell {
                         let at = self.run_target_menu_at;
                         this.child(div().id("run-target-menu").absolute().top(at.y).left(at.x).child(menu))
                     })
+                    .when_some(self.color_picker.clone(), |this, popup| {
+                        let at = self.color_picker_at;
+                        this.child(div().id("color-picker").absolute().top(at.y).left(at.x).child(popup))
+                    })
                     .when_some(self.interpreter_menu.clone(), |this, menu| {
                         let at = self.interpreter_menu_at;
                         this.child(div().id("interpreter-menu").absolute().top(at.y).left(at.x).child(menu))
@@ -26302,6 +26405,11 @@ fn main() {
             npm_script_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             run_target_menu: None,
             run_target_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            color_picker: None,
+            color_picker_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            color_picker_pane: None,
+            color_picker_swatch: None,
+            recent_colors: Default::default(),
             tasks: std::sync::Arc::default(),
             statusbar_more_hidden: Vec::new(),
             run_more_menu: None,
@@ -27296,6 +27404,11 @@ mod tests {
             npm_script_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             run_target_menu: None,
             run_target_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            color_picker: None,
+            color_picker_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            color_picker_pane: None,
+            color_picker_swatch: None,
+            recent_colors: Default::default(),
             tasks: std::sync::Arc::default(),
             statusbar_more_hidden: Vec::new(),
             run_more_menu: None,

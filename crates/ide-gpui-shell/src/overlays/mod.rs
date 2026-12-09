@@ -5,6 +5,7 @@
 pub mod about;
 pub mod askpass;
 pub mod cli_sign_in;
+pub mod color_picker;
 pub mod conflicts;
 pub mod connect;
 pub mod date_range;
