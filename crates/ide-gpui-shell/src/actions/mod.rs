@@ -2117,11 +2117,19 @@ fn install_dotnet(cx: &App) {
     );
     register(cx, hidden_spec_when("dotnet.ef.list", "List EF Core Migrations", "projectOpen && !build.running"));
     register(cx, hidden_spec_when("dotnet.ef.update", "Update Database (EF Core)…", "projectOpen && !build.running"));
-    // dotnet.userSecrets (dotnet/index.ts:203): the TS flow opens the
-    // secrets file through sdkDotnetUserSecrets; the port host has no
-    // such op (ops/sdk.rs exposes sdk_dotnet_status/pin only), the gap
-    // is declared here.
-    register(cx, hidden_spec_when("dotnet.userSecrets", "Manage User Secrets", "projectOpen"));
+    // dotnet.userSecrets (dotnet/index.ts:203, userSecrets.ts:31 manageUserSecrets):
+    // save all, read the UserSecretsId through `dotnet msbuild -getProperty`, offer
+    // `dotnet user-secrets init` when missing, then open the secrets file the host op
+    // returns in the editor.
+    register(
+        cx,
+        hidden_spec_when_action(
+            "dotnet.userSecrets",
+            "Manage User Secrets",
+            "projectOpen",
+            ShellAction::BuildToolAction { id: "dotnet.userSecrets".into() },
+        ),
+    );
     // The Assembly view rows (assembly/actions.ts:36): Decompile and Show
     // IL need the Assembly editor kind and the host's assemblyProbe /
     // assemblyTypes / assemblyMembers / assemblyDecompile ops, none of
