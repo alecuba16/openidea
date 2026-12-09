@@ -160,6 +160,202 @@ pub enum Completion {
     Shell { query: String, from: usize, to: usize, command: bool },
 }
 
+/// `AgentContextSource`, contributions.ts:1197: one feature's `@` menu entry
+/// (`@problems`, `@terminal`, `@changes`). `id` is typed after the `@`;
+/// what a pick inserts resolves at pick time, `None` when there is nothing
+/// to add right now.
+#[derive(Clone)]
+pub struct ContextSource {
+    /// Typed after `@` (contributions.ts:1199).
+    pub id: &'static str,
+    /// The row's title (notifications use it too, contributions.ts:1202).
+    pub title: &'static str,
+    /// The row's description, contributions.ts:1203.
+    pub description: &'static str,
+    /// How a pick resolves into the composer (contributions.ts:1206
+    /// `resolve`); the shell's sources resolve synchronously from pane state.
+    pub resolve: fn(&ContextSourceInputs) -> Option<AgentContext>,
+}
+
+/// The `AgentContext` a source returns, contributions.ts:1191: a fenced
+/// block (its `info` names the kind) or file references.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentContext {
+    /// ``` block with the `info` label, contributions.ts:1191.
+    Block { info: String, text: String },
+    /// `@`-mentionable file paths, contributions.ts:1192.
+    Files { paths: Vec<std::path::PathBuf> },
+}
+
+/// What the shell's context sources read when they resolve. The panes own
+/// their state; the pane glue fills these in at pick time.
+#[derive(Default)]
+pub struct ContextSourceInputs {
+    /// `@problems`: the live problem rows (rel path, 1-based line,
+    /// severity, first line of the message).
+    pub problems: Vec<ContextProblem>,
+    /// `@terminal`: the active terminal's title and recent output
+    /// (session.ts:1094 `recentOutput`).
+    pub terminal: Option<ContextTerminal>,
+    /// `@changes`: uncommitted file paths (`vcsStatus`, agents/index.ts:124).
+    pub changes: Vec<std::path::PathBuf>,
+}
+
+/// One `@problems` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextProblem {
+    pub rel_path: String,
+    /// 1-based.
+    pub line: u32,
+    pub severity: &'static str,
+    pub message: String,
+    pub source: Option<String>,
+}
+
+/// `@terminal`'s recent output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextTerminal {
+    /// The session's title (`terminal zsh`'s `zsh`).
+    pub title: String,
+    /// `recentOutput().text`, session.ts:1094.
+    pub text: String,
+}
+
+impl ContextSource {
+    /// `problemsReport`, problemsStore.ts:298: `rel:line:col: severity:
+    /// message` rows, errors first, capped at 60 with the overflow note.
+    /// `None` when there are no errors or warnings.
+    pub fn report_problems(inputs: &ContextSourceInputs) -> Option<AgentContext> {
+        const MAX: usize = 60;
+        let mut rows: Vec<&ContextProblem> =
+            inputs.problems.iter().filter(|p| p.severity == "error" || p.severity == "warning").collect();
+        if rows.is_empty() {
+            return None;
+        }
+        rows.sort_by_key(|p| p.severity != "error");
+        let mut shown: Vec<String> = rows.iter().take(MAX).map(|p| p.report_line()).collect();
+        if rows.len() > MAX {
+            shown.push(format!("… {} more", rows.len() - MAX));
+        }
+        Some(AgentContext::Block { info: "problems".to_owned(), text: shown.join("\n") })
+    }
+
+    /// terminal/index.ts:134: the active session's recent output, or `None`
+    /// when there is no text (no session, empty scrollback).
+    pub fn report_terminal(inputs: &ContextSourceInputs) -> Option<AgentContext> {
+        let terminal = inputs.terminal.as_ref()?;
+        if terminal.text.is_empty() {
+            return None;
+        }
+        Some(AgentContext::Block {
+            info: format!("terminal {}", terminal.title).trim().to_owned(),
+            text: terminal.text.clone(),
+        })
+    }
+
+    /// agents/index.ts:119: the changed file paths, or `None` when the
+    /// working copy is clean.
+    pub fn report_changes(inputs: &ContextSourceInputs) -> Option<AgentContext> {
+        (!inputs.changes.is_empty()).then(|| AgentContext::Files { paths: inputs.changes.clone() })
+    }
+}
+
+impl ContextProblem {
+    /// problemsStore.ts:306's `${rel}:${line}:${col}: ${severity}: ${message}`
+    /// (col stays 1 like the TS range start).
+    fn report_line(&self) -> String {
+        let source = self.source.as_deref().map(|s| format!(" ({s})")).unwrap_or_default();
+        let message = self.message.lines().next().unwrap_or("");
+        format!("{}:{}:1: {}: {}{}", self.rel_path, self.line, self.severity, message, source)
+    }
+}
+
+/// The `@` menu's Context sources, getAgentContextSources
+/// (contributions.ts:1217). Registry order: problems (code-insight),
+/// terminal, changes (agents/index.ts:119-126).
+pub fn context_sources() -> Vec<ContextSource> {
+    vec![
+        ContextSource {
+            id: "problems",
+            title: "Problems",
+            description: "The project's errors and warnings",
+            resolve: ContextSource::report_problems,
+        },
+        ContextSource {
+            id: "terminal",
+            title: "Terminal",
+            description: "The active terminal's recent output",
+            resolve: ContextSource::report_terminal,
+        },
+        ContextSource {
+            id: "changes",
+            title: "Changes",
+            description: "Files with uncommitted changes",
+            resolve: ContextSource::report_changes,
+        },
+    ]
+}
+
+/// Composer.tsx:717: the `@` query's sources, a prefix match on the id.
+pub fn match_context_sources(sources: &[ContextSource], query: &str) -> Vec<ContextSource> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let q = query.to_lowercase();
+    sources.iter().filter(|s| s.id.starts_with(&q)).cloned().collect()
+}
+
+/// matchCommands, composerModel.ts:167: prefix matches first (a plugin's
+/// "plugin:name" also by its name), then substrings, then names holding
+/// its letters in order; skills after plain commands within a rank.
+pub fn match_commands(commands: &[AgentCommand], query: &str) -> Vec<AgentCommand> {
+    let q = query.to_lowercase();
+    let rank = |name: &str| -> i8 {
+        let n = name.to_lowercase();
+        if n.starts_with(&q) || n.rsplit(':').next().is_some_and(|tail| tail.starts_with(&q)) {
+            return 0;
+        }
+        if n.contains(&q) {
+            return 1;
+        }
+        let mut i = 0;
+        for ch in n.chars() {
+            if i < q.len() && ch == q.chars().nth(i).unwrap_or('\0') {
+                i += 1;
+            }
+        }
+        (!q.is_empty() && i >= q.len()).then_some(2).unwrap_or(-1)
+    };
+    let mut ranked: Vec<(usize, i8, &AgentCommand)> = commands
+        .iter()
+        .enumerate()
+        .filter_map(|(i, command)| {
+            let r = rank(&command.name);
+            (r >= 0).then_some((i, r, command))
+        })
+        .collect();
+    ranked.sort_by_key(|(i, r, command)| (std::cmp::Reverse(command.source != AgentCommandSource::Skill), *r, *i));
+    ranked.into_iter().map(|(_, _, c)| c.clone()).collect()
+}
+
+/// `fenced`, composerModel.ts:514: `text` as a ``` block on its own lines,
+/// fenced longer than any run of backticks in it.
+pub fn fenced(text: &str, info: &str) -> String {
+    let mut run = 0usize;
+    let mut max_run = 1usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            run += 1;
+            max_run = max_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(max_run + 1);
+    let trimmed = text.trim_end_matches(['\r', '\n']).trim_end();
+    format!("{fence}{info}\n{trimmed}\n{fence}")
+}
+
 /// completionAt, composerModel.ts:80: the `@file` or `/command` being typed
 /// at `caret` (UTF-16 offsets, the IPC coordinate rule), or in a `!` line
 /// the word at the caret.
@@ -641,6 +837,19 @@ pub fn at_edge_line(text: &str, caret: usize, up: bool) -> bool {
 
 fn utf16_len(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
+}
+
+/// The byte offset of a UTF-16 offset in `text` (the kit's inputs take byte
+/// ranges; the composer model speaks UTF-16, composerModel.ts:80).
+pub fn utf16_to_byte(text: &str, offset: usize) -> usize {
+    let mut units = 0usize;
+    for (idx, ch) in text.char_indices() {
+        if units >= offset {
+            return idx;
+        }
+        units += ch.len_utf16();
+    }
+    text.len()
 }
 
 fn utf16_slice(text: &str, from: usize, to: usize) -> String {
