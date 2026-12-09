@@ -8316,7 +8316,7 @@ fn install_f1_registry(cx: &App) {
     );
     // remote.connect (remote-dev/index.ts:129): the Connect dialog, an
     // inert notice surface until the shell's op layer grows the flow.
-    register(cx, hidden_chain("remote.connect", "Connect to Remote Host…", "", ShellAction::OpenConnectDialog));
+    register(cx, hidden_chain("remote.connect", "Remote Development…", "", ShellAction::OpenConnectDialog));
     // app.whatsNew (whats-new/index.ts:21): the What's New dialog.
     register(cx, hidden_chain("app.whatsNew", "What's New", "", ShellAction::OpenWhatsNew));
     // gh's interactive sign-in (CliSignInDialog, the GithubConnectionGate
