@@ -6697,6 +6697,7 @@ dependencies = [
  "ide-index",
  "ide-language",
  "ide-lsp",
+ "ide-notebook",
  "ide-run",
  "ide-scaffold",
  "ide-sdk",

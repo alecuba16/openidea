@@ -14,6 +14,7 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 ide-core = { path = "../ide-core" }
 ide-dap = { path = "../ide-dap" }
 ide-gpui = { path = "../ide-gpui" }
+ide-notebook = { path = "../ide-notebook" }
 ide-db = { path = "../ide-db" }
 ide-docker = { path = "../ide-docker" }
 ide-index = { path = "../ide-index" }

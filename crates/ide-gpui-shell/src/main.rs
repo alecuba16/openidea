@@ -248,6 +248,10 @@ struct Shell {
     /// The last-chosen mode a new markdown tab starts in (layoutModes.ts
     /// fallback, openidea.markdown.defaultMode).
     markdown_layout_fallback: ide_gpui_shell::viewers::markdown::MarkdownLayout,
+    /// The mounted Notebook editor pane (jupyter.rs), shown in place of
+    /// the text editor while an .ipynb tab is active (NotebookEditor's
+    /// editor kind, fileKinds.ts). None on non-notebook tabs.
+    notebook_pane: Option<Entity<ide_gpui_shell::jupyter::NotebookPane>>,
     /// GearButton.tsx's menu (gearMenuItems): the rows the shell's
     /// registry can run today.
     gear_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
@@ -3671,6 +3675,7 @@ impl Shell {
             // (useLiveMarkdown's push; sync_markdown_pane feeds the pane
             // the doc text and remounts on tab switches).
             shell.sync_markdown_pane_shell(cx);
+            shell.sync_notebook_pane_shell(cx);
             cx.notify();
         })
         .detach();
@@ -14631,6 +14636,7 @@ impl Shell {
             status.caret = caret;
         }
         self.sync_markdown_pane_shell(cx);
+        self.sync_notebook_pane_shell(cx);
         self.refresh_status_document(cx);
         // openTab focuses the editor (controller.ts:1677-1678), so the
         // file that just opened owns the keystrokes; no pane open keeps
@@ -14673,6 +14679,7 @@ impl Shell {
                 }
                 self.hovered_tab = None;
                 cx.notify();
+                self.sync_notebook_pane_shell(cx);
                 self.refresh_status_document(cx);
             }
             Some(next) => {
@@ -15141,6 +15148,52 @@ impl Shell {
             // No markdown tab active (or its doc still loading): the
             // wrapper unmounts (matches isMarkdownPath, index.ts:169).
             _ => self.markdown_pane = None,
+        }
+    }
+
+    /// The Notebook editor's mount point (NotebookEditor's editor kind,
+    /// fileKinds.ts: the notebook kind wins over every viewer): an .ipynb
+    /// tab mounts the notebook pane in place of the text editor, any other
+    /// tab unmounts it. The Variables window follows the active notebook
+    /// (VariablesView's useNotebook, active-then-last).
+    fn sync_notebook_pane_shell(&mut self, cx: &mut Context<Self>) {
+        use ide_gpui_shell::jupyter::{self, JupyterVariablesTarget};
+        let active_path = self.active_editor_path(cx);
+        match active_path {
+            Some(path) if jupyter::is_notebook_path(&path) => {
+                let need_new = self.notebook_pane.as_ref().is_none_or(|pane| pane.read(cx).path() != path.as_path());
+                if need_new {
+                    let pane = cx.new(|cx| jupyter::NotebookPane::new(path.clone(), cx));
+                    // A finished execute (or a loaded snapshot) re-reports
+                    // to the Variables window through the same notify hop
+                    // the editor panes use (subscribe_pane's sync).
+                    cx.observe(&pane, |shell, _pane, cx| {
+                        shell.sync_notebook_pane_shell(cx);
+                    })
+                    .detach();
+                    self.notebook_pane = Some(pane);
+                }
+            }
+            _ => self.notebook_pane = None,
+        }
+        // The tool window follows: the active notebook's id when the pane
+        // settled, no target otherwise (the pane keeps its last notebook
+        // while its doc loads, matching existingNotebookSession).
+        if let Some(jupyter_window) = &self.jupyter_window {
+            let (target, idle) = match &self.notebook_pane {
+                Some(pane) => {
+                    let pane = pane.read(cx);
+                    match pane.notebook_id() {
+                        Some(id) => (
+                            JupyterVariablesTarget::Notebook { id, path: pane.path().to_path_buf() },
+                            pane.kernel_idle(),
+                        ),
+                        None => (JupyterVariablesTarget::None, false),
+                    }
+                }
+                None => (JupyterVariablesTarget::None, false),
+            };
+            jupyter_window.update(cx, |window, cx| window.set_target(target, idle, cx));
         }
     }
 
@@ -23337,6 +23390,14 @@ impl Render for Shell {
                             self.island(None).child(strip).child(kind).into_any_element()
                         }
                         None => match editor {
+                            // An .ipynb tab mounts the Notebook editor in
+                            // place of the text editor (NotebookEditor's
+                            // editor kind, fileKinds.ts).
+                            Some(pane) if self.notebook_pane.is_some() => {
+                                let strip = self.tab_strip(tabs, cx);
+                                let notebook = self.notebook_pane.clone().unwrap();
+                                self.island(None).child(strip).child(notebook).into_any_element()
+                            }
                             Some(pane) => {
                                 let strip = self.tab_strip(tabs, cx);
                                 // MarkdownEditor.tsx:253-285's split render: the
@@ -25214,6 +25275,7 @@ fn main() {
             run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             stripe_more_menu: None,
             markdown_pane: None,
+            notebook_pane: None,
             markdown_layout: ide_gpui_shell::viewers::markdown::MarkdownLayout::default(),
             markdown_layout_fallback: ide_gpui_shell::viewers::markdown::MarkdownLayout::default(),
             stripe_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
@@ -26199,6 +26261,7 @@ mod tests {
             run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             stripe_more_menu: None,
             markdown_pane: None,
+            notebook_pane: None,
             markdown_layout: ide_gpui_shell::viewers::markdown::MarkdownLayout::default(),
             markdown_layout_fallback: ide_gpui_shell::viewers::markdown::MarkdownLayout::default(),
             stripe_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),

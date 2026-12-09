@@ -13541,5 +13541,7 @@
   "lldb-dap (C, C++, Swift)": "lldb-dap（C、C++、Swift）",
   "php-debug (PHP)": "php-debug（PHP）",
   "rdbg (Ruby)": "rdbg（Ruby）",
-  "{count} changed pixel": "已更改 {count} 个像素"
+  "{count} changed pixel": "已更改 {count} 个像素",
+  "outputs hidden": "个输出已隐藏",
+  "outputs": "个输出"
 }
