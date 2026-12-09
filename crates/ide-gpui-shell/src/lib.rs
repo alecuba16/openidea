@@ -46,6 +46,7 @@ pub mod scratch;
 pub mod search_everywhere;
 pub mod settings;
 pub mod splits;
+pub mod ssh;
 pub mod structure;
 pub mod tab_strip;
 pub mod tabs;

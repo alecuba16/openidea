@@ -6118,11 +6118,14 @@ fn install_services_remote_data(cx: &App) {
     );
     register(cx, hidden_spec_when("remote.reconnect", "Reconnect to Remote Host", "remoteConnectionLost"));
 
-    // ssh.browseHost (ssh/index.ts:34): the Remote Host file browser;
-    // no SSH browsing surface in the shell (the askpass dialog is the
-    // only ssh surface, overlays/askpass.rs). ssh.startSession keeps
-    // its install_run row; ssh.askpass is a dialog host, not a
-    // user-invokable row (the queue is IdeEvent-driven).
+    // ssh.browseHost (ssh/index.ts:34): the Remote Host file browser
+    // over an SSH configuration. The Remote Host pane
+    // (deployment/mod.rs RemoteHostPane) lists deployment servers only;
+    // it needs the chooser rows of session_items plus
+    // FsConnection::Sftp { ssh: id } entries before this row can run
+    // real behaviour. ssh.startSession keeps its install_run row;
+    // ssh.askpass is a dialog host, not a user-invokable row (the queue
+    // is IdeEvent-driven).
     register(cx, hidden_spec("ssh.browseHost", "Browse SSH Host…"));
 
     // tools.promptInstall / tools.install / tools.languageServers
@@ -6502,7 +6505,10 @@ fn install_app_chrome(cx: &App) {
     );
     register(cx, hidden_spec_when("remote.reloadEnvironment", "Reload Environment", "projectOpen"));
 
-    // ssh.startSession (ssh/index.ts:22): no SSH terminal surface.
+    // ssh.startSession (ssh/index.ts:22): the port host has no
+    // sshOpenTerminal op (TS session.ts:66 calls sshOpenTerminal(id,
+    // cwd, cols, rows, attempt); inventing it needs sshd plumbing
+    // decisions), so the row stays inert.
     register(cx, hidden_spec_when("ssh.startSession", "Start SSH Session…", "projectOpen"));
 
     // deployment.* (deployment/actions.tsx): no deployment surface.

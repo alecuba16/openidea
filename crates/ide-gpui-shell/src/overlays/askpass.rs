@@ -96,6 +96,8 @@ pub enum AskpassEvent {
 }
 
 const PANEL_WIDTH: f32 = 440.0;
+/// The Confirm prompt's width (AskpassDialog.tsx: width={480}).
+const CONFIRM_WIDTH: f32 = 480.0;
 const BUTTON_HEIGHT: f32 = 26.0;
 
 /// The askpass queue the shell owns: prompts wait in order, the head is
@@ -354,7 +356,7 @@ impl Render for AskpassDialog {
 
         let panel = div()
             .id("askpass-panel")
-            .w(px(PANEL_WIDTH))
+            .w(px(if confirm { CONFIRM_WIDTH } else { PANEL_WIDTH }))
             .flex()
             .flex_col()
             .bg(theme.island())
