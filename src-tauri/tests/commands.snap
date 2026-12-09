@@ -117,6 +117,7 @@ agent_skills_set_mode                        always             project_host bin
 agent_stop_background                        always             project_host bindings async
 agent_subscribe                              always             project_host bindings sync
 agent_subscribe_mobile                       always             project_host bindings async
+agent_subscribe_all                          always             project_host bindings sync
 agent_swap_accepted_changes                  trusted            project_host bindings async
 agent_swarm_available                        always             project_host bindings sync
 agent_swarm_get                              always             project_host bindings sync
@@ -134,6 +135,8 @@ agent_unarchive                              always             project_host bin
 agent_unqueue                                always             project_host bindings sync
 agent_unsubscribe                            always             project_host bindings sync
 agent_workspace_observability                always             project_host bindings async
+||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
+agent_unsubscribe_all                        always             project_host bindings sync
 analysis_locate_duplicates                   always             project_host bindings async
 android_debug_start                          trusted            desktop      bindings async
 android_debug_stop                           trusted            desktop      bindings async
