@@ -25,6 +25,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub mod execute;
+pub use execute::ExecutePopup;
+
 /// Phases under "Lifecycle" (IDEA's default list, ide-build maven.rs LIFECYCLE).
 pub const LIFECYCLE: &[&str] =
     &["clean", "validate", "compile", "test", "package", "verify", "install", "site", "deploy"];
@@ -820,6 +823,14 @@ pub enum BuildToolEvent {
     /// Edit Configuration… of the selected saved configuration
     /// (contextMenu's run.editConfigs row, BuildToolView.tsx:412).
     EditConfig { id: String },
+    /// Open the Execute Maven Goal / Execute Gradle Task popup
+    /// (openExecute, index.ts:95), preselecting the row's project: the
+    /// pom (Maven) or the gradleProjectKey (Gradle).
+    ExecuteOpen { project: Option<String> },
+    /// A confirmed goals / tasks line runs in the project the popup
+    /// selected (executeBuildLine, runAnything.ts:95); the pane resolves
+    /// it to a mavenGoalConfig / gradleTaskConfig Launch.
+    ExecuteRun { line: String, project: String },
 }
 
 /// The sync state the banner shows, SyncState (store.ts:63-67).
@@ -857,6 +868,8 @@ pub struct BuildToolWindow {
     _settings_file: Option<PathBuf>,
     /// The opened project root (gradleChildren's `root`).
     project_root: Option<String>,
+    /// The Execute popup's recent command lines (readHistory, store.ts:175).
+    history: Vec<String>,
 }
 
 impl EventEmitter<BuildToolEvent> for BuildToolWindow {}
@@ -867,12 +880,18 @@ fn settings_file(root: &std::path::Path) -> PathBuf {
     root.join(".openidea").join("build-tools.json")
 }
 
-/// The on-disk settings shape (the TS localStorage JSON, one arm per tool).
+/// The on-disk settings shape (the TS localStorage JSON, one arm per tool)
+/// plus the Execute popup's recent lines (readHistory / pushHistory,
+/// store.ts:175-193, kept per root like the TS localStorage key).
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct BuildSettingsFile {
     maven: BuildSettings,
     #[serde(default)]
     gradle: BuildSettings,
+    #[serde(default)]
+    maven_history: Vec<String>,
+    #[serde(default)]
+    gradle_history: Vec<String>,
 }
 
 impl BuildToolWindow {
@@ -894,6 +913,7 @@ impl BuildToolWindow {
             _drain: None,
             _settings_file: None,
             project_root: None,
+            history: Vec::new(),
         };
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|window, cx| {
             window.theme = ide_gpui::platform::theme::theme(cx).clone();
@@ -907,6 +927,11 @@ impl BuildToolWindow {
 
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    /// The pane's tool (the TS `tool` prop), the Execute popup's arm.
+    pub fn tool(&self) -> BuildToolKind {
+        self.tool
     }
 
     /// The registry reads this for the toggle rows (maven.toggleOffline,
@@ -954,6 +979,10 @@ impl BuildToolWindow {
             self.settings = match tool {
                 BuildToolKind::Maven => saved.maven,
                 BuildToolKind::Gradle => saved.gradle,
+            };
+            self.history = match tool {
+                BuildToolKind::Maven => saved.maven_history,
+                BuildToolKind::Gradle => saved.gradle_history,
             };
         }
         let runtime = host.runtime.clone();
@@ -1203,7 +1232,64 @@ impl BuildToolWindow {
                 BuildToolKind::Maven => saved.maven = self.settings.clone(),
                 BuildToolKind::Gradle => saved.gradle = self.settings.clone(),
             }
+            match self.tool {
+                BuildToolKind::Maven => saved.maven_history = self.history.clone(),
+                BuildToolKind::Gradle => saved.gradle_history = self.history.clone(),
+            }
             let _ = std::fs::write(file, serde_json::to_string(&saved).unwrap_or_default());
+        }
+    }
+
+    /// The model the Execute popup completes against (useBuild's `model`).
+    pub fn execute_model(&self) -> Option<execute::Model> {
+        match (&self.state, self.tool) {
+            (ModelState::Loaded(model), BuildToolKind::Maven) => Some(execute::Model::Maven(Box::new(model.clone()))),
+            (ModelState::GradleLoaded(models), BuildToolKind::Gradle) => Some(execute::Model::Gradle(models.clone())),
+            _ => None,
+        }
+    }
+
+    /// The pane's recent command lines (readHistory).
+    pub fn execute_history(&self) -> &[String] {
+        &self.history
+    }
+
+    /// pushHistory (store.ts:185): the line first (once), capped at 20,
+    /// persisted with the settings file.
+    pub fn push_execute_history(&mut self, line: &str) {
+        let text = line.trim();
+        if text.is_empty() {
+            return;
+        }
+        self.history.retain(|h| h != text);
+        self.history.insert(0, text.to_string());
+        self.history.truncate(20);
+        self.persist_settings();
+    }
+
+    /// executeBuildLine (runAnything.ts:82): the goals / tasks of `line`
+    /// in `project` as a temporary run configuration; `None` when the
+    /// project is gone or the line parses to nothing.
+    pub fn execute_config(&self, line: &str, project: &str) -> Option<RunConfig> {
+        match (&self.state, self.tool) {
+            (ModelState::Loaded(maven), BuildToolKind::Maven) => {
+                let found = maven.projects.iter().find(|p| p.pom == project).or_else(|| maven.projects.first())?;
+                let goals = execute::parse_goal_line(line);
+                if goals.is_empty() {
+                    return None;
+                }
+                Some(maven_goal_config(found, &goals, maven, &self.settings))
+            }
+            (ModelState::GradleLoaded(models), BuildToolKind::Gradle) => {
+                let (build, found) = execute::gradle_project_for_key(models, Some(project))
+                    .or_else(|| models.first().and_then(|build| build.projects.first().map(|p| (build, p))))?;
+                let tasks = execute::parse_task_line(line);
+                if tasks.is_empty() {
+                    return None;
+                }
+                Some(gradle_task_config(build, found, &tasks, &self.settings))
+            }
+            _ => None,
         }
     }
 
@@ -1690,7 +1776,16 @@ impl BuildToolWindow {
                     })
                     .item(self.menu_run_action(tx, "Reload All Maven Projects", "maven.reload"))
                     .item(self.menu_run_action(tx, "Generate Sources and Update Folders", "maven.generateSources"))
-                    .item(self.menu_run_action(tx, "Execute Maven Goal…", "maven.executeGoal"))
+                    .item({
+                        let weak = cx.entity().downgrade();
+                        let project = project.pom.clone();
+                        PopupMenuItem::new(tx.tx("Execute Maven Goal…", &[])).on_click(move |_, _, cx| {
+                            weak.update(cx, |_, cx| {
+                                cx.emit(BuildToolEvent::ExecuteOpen { project: Some(project.clone()) })
+                            })
+                            .ok();
+                        })
+                    })
                     .item(self.menu_run_action(tx, "Analyze Dependencies…", "maven.analyzeDependencies"));
             }
             BuildNode::Dependencies { .. } => {
@@ -1713,7 +1808,7 @@ impl BuildToolWindow {
             }
             _ => {}
         }
-        if let Some(GradleNode::Project { project, .. }) = &gradle {
+        if let Some(GradleNode::Project { build, project, .. }) = &gradle {
             if let Some(file) = &project.build_file {
                 let weak = cx.entity().downgrade();
                 let root = self.project_root.clone().unwrap_or_default();
@@ -1730,7 +1825,16 @@ impl BuildToolWindow {
             }
             menu = menu
                 .item(self.menu_run_action(tx, "Reload Gradle Project", "gradle.reload"))
-                .item(self.menu_run_action(tx, "Execute Gradle Task…", "gradle.executeTask"))
+                .item({
+                    let weak = cx.entity().downgrade();
+                    let project_key = gradle_project_key(build, project);
+                    PopupMenuItem::new(tx.tx("Execute Gradle Task…", &[])).on_click(move |_, _, cx| {
+                        weak.update(cx, |_, cx| {
+                            cx.emit(BuildToolEvent::ExecuteOpen { project: Some(project_key.clone()) })
+                        })
+                        .ok();
+                    })
+                })
                 .item(self.menu_run_action(tx, "Analyze Dependencies…", "gradle.analyzeDependencies"));
         }
         menu
