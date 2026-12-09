@@ -32,6 +32,7 @@ pub mod new_project;
 pub mod notifications;
 pub mod nuget;
 pub mod overlays;
+pub mod package_actions;
 pub mod perf;
 pub mod plots_pane;
 pub mod ports;

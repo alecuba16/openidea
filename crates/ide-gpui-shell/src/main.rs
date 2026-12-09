@@ -186,6 +186,11 @@ struct Shell {
     run_anything: Option<Entity<RunAnythingOverlay>>,
     /// django.runManageTask's in-flight manage.py probe.
     _django_probe: Option<Task<()>>,
+    /// A package action's in-flight manifest probe (BL35).
+    _package_action_probe: Option<Task<()>>,
+    /// go.work.use's prompted module directory (promptInput's answer,
+    /// goActions.ts:73), consumed by the drain's re-entry.
+    go_work_use_directory: Option<String>,
     /// The deployment action's in-flight host work (coverage, transfer,
     /// compare, sync), so re-triggering replaces the previous task.
     _deploy_task: Option<Task<()>>,
@@ -5847,6 +5852,412 @@ impl Shell {
             Some(tx.tx("{what} is not available in this port yet", &[("what", what)])),
         );
         self.refresh_notifications(cx);
+    }
+
+    /// The package-manager dependency rows (BL35): npm.install,
+    /// python.installDependencies, go.mod.*/go.work.*, swift.package.*,
+    /// cocoapods.*, dart.pub*, flutter.*, xcode.*, php.composerInstall.
+    /// Each resolves its manifest near the active file (or the project
+    /// root) through the host's fs ops, builds the transient RunConfig
+    /// (package_actions.rs, the TS config builders' parity) and starts
+    /// it in the Run pane, TS's `startRun(config)`.
+    ///
+    /// go.work.use prompts for the directory first (promptInput,
+    /// goActions.ts:73). Honest gaps: npm's install-root workspace-member
+    /// walk (installRoot, npmInstall.ts:188) and the session's change
+    /// tracking stay out (the nearest package.json wins, TS's
+    /// single-project shape); the run-exit reload hooks TS chains
+    /// (loadConfigs, libraries.reload, refreshBsp) stay out, the port
+    /// reloads through its own run_configs flight.
+    fn run_package_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let active = self.ready_editor().and_then(|pane| pane.read(cx).path().to_str().map(str::to_string));
+        let Ok(project) = host.project(WindowRegistry::MAIN) else { return };
+        let root = project.root.clone();
+        let run_configs = {
+            let Some(run) = (if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None })
+            else {
+                return;
+            };
+            let selected = run.read(cx).selected_config_id();
+            let configs = run.read(cx).config_list();
+            (run, configs, selected)
+        };
+        // go.work.use's directory comes from the prompt overlay; the
+        // confirm re-enters this drain with the answer stashed.
+        if id == "go.work.use" && self.go_work_use_directory.is_none() {
+            let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+            let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::text(
+                tx.tx("Add Directory to Go Workspace…", &[]).to_string(),
+                Some(tx.tx("Module directory", &[]).to_string()),
+                "./".to_string(),
+            );
+            spec.placeholder =
+                Some(tx.tx("Path relative to go.work, or an absolute directory containing go.mod", &[]).to_string());
+            let id = id.to_string();
+            self.open_prompt(
+                spec,
+                move |shell, result, window, cx| {
+                    let directory = result.value.trim().to_string();
+                    if directory.is_empty() {
+                        return;
+                    }
+                    shell.go_work_use_directory = Some(directory);
+                    shell.run_package_action(&id, window, cx);
+                },
+                |_shell, _window, _cx| {},
+                window,
+                cx,
+            );
+            return;
+        }
+        let directory = self.go_work_use_directory.take();
+        let id = id.to_string();
+        let probe = cx.spawn_in(window, async move |this, cx| {
+            let decision = runtime
+                .spawn(async move {
+                    Self::package_action_config(
+                        &host,
+                        &id,
+                        active.as_deref(),
+                        &root,
+                        &run_configs.1,
+                        run_configs.2.as_deref(),
+                        directory.as_deref(),
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or(Ok(None));
+            let _ = this.update_in(cx, move |shell: &mut Shell, window, cx| {
+                let config = match decision {
+                    Ok(config) => config,
+                    Err(title) => {
+                        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                        ide_gpui_shell::notifications::notify(
+                            ide_gpui_shell::notifications::NotificationLevel::Info,
+                            &tx.tx(title, &[]),
+                            None,
+                        );
+                        shell.refresh_notifications(cx);
+                        return;
+                    }
+                };
+                let Some(config) = config else { return };
+                shell.show_bottom_window(BottomWindow::Run, window, cx);
+                run_configs.0.update(cx, |pane, cx| pane.run_temporary(config, window, cx));
+            });
+        });
+        self._package_action_probe = Some(probe);
+    }
+
+    /// The manifest resolution + RunConfig of a package action
+    /// (run_package_action's host half, off the render thread). `Err`
+    /// names a catalog key to notify with, `None` stays silent, TS's
+    /// `if (!config) return` (notifyInstallFailure's titles are plain
+    /// strings in TS, so the silent path keeps the port honest).
+    async fn package_action_config(
+        host: &Arc<ide_host::Host>,
+        id: &str,
+        active: Option<&str>,
+        root: &Path,
+        configs: &[ide_run::RunConfig],
+        selected_id: Option<&str>,
+        directory: Option<&str>,
+    ) -> Result<Option<ide_run::RunConfig>, &'static str> {
+        use ide_gpui_shell::package_actions as pkg;
+        let active_path = active.map(Path::new);
+        // The folder of the active file, the root without one.
+        let dir_of = || -> PathBuf {
+            active_path
+                .and_then(|p| p.parent())
+                .filter(|d| d.starts_with(root))
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| root.to_path_buf())
+        };
+        // fsEntryKind's "file".
+        async fn is_file(host: &ide_host::Host, path: PathBuf) -> bool {
+            ide_host::ops::fs::fs_entry_kind(host, path).await.map(|k| k == ide_vfs::EntryKind::File).unwrap_or(false)
+        }
+        // fsReadDir's file names.
+        async fn file_names(host: &ide_host::Host, dir: &Path) -> Vec<String> {
+            ide_host::ops::fs::fs_read_dir(host, WindowRegistry::MAIN, dir.to_path_buf())
+                .await
+                .map(|entries| {
+                    entries
+                        .into_iter()
+                        .filter(|e| {
+                            e.kind == ide_vfs::EntryKind::File || e.target_kind == Some(ide_vfs::EntryKind::File)
+                        })
+                        .map(|e| e.name)
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+        match id {
+            // installForActive (npmInstall.ts:348): the nearest
+            // package.json at or above the active file, the root's.
+            "npm.install" => {
+                let mut dir = dir_of();
+                loop {
+                    if is_file(host, dir.join("package.json")).await {
+                        break;
+                    }
+                    if dir == *root {
+                        break;
+                    }
+                    dir = dir.parent().map(Path::to_path_buf).unwrap_or_else(|| root.to_path_buf());
+                }
+                let pkg_text =
+                    ide_host::ops::fs::fs_read_text(host, WindowRegistry::MAIN, dir.join("package.json")).await.ok();
+                let lockfiles = file_names(host, &dir).await;
+                let lockfiles: Vec<&str> = lockfiles.iter().map(String::as_str).collect();
+                let inner = host.clone();
+                let configured = host
+                    .runtime
+                    .spawn_blocking(move || ide_host::ops::project::settings_get(&inner, WindowRegistry::MAIN))
+                    .await
+                    .map(|s| s.languages.node.package_manager)
+                    .unwrap_or_default();
+                let pm = ide_gpui_shell::gutter::script_package_manager(pkg_text.as_deref(), &lockfiles, &configured);
+                Ok(Some(pkg::npm_install_config(&dir, &pm)))
+            }
+            // installPython (installDependencies.ts:120): the nearest
+            // pyproject.toml / Pipfile / requirements.txt.
+            "python.installDependencies" => {
+                let mut dir = dir_of();
+                let manifest = loop {
+                    let names = file_names(host, &dir).await;
+                    if let Some(found) = ["pyproject.toml", "Pipfile", "requirements.txt"]
+                        .into_iter()
+                        .find(|n| names.iter().any(|f| f == n))
+                    {
+                        break dir.join(found);
+                    }
+                    if dir == *root {
+                        return Ok(None);
+                    }
+                    dir = dir.parent().map(Path::to_path_buf).unwrap_or_else(|| root.to_path_buf());
+                };
+                let manifest_dir = manifest.parent().map(Path::to_path_buf).unwrap_or_else(|| root.to_path_buf());
+                let files = file_names(host, &manifest_dir).await;
+                let pyproject =
+                    ide_host::ops::fs::fs_read_text(host, WindowRegistry::MAIN, manifest_dir.join("pyproject.toml"))
+                        .await
+                        .ok();
+                // pythonTarget (installDependencies.ts:110): the host's
+                // interpreter, pip beside it, else uv pip.
+                let python =
+                    ide_host::ops::sdk::sdk_python_effective(host, WindowRegistry::MAIN, Some(manifest.clone()))
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
+                let mut pip = true;
+                if let Some(bin) = Path::new(&python).parent() {
+                    pip = false;
+                    for name in ["pip", "pip3", "pip.exe"] {
+                        if is_file(host, bin.join(name)).await {
+                            pip = true;
+                            break;
+                        }
+                    }
+                }
+                let config = pkg::python_install_config(&manifest, &files, pyproject.as_deref(), &python, pip);
+                if config.is_none() {
+                    return Err("Nothing to install");
+                }
+                Ok(config)
+            }
+            // goModuleCommand (goActions.ts:22): the go.mod/go.work at
+            // the active path, else the root's.
+            "go.mod.tidy" | "go.mod.download" | "go.work.sync" | "go.work.use" => {
+                let operation = id.rsplit('.').next().unwrap_or("");
+                let module = matches!(operation, "tidy" | "download");
+                let manifest_name = if module { "go.mod" } else { "go.work" };
+                let manifest = active_path
+                    .filter(|p| p.file_name().is_some_and(|n| n == manifest_name))
+                    .map(Path::to_path_buf)
+                    .or_else(|| root.join(manifest_name).is_file().then(|| root.join(manifest_name)));
+                let Some(manifest) = manifest else { return Ok(None) };
+                Ok(pkg::go_module_config(operation, &manifest, directory))
+            }
+            // swiftPackageManifest (swiftpmActions.ts:36).
+            "swift.package.resolve" | "swift.package.update" => {
+                let operation = id.rsplit('.').next().unwrap_or("");
+                let manifest = active_path
+                    .filter(|p| p.file_name().is_some_and(|n| n == "Package.swift"))
+                    .map(Path::to_path_buf)
+                    .or_else(|| root.join("Package.swift").is_file().then(|| root.join("Package.swift")));
+                let Some(manifest) = manifest else { return Err("No Package.swift found") };
+                Ok(pkg::swift_package_config(operation, &manifest))
+            }
+            // runPod (cocoapodsActions.ts:140): the Podfile at the
+            // active path, else the root's; `pod` from
+            // sdk_locate_tools, the PATH's when it is missing.
+            "cocoapods.install" | "cocoapods.update" => {
+                let operation = id.strip_prefix("cocoapods.").unwrap_or("");
+                let podfile = active_path
+                    .filter(|p| p.file_name().is_some_and(|n| n == "Podfile"))
+                    .map(Path::to_path_buf)
+                    .or_else(|| root.join("Podfile").is_file().then(|| root.join("Podfile")));
+                let Some(podfile) = podfile else { return Err("No Podfile found") };
+                let near = podfile.parent().map(Path::to_path_buf).unwrap_or_else(|| root.to_path_buf());
+                let pod =
+                    ide_host::ops::sdk::sdk_locate_tools(host, WindowRegistry::MAIN, vec!["pod".into()], Some(near))
+                        .await
+                        .ok()
+                        .and_then(|tools| tools.tools.into_iter().find(|t| t.name == "pod"))
+                        .and_then(|t| t.path)
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "pod".into());
+                Ok(pkg::pod_config(operation, &podfile, &pod))
+            }
+            // runForActive (pubspec.ts:149): the nearest pubspec.yaml
+            // decides flutter vs dart (inspect's `sdk: flutter`);
+            // doctor runs in the root.
+            "dart.pubGet" | "dart.pubUpgrade" | "dart.pubOutdated" | "flutter.doctor" => {
+                let args: Vec<&str> = match id {
+                    "dart.pubGet" => vec!["pub", "get"],
+                    "dart.pubUpgrade" => vec!["pub", "upgrade"],
+                    "dart.pubOutdated" => vec!["pub", "outdated"],
+                    _ => vec!["doctor"],
+                };
+                let dir = if id == "flutter.doctor" {
+                    root.to_path_buf()
+                } else {
+                    let mut dir = dir_of();
+                    loop {
+                        if is_file(host, dir.join("pubspec.yaml")).await {
+                            break;
+                        }
+                        if dir == *root {
+                            break;
+                        }
+                        dir = dir.parent().map(Path::to_path_buf).unwrap_or_else(|| root.to_path_buf());
+                    }
+                    dir
+                };
+                let pubspec =
+                    ide_host::ops::fs::fs_read_text(host, WindowRegistry::MAIN, dir.join("pubspec.yaml")).await.ok();
+                let flutter =
+                    pubspec.as_deref().is_some_and(|t| t.lines().any(|l| l.trim_start().starts_with("sdk: flutter")));
+                Ok(Some(pkg::dart_command_config(&dir, flutter, &args)))
+            }
+            // build (flutterBuild.ts:90) in flutterPackage's dir.
+            "flutter.build.apk" | "flutter.build.aab" | "flutter.build.ios" | "flutter.build.web" => {
+                let target = match id {
+                    "flutter.build.apk" => "apk",
+                    "flutter.build.aab" => "appbundle",
+                    "flutter.build.ios" => "ios",
+                    _ => "web",
+                };
+                let dir = pkg::flutter_package_dir(configs, selected_id, root);
+                Ok(Some(pkg::dart_command_config(&dir, true, &["build", target])))
+            }
+            // openInXcode (flutterBuild.ts:95): the Runner container
+            // that exists, `open -a Xcode`; the unconfigured iOS module
+            // gets the `flutter build ios --config-only` pre-run.
+            "flutter.xcode.open" => {
+                let dir = pkg::flutter_package_dir(configs, selected_id, root);
+                let mut project: Option<&'static str> = None;
+                for candidate in pkg::FLUTTER_XCODE_PROJECTS {
+                    if is_file(host, dir.join(candidate)).await {
+                        project = Some(candidate);
+                        break;
+                    }
+                }
+                let Some(project) = project else { return Err("No Xcode project found") };
+                if project.starts_with("ios/") && !is_file(host, dir.join("ios/Flutter/Generated.xcconfig")).await {
+                    return Ok(Some(pkg::flutter_command_config(
+                        &dir,
+                        "flutter",
+                        &["build", "ios", "--config-only"],
+                        "flutter build ios --config-only",
+                    )));
+                }
+                Ok(Some(pkg::flutter_command_config(&dir, "open", &["-a", "Xcode", project], "Open in Xcode")))
+            }
+            // openInAndroidStudio (flutterBuild.ts:113).
+            "flutter.androidstudio.open" => {
+                let dir = pkg::flutter_package_dir(configs, selected_id, root);
+                if !dir.join("android").is_dir() {
+                    return Err("No Android module found");
+                }
+                Ok(Some(pkg::flutter_command_config(
+                    &dir,
+                    "open",
+                    &["-a", "Android Studio", "android"],
+                    "Open in Android Studio",
+                )))
+            }
+            // cleanBuildFolder (xcodeClean.ts:124) of the selected
+            // xcode configuration (xcodeConfigFor), the xcode-clean
+            // kind the host's prepare fills in.
+            "xcode.cleanBuildFolder" => {
+                Ok(pkg::xcode_target_config(configs, selected_id, None).map(|c| pkg::xcode_clean_config(&c)))
+            }
+            // deleteDerivedData (xcodeClean.ts:68) needs the confirm
+            // dialog over the host's xcode_derived_data listing and the
+            // sourcekit-lsp restart of xcode_delete_derived_data: the
+            // pane surface for that flow stays a gap, the arm stays
+            // silent (the registration's comment names it).
+            "xcode.deleteDerivedData" => Ok(None),
+            // regenerateFor (xcodeFiles.ts:56): the spec at the active
+            // file, else the host's xcode_file_sync finds it above.
+            "xcode.regenerateProject" => {
+                let tool_at = |p: &Path| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .filter(|n| *n == "project.yml" || *n == "Project.swift")
+                        .map(|n| if n == "Project.swift" { "tuist" } else { "xcodegen" })
+                };
+                if let Some(tool) = active_path.and_then(tool_at) {
+                    let dir = active_path.and_then(|p| p.parent()).unwrap_or(root);
+                    return Ok(Some(pkg::xcode_regenerate_config(dir, tool)));
+                }
+                let near = active_path
+                    .and_then(|p| p.parent())
+                    .map(|d| d.join("_.swift"))
+                    .unwrap_or_else(|| root.join("_.swift"));
+                let sync = ide_host::ops::xcode_files::xcode_file_sync(host, WindowRegistry::MAIN, vec![], vec![near])
+                    .await
+                    .ok()
+                    .flatten();
+                Ok(sync.and_then(|s| match s {
+                    ide_host::ops::xcode_files::XcodeFileSync::Generated { dir, tool } => {
+                        Some(pkg::xcode_regenerate_config(&dir, &tool))
+                    }
+                    _ => None,
+                }))
+            }
+            // install (composerInstall.ts:133): the composer.json at
+            // the active path, else the host's composer state root,
+            // the project root without one.
+            "php.composerInstall" => {
+                let dir = active_path
+                    .filter(|p| p.file_name().is_some_and(|n| n == "composer.json"))
+                    .and_then(|p| p.parent())
+                    .map(Path::to_path_buf);
+                let dir = match dir {
+                    Some(dir) => dir,
+                    None => ide_host::ops::sdk::sdk_php_composer_install(
+                        host,
+                        WindowRegistry::MAIN,
+                        active.map(str::to_string).map(PathBuf::from).unwrap_or_else(|| root.to_path_buf()),
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|s| PathBuf::from(s.root.display().to_string()))
+                    .unwrap_or_else(|| root.to_path_buf()),
+                };
+                Ok(Some(pkg::composer_install_config(&dir)))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// NavBarPopup.tsx (navigate.navigationBar): the breadcrumbs popup
@@ -23985,6 +24396,7 @@ impl Shell {
             // and the toggles, the shell owns activation, launches, file
             // opens and the honest notices for rows with no shell surface.
             A::BuildToolAction { id } => self.run_build_tool_action(&id, window, cx),
+            A::PackageAction { id } => self.run_package_action(&id, window, cx),
             A::ActivateEndpoints => self.activate_right_window_on(RightWindow::Endpoints, window, cx),
             A::ActivatePlots => self.activate_right_window_on(RightWindow::Plots, window, cx),
             A::RefreshEndpoints => {
@@ -29167,6 +29579,8 @@ fn main() {
                         search_everywhere: None,
                         run_anything: None,
             _django_probe: None,
+            _package_action_probe: None,
+            go_work_use_directory: None,
             _deploy_task: None,
             sync_dialog: None,
                         execute_popup: None,
@@ -30196,6 +30610,8 @@ mod tests {
             search_everywhere: None,
             run_anything: None,
             _django_probe: None,
+            _package_action_probe: None,
+            go_work_use_directory: None,
             _deploy_task: None,
             sync_dialog: None,
             execute_popup: None,
