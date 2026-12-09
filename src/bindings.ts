@@ -16976,6 +16976,11 @@ export type RunSettings = {
 	showOnStart?: boolean,
 	/**  New Run/Debug tabs start pinned: a later run doesn't take their place once finished. */
 	pinTabs?: boolean,
+	/**
+	 *  Configurations pinned to the top of the chooser, in pin order
+	 *  (store.ts PINNED_KEY, kept per project).
+	 */
+	pinnedConfigs?: string[],
 	/**  Grace period between interrupt and kill when stopping a process. */
 	terminationTimeoutMs?: number,
 };
