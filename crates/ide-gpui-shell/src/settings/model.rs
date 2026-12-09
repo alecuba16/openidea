@@ -325,11 +325,15 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::AgentPlugins, "Agent Plugins"),
         (PageId::FileColors, "File Colors"),
         (PageId::ScopesPage, "Scopes"),
-        // The Build group (execution.tsx:194 orders Compiler before CMake,
-        // Toolchains between them) and its sub-pages.
+        // execution.tsx orders the Build group: Compiler 355,
+        // Toolchains 356.5, CMake 357, Gradle 358, Maven 359, Console 360,
+        // Debugger 361, its Data Views 362-1 and Stepping 362-2,
+        // Python Debugger 362, Run/Debug 363, Run Targets 364.
         (PageId::BuildCompiler, "Compiler"),
-        (PageId::BuildCmake, "CMake"),
         (PageId::BuildToolchains, "Toolchains"),
+        (PageId::BuildCmake, "CMake"),
+        (PageId::BuildGradle, "Gradle"),
+        (PageId::BuildMaven, "Maven"),
         (PageId::BuildConsole, "Console"),
         (PageId::BuildDebugger, "Debugger"),
         (PageId::BuildDebuggerDataViews, "Data Views"),
@@ -337,10 +341,7 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::BuildPythonDebugger, "Python Debugger"),
         (PageId::BuildRun, "Run/Debug"),
         (PageId::BuildRunTargets, "Run Targets"),
-        // The TS Build group's Gradle / Maven (order 356.5 / 358, after
-        // Toolchains) and Deployment (order 365) with its Options subpage.
-        (PageId::BuildGradle, "Gradle"),
-        (PageId::BuildMaven, "Maven"),
+        // Deployment (order 365) with its Options subpage (deployment.ts).
         (PageId::BuildDeployment, "Deployment"),
         (PageId::BuildDeploymentOptions, "Options"),
         // The Tools group's pages (tools.tsx orders 590-605).
@@ -4623,13 +4624,32 @@ mod tests {
         assert_eq!(all[24], (PageId::Java, "Java"));
         assert_eq!(all[25], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
         assert_eq!(all[26], (PageId::Go, "Go"));
+        assert_eq!(all[27], (PageId::AgentsMemory, "Agent Memory"));
+        assert_eq!(all[28], (PageId::AgentsSkills, "Agent Skills"));
+        assert_eq!(all[29], (PageId::AgentsAutomations, "Automations"));
+        assert_eq!(all[30], (PageId::AgentRegistry, "Agent Registry"));
+        assert_eq!(all[31], (PageId::AgentPlugins, "Agent Plugins"));
         assert_eq!(all[32], (PageId::FileColors, "File Colors"));
         assert_eq!(all[33], (PageId::ScopesPage, "Scopes"));
-        assert_eq!(all[43], (PageId::BuildRunTargets, "Run Targets"));
-        assert_eq!(all[44], (PageId::BuildGradle, "Gradle"));
-        assert_eq!(all[45], (PageId::BuildMaven, "Maven"));
+        // The Build group in execution.tsx order: Compiler 355,
+        // Toolchains 356.5, CMake 357, Gradle 358, Maven 359, Console 360,
+        // Debugger 361 with its subpages, Python Debugger 362, Run/Debug
+        // 363, Run Targets 364, then Deployment 365 (deployment.ts).
+        assert_eq!(all[34], (PageId::BuildCompiler, "Compiler"));
+        assert_eq!(all[35], (PageId::BuildToolchains, "Toolchains"));
+        assert_eq!(all[36], (PageId::BuildCmake, "CMake"));
+        assert_eq!(all[37], (PageId::BuildGradle, "Gradle"));
+        assert_eq!(all[38], (PageId::BuildMaven, "Maven"));
+        assert_eq!(all[39], (PageId::BuildConsole, "Console"));
+        assert_eq!(all[40], (PageId::BuildDebugger, "Debugger"));
+        assert_eq!(all[41], (PageId::BuildDebuggerDataViews, "Data Views"));
+        assert_eq!(all[42], (PageId::BuildDebuggerStepping, "Stepping"));
+        assert_eq!(all[43], (PageId::BuildPythonDebugger, "Python Debugger"));
+        assert_eq!(all[44], (PageId::BuildRun, "Run/Debug"));
+        assert_eq!(all[45], (PageId::BuildRunTargets, "Run Targets"));
         assert_eq!(all[46], (PageId::BuildDeployment, "Deployment"));
         assert_eq!(all[47], (PageId::BuildDeploymentOptions, "Options"));
+        // The Tools group (tools.tsx orders 590-605) and the VCS tail.
         assert_eq!(all[48], (PageId::ToolsActionsOnSave, "Actions on Save"));
         assert_eq!(all[49], (PageId::ToolsDownloadSources, "Download Mirrors"));
         assert_eq!(all[50], (PageId::ToolsExternalTools, "External Tools"));
@@ -4637,21 +4657,20 @@ mod tests {
         assert_eq!(all[52], (PageId::ToolsRemoteDevelopment, "Remote Development"));
         assert_eq!(all[53], (PageId::ToolsSshConfigurations, "SSH Configurations"));
         assert_eq!(all[54], (PageId::VcsShelf, "Shelf"));
+        assert_eq!(all[55], (PageId::VcsIssueNavigation, "Issue Navigation"));
+        assert_eq!(all[56], (PageId::VcsMappings, "Directory Mappings"));
+        assert_eq!(all[57], (PageId::EditorFileEncodings, "File Encodings"));
+        assert_eq!(all[58], (PageId::Git, "Git"));
         assert_eq!(all[62], (PageId::VcsSvn, "Subversion"));
-        assert_eq!(all[27], (PageId::AgentsMemory, "Agent Memory"));
-        assert_eq!(all[28], (PageId::AgentsSkills, "Agent Skills"));
-        assert_eq!(all[29], (PageId::AgentsAutomations, "Automations"));
-        assert_eq!(all[30], (PageId::AgentRegistry, "Agent Registry"));
-        assert_eq!(all[31], (PageId::AgentPlugins, "Agent Plugins"));
         // The W10-B pages: language/formatter pages in languages.tsx order,
         // then Code Style, Other File Types and the 94 language pages.
-        assert_eq!(all[53], (PageId::Flutter, "Flutter"));
-        assert_eq!(all[67], (PageId::TypeScript, "TypeScript"));
-        assert_eq!(all[68], (PageId::Zig, "Zig"));
-        assert_eq!(all[69], (PageId::EditorCodeStyle, "Code Style"));
-        assert_eq!(all[70], (PageId::EditorCodeStyleOther, "Other File Types"));
-        assert_eq!(all[71], (PageId::CodeStyleLanguage(0), "Arduino"));
-        assert_eq!(all[164], (PageId::CodeStyleLanguage(93), "Zig"));
+        assert_eq!(all[63], (PageId::Flutter, "Flutter"));
+        assert_eq!(all[77], (PageId::TypeScript, "TypeScript"));
+        assert_eq!(all[78], (PageId::Zig, "Zig"));
+        assert_eq!(all[79], (PageId::EditorCodeStyle, "Code Style"));
+        assert_eq!(all[80], (PageId::EditorCodeStyleOther, "Other File Types"));
+        assert_eq!(all[81], (PageId::CodeStyleLanguage(0), "Arduino"));
+        assert_eq!(all[174], (PageId::CodeStyleLanguage(93), "Zig"));
 
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");

@@ -2024,7 +2024,10 @@ mod tests {
         assert_eq!(fix_default_server(&servers, "a", &groups), "a");
         assert_eq!(fix_default_server(&servers, "gone", &groups), "a");
         assert_eq!(fix_default_server(&servers, "g", &groups), "g");
-        assert_eq!(fix_default_server(&[], "g", &groups), "");
+        // deploymentModel.ts:109-110: a group id stays (groups count as
+        // valid defaults), an unknown id falls back to the first server.
+        assert_eq!(fix_default_server(&[], "g", &groups), "g");
+        assert_eq!(fix_default_server(&[], "gone", &groups), "");
     }
 
     #[test]
@@ -2042,7 +2045,9 @@ mod tests {
             DeploymentServer { id: "1".into(), name: "Server 1".into(), ..Default::default() },
             DeploymentServer { id: "2".into(), name: "Server 3".into(), ..Default::default() },
         ];
-        assert_eq!(next_server_name(&servers), "Server 2");
+        // deploymentModel.ts:43-48 starts at len+1 and only skips numbers
+        // that are taken, so ["Server 1", "Server 3"] yields "Server 4".
+        assert_eq!(next_server_name(&servers), "Server 4");
         assert_eq!(next_server_name(&[]), "Server 1");
     }
 
