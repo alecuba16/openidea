@@ -29,6 +29,9 @@ pub enum TabKind {
     /// port; its key is fixed (`agent:new`, model.ts:11), so the kind carries
     /// no data.
     AgentHome,
+    /// A terminal moved to the editor (terminal.moveToEditor,
+    /// index.ts:192): the session id is the tab's data.
+    Terminal { id: String },
 }
 
 impl TabKind {
@@ -39,6 +42,7 @@ impl TabKind {
     pub const BRANCH_COMPARISON_SCHEME: &'static str = "branchcomparison://";
     pub const AGENT_CHANGES_SCHEME: &'static str = "agentchanges://";
     pub const AGENT_HOME_SCHEME: &'static str = "agenthome://new";
+    pub const TERMINAL_SCHEME: &'static str = "terminal:";
 
     /// The kind a tab key encodes. `sessionKey` is `agent:{task}`
     /// (agents/model.ts:36) but that collides with the tab-key grammar
@@ -74,6 +78,11 @@ impl TabKind {
         if s == Self::AGENT_HOME_SCHEME {
             return Some(TabKind::AgentHome);
         }
+        if let Some(id) = s.strip_prefix(Self::TERMINAL_SCHEME)
+            && !id.is_empty()
+        {
+            return Some(TabKind::Terminal { id: id.to_owned() });
+        }
         None
     }
 
@@ -96,6 +105,7 @@ impl TabKind {
             }
             TabKind::AgentChanges { task } => Some(PathBuf::from(format!("{}{task}", Self::AGENT_CHANGES_SCHEME))),
             TabKind::AgentHome => Some(PathBuf::from(Self::AGENT_HOME_SCHEME)),
+            TabKind::Terminal { id } => Some(PathBuf::from(format!("{}{id}", Self::TERMINAL_SCHEME))),
         }
     }
 }
@@ -147,6 +157,13 @@ fn unescape_field(field: &str) -> Option<String> {
 /// live task title (`data.title` fallback chain resolves there).
 pub fn tab_label(entry: &TabEntry) -> String {
     let s = entry.path.to_string_lossy();
+    if let Some(id) = s.strip_prefix(TabKind::TERMINAL_SCHEME)
+        && !id.is_empty()
+    {
+        // moveToEditor's tab title: "Terminal {id}" (TerminalEditor's
+        // own header names the moved tab by its session).
+        return format!("Terminal {id}");
+    }
     if let Some(task) = s.strip_prefix(TabKind::AGENTS_SCHEME) {
         return if task.is_empty() { "Agent Task".to_owned() } else { task.to_owned() };
     }

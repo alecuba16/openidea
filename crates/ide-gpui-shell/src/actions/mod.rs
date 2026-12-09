@@ -151,8 +151,11 @@ pub enum ShellAction {
     /// with a new session in the source tab's cwd; the shell's pane is a
     /// flat session list (no GroupLayout yet), so the split honestly
     /// opens the new session as a sibling tab instead, the gap named at
-    /// the registration.
+    /// the registration. `true` = down.
     TerminalSplit(bool),
+    /// terminal.moveToEditor (terminal/index.ts:192): the active session
+    /// re-parents into an editor tab.
+    TerminalMoveToEditor,
     /// terminal.splitAndMoveRight / terminal.splitAndMoveDown
     /// (terminal/index.ts:342/349): true split-and-move needs the same
     /// GroupLayout; registered inert with the gap named.
@@ -1015,6 +1018,36 @@ pub enum ShellAction {
     /// window.toggleFullScreen (sharedWindowActions.ts:25): the OS
     /// fullscreen toggle on this window.
     WindowToggleFullScreen,
+    /// The editor split family (actions.ts:2018-2095): direction + move.
+    /// `SplitRight`/`SplitDown` carry the TS "row"/"column" dir.
+    EditorSplit {
+        down: bool,
+    },
+    /// Split and Move (actions.ts:1040): split, then the active tab moves.
+    EditorSplitAndMove {
+        down: bool,
+    },
+    /// Go to Next/Previous Splitter (actions.ts:2036-2047), controller.ts:1844.
+    EditorGotoSplitter {
+        forward: bool,
+    },
+    /// Move to Opposite Group (actions.ts:2049).
+    EditorMoveToOpposite,
+    /// Open in Opposite Group (actions.ts:2086).
+    EditorOpenInOpposite,
+    /// Unsplit (actions.ts:2060): remove the active group.
+    EditorUnsplit,
+    /// Unsplit All (actions.ts:2070).
+    EditorUnsplitAll,
+    /// Change Splitter Orientation (actions.ts:2077).
+    EditorChangeOrientation,
+    /// Maximize Editor / Normalize Splits (actions.ts:2081).
+    EditorMaximizeInSplit,
+    /// view.toggleZenMode (zenMode.ts:61): distraction free + fullscreen
+    /// together, or both off.
+    ToggleZenMode,
+    /// editor.toggleZen (distractionFree.ts:99-108): distraction free alone.
+    ToggleDistractionFree,
     /// window.nextTab / window.previousTab (windows.ts:672/:679): cycle
     /// editor tabs, the same route editor.nextTab/prevTab take.
     WindowNextTab(bool),
@@ -2444,24 +2477,104 @@ fn install_editor_parity(cx: &App) {
     ] {
         register(cx, hidden_spec_when(id, title, when));
     }
-    // Splits (actions.ts:1905-1980): the port owns one editor pane, no
-    // splitter tree exists (editorSplit publishes false).
-    for (id, title, when) in [
-        ("editor.splitRight", "Split Right", "editorTabsOpen"),
-        ("editor.splitDown", "Split Down", "editorTabsOpen"),
-        ("editor.splitAndMoveRight", "Split and Move Right", TABS_WHEN),
-        ("editor.splitAndMoveDown", "Split and Move Down", TABS_WHEN),
-        ("editor.nextSplitter", "Go to Next Splitter", "editorSplit"),
-        ("editor.prevSplitter", "Go to Previous Splitter", "editorSplit"),
-        ("editor.moveToOppositeGroup", "Move to Opposite Group", "editorSplit"),
-        ("editor.openInOppositeGroup", "Open in Opposite Group", TABS_WHEN),
-        ("editor.unsplit", "Unsplit", "editorSplit"),
-        ("editor.unsplitAll", "Unsplit All", "editorSplit"),
-        ("editor.changeSplitOrientation", "Change Splitter Orientation", "editorSplit"),
-        ("editor.maximizeInSplit", "Maximize Editor / Normalize Splits", "editorSplit"),
-    ] {
-        register(cx, hidden_spec_when(id, title, when));
-    }
+    // Splits (actions.ts:1905-1980): the GroupLayout surface (splits.rs)
+    // backs the family; editorSplit publishes the real state.
+    register(
+        cx,
+        spec(
+            "editor.splitRight",
+            "Split Right",
+            Some("editorTabsOpen"),
+            None,
+            ShellAction::EditorSplit { down: false },
+        ),
+    );
+    register(
+        cx,
+        spec("editor.splitDown", "Split Down", Some("editorTabsOpen"), None, ShellAction::EditorSplit { down: true }),
+    );
+    register(
+        cx,
+        spec(
+            "editor.splitAndMoveRight",
+            "Split and Move Right",
+            Some(TABS_WHEN),
+            None,
+            ShellAction::EditorSplitAndMove { down: false },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.splitAndMoveDown",
+            "Split and Move Down",
+            Some(TABS_WHEN),
+            None,
+            ShellAction::EditorSplitAndMove { down: true },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.nextSplitter",
+            "Go to Next Splitter",
+            Some("editorSplit"),
+            None,
+            ShellAction::EditorGotoSplitter { forward: true },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.prevSplitter",
+            "Go to Previous Splitter",
+            Some("editorSplit"),
+            None,
+            ShellAction::EditorGotoSplitter { forward: false },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.moveToOppositeGroup",
+            "Move to Opposite Group",
+            Some("editorSplit"),
+            None,
+            ShellAction::EditorMoveToOpposite,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.openInOppositeGroup",
+            "Open in Opposite Group",
+            Some(TABS_WHEN),
+            None,
+            ShellAction::EditorOpenInOpposite,
+        ),
+    );
+    register(cx, spec("editor.unsplit", "Unsplit", Some("editorSplit"), None, ShellAction::EditorUnsplit));
+    register(cx, spec("editor.unsplitAll", "Unsplit All", Some("editorSplit"), None, ShellAction::EditorUnsplitAll));
+    register(
+        cx,
+        spec(
+            "editor.changeSplitOrientation",
+            "Change Splitter Orientation",
+            Some("editorSplit"),
+            None,
+            ShellAction::EditorChangeOrientation,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "editor.maximizeInSplit",
+            "Maximize Editor / Normalize Splits",
+            Some("editorSplit"),
+            None,
+            ShellAction::EditorMaximizeInSplit,
+        ),
+    );
     // Appearance toggles with no shell surface (actions.ts:920-1014, :1041/
     // :1055, :1198-1234): the kit editor exposes no gutter-icons,
     // breadcrumbs, code-vision, rendered-docs, semantic-highlight or
@@ -2558,9 +2671,13 @@ fn install_editor_parity(cx: &App) {
         cx,
         spec("code.pasteFromHistory", "Paste from History…", Some(EDITOR_WHEN), None, ShellAction::OpenPasteHistory),
     );
-    // editor.toggleZen: distractionFree.ts:99-108 registers it without a
-    // gate (no when/keyWhen in the Action), so the hidden row stays as-is.
-    register(cx, hidden_spec("editor.toggleZen", "Enter Distraction Free Mode"));
+    // editor.toggleZen: distractionFree.ts:99-108. The shell's honest
+    // port hides the tool windows (distractionFree's layout swap) and
+    // refocuses the editor.
+    register(
+        cx,
+        spec("editor.toggleZen", "Enter Distraction Free Mode", None, None, ShellAction::ToggleDistractionFree),
+    );
     // actions.ts:1500 createRectangularSelectionOnMouseDrag: the mouse
     // selection style owns the drag, TS's own run() is a no-op; the kit's
     // alt+shift columnar drag covers the gesture (motions.rs's modifier
@@ -5264,6 +5381,12 @@ fn install_f1_registry(cx: &App) {
         spec("terminal.splitRight", "Split Right", Some("projectOpen"), None, ShellAction::TerminalSplit(false)),
     );
     register(cx, spec("terminal.splitDown", "Split Down", Some("projectOpen"), None, ShellAction::TerminalSplit(true)));
+    // terminal.moveToEditor (terminal/index.ts:192): the pane's session
+    // re-parents into an editor tab (TerminalEditor adopts the PTY).
+    register(
+        cx,
+        spec("terminal.moveToEditor", "Move to Editor", Some("projectOpen"), None, ShellAction::TerminalMoveToEditor),
+    );
     // terminal.splitAndMoveRight / splitAndMoveDown (terminal/index.ts:342/349)
     // and terminal.unsplit (:356): the move and the collapse need the same
     // GroupLayout surface; inert ids so preset bindings resolve.

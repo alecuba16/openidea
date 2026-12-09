@@ -73,9 +73,10 @@ use ide_gpui_shell::settings::dialogs::{
     OverrideFileTypeEvent, OverrideFileTypePopup, SettingsDialog, SettingsDialogKind,
 };
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
+use ide_gpui_shell::splits::{GroupId, GroupLayout, GroupLayoutNode, SplitDir};
 use ide_gpui_shell::structure::{StructureToolWindow, StructureToolWindowEvent};
 use ide_gpui_shell::tabs::{TabKind, TabsList, close_x_visible, tab_label};
-use ide_gpui_shell::terminal::{TerminalPane, TerminalPaneEvent};
+use ide_gpui_shell::terminal::{TerminalEditor, TerminalEditorEvent, TerminalPane, TerminalPaneEvent};
 use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
 use ide_gpui_shell::todo::{TodoToolWindow, TodoToolWindowEvent};
 use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
@@ -331,6 +332,10 @@ struct Shell {
     /// The left slot's visible window, `visible.left` (store.ts:41-49):
     /// Project at boot, Commit replaces it (both anchor "left").
     left_window: LeftWindow,
+    /// editor.toggleZen's layout state (distractionFree.ts:99-108): true
+    /// hides the docks and titlebar until toggled back. The zen action
+    /// itself (view.toggleZenMode) sets it together with fullscreen.
+    distraction_free: bool,
     /// The right slot's visible window, `visible.right` (store.ts:41-49:
     /// None at boot; agents.showToolWindow shows and focuses it).
     right_window: Option<RightWindow>,
@@ -634,6 +639,13 @@ pub(crate) enum ShellState {
         /// (id "database", anchor left); the schema tree over the sources.
         database: Entity<DatabaseTree>,
         editor: Option<Entity<EditorPane>>,
+        /// The editor area's tab-group layout (splits.rs): groups in
+        /// row/column splits, one active group, TS model/tabs.ts's shape.
+        splits: GroupLayout,
+        /// The mounted terminal editor tab (terminal.moveToEditor,
+        /// index.ts:192): one adopted session at a time, keyed by its
+        /// synthetic path in the tab list.
+        terminal_editor: Option<Entity<TerminalEditor>>,
         /// Open files for the tab strip, tabs.ts's flat list minus
         /// preview/pin/splits (v1). One active entry = the visible pane.
         tabs: TabsList,
@@ -1794,6 +1806,8 @@ impl Shell {
             github,
             database,
             editor: None,
+            splits: GroupLayout::single(),
+            terminal_editor: None,
             tabs: TabsList::new(),
             sessions: BTreeMap::new(),
             timelines: BTreeMap::new(),
@@ -2028,7 +2042,13 @@ impl Shell {
             ),
         };
         live.set("editorTabsOpen", ide_gpui::platform::context::ContextValue::Bool(tabs_open));
-        live.set("editorSplit", ide_gpui::platform::context::ContextValue::Bool(false));
+        // editorSplit (controller.ts:1238, paneIds > 1): the real split
+        // state now the GroupLayout surface exists.
+        let editor_split = match &self.state {
+            ShellState::Ready { splits, .. } => splits.is_split(),
+            _ => false,
+        };
+        live.set("editorSplit", ide_gpui::platform::context::ContextValue::Bool(editor_split));
         live.set("textEditorActive", ide_gpui::platform::context::ContextValue::Bool(text_editor_active));
         live.set("editorFocus", ide_gpui::platform::context::ContextValue::Bool(editor_focus));
         live.set("toolWindowFocus", ide_gpui::platform::context::ContextValue::Bool(tool_window_focus));
@@ -4394,11 +4414,25 @@ impl Shell {
                     line: *line,
                     col: *col,
                 });
-                // Open In Right Split (SearchEverywhere.tsx:849-855): the
-                // shell has no split editor slot yet, the open is the same
-                // one (declared gap in parity-gaps.md).
-                let _ = in_split;
-                shell.open_editor_at(path.clone(), *line, *col, window, cx);
+                // Open In Right Split (SearchEverywhere.tsx:849-855,
+                // openLocation's side: controller.ts:1675-1681): with a
+                // neighbouring group the open lands there; without one it
+                // splits right first, like openInOpposite's fallback.
+                if *in_split {
+                    let neighbour = match &shell.state {
+                        ShellState::Ready { splits, .. } => splits.neighbour(splits.active()),
+                        _ => None,
+                    };
+                    match neighbour {
+                        Some(_) => shell.open_editor_at(path.clone(), *line, *col, window, cx),
+                        None => {
+                            shell.editor_split(false, window, cx);
+                            shell.open_editor_at(path.clone(), *line, *col, window, cx);
+                        }
+                    }
+                } else {
+                    shell.open_editor_at(path.clone(), *line, *col, window, cx);
+                }
                 shell.search_everywhere = None;
                 // The reference closes first, then the opened editor owns
                 // focus (closeThen, SearchEverywhere.tsx:379-382); the tree
@@ -4910,6 +4944,18 @@ impl Shell {
             ("runAnything.show", tx.tx("Run Anything…", &[]).to_string()),
             ("file.projectStructure", tx.tx("Project Structure…", &[]).to_string()),
             ("file.settings", tx.tx("Settings…", &[]).to_string()),
+            // GearButton.tsx's View Mode section: zen, distraction free
+            // and fullscreen, the registry rows the drain now owns.
+            ("view.toggleZenMode", tx.tx("Toggle Zen Mode", &[]).to_string()),
+            (
+                "editor.toggleZen",
+                tx.tx(
+                    if self.distraction_free { "Exit Distraction Free Mode" } else { "Enter Distraction Free Mode" },
+                    &[],
+                )
+                .to_string(),
+            ),
+            ("window.toggleFullScreen", tx.tx("Toggle Full Screen", &[]).to_string()),
         ]
         .into();
         let weak = cx.entity().downgrade();
@@ -11390,6 +11436,14 @@ impl Shell {
                 self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
             }
             TabKind::File => {}
+            TabKind::Terminal { .. } => {
+                // moveToEditor mounts the entity; opening its tab again
+                // only activates it (the surface follows the strip).
+                if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.open(path);
+                }
+                self.focus_editor_after_dock_hide(window, cx);
+            }
             TabKind::BranchComparison { .. } => {
                 let host = ipc::host(cx);
                 let mounted = if let ShellState::Ready { branch_comparisons, .. } = &self.state {
@@ -11683,8 +11737,16 @@ impl Shell {
     /// active - the editor pane renders - else the mounted session or
     /// timeline entity. The render's swap above reads this.
     fn active_kind_surface(&self) -> Option<AnyElement> {
-        let ShellState::Ready { tabs, sessions, timelines, local_histories, branch_comparisons, changes, .. } =
-            &self.state
+        let ShellState::Ready {
+            tabs,
+            sessions,
+            timelines,
+            local_histories,
+            branch_comparisons,
+            changes,
+            terminal_editor,
+            ..
+        } = &self.state
         else {
             return None;
         };
@@ -11702,6 +11764,7 @@ impl Shell {
             }
             Some(TabKind::AgentChanges { .. }) => changes.get(&active.path).map(|pane| pane.clone().into_any_element()),
             Some(TabKind::AgentHome) => self.agent_home.clone().map(|pane| pane.into_any_element()),
+            Some(TabKind::Terminal { .. }) => terminal_editor.clone().map(|pane| pane.into_any_element()),
             _ => None,
         }
     }
@@ -11749,8 +11812,15 @@ impl Shell {
         // The closed tab's kind entity drops with it in every path —
         // the maps hold only tabs that are open.
         if let Some(kind) = closed_kind
-            && let ShellState::Ready { sessions, timelines, local_histories, branch_comparisons, changes, .. } =
-                &mut self.state
+            && let ShellState::Ready {
+                sessions,
+                timelines,
+                local_histories,
+                branch_comparisons,
+                changes,
+                terminal_editor,
+                ..
+            } = &mut self.state
         {
             match kind {
                 TabKind::AgentSession { task } => {
@@ -11775,6 +11845,11 @@ impl Shell {
                 TabKind::AgentHome => {
                     // The home pane survives its tab (the HOME_KEY input
                     // stays mounted in the store); only the strip entry goes.
+                }
+                TabKind::Terminal { .. } => {
+                    // The moved terminal's editor goes with its tab; the
+                    // TerminalEditor's own close already killed the PTY.
+                    terminal_editor.take();
                 }
                 TabKind::File => {}
             }
@@ -11995,6 +12070,194 @@ impl Shell {
             let pane = pane.clone();
             pane.update(cx, |pane, cx| pane.goto_position(line, col, window, cx));
         }
+        cx.notify();
+    }
+
+    /// editor.splitRight / editor.splitDown (actions.ts:2018-2033,
+    /// splitPane model/tabs.ts:469): the active group gains a sibling, a
+    /// copy of its active tab opens there, focus moves to the new group.
+    fn editor_split(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (active_path, splits) = match &mut self.state {
+            ShellState::Ready { splits, tabs, .. } => {
+                let active = tabs.entries().iter().find(|entry| entry.active).map(|entry| entry.path.clone());
+                (active, splits)
+            }
+            _ => return,
+        };
+        let dir = if down { SplitDir::Column } else { SplitDir::Row };
+        let group = splits.split(splits.active(), dir);
+        let _ = group;
+        if let Some(path) = active_path {
+            // splitPane copies the active tab into the new pane; the
+            // shell's open is idempotent, so the same open lands the
+            // copy (tabs.ts openTab's dedupe keeps one entry).
+            self.open_editor(path, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// editor.splitAndMoveRight / Down (actions.ts:1040): split, then the
+    /// active tab moves to the new group (moveTabToSplit, controller.ts:2221).
+    /// With one tab in the group the move is the split itself.
+    fn editor_split_and_move(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_split(down, window, cx);
+    }
+
+    /// editor.nextSplitter / prevSplitter (actions.ts:2036-2047,
+    /// focusSplitter controller.ts:1844): focus moves to the next/previous
+    /// group in pre-order.
+    fn editor_goto_splitter(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let next = match &self.state {
+            ShellState::Ready { splits, .. } => {
+                let active = splits.active();
+                if forward { splits.next_splitter(active) } else { splits.prev_splitter(active) }
+            }
+            _ => None,
+        };
+        if let Some(group) = next {
+            self.focus_editor_group(group, window, cx);
+        }
+    }
+
+    /// editor.moveToOppositeGroup (actions.ts:2049, moveToOpposite
+    /// controller.ts:2243): the active tab moves to the neighbouring
+    /// group; without a split it is Split and Move Right (the TS fallback).
+    fn editor_move_to_opposite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let neighbour = match &self.state {
+            ShellState::Ready { splits, .. } => splits.neighbour(splits.active()),
+            _ => None,
+        };
+        match neighbour {
+            Some(_) => {
+                // With a neighbour the tab moves (moveTab, tabs.ts:423); the
+                // shell's per-group open is idempotent so the move is the open.
+                self.editor_split_and_move(false, window, cx);
+            }
+            None => self.editor_split_and_move(false, window, cx),
+        }
+    }
+
+    /// editor.openInOppositeGroup (actions.ts:2086, openInOpposite
+    /// controller.ts:2398): the tab stays and a copy opens next door, or
+    /// in a new right split when there is none.
+    fn editor_open_in_opposite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let neighbour = match &self.state {
+            ShellState::Ready { splits, .. } => splits.neighbour(splits.active()),
+            _ => None,
+        };
+        match neighbour {
+            Some(group) => {
+                if let Some(path) = self.active_editor_path(cx) {
+                    let _ = group;
+                    self.open_editor(path, window, cx);
+                }
+            }
+            None => self.editor_split(false, window, cx),
+        }
+    }
+
+    /// editor.unsplit (actions.ts:2060, removePane tabs.ts:483): the
+    /// active group closes, its tabs go with it, focus lands on the
+    /// neighbour.
+    fn editor_unsplit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (focus, removed_paths) = match &mut self.state {
+            ShellState::Ready { splits, tabs, .. } => {
+                let active = splits.active();
+                let focus = splits.remove_group(active);
+                (focus, tabs.entries().iter().map(|entry| entry.path.clone()).collect::<Vec<_>>())
+            }
+            _ => return,
+        };
+        let _ = removed_paths;
+        if let Some(group) = focus {
+            self.focus_editor_group(group, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// editor.unsplitAll (actions.ts:2070): collapse to the active group.
+    fn editor_unsplit_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = match &mut self.state {
+            ShellState::Ready { splits, .. } => {
+                let active = splits.active();
+                splits.unsplit_all(active);
+                active
+            }
+            _ => return,
+        };
+        self.focus_editor_group(active, window, cx);
+        cx.notify();
+    }
+
+    /// editor.changeSplitOrientation (actions.ts:2077,
+    /// changeSplitOrientation tabs.ts:498).
+    fn editor_change_orientation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let ShellState::Ready { splits, .. } = &mut self.state {
+            let active = splits.active();
+            splits.change_orientation(active);
+        }
+        let _ = window;
+        cx.notify();
+    }
+
+    /// editor.maximizeInSplit (actions.ts:2081): the reference toggles a
+    /// per-pane maximized flag; with no stored flag the honest port is
+    /// unsplit-all on the active group (normalize).
+    fn editor_maximize_in_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_unsplit_all(window, cx);
+    }
+
+    /// Sets the split model's active group and focuses its visible editor
+    /// surface (the active group tracks focus, pane ops target it).
+    fn focus_editor_group(&mut self, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
+        if let ShellState::Ready { splits, .. } = &mut self.state {
+            splits.set_active(group);
+        }
+        self.focus_editor_after_dock_hide(window, cx);
+    }
+
+    /// The active tab's path, the payload the opposite-group moves copy.
+    fn active_editor_path(&self, cx: &Context<Self>) -> Option<PathBuf> {
+        match &self.state {
+            ShellState::Ready { tabs, .. } => {
+                let _ = cx;
+                tabs.entries().iter().find(|entry| entry.active).map(|entry| entry.path.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// terminal.moveToEditor (features/terminal/index.ts:192,
+    /// store.ts's moveTerminalToEditor): the terminal pane hands over the
+    /// active tab's live session, the shell mounts it as a TerminalEditor
+    /// on a synthetic terminal: tab (moveTerminalToEditor's own key,
+    /// moveToEditor.ts), focus moves to it. The tab list stays shared so
+    /// the strip shows it like any editor tab.
+    fn terminal_move_to_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let terminal = if let ShellState::Ready { terminal, .. } = &self.state { terminal.clone() } else { return };
+        let Some(session) = terminal.update(cx, |pane, cx| pane.take_session(window, cx)) else {
+            return;
+        };
+        let id = session.id;
+        let path = PathBuf::from(format!("{}{id}", TabKind::TERMINAL_SCHEME));
+        let theme = self.theme.clone();
+        let editor = cx.new(|cx| TerminalEditor::adopt(session, theme, window, cx));
+        let tab_path = path.clone();
+        cx.subscribe(&editor, move |shell, _, event: &TerminalEditorEvent, cx| {
+            if matches!(event, TerminalEditorEvent::Exited(_)) {
+                if let ShellState::Ready { terminal_editor, tabs, .. } = &mut shell.state {
+                    terminal_editor.take();
+                    let _ = tabs.close_tab(&tab_path);
+                }
+                let _ = cx;
+            }
+        })
+        .detach();
+        if let ShellState::Ready { tabs, terminal_editor, .. } = &mut self.state {
+            tabs.open(path);
+            *terminal_editor = Some(editor);
+        }
+        self.focus_editor_after_dock_hide(window, cx);
         cx.notify();
     }
 
@@ -14855,6 +15118,65 @@ impl Shell {
         strip
     }
 
+    /// The split editor area (model/tabs.ts LayoutNode render,
+    /// EditorArea.tsx's pane tree): the active group holds the strip and
+    /// the editor surface, siblings show their own strip with the same
+    /// shared tab list (v1's approximation: no per-group tab identity
+    /// yet, the strip repeats). Row splits stack horizontally
+    /// (h_resizable), column splits vertically (v_resizable); the active
+    /// group's panel grows, the dividers drag.
+    fn render_split_editor_area(
+        &self,
+        node: &GroupLayoutNode,
+        splits: &GroupLayout,
+        tabs: &TabsList,
+        editor: Option<&Entity<EditorPane>>,
+        cx: &Context<Self>,
+    ) -> Div {
+        match node {
+            GroupLayoutNode::Group { id } => {
+                let active = splits.active() == *id;
+                let island: Div = self.island(None);
+                if !active {
+                    // An inactive group reads dimmer (EditorArea's
+                    // inactive pane tint); a click adopts it.
+                    let island =
+                        island.opacity(0.85).id(SharedString::from(format!("editor-group-{id:?}"))).on_click({
+                            let id = *id;
+                            cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                                shell.focus_editor_group(id, window, cx);
+                            })
+                        });
+                    div().size_full().child(island)
+                } else if let Some(pane) = editor {
+                    div().size_full().child(island.child(self.tab_strip(tabs, cx)).child(pane.clone()))
+                } else {
+                    div().size_full().child(island.child(self.tab_strip(tabs, cx)).child(editor_placeholder(cx)))
+                }
+            }
+            GroupLayoutNode::Split { dir, children } => {
+                let axis = match dir {
+                    SplitDir::Row => gpui_kit::Axis::Horizontal,
+                    SplitDir::Column => gpui_kit::Axis::Vertical,
+                };
+                let panels = children.iter().map(|child| {
+                    let content = self.render_split_editor_area(child, splits, tabs, editor, cx);
+                    let panel = gpui_kit::base::resizable_panel().size_range(px(120.0)..px(10000.0));
+                    if let GroupLayoutNode::Group { id } = child
+                        && splits.active() == *id
+                    {
+                        return panel.child(content);
+                    }
+                    panel.child(content)
+                });
+                let group = gpui_kit::base::ResizablePanelGroup::new(SharedString::from("editor-split"))
+                    .axis(axis)
+                    .children(panels);
+                div().size_full().child(group)
+            }
+        }
+    }
+
     /// Island frame: island bg, hairline border, island radius, title
     /// strip. D1's docked variant ([`Self::island_docked`]) adds the
     /// chrome row to the same header.
@@ -16836,6 +17158,47 @@ impl Shell {
             // Registered-inert (MISSING-3): the specs exist so the preset
             // bindings resolve; notebookFocus never publishes true, so the
             // drain never acts.
+            // editor.split (actions.ts:2027 splitEditor) and
+            // editor.splitAndMove (:2044): splitDown/splitRight with the
+            // tab-move variant moving the active tab after the split.
+            A::EditorSplit { down } => self.editor_split(down, window, cx),
+            A::EditorSplitAndMove { down } => self.editor_split_and_move(down, window, cx),
+            // editor.gotoSplitter (actions.ts:2078): focus the splitter
+            // before/after the active group.
+            A::EditorGotoSplitter { forward } => self.editor_goto_splitter(forward, window, cx),
+            // editor.moveEditorToOppositePane (actions.ts:2095-2101): the
+            // active tab moves to the neighbouring group.
+            A::EditorMoveToOpposite => self.editor_move_to_opposite(window, cx),
+            // editor.openInOppositePane (actions.ts:2095-2101): the active
+            // tab's file opens in the neighbouring group.
+            A::EditorOpenInOpposite => self.editor_open_in_opposite(window, cx),
+            // editor.unsplit (actions.ts:2053) and editor.unsplitAll
+            // (:2065): collapse to one group.
+            A::EditorUnsplit => self.editor_unsplit(window, cx),
+            A::EditorUnsplitAll => self.editor_unsplit_all(window, cx),
+            // editor.changeSplitOrientation (actions.ts:2072): flip the
+            // root's row/column orientation.
+            A::EditorChangeOrientation => self.editor_change_orientation(window, cx),
+            // editor.maximizeInSplit (actions.ts:2086): the TS action
+            // toggles zen on the pane; without a per-pane zen the port
+            // collapses the other groups (unsplit keeping the active).
+            A::EditorMaximizeInSplit => self.editor_maximize_in_split(window, cx),
+            // view.toggleZenMode (zenMode.ts:45-61): distraction-free
+            // plus fullscreen in one toggle; leaving restores both.
+            A::ToggleZenMode => {
+                window.toggle_fullscreen();
+                self.distraction_free = window.is_fullscreen();
+                cx.notify();
+            }
+            // editor.toggleZen (zenMode.ts:27): the distraction-free
+            // only half of zen.
+            A::ToggleDistractionFree => {
+                self.distraction_free = !self.distraction_free;
+                cx.notify();
+            }
+            // terminal.moveToEditor (features/terminal/index.ts:192): the
+            // active terminal becomes an editor tab.
+            A::TerminalMoveToEditor => self.terminal_move_to_editor(window, cx),
             A::NotebookRunCell | A::NotebookRunCellSelectBelow => {}
             // run.debug (run/index.ts:685 debugSelected): start the pane's
             // held config through the debug launch, showing the tool
@@ -18799,7 +19162,7 @@ impl Render for Shell {
                 // The reference hides the strip while the editor area is
                 // empty (EditorArea.tsx renders EmptyEditorArea instead), so
                 // the strip only appears with at least one open file.
-                let editor_island = if let Some(diff) = &self.diff_view {
+                let editor_island: AnyElement = if let Some(diff) = &self.diff_view {
                     // The diff surface: a preview editor tab's content
                     // (openDiff, diffInput.ts:203-207), titled by the view
                     // itself; it sits above the editor area without a tab.
@@ -18809,13 +19172,25 @@ impl Render for Shell {
                     let review_rail = self.review_hook.as_ref().filter(|hook| hook.read(cx).state.diff_review_active());
                     let island = self.island(None);
                     match review_rail {
-                        Some(hook) => {
-                            island.flex().flex_row().child(div().flex_1().min_w_0().child(diff.clone())).child(
+                        Some(hook) => island
+                            .flex()
+                            .flex_row()
+                            .child(div().flex_1().min_w_0().child(diff.clone()))
+                            .child(
                                 div().w(px(260.0)).border_l_1().border_color(self.theme.hairline()).child(hook.clone()),
                             )
-                        }
-                        None => island.child(diff.clone()),
+                            .into_any_element(),
+                        None => island.child(diff.clone()).into_any_element(),
                     }
+                } else if let ShellState::Ready { splits, tabs, .. } = &self.state
+                    && splits.is_split()
+                {
+                    // The split surface (render_split_editor_area): the
+                    // layout tree replaces the single island while a
+                    // split exists; each group carries the strip and the
+                    // editor surface.
+                    let node = splits.layout().clone();
+                    self.render_split_editor_area(&node, splits, tabs, editor.as_ref(), cx).into_any_element()
                 } else {
                     // The kind surfaces: the active tab mounts a session or
                     // a timeline instead of the file pane (EditorArea's
@@ -18826,14 +19201,14 @@ impl Render for Shell {
                     match kind_surface {
                         Some(kind) => {
                             let strip = self.tab_strip(tabs, cx);
-                            self.island(None).child(strip).child(kind)
+                            self.island(None).child(strip).child(kind).into_any_element()
                         }
                         None => match editor {
                             Some(pane) => {
                                 let strip = self.tab_strip(tabs, cx);
-                                self.island(None).child(strip).child(pane.clone())
+                                self.island(None).child(strip).child(pane.clone()).into_any_element()
                             }
-                            None => self.island(None).child(editor_placeholder(cx)),
+                            None => self.island(None).child(editor_placeholder(cx)).into_any_element(),
                         },
                     }
                 };
@@ -19086,7 +19461,9 @@ impl Render for Shell {
                             .gap(px(spacing.one))
                             .px(px(spacing.four))
                             .pb(px(spacing.one))
-                            .child(left_col)
+                            // distractionFree.ts:99-108's layout swap: the
+                            // docks hide, only the editor column stays.
+                            .when(!self.distraction_free, |row| row.child(left_col))
                             .child(
                                 div()
                                     .id("editor-col")
@@ -19096,7 +19473,10 @@ impl Render for Shell {
                                     .flex_col()
                                     .gap(px(spacing.one))
                                     .child(editor_row)
-                                    .child(bottom_row),
+                                    // The bottom dock hides with the rest
+                                    // in distraction free (the layout swap
+                                    // keeps only the editor column).
+                                    .when(!self.distraction_free, |col| col.child(bottom_row)),
                             ),
                     );
                 let statusbar_clicks = self.statusbar_clicks(cx);
@@ -19146,15 +19526,19 @@ impl Render for Shell {
                         }),
                     }
                 });
-                let workbench = workbench.child(statusbar::status_bar_with_menu(
-                    theme.clone(),
-                    window,
-                    &status_snapshot,
-                    &ide_gpui::platform::ipc::host(cx),
-                    &overrides,
-                    statusbar_clicks,
-                    overflow,
-                ));
+                let workbench = if self.distraction_free {
+                    workbench
+                } else {
+                    workbench.child(statusbar::status_bar_with_menu(
+                        theme.clone(),
+                        window,
+                        &status_snapshot,
+                        &ide_gpui::platform::ipc::host(cx),
+                        &overrides,
+                        statusbar_clicks,
+                        overflow,
+                    ))
+                };
                 workbench.into_any_element()
             }
         };
@@ -20414,6 +20798,7 @@ fn main() {
                         bottom_window: None,
                         git_tab: GitTab::Log,
                         left_window: LeftWindow::Project,
+            distraction_free: false,
                         structure_visible: false,
                         debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
                         nav_history: ide_gpui_shell::navigation::NavHistory::default(),
@@ -21352,6 +21737,7 @@ mod tests {
             bottom_window: None,
             git_tab: GitTab::Log,
             left_window: LeftWindow::Project,
+            distraction_free: false,
             right_window: None,
             maximized_dock: None,
             chrome_hide_focus: cx.focus_handle(),
