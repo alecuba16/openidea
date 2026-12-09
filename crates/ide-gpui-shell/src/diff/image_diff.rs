@@ -268,26 +268,33 @@ impl Render for ImageDiffOverlay {
         // pane takes its place when the compare cannot run.
         let mask_pane = if self.highlight {
             match self.pixel_difference() {
-                PixelResult::Mask(mask, count) => div()
-                    .id("image-diff-mask-pane")
-                    .flex()
-                    .flex_1()
-                    .flex_col()
-                    .gap_1()
-                    .border_1()
-                    .border_color(p.border)
-                    .rounded_lg()
-                    .p_2()
-                    .child(Label::new(tx.tx("Pixel difference mask", &[]).to_string()))
-                    .child(Label::new(tx.tx("{count} changed pixels", &[("count", &count.to_string())]).to_string()))
-                    .child(
-                        div()
-                            .id("image-diff-mask-scroll")
-                            .overflow_y_scroll()
-                            .max_h(px(PANE_MAX_IMAGE_HEIGHT))
-                            .child(img(ImageSource::Render(render_image_of(&mask))).id("pixel-mask")),
-                    )
-                    .into_any_element(),
+                PixelResult::Mask(mask, count) => {
+                    // vcs.imageDiff.changedPixels in the reference (ImageDiff.tsx:86)
+                    // is an ICU plural, which the port catalog does not format
+                    // (i18n.rs format_message); the one/other split lives here so
+                    // the rendered text still reads like the reference.
+                    let pixels_key = if count == 1 { "{count} changed pixel" } else { "{count} changed pixels" };
+                    div()
+                        .id("image-diff-mask-pane")
+                        .flex()
+                        .flex_1()
+                        .flex_col()
+                        .gap_1()
+                        .border_1()
+                        .border_color(p.border)
+                        .rounded_lg()
+                        .p_2()
+                        .child(Label::new(tx.tx("Pixel difference mask", &[]).to_string()))
+                        .child(Label::new(tx.tx(pixels_key, &[("count", count.to_string().as_str())]).to_string()))
+                        .child(
+                            div()
+                                .id("image-diff-mask-scroll")
+                                .overflow_y_scroll()
+                                .max_h(px(PANE_MAX_IMAGE_HEIGHT))
+                                .child(img(ImageSource::Render(render_image_of(&mask))).id("pixel-mask")),
+                        )
+                        .into_any_element()
+                }
                 PixelResult::TooLarge => div()
                     .id("image-diff-mask-pane")
                     .flex_1()

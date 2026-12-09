@@ -8602,5 +8602,11 @@
   "Choose left folder": "Choose left folder",
   "Choose right folder": "Choose right folder",
   "Synchronize": "Synchronize",
-  "No documentation": "No documentation"
+  "No documentation": "No documentation",
+  "Stage Change (git add hunk)": "Stage Change (git add hunk)",
+  "Side-by-side Viewer": "Side-by-side Viewer",
+  "Unified Viewer": "Unified Viewer",
+  "{count} changed pixel": "{count} changed pixel",
+  "Definition": "Definition",
+  "Edit Source": "Edit Source"
 }

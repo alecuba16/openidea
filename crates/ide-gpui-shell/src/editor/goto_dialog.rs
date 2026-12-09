@@ -141,11 +141,14 @@ impl GotoLineDialog {
         });
     }
 
-    /// The note under the input: the parse error when the input is invalid
-    /// (danger color), the "of N lines" hint when known, nothing otherwise.
+    /// The note under the input: the accepted-form hint when the input is
+    /// invalid (danger color), the "of N lines" hint when known, nothing
+    /// otherwise. GotoLineDialog.tsx has no invalid note text of its own
+    /// (only the red border); the hint reuses the dialog's own catalog key
+    /// so the wording matches the reference.
     fn note(&self, invalid: bool, cx: &App) -> Option<(String, bool)> {
         if invalid {
-            return Some(("Enter line or line:column (1-based)".to_string(), true));
+            return Some((i18n::text_catalogs(cx).tx("line[:column]", &[]).to_string(), true));
         }
         self.total_lines.map(|n| {
             // One key per plural variant, C1's find conventions; no TS sibling

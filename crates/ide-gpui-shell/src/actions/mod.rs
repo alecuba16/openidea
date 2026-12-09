@@ -320,6 +320,9 @@ pub enum ShellAction {
     /// navigate.typeDeclaration (lsp/actions.ts:477 gotoAction): the
     /// host's goto op with TypeDefinition.
     RequestGotoKind(GotoKind),
+    /// code.quickDefinition / code.quickTypeDefinition (hover.ts
+    /// quickDefinition): the popup over the goto ask.
+    RequestQuickDefinition(GotoKind),
     /// navigate.sourceDefinition (lsp/actions.ts:479): the host's
     /// lsp_source_definition op.
     RequestSourceDefinition,
@@ -6214,8 +6217,25 @@ fn install_app_chrome(cx: &App) {
     register(cx, hidden_spec_when("code.unwrap", "Unwrap/Remove", EDITOR_WHEN));
     // LSP rows (lsp/actions.ts editorAction, :358/:366/:368/:439/:493/:589/:597/:605).
     register(cx, hidden_spec_when("code.smartTypeCompletion", "Smart Type", EDITOR_WHEN));
-    register(cx, hidden_spec_when("code.quickDefinition", "Quick Definition", EDITOR_WHEN));
-    register(cx, hidden_spec_when("code.quickTypeDefinition", "Quick Type Definition", EDITOR_WHEN));
+    // hover.ts quickDefinition and its typeDefinition sibling.
+    register(
+        cx,
+        hidden_spec_when_action(
+            "code.quickDefinition",
+            "Quick Definition",
+            EDITOR_WHEN,
+            ShellAction::RequestQuickDefinition(GotoKind::Definition),
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "code.quickTypeDefinition",
+            "Quick Type Definition",
+            EDITOR_WHEN,
+            ShellAction::RequestQuickDefinition(GotoKind::TypeDefinition),
+        ),
+    );
     register(cx, hidden_spec_when("code.showErrorDescription", "Error Description", EDITOR_WHEN));
     register(cx, hidden_spec_when("code.expressionTypeInfo", "Expression Type Info", EDITOR_WHEN));
     register(cx, hidden_spec_when("code.implementMethods", "Implement Methods…", EDITOR_WHEN));
