@@ -282,11 +282,40 @@ impl TreeModel {
         self.expanded.contains(dir)
     }
 
-    /// Dirs before files, natural name order within each group (model.ts
-    /// `sortEntries` foldersFirst; the vfs already returns this order, we
-    /// enforce it anyway).
-    fn sort_entries(entries: &mut [FileEntry]) {
-        entries.sort_by(|a, b| is_dir_entry(b).cmp(&is_dir_entry(a)).then_with(|| a.name.cmp(&b.name)));
+    /// The entry name's extension, model.ts extensionOf: the text after
+    /// the last dot, but a leading dot (index 0) means no extension.
+    fn extension_of(name: &str) -> &str {
+        match name.rfind('.') {
+            Some(dot) if dot > 0 => &name[dot + 1..],
+            _ => "",
+        }
+    }
+
+    /// model.ts sortEntries: dirs first under foldersFirst, then the
+    /// SortKey rule, ties by name. Type compares extensions (Intl.Collator
+    /// in the TS; the port's name ordering is byte-ord today, so the
+    /// extension compare is too - a locale-aware collator would change
+    /// both, that lands as one switch). Modified sorts mtime descending
+    /// (0.0 for missing), ties by name.
+    fn sort_entries(entries: &mut [FileEntry], folders_first: bool, sort_by: SortKey) {
+        entries.sort_by(|a, b| {
+            if folders_first {
+                let d = is_dir_entry(b).cmp(&is_dir_entry(a));
+                if d != std::cmp::Ordering::Equal {
+                    return d;
+                }
+            }
+            match sort_by {
+                SortKey::Type => {
+                    Self::extension_of(&a.name).cmp(Self::extension_of(&b.name)).then_with(|| a.name.cmp(&b.name))
+                }
+                SortKey::Modified => {
+                    let m = b.mtime_ms.partial_cmp(&a.mtime_ms).unwrap_or(std::cmp::Ordering::Equal);
+                    m.then_with(|| a.name.cmp(&b.name))
+                }
+                SortKey::Name => a.name.cmp(&b.name),
+            }
+        });
     }
 
     pub fn set_children(&mut self, dir: PathBuf, mut entries: Vec<FileEntry>) {
@@ -297,8 +326,36 @@ impl TreeModel {
             &ide_core::ignored::DEFAULT_IGNORED_NAMES.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         );
         entries.retain(|e| !ignored.is_ignored_name(&e.name));
-        Self::sort_entries(&mut entries);
+        // The vfs listing order is dirs first + name; the model enforces it
+        // so the default view needs no re-sort (model.ts visibleEntries'
+        // foldersFirst+name fast path).
+        Self::sort_entries(&mut entries, true, SortKey::Name);
         self.children.insert(dir, entries);
+    }
+
+    /// set_children with the caller's options (model.ts visibleEntries):
+    /// any non-default sort key re-sorts the cached listing.
+    pub fn set_children_sorted(
+        &mut self,
+        dir: PathBuf,
+        entries: Vec<FileEntry>,
+        folders_first: bool,
+        sort_by: SortKey,
+    ) {
+        self.set_children(dir.clone(), entries);
+        self.resort_children(&dir, folders_first, sort_by);
+    }
+
+    /// The cached dirs (set_sort_by's re-sort scope).
+    pub fn children_paths(&self) -> Vec<PathBuf> {
+        self.children.keys().cloned().collect()
+    }
+
+    /// Re-sort one dir's cached children under the current options.
+    pub fn resort_children(&mut self, dir: &Path, folders_first: bool, sort_by: SortKey) {
+        if let Some(entries) = self.children.get_mut(dir) {
+            Self::sort_entries(entries, folders_first, sort_by);
+        }
     }
 
     pub fn children_loaded(&self, dir: &Path) -> bool {
@@ -1050,14 +1107,16 @@ impl ProjectTree {
         cx.notify();
     }
 
-    /// Sort By pick (HeaderActions.tsx SORT_LABELS run): only Name is
-    /// honored (model.ts sorts by name); the others notify the port gap.
+    /// Sort By pick (HeaderActions.tsx SORT_LABELS run, model.ts
+    /// visibleEntries): the cached children re-sort under the new key; the
+    /// foldersFirst+name case keeps the listing order the vfs already
+    /// returned, which is what the cached children hold.
     pub fn set_sort_by(&mut self, key: SortKey, cx: &mut Context<Self>) {
-        if key != SortKey::Name {
-            cx.emit(ProjectTreeEvent::NotImplemented("sort by type or modification time"));
-            return;
-        }
         self.options.sort_by = key;
+        let (folders_first, sort_by) = (self.options.folders_first, self.options.sort_by);
+        for dir in self.model.children_paths() {
+            self.model.resort_children(&dir, folders_first, sort_by);
+        }
         cx.emit(ProjectTreeEvent::OptionChanged);
         cx.notify();
     }
@@ -1276,7 +1335,8 @@ impl ProjectTree {
                 match result {
                     Ok(entries) => {
                         tree.errors.remove(&target);
-                        tree.model.set_children(target, entries);
+                        let (folders_first, sort_by) = (tree.options.folders_first, tree.options.sort_by);
+                        tree.model.set_children_sorted(target, entries, folders_first, sort_by);
                     }
                     Err(e) => {
                         // Keep the dir expanded so the error row has a place to
@@ -2745,6 +2805,74 @@ mod tests {
         assert!(rows[0].is_dir, "root row first");
         let names: Vec<&str> = rows.iter().skip(1).map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "beta.txt", "zeta.rs"]);
+    }
+
+    fn file_with(dir: &Path, name: &str, mtime_ms: f64) -> FileEntry {
+        let mut e = entry(dir, name, EntryKind::File);
+        e.mtime_ms = mtime_ms;
+        e
+    }
+
+    #[test]
+    fn type_sort_orders_by_extension_then_name() {
+        // model.ts sortEntries sortBy "type": extension compare, ties by
+        // name; dot-at-0 names carry no extension (extensionOf).
+        let dir = Path::new("/");
+        let mut entries = vec![
+            file_with(dir, "main.rs", 0.0),
+            file_with(dir, ".hidden", 0.0),
+            file_with(dir, "zeta.txt", 0.0),
+            file_with(dir, "alpha.rs", 0.0),
+            file_with(dir, "readme", 0.0),
+        ];
+        TreeModel::sort_entries(&mut entries, false, SortKey::Type);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        // No-extension names first (empty extension), then by extension,
+        // ties by name.
+        assert_eq!(names, vec![".hidden", "readme", "alpha.rs", "main.rs", "zeta.txt"]);
+    }
+
+    #[test]
+    fn modified_sort_orders_newest_first_with_name_ties() {
+        // model.ts sortBy "modified": (b.mtimeMs ?? 0) - (a.mtimeMs ?? 0)
+        // descending, ties by name; 0.0 is the missing-mtime fallback.
+        let dir = Path::new("/");
+        let mut entries = vec![
+            file_with(dir, "old.txt", 100.0),
+            file_with(dir, "new.txt", 300.0),
+            file_with(dir, "b-tie.txt", 200.0),
+            file_with(dir, "a-tie.txt", 200.0),
+            file_with(dir, "unknown.txt", 0.0),
+        ];
+        TreeModel::sort_entries(&mut entries, false, SortKey::Modified);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["new.txt", "a-tie.txt", "b-tie.txt", "old.txt", "unknown.txt"]);
+    }
+
+    #[test]
+    fn folders_first_wins_over_type_and_modified() {
+        // model.ts :154-155: the dirs-first gate returns before the sort
+        // key under foldersFirst.
+        let dir = Path::new("/");
+        for key in [SortKey::Type, SortKey::Modified] {
+            let mut entries = vec![
+                file_with(dir, "latest.rs", 900.0),
+                entry(dir, "zdir", EntryKind::Dir),
+                file_with(dir, "aaa.txt", 100.0),
+            ];
+            TreeModel::sort_entries(&mut entries, true, key);
+            assert_eq!(entries[0].name, "zdir", "dir first under {key:?}");
+            assert_eq!(entries[1].name, "latest.rs", "mtime desc under {key:?}");
+            assert_eq!(entries[2].name, "aaa.txt");
+        }
+        // Without foldersFirst the dirs mix into the sort.
+        let mut entries = vec![
+            file_with(dir, "latest.rs", 900.0),
+            entry(dir, "zdir", EntryKind::Dir),
+            file_with(dir, "aaa.txt", 100.0),
+        ];
+        TreeModel::sort_entries(&mut entries, false, SortKey::Modified);
+        assert_eq!(entries[0].name, "latest.rs");
     }
 
     #[test]
