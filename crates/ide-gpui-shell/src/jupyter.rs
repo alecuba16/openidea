@@ -1194,6 +1194,8 @@ pub fn script_to_cells(text: &str) -> Vec<SnapshotCell> {
             continue;
         };
         flush(&mut kind, &mut lines, &mut marked, &mut cells);
+        // script.ts:59: the marker branch resets the buffer after flushing.
+        lines.clear();
         let rest = rest.to_lowercase();
         let lower = rest.trim_start_matches('[');
         kind = if lower.starts_with("markdown") || lower.starts_with("md") {
