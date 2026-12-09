@@ -10,6 +10,7 @@ use crate::find::{ROW_HEIGHT, SearchOutcome, SearchResults, build_query};
 use crate::theme::IslandsTheme;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -31,6 +32,7 @@ use ide_host::ops::fs::fs_read_text;
 use ide_host::ops::nav::{find_files, find_symbols, recent_files};
 use ide_host::ops::search::SearchEvent;
 use ide_index::{SymbolFilter, SymbolMatch};
+use ide_workspace::roots::is_test_file_name;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -136,12 +138,18 @@ impl Render for SeResizeGhost {
 /// the timeout's expiry is checked per key event, no wall clock in tests.
 const DOUBLE_SHIFT_WINDOW: Duration = Duration::from_millis(700);
 
-/// What the overlay tells the shell about; the first three close it,
+/// What the overlay tells the shell about; the first four close it,
 /// Accepted also routes the open like FindToolWindowEvent::OpenFile does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SearchEverywhereEvent {
     /// Enter on a selected match, 0-based position for goto_position.
-    Accepted { path: PathBuf, line: u32, col: u32 },
+    /// `in_split` is the footer's Open In Right Split mode
+    /// (SearchEverywhere.tsx:849-855); the shell opens normally while it
+    /// has no split editor slot.
+    Accepted { path: PathBuf, line: u32, col: u32, in_split: bool },
+    /// Enter on a selected Actions row: the registry action to execute
+    /// through the shell's dispatch (the same path a keymap binding takes).
+    RunAction { id: String },
     /// Escape or the scrim.
     Closed,
     /// The header's "Open in Find Tool Window" (SearchEverywhere.tsx:736-743
@@ -335,6 +343,29 @@ pub struct SearchEverywhereOverlay {
     text_case_sensitive: bool,
     text_whole_word: bool,
     text_is_regex: bool,
+    /// The header's "Include non-project items" toggle, SearchEverywhere.tsx
+    /// :155 includeNonProject. The shell's nav ops (find_files /
+    /// find_symbols) index the project only and carry no such flag, so the
+    /// fold keeps project rows whatever the toggle reads. Inert but
+    /// visible, the honest state of a missing host capability.
+    include_non_project: bool,
+    /// The scope chooser of the Files/Classes/Symbols/Text tabs,
+    /// SE_SCOPES (SearchEverywhere.tsx:98-103): a Project set masks folded
+    /// rows by rel path, All Places reads as includeNonProject on.
+    scope: SeScope,
+    /// The registry snapshot the Actions tab matches against, refreshed per
+    /// run from ide_gpui::platform::actions (the shell's action registry,
+    /// actions/mod.rs install()).
+    action_rows: Vec<ActionRow>,
+    /// The matched subset of `action_rows` for the live query, the Actions
+    /// group's rows (matchActions' output, controller.ts's `actions` arm).
+    action_hits: Vec<ActionRow>,
+    /// Enter's accept mode, the footer's "Open In Right Split" link
+    /// (SearchEverywhere.tsx:849-855): when set, an accept also asks the
+    /// shell for a right-split open. The shell has no split editor slot
+    /// (tabs.rs keeps one flat tab list), so the shell drain falls back to
+    /// the normal open (declared gap).
+    open_in_split: bool,
     /// The field is empty, SearchEverywhere.tsx's empty-query state: only the
     /// Files group renders, fed by nav::recent_files.
     recents_mode: bool,
@@ -384,6 +415,16 @@ pub struct SymbolRow {
     pub col: u32,
 }
 
+/// One Actions row, the registry's action the query matched: id, its title
+/// as the registry resolves it and the enabled state the run gates on
+/// (model.ts ActionItem).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionRow {
+    pub id: String,
+    pub title: String,
+    pub enabled: bool,
+}
+
 /// The flat list below the input: group headers and rows in between, the
 /// reference's sections rendered one after another.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -392,6 +433,7 @@ pub enum FlatRow {
     File(FileRow),
     Symbol(SymbolRow),
     Content(SearchRow),
+    Action(ActionRow),
 }
 
 impl FlatRow {
@@ -406,39 +448,74 @@ impl FlatRow {
             FlatRow::Header(_) => None,
             FlatRow::File(_) => Some(SeCategory::Files),
             FlatRow::Symbol(_) => Some(SeCategory::Symbols),
+            FlatRow::Action(_) => Some(SeCategory::Actions),
             FlatRow::Content(_) => Some(SeCategory::Content),
+        }
+    }
+
+    /// An Actions row id, for the event the drain executes.
+    pub fn action_id(&self) -> Option<&str> {
+        match self {
+            FlatRow::Action(row) => Some(&row.id),
+            _ => None,
+        }
+    }
+
+    /// The match positions Enter would open at (Actions rows run instead).
+    pub fn open_target(&self) -> Option<(&std::path::Path, u32, u32)> {
+        match self {
+            FlatRow::File(row) => Some((&row.path, 0, 0)),
+            FlatRow::Symbol(row) => Some((&row.path, row.line, row.col)),
+            FlatRow::Content(row) => Some((&row.path, row.line, row.col)),
+            FlatRow::Header(_) | FlatRow::Action(_) => None,
         }
     }
 }
 
-/// The tabs over the three groups the backend can actually fill,
-/// SearchEverywhere.tsx's category tabs minus the ones with no source (no
-/// Actions tab: there is no action search yet, an empty tab would be a lie).
+/// The tabs over the groups the backend can fill plus the shell-owned
+/// ones, SearchEverywhere.tsx's TABS (model.ts:34-42) in the reference's
+/// order: All, Classes, Files, Symbols, Endpoints, Actions, Text minus
+/// Endpoints (no routes feed in the shell yet; W6-2's endpoints tool
+/// window owns that data, the tab lands with it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeCategory {
     All,
+    Classes,
     Files,
     Symbols,
+    Actions,
     Content,
 }
 
 impl SeCategory {
-    pub const TABS: [SeCategory; 4] = [SeCategory::All, SeCategory::Files, SeCategory::Symbols, SeCategory::Content];
+    pub const TABS: [SeCategory; 6] = [
+        SeCategory::All,
+        SeCategory::Classes,
+        SeCategory::Files,
+        SeCategory::Symbols,
+        SeCategory::Actions,
+        SeCategory::Content,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             SeCategory::All => "All",
+            SeCategory::Classes => "Classes",
             SeCategory::Files => "Files",
             SeCategory::Symbols => "Symbols",
+            // IDEA's Actions tab keeps the reference's word (model.ts:39).
+            SeCategory::Actions => "Actions",
             SeCategory::Content => "Text",
         }
     }
 
     fn next(self) -> Self {
         match self {
-            SeCategory::All => SeCategory::Files,
+            SeCategory::All => SeCategory::Classes,
+            SeCategory::Classes => SeCategory::Files,
             SeCategory::Files => SeCategory::Symbols,
-            SeCategory::Symbols => SeCategory::Content,
+            SeCategory::Symbols => SeCategory::Actions,
+            SeCategory::Actions => SeCategory::Content,
             SeCategory::Content => SeCategory::All,
         }
     }
@@ -446,22 +523,29 @@ impl SeCategory {
     fn prev(self) -> Self {
         match self {
             SeCategory::All => SeCategory::Content,
-            SeCategory::Files => SeCategory::All,
+            SeCategory::Classes => SeCategory::All,
+            SeCategory::Files => SeCategory::Classes,
             SeCategory::Symbols => SeCategory::Files,
-            SeCategory::Content => SeCategory::Symbols,
+            SeCategory::Actions => SeCategory::Symbols,
+            SeCategory::Content => SeCategory::Actions,
         }
     }
 }
 
 /// Drops rows outside the picked group plus any header left dangling;
-/// All keeps the list as built. Plain data, unit-testable.
+/// All keeps the list as built. The Classes tab owns the Symbols rows (its
+/// feed asked the index for types only). Plain data, unit-testable.
 pub fn filter_rows(rows: &[FlatRow], category: SeCategory) -> Vec<FlatRow> {
     if category == SeCategory::All {
         return rows.to_vec();
     }
+    let group_of = |row: &FlatRow| {
+        row.category()
+            .map(|c| if c == SeCategory::Symbols && category == SeCategory::Classes { SeCategory::Classes } else { c })
+    };
     let mut out = Vec::new();
     for row in rows {
-        if row.is_header() || row.category() == Some(category) {
+        if row.is_header() || group_of(row) == Some(category) {
             out.push(row.clone());
         }
     }
@@ -519,35 +603,79 @@ enum NavOutcome {
 
 /// Builds the flat list: a header whenever a group has rows, then its rows.
 /// Empty and error groups stay out of the list; `notes` gets their honest
-/// state. Plain data, unit-testable.
+/// state. The Classes tab drops non-type symbols and the All tab's Symbols
+/// arm drops types (controller.ts startSymbols typesOnly / excludeTypes),
+/// the scope masks rows by rel path and Actions land under their own
+/// header (model.ts SECTION_TITLES.actions). Plain data, unit-testable.
+pub struct SeQueryContext<'a> {
+    pub actions: &'a [ActionRow],
+    pub category: SeCategory,
+    pub scope: SeScope,
+    pub include_non_project: bool,
+}
+
 pub fn build_flat_rows(
     files: &Result<Vec<FileRow>, String>,
     symbols: &Result<Vec<SymbolRow>, String>,
     content: &[SearchRow],
+    ctx: &SeQueryContext<'_>,
     notes: &mut Vec<(&'static str, Vec<(&'static str, String)>)>,
 ) -> Vec<FlatRow> {
     let mut out = Vec::new();
+    let (actions, category, scope, include_non_project) =
+        (ctx.actions, ctx.category, ctx.scope, ctx.include_non_project);
     match files {
         Ok(rows) if !rows.is_empty() => {
-            out.push(FlatRow::Header("Files"));
-            out.extend(rows.iter().cloned().map(FlatRow::File));
+            let kept: Vec<FileRow> = rows
+                .iter()
+                .filter(|row| row_in_scope(&FlatRow::File((*row).clone()), scope, include_non_project))
+                .cloned()
+                .collect();
+            if !kept.is_empty() {
+                out.push(FlatRow::Header("Files"));
+                out.extend(kept.into_iter().map(FlatRow::File));
+            }
         }
         Ok(_) => notes.push(("Files: no files", Vec::new())),
         Err(e) => notes.push(("Files: {message}", vec![("message", e.clone())])),
     }
     match symbols {
         Ok(rows) if !rows.is_empty() => {
-            out.push(FlatRow::Header("Symbols"));
-            out.extend(rows.iter().cloned().map(FlatRow::Symbol));
+            let keep_kind = |kind| match category {
+                SeCategory::Classes => is_type_kind(kind),
+                SeCategory::All => !is_type_kind(kind),
+                _ => true,
+            };
+            let kept: Vec<SymbolRow> = rows
+                .iter()
+                .filter(|row| keep_kind(row.kind))
+                .filter(|row| row_in_scope(&FlatRow::Symbol((*row).clone()), scope, include_non_project))
+                .cloned()
+                .collect();
+            if !kept.is_empty() {
+                out.push(FlatRow::Header("Symbols"));
+                out.extend(kept.into_iter().map(FlatRow::Symbol));
+            }
         }
         Ok(_) => notes.push(("Symbols: no symbols", Vec::new())),
         Err(e) => notes.push(("Symbols: {message}", vec![("message", e.clone())])),
     }
     if !content.is_empty() {
-        // The reference's section header for text matches (SECTION_TITLES.text,
-        // model.ts:61), same word as its tab (model.ts:39).
-        out.push(FlatRow::Header("Text"));
-        out.extend(content.iter().cloned().map(FlatRow::Content));
+        let kept: Vec<SearchRow> = content
+            .iter()
+            .filter(|row| row_in_scope(&FlatRow::Content((*row).clone()), scope, include_non_project))
+            .cloned()
+            .collect();
+        if !kept.is_empty() {
+            // The reference's section header for text matches (SECTION_TITLES.text,
+            // model.ts:61), same word as its tab (model.ts:39).
+            out.push(FlatRow::Header("Text"));
+            out.extend(kept.into_iter().map(FlatRow::Content));
+        }
+    }
+    if !actions.is_empty() {
+        out.push(FlatRow::Header("Actions"));
+        out.extend(actions.iter().cloned().map(FlatRow::Action));
     }
     out
 }
@@ -609,6 +737,108 @@ pub const ALL_SYMBOL_KINDS: [SymbolKind; 21] = [
     SymbolKind::Unknown,
 ];
 
+/// Whether a symbol kind is a type, TYPE_KINDS' port (open.ts:65-66):
+/// the Classes tab keeps these, the Symbols arm of the All tab drops them
+/// (controller.ts startSymbols' typesOnly / excludeTypes).
+pub fn is_type_kind(kind: SymbolKind) -> bool {
+    matches!(
+        kind,
+        SymbolKind::Class
+            | SymbolKind::Interface
+            | SymbolKind::Struct
+            | SymbolKind::Enum
+            | SymbolKind::Trait
+            | SymbolKind::TypeAlias
+    )
+}
+
+/// The Actions/Classes/Symbols matching over already-enumerated rows,
+/// matchActions' keep (model.ts:361-410) on the title and the id: every
+/// whitespace-separated word of the query occurs in the title (case
+/// folded), else in the id; disabled rows drop unless the toggle includes
+/// them. Plain data, unit-testable.
+pub fn match_rows_by_title(rows: Vec<(String, String, bool)>, query: &str, include_disabled: bool) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    rows.iter()
+        .enumerate()
+        .filter(|(_, (_, _, enabled))| *enabled || include_disabled)
+        .filter(|(_, (title, id, _))| {
+            let title = title.to_lowercase();
+            let id = id.to_lowercase();
+            q.split_whitespace().all(|w| title.contains(w) || id.contains(w))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+/// The non-project toggle's scope chooser, SE_SCOPES (SearchEverywhere.tsx:98-103):
+/// All Places flips includeNonProject on, the Project File sets keep the
+/// project's production/test files in the fold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SeScope {
+    /// "Project Files": everything not excluded (value "all").
+    #[default]
+    ProjectFiles,
+    /// "All Places": includeNonProject on.
+    AllPlaces,
+    /// "Project Production Files".
+    ProductionFiles,
+    /// "Project Test Files".
+    TestFiles,
+}
+
+impl SeScope {
+    pub const ALL: [SeScope; 4] =
+        [SeScope::AllPlaces, SeScope::ProjectFiles, SeScope::ProductionFiles, SeScope::TestFiles];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SeScope::AllPlaces => "All Places",
+            SeScope::ProjectFiles => "Project Files",
+            SeScope::ProductionFiles => "Project Production Files",
+            SeScope::TestFiles => "Project Test Files",
+        }
+    }
+
+    pub fn is_all_places(self) -> bool {
+        self == SeScope::AllPlaces
+    }
+}
+
+/// Whether a project-relative path belongs to a scope, the SearchQuery
+/// FileSet filter's fold-side twin (ops/search.rs's `filter`, controller.ts
+/// scopeFilter): production keeps non-test files, test keeps test ones.
+/// Test detection reuses ide-workspace's name rules (is_test_file_name),
+/// the fold has no roots at hand.
+pub fn passes_scope(scope: SeScope, rel: &str) -> bool {
+    // is_test_file_name judges the file's name, not its folder (roots/mod.rs),
+    // so a rel path folds down to its last segment first.
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    match scope {
+        SeScope::AllPlaces | SeScope::ProjectFiles => true,
+        SeScope::ProductionFiles => !is_test_file_name(name),
+        SeScope::TestFiles => is_test_file_name(name),
+    }
+}
+
+/// Whether the flat list keeps a row under the current scope + non-project
+/// setting: All Places keeps everything (controller.ts:489 `req.includeNonProject`
+/// short-circuits the filter), a Project set masks by rel path.
+pub fn row_in_scope(row: &FlatRow, scope: SeScope, include_non_project: bool) -> bool {
+    if include_non_project || scope == SeScope::AllPlaces {
+        return true;
+    }
+    let rel = match row {
+        FlatRow::File(r) => r.rel_path.clone(),
+        FlatRow::Symbol(r) => r.rel_path.clone(),
+        FlatRow::Content(r) => r.rel_path.clone(),
+        FlatRow::Header(_) | FlatRow::Action(_) => return true,
+    };
+    passes_scope(scope, &rel)
+}
+
 /// Per-tab result filters, the reference filters.ts SeFilters port: excluded
 /// extension-based file types on Files, excluded symbol kinds on Symbols, an
 /// include mask on the Text tab. Stored as exclusions so new types show by default
@@ -656,9 +886,9 @@ pub fn se_remember_search(query: &str) {
 pub fn filter_active(filters: &SeFilters, category: SeCategory) -> bool {
     match category {
         SeCategory::Files => !filters.files.is_empty(),
-        SeCategory::Symbols => !filters.symbols.is_empty(),
+        SeCategory::Symbols | SeCategory::Classes => !filters.symbols.is_empty(),
         SeCategory::Content => !filters.text_mask.trim().is_empty(),
-        SeCategory::All => false,
+        SeCategory::All | SeCategory::Actions => false,
     }
 }
 
@@ -684,6 +914,11 @@ pub fn passes_file_filter(filters: &SeFilters, path: &std::path::Path) -> bool {
 /// passesFilter's kind arm).
 pub fn passes_symbol_filter(filters: &SeFilters, kind: SymbolKind) -> bool {
     !filters.symbols.contains(&kind)
+}
+
+/// kind_label's inverse for the funnel's kind rows.
+fn kind_from_label(label: &str) -> SymbolKind {
+    ALL_SYMBOL_KINDS.iter().copied().find(|k| kind_label(*k) == label).unwrap_or(SymbolKind::Unknown)
 }
 
 /// The In-files filter as SearchQuery masks: each comma-separated glob is one
@@ -875,6 +1110,11 @@ impl SearchEverywhereOverlay {
             text_case_sensitive: false,
             text_whole_word: false,
             text_is_regex: false,
+            include_non_project: false,
+            scope: SeScope::default(),
+            action_rows: Vec::new(),
+            action_hits: Vec::new(),
+            open_in_split: false,
             recents_mode: true,
             _recents_drain: None,
             _text_drain: None,
@@ -1006,6 +1246,9 @@ impl SearchEverywhereOverlay {
 
         // Files and Symbols, SearchEverywhere.tsx's nav sections: same query,
         // own spawn, results dropped at fold time when a newer query ran.
+        // The Classes tab asks the index for types only (SymbolFilter::Types,
+        // controller.ts startSymbols' typesOnly), the All tab's Symbols arm
+        // drops them in the fold instead (excludeTypes).
         let pattern = self.live_query.clone();
         let spawn = spawn_find_files(cx, pattern.clone());
         let drain = cx.spawn(async move |this, cx| {
@@ -1016,8 +1259,12 @@ impl SearchEverywhereOverlay {
         });
         self._files_drain = Some(drain);
 
+        let symbol_filter = match self.category {
+            SeCategory::Classes => SymbolFilter::Types,
+            _ => SymbolFilter::All,
+        };
         let pattern = self.live_query.clone();
-        let spawn = spawn_find_symbols(cx, pattern.clone());
+        let spawn = spawn_find_symbols_filtered(cx, pattern.clone(), symbol_filter);
         let drain = cx.spawn(async move |this, cx| {
             let result = spawn.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
             let _ = this.update(cx, move |this: &mut Self, cx| {
@@ -1025,6 +1272,19 @@ impl SearchEverywhereOverlay {
             });
         });
         self._symbols_drain = Some(drain);
+
+        // Actions answer at once from the registry (matchActions has no
+        // async source), controller.ts's `actions` arm: snapshot the visible
+        // actions, match the query, fold straight in.
+        if matches!(self.category, SeCategory::All | SeCategory::Actions) {
+            self.refresh_action_rows(cx);
+            let hits = match_rows_by_title(
+                self.action_rows.iter().map(|r| (r.title.clone(), r.id.clone(), r.enabled)).collect(),
+                &self.live_query,
+                self.include_non_project,
+            );
+            self.action_hits = hits.iter().map(|&i| self.action_rows[i].clone()).collect();
+        }
     }
 
     fn fold_nav(&mut self, outcome: NavOutcome, query: String, cx: &mut Context<Self>) {
@@ -1097,7 +1357,17 @@ impl SearchEverywhereOverlay {
             self.rows = build_recents_rows(&self.file_rows, self.recents_has_more, &mut notes);
         } else {
             let content = collect_rows(&self.results);
-            self.rows = build_flat_rows(&self.file_rows, &self.symbol_rows, &content, &mut notes);
+            let actions = match self.category {
+                SeCategory::All | SeCategory::Actions => self.action_hits.clone(),
+                _ => Vec::new(),
+            };
+            let ctx = SeQueryContext {
+                actions: &actions,
+                category: self.category,
+                scope: self.scope,
+                include_non_project: self.include_non_project,
+            };
+            self.rows = build_flat_rows(&self.file_rows, &self.symbol_rows, &content, &ctx, &mut notes);
         }
         self.notes = notes;
         if self.selected >= self.rows.len() {
@@ -1178,7 +1448,7 @@ impl SearchEverywhereOverlay {
     fn preview_target(&self) -> Option<(PathBuf, u32)> {
         let visible = self.visible_rows();
         match visible.get(self.selected)? {
-            FlatRow::Header(_) => None,
+            FlatRow::Header(_) | FlatRow::Action(_) => None,
             FlatRow::File(row) => Some((row.path.clone(), 0)),
             FlatRow::Symbol(row) => Some((row.path.clone(), row.line)),
             FlatRow::Content(row) => Some((row.path.clone(), row.line)),
@@ -1194,17 +1464,12 @@ impl SearchEverywhereOverlay {
         if !pattern.trim().is_empty() {
             se_remember_search(&pattern);
         }
-        let event = match row {
-            FlatRow::Header(_) => return,
-            FlatRow::File(row) => SearchEverywhereEvent::Accepted { path: row.path.clone(), line: 0, col: 0 },
-            FlatRow::Symbol(row) => {
-                SearchEverywhereEvent::Accepted { path: row.path.clone(), line: row.line, col: row.col }
-            }
-            FlatRow::Content(row) => {
-                SearchEverywhereEvent::Accepted { path: row.path.clone(), line: row.line, col: row.col }
-            }
-        };
-        cx.emit(event);
+        if let Some(id) = row.action_id() {
+            cx.emit(SearchEverywhereEvent::RunAction { id: id.to_owned() });
+            return;
+        }
+        let Some((path, line, col)) = row.open_target() else { return };
+        cx.emit(SearchEverywhereEvent::Accepted { path: path.to_owned(), line, col, in_split: self.open_in_split });
     }
 
     /// Tab click or tab-cycle keys: pick a category, clamp the selection into
@@ -1240,6 +1505,77 @@ impl SearchEverywhereOverlay {
         self.run_search(&pattern, cx);
     }
 
+    /// Snapshots the registry's visible actions with the live context keys,
+    /// allActions()'s SE feed (matchActions' `this.deps.actions()`, model.ts
+    /// :361): visible, non-hidden, enabled evaluated per context like a
+    /// keymap binding resolves them.
+    fn refresh_action_rows(&mut self, cx: &App) {
+        let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot()).unwrap_or_default();
+        self.action_rows = ide_gpui::platform::actions::registry(cx).visible_actions(&ctx, |a| ActionRow {
+            id: a.id.clone(),
+            title: a.title(),
+            enabled: a.is_enabled(&ctx),
+        });
+    }
+
+    /// The "Include non-project items" toggle (SearchEverywhere.tsx:281-295
+    /// Checkbox onChange): flips the state and re-runs, like the reference's
+    /// effect dependency on includeNonProject. On the Actions tab it reads
+    /// "Include disabled actions" (the reference reuses the flag there),
+    /// which match_rows_by_title honours.
+    pub fn set_include_non_project(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.include_non_project = on;
+        if on {
+            self.scope = SeScope::AllPlaces;
+        } else if self.scope == SeScope::AllPlaces {
+            self.scope = SeScope::ProjectFiles;
+        }
+        let pattern = self.pattern(cx);
+        if !pattern.trim().is_empty() {
+            self.run_search(&pattern, cx);
+        } else {
+            self.rebuild_rows(cx);
+        }
+        cx.notify();
+    }
+
+    /// The toggle's state, for the header's checkbox.
+    pub fn include_non_project(&self) -> bool {
+        self.include_non_project
+    }
+
+    /// The scope chooser's pick, SearchEverywhere.tsx's Select onChange
+    /// (:695-709): All Places flips includeNonProject on, a Project set
+    /// masks the fold and re-runs.
+    pub fn set_scope(&mut self, scope: SeScope, cx: &mut Context<Self>) {
+        self.scope = scope;
+        self.include_non_project = scope.is_all_places();
+        let pattern = self.pattern(cx);
+        if !pattern.trim().is_empty() {
+            self.run_search(&pattern, cx);
+        } else {
+            self.rebuild_rows(cx);
+        }
+        cx.notify();
+    }
+
+    /// The scope chooser's current value.
+    pub fn current_scope(&self) -> SeScope {
+        self.scope
+    }
+
+    /// The footer's Open In Right Split mode (SearchEverywhere.tsx:849-855
+    /// activate(activeRow, true)): flips the accept mode for file, symbol
+    /// and text rows.
+    pub fn toggle_open_in_split(&mut self, cx: &mut Context<Self>) {
+        self.open_in_split = !self.open_in_split;
+        cx.notify();
+    }
+
+    pub fn open_in_split(&self) -> bool {
+        self.open_in_split
+    }
+
     /// One text-tab query flag flip, SearchEverywhere.tsx:783-803
     /// setTextSearchOption: the flag rides the next search run.
     pub fn set_text_flag(&mut self, flag: SeTextFlag, on: bool, cx: &mut Context<Self>) {
@@ -1266,7 +1602,7 @@ impl SearchEverywhereOverlay {
     /// for a stable menu, each with its kept state.
     fn filter_menu_entries(&self) -> Vec<(String, bool)> {
         let mut keys: Vec<String> = match self.category {
-            SeCategory::All => Vec::new(),
+            SeCategory::All | SeCategory::Actions => Vec::new(),
             SeCategory::Files | SeCategory::Content => self
                 .file_rows
                 .as_ref()
@@ -1276,7 +1612,7 @@ impl SearchEverywhereOverlay {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default(),
-            SeCategory::Symbols => self
+            SeCategory::Symbols | SeCategory::Classes => self
                 .symbol_rows
                 .as_ref()
                 .map(|rows| rows.iter().map(|row| kind_label(row.kind).to_owned()).collect::<Vec<_>>())
@@ -1289,6 +1625,9 @@ impl SearchEverywhereOverlay {
                 let kept = match self.category {
                     SeCategory::Files | SeCategory::Content => {
                         passes_file_filter(&self.filters, std::path::Path::new(&format!("x.{key}")))
+                    }
+                    SeCategory::Symbols | SeCategory::Classes => {
+                        passes_symbol_filter(&self.filters, kind_from_label(&key))
                     }
                     _ => true,
                 };
@@ -1310,7 +1649,7 @@ impl SearchEverywhereOverlay {
                     filters.files.push(key.to_ascii_lowercase());
                 }
             }
-            SeCategory::Symbols => {
+            SeCategory::Symbols | SeCategory::Classes => {
                 let kind = ALL_SYMBOL_KINDS.iter().copied().find(|k| kind_label(*k) == key);
                 match kind {
                     Some(kind) => {
@@ -1323,7 +1662,7 @@ impl SearchEverywhereOverlay {
                     None => return,
                 }
             }
-            SeCategory::All => return,
+            SeCategory::All | SeCategory::Actions => return,
         }
         self.set_filters(filters, cx);
     }
@@ -1672,13 +2011,57 @@ impl SearchEverywhereOverlay {
                     cx.emit(SearchEverywhereEvent::OpenInFind { query });
                 }
             }));
+        // "Include non-project items" (SearchEverywhere.tsx:695, on the All
+        // and Actions tabs; the Actions tab reads "Include disabled actions",
+        // the reference reuses the flag). The other tabs carry the scope
+        // chooser instead (SE_SCOPES, :98-103), a DropdownMenu of the four
+        // scopes with the current one checked.
+        let toggle_label = if self.category == SeCategory::Actions {
+            tx.tx("Include disabled actions", &[])
+        } else {
+            tx.tx("Include non-project items", &[])
+        };
+        let checked = self.include_non_project;
+        let header_toggle = if matches!(self.category, SeCategory::All | SeCategory::Actions) {
+            Checkbox::new("se-include-non-project")
+                .checked(checked)
+                .label(toggle_label)
+                .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                    this.set_include_non_project(*on, cx);
+                }))
+                .into_any_element()
+        } else {
+            let scope = self.scope;
+            let entity = cx.entity();
+            Button::new("se-scope")
+                .label(tx.tx(scope.label(), &[]))
+                .xsmall()
+                .compact()
+                .custom(icon_variant)
+                .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _window, cx| {
+                    let tx = i18n::text_catalogs(cx);
+                    let mut menu = menu.label(tx.tx("Search scope", &[]));
+                    for candidate in SeScope::ALL {
+                        menu = menu.item(
+                            PopupMenuItem::new(tx.tx(candidate.label(), &[])).checked(candidate == scope).on_click({
+                                let entity = entity.clone();
+                                move |_, _, cx| {
+                                    entity.update(cx, |this, cx| this.set_scope(candidate, cx));
+                                }
+                            }),
+                        );
+                    }
+                    menu
+                })
+                .into_any_element()
+        };
         let hint = match self.category {
             SeCategory::All => Some(tx.tx("Type / to see commands", &[])),
             SeCategory::Content => {
                 let key = format_binding("Meta+Enter");
                 Some(tx.tx("{key} to open in Find tool window", &[("key", key.as_str())]))
             }
-            SeCategory::Files | SeCategory::Symbols => None,
+            SeCategory::Files | SeCategory::Symbols | SeCategory::Classes | SeCategory::Actions => None,
         };
         div()
             .id("se-input-row")
@@ -1699,6 +2082,7 @@ impl SearchEverywhereOverlay {
                         .text_color(theme.ink_secondary()),
                 )
             })
+            .child(header_toggle)
             .child(
                 div()
                     .id("se-input-buttons")
@@ -1715,21 +2099,53 @@ impl SearchEverywhereOverlay {
             )
     }
 
-    /// The 30px hint footer, the port's own chrome the TS dialog lacks (its
+    /// The 30px hint footer: the port's own chrome the TS dialog lacks (its
     /// hints moved to input_row per hintFor); ink_secondary on a top
-    /// hairline, no catalog text.
-    fn footer(&self) -> impl IntoElement {
+    /// hairline. The reference's footer link "Open In Right Split"
+    /// (SearchEverywhere.tsx:849-855) rides here, enabled for file, symbol
+    /// and text rows, toggling the accept mode.
+    fn footer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let can_split = self.visible_rows().get(self.selected).is_some_and(|row| row.open_target().is_some());
+        let split_label = tx.tx("Open In Right Split", &[]);
+        let split_active = self.open_in_split;
+        let split_link = div()
+            .id("se-open-split")
+            .role(Role::Link)
+            .tab_index(0)
+            .aria_label(split_label.clone())
+            .px(px(spacing.one))
+            .flex()
+            .items_center()
+            .text_color(if can_split { theme.ink_secondary() } else { theme.ink_faint() })
+            .when(split_active, |el| el.text_color(theme.ink()))
+            .when(can_split, |el| {
+                el.hover(|s| s.bg(theme.palette.bg_toolbar_hover)).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.toggle_open_in_split(cx);
+                    },
+                ))
+            })
+            .child(
+                Label::new(split_label)
+                    .id("se-open-split-label")
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small)),
+            );
         div()
             .id("se-footer")
             .flex_none()
             .h(px(FOOTER_HEIGHT))
             .flex()
             .items_center()
+            .justify_between()
             .px(px(spacing.two))
             .border_t_1()
             .border_color(theme.hairline())
+            .child(split_link)
     }
 
     fn header(&self, name: &str, cx: &Context<Self>) -> impl IntoElement {
@@ -1762,6 +2178,14 @@ impl SearchEverywhereOverlay {
         // content rows at the match: what the folded data carries.
         let (path, line, labels) = match row {
             FlatRow::Header(_) => unreachable!("headers render via header()"),
+            FlatRow::Action(row) => (
+                PathBuf::new(),
+                0,
+                vec![
+                    (row.title.clone(), typography.font_ui, if row.enabled { theme.ink() } else { theme.ink_faint() }),
+                    (row.id.clone(), typography.font_mono, theme.ink_secondary()),
+                ],
+            ),
             FlatRow::File(row) => {
                 (row.path.clone(), 0, vec![(row.rel_path.clone(), typography.font_mono, theme.ink())])
             }
@@ -1790,6 +2214,7 @@ impl SearchEverywhereOverlay {
             FlatRow::Content(row) => row.col,
             _ => 0,
         };
+        let action_id = row.action_id().map(str::to_owned);
         let mut el = div()
             .id(SharedString::from(format!("se-row-{idx}")))
             .h(px(ROW_HEIGHT))
@@ -1802,7 +2227,16 @@ impl SearchEverywhereOverlay {
             .hover(|s| s.bg(theme.palette.bg_tree_hover))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.selected = idx;
-                cx.emit(SearchEverywhereEvent::Accepted { path: path.clone(), line, col });
+                if let Some(id) = &action_id {
+                    cx.emit(SearchEverywhereEvent::RunAction { id: id.clone() });
+                } else {
+                    cx.emit(SearchEverywhereEvent::Accepted {
+                        path: path.clone(),
+                        line,
+                        col,
+                        in_split: this.open_in_split,
+                    });
+                }
             }));
         if idx == self.selected {
             el = el.bg(theme.selection_wash());
@@ -1947,7 +2381,7 @@ impl SearchEverywhereOverlay {
             // (module.css .withPreview). Text-only excerpt: no kit read-only
             // editor embeds, CodePreview's window port (preview.ts scope).
             .children(preview_pane)
-            .child(self.footer())
+            .child(self.footer(cx))
             // Interactive resize, the reference Dialog's full band set
             // (SearchEverywhere.tsx:651 resizable="both" over Dialog.tsx
             // 512-529 + 611-629): n/s/w/e edges plus nw/ne/sw/se corners
@@ -2287,11 +2721,11 @@ impl Render for SearchEverywhereOverlay {
 #[cfg(test)]
 mod tests {
     use super::{
-        DoubleShift, FileRow, FlatRow, PANEL_MIN_HEIGHT, PANEL_MIN_WIDTH, SeBand, SeCategory, SeFilters, SeResizeDrag,
-        SearchRow, SymbolRow, build_flat_rows, build_recents_rows, collect_rows, filter_active, filter_rows,
-        fold_events, fold_file_matches, fold_recent_files, fold_symbol_matches, group_jump, kind_label, page_move,
-        passes_file_filter, passes_symbol_filter, preview_lines, search_query, search_query_with_flags,
-        search_query_with_masks, text_masks,
+        ActionRow, DoubleShift, FileRow, FlatRow, PANEL_MIN_HEIGHT, PANEL_MIN_WIDTH, SeBand, SeCategory, SeFilters,
+        SeQueryContext, SeResizeDrag, SeScope, SearchRow, SymbolRow, build_flat_rows, build_recents_rows, collect_rows,
+        filter_active, filter_rows, fold_events, fold_file_matches, fold_recent_files, fold_symbol_matches, group_jump,
+        kind_label, match_rows_by_title, page_move, passes_file_filter, passes_scope, passes_symbol_filter,
+        preview_lines, row_in_scope, search_query, search_query_with_flags, search_query_with_masks, text_masks,
     };
     use crate::find::SearchOutcome;
     use crate::find::SearchResults;
@@ -2459,7 +2893,13 @@ mod tests {
         }]);
         let content = vec![content_row("src/a.rs", 20)];
         let mut notes = Vec::new();
-        let rows = build_flat_rows(&files, &symbols, &content, &mut notes);
+        let ctx = SeQueryContext {
+            actions: &[],
+            category: SeCategory::All,
+            scope: SeScope::ProjectFiles,
+            include_non_project: false,
+        };
+        let rows = build_flat_rows(&files, &symbols, &content, &ctx, &mut notes);
         assert!(notes.is_empty());
         assert_eq!(
             rows,
@@ -2478,7 +2918,13 @@ mod tests {
     fn empty_groups_stay_out_of_the_list_and_report_their_state() {
         let content = vec![content_row("src/a.rs", 20)];
         let mut notes = Vec::new();
-        let rows = build_flat_rows(&Ok(Vec::new()), &Ok(Vec::new()), &content, &mut notes);
+        let ctx = SeQueryContext {
+            actions: &[],
+            category: SeCategory::All,
+            scope: SeScope::ProjectFiles,
+            include_non_project: false,
+        };
+        let rows = build_flat_rows(&Ok(Vec::new()), &Ok(Vec::new()), &content, &ctx, &mut notes);
         assert_eq!(rows, vec![FlatRow::Header("Text"), FlatRow::Content(content_row("src/a.rs", 20))]);
         assert_eq!(notes, vec![("Files: no files", vec![]), ("Symbols: no symbols", vec![])]);
     }
@@ -2486,7 +2932,13 @@ mod tests {
     #[test]
     fn error_groups_report_the_error_and_render_no_fake_rows() {
         let mut notes = Vec::new();
-        let rows = build_flat_rows(&Err("index not ready".to_owned()), &Ok(Vec::new()), &[], &mut notes);
+        let ctx = SeQueryContext {
+            actions: &[],
+            category: SeCategory::All,
+            scope: SeScope::ProjectFiles,
+            include_non_project: false,
+        };
+        let rows = build_flat_rows(&Err("index not ready".to_owned()), &Ok(Vec::new()), &[], &ctx, &mut notes);
         assert!(rows.is_empty());
         assert_eq!(
             notes,
@@ -2743,12 +3195,108 @@ mod tests {
     }
 
     #[test]
-    fn category_tabs_cover_only_the_groups_the_backend_fills() {
-        // No Classes/Endpoints/Actions tabs: no source feeds them, an
-        // always-empty tab would be a lie (declared in parity-gaps.md).
-        // The text tab keeps the reference's word (model.ts:39).
+    fn category_tabs_match_the_reference_list_minus_endpoints() {
+        // model.ts:34-42 TABS minus Endpoints: no routes feed exists in the
+        // shell yet (W6-2's endpoints tool window owns that data), an
+        // always-empty tab would be a lie. The text tab keeps the reference's
+        // word (model.ts:39).
         let labels: Vec<&str> = SeCategory::TABS.iter().map(|c| c.label()).collect();
-        assert_eq!(labels, vec!["All", "Files", "Symbols", "Text"]);
+        assert_eq!(labels, vec!["All", "Classes", "Files", "Symbols", "Actions", "Text"]);
+    }
+
+    #[test]
+    fn classes_tab_keeps_type_kinds_and_the_all_tab_drops_them() {
+        // controller.ts startSymbols: typesOnly on the classes section,
+        // excludeTypes on the symbols arm of the All tab (open.ts TYPE_KINDS).
+        let types = SymbolRow {
+            path: PathBuf::from("/p/a.rs"),
+            rel_path: "a.rs".into(),
+            name: "Alpha".into(),
+            kind: ide_core::SymbolKind::Struct,
+            line: 1,
+            col: 0,
+        };
+        let func = SymbolRow { kind: ide_core::SymbolKind::Function, ..types.clone() };
+        let symbols = Ok(vec![types, func]);
+        let mut notes = Vec::new();
+        let ctx = SeQueryContext {
+            actions: &[],
+            category: SeCategory::Classes,
+            scope: SeScope::ProjectFiles,
+            include_non_project: false,
+        };
+        let rows = build_flat_rows(&Ok(Vec::new()), &symbols, &[], &ctx, &mut notes);
+        assert_eq!(rows.len(), 2, "header plus the type row only");
+        assert!(matches!(&rows[1], FlatRow::Symbol(r) if r.kind == ide_core::SymbolKind::Struct));
+
+        let mut notes = Vec::new();
+        let ctx = SeQueryContext {
+            actions: &[],
+            category: SeCategory::All,
+            scope: SeScope::ProjectFiles,
+            include_non_project: false,
+        };
+        let rows = build_flat_rows(&Ok(Vec::new()), &symbols, &[], &ctx, &mut notes);
+        assert_eq!(rows.len(), 2, "the All tab's Symbols arm drops types");
+        assert!(matches!(&rows[1], FlatRow::Symbol(r) if r.kind == ide_core::SymbolKind::Function));
+
+        let mut notes = Vec::new();
+        let ctx = SeQueryContext {
+            actions: &[],
+            category: SeCategory::Symbols,
+            scope: SeScope::ProjectFiles,
+            include_non_project: false,
+        };
+        let rows = build_flat_rows(&Ok(Vec::new()), &symbols, &[], &ctx, &mut notes);
+        assert_eq!(rows.len(), 3, "the Symbols tab keeps both");
+    }
+
+    #[test]
+    fn actions_rows_match_by_title_and_id_and_disabled_gate() {
+        let rows = vec![
+            ("Go to File…".to_owned(), "navigate.gotoFile".to_owned(), true),
+            ("Save All".to_owned(), "file.saveAll".to_owned(), false),
+            ("Toggle Breakpoint".to_owned(), "debug.toggleBreakpoint".to_owned(), true),
+        ];
+        assert_eq!(match_rows_by_title(rows.clone(), "goto", false), vec![0]);
+        assert_eq!(match_rows_by_title(rows.clone(), "save", false), Vec::<usize>::new(), "disabled drops");
+        assert_eq!(match_rows_by_title(rows.clone(), "save", true), vec![1], "the toggle includes disabled");
+        assert_eq!(match_rows_by_title(rows.clone(), "file", false), vec![0], "the id matches too");
+        assert!(match_rows_by_title(rows.clone(), "", false).is_empty(), "empty query matches nothing");
+    }
+
+    #[test]
+    fn scope_masks_test_and_production_rows_and_all_places_keeps_everything() {
+        assert!(passes_scope(SeScope::ProjectFiles, "src/a.rs"));
+        assert!(!passes_scope(SeScope::ProductionFiles, "src/a_test.go"));
+        assert!(passes_scope(SeScope::ProductionFiles, "src/a.rs"));
+        assert!(passes_scope(SeScope::TestFiles, "tests/test_a.py"));
+        assert!(!passes_scope(SeScope::TestFiles, "src/main.py"));
+        // The fold: a production scope drops a test file row, All Places keeps it.
+        let row = FlatRow::File(FileRow { path: PathBuf::from("/p/a_test.go"), rel_path: "a_test.go".into() });
+        assert!(!row_in_scope(&row, SeScope::ProductionFiles, false));
+        assert!(row_in_scope(&row, SeScope::ProductionFiles, true), "includeNonProject short-circuits");
+        assert!(row_in_scope(&row, SeScope::AllPlaces, false));
+    }
+
+    #[test]
+    fn actions_tab_lists_registry_rows_under_the_actions_header() {
+        let actions = vec![ActionRow { id: "file.saveAll".into(), title: "Save All".into(), enabled: true }];
+        let mut notes = Vec::new();
+        let ctx = SeQueryContext {
+            actions: &actions,
+            category: SeCategory::All,
+            scope: SeScope::ProjectFiles,
+            include_non_project: false,
+        };
+        let rows = build_flat_rows(&Ok(Vec::new()), &Ok(Vec::new()), &[], &ctx, &mut notes);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], FlatRow::Header("Actions"));
+        assert!(matches!(&rows[1], FlatRow::Action(a) if a.id == "file.saveAll"));
+        // The Actions group filters like any tab.
+        let filtered = filter_rows(&rows, SeCategory::Actions);
+        assert_eq!(filtered.len(), 2);
+        assert!(filter_rows(&rows, SeCategory::Files).is_empty(), "other tabs drop the group");
     }
 
     #[test]
@@ -2807,6 +3355,7 @@ mod tests {
             SeCategory::Files => SeCategory::Symbols,
             SeCategory::Symbols => SeCategory::Content,
             SeCategory::Content => SeCategory::All,
+            SeCategory::Classes | SeCategory::Actions => SeCategory::All,
         };
         assert_eq!(next(SeCategory::All), SeCategory::Files);
         assert_eq!(next(SeCategory::Content), SeCategory::All, "wraps back to All");

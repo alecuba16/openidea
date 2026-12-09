@@ -3754,7 +3754,7 @@ impl Shell {
     fn open_search_everywhere_on(&mut self, category: SeCategory, window: &mut Window, cx: &mut Context<Self>) {
         let overlay = cx.new(|cx| SearchEverywhereOverlay::new(window, cx));
         cx.subscribe_in(&overlay, window, |shell, _, event: &SearchEverywhereEvent, window, cx| match event {
-            SearchEverywhereEvent::Accepted { path, line, col } => {
+            SearchEverywhereEvent::Accepted { path, line, col, in_split } => {
                 // Recents feed on opens, tracking.ts activeEditorChanged: mark
                 // at the shell's open point so every SE accept lands in the list.
                 shell.mark_recent(&ide_gpui::platform::ipc::host(cx), path.clone());
@@ -3763,11 +3763,27 @@ impl Shell {
                     line: *line,
                     col: *col,
                 });
+                // Open In Right Split (SearchEverywhere.tsx:849-855): the
+                // shell has no split editor slot yet, the open is the same
+                // one (declared gap in parity-gaps.md).
+                let _ = in_split;
                 shell.open_editor_at(path.clone(), *line, *col, window, cx);
                 shell.search_everywhere = None;
                 // The reference closes first, then the opened editor owns
                 // focus (closeThen, SearchEverywhere.tsx:379-382); the tree
                 // never takes it.
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            SearchEverywhereEvent::RunAction { id } => {
+                // The Actions tab's Enter: the registry action runs through
+                // the same dispatch a keymap binding takes, then the overlay
+                // closes (the reference's runAction then hide).
+                let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot()).unwrap_or_default();
+                if let Err(e) = ide_gpui::platform::actions::execute_action(cx, id, &ctx) {
+                    tracing::warn!("search everywhere action {id}: {e:?}");
+                }
+                shell.search_everywhere = None;
                 shell.focus_editor_after_overlay(window, cx);
                 cx.notify();
             }
