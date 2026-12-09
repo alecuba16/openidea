@@ -11,6 +11,7 @@
 //! showing the committed value, which is its own honest preview.
 
 pub mod build_pages;
+pub mod color_scheme_page;
 pub mod dialogs;
 pub mod file_types_page;
 pub mod keymap_page;
@@ -123,6 +124,9 @@ pub struct SettingsWindow {
     inspections_page: Option<gpui_kit::Entity<system_pages::InspectionsPage>>,
     /// The Settings › Editor › TODO page entity (TodoSettingsPage.tsx).
     todo_page: Option<gpui_kit::Entity<system_pages::TodoSettingsPage>>,
+    /// The Color Scheme page entity (colorScheme.tsx), mounted while that
+    /// page is selected (TS's 30+ scheme subpages folded into it).
+    color_scheme_page: Option<gpui_kit::Entity<color_scheme_page::ColorSchemePage>>,
     /// The Project Trust page entity (project-trust index.tsx TrustSettings).
     trust_page: Option<gpui_kit::Entity<trust_page::TrustPage>>,
     /// The Language Servers page entity (LanguageServersPage.tsx).
@@ -200,6 +204,7 @@ impl SettingsWindow {
             interpreters_page: None,
             inspections_page: None,
             todo_page: None,
+            color_scheme_page: None,
             trust_page: None,
             languages_servers_page: None,
             tools_external_tools_page: None,
@@ -525,6 +530,17 @@ impl SettingsWindow {
         };
         self.todo_page = if self.page == PageId::EditorTodo {
             let page = cx.new(|cx| system_pages::TodoSettingsPage::new(window, cx));
+            Some(page)
+        } else {
+            None
+        };
+        self.color_scheme_page = if self.page == PageId::EditorColorScheme {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| color_scheme_page::ColorSchemePage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &system_pages::SystemPageEvent, window, cx| {
+                this.commit_system_page(event, window, cx);
+            })
+            .detach();
             Some(page)
         } else {
             None
@@ -1430,6 +1446,9 @@ impl SettingsWindow {
         if let Some(page) = self.inspections_page.clone() {
             page.update(cx, |page, cx| page.settings_updated(settings.clone(), cx));
         }
+        if let Some(page) = self.color_scheme_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(&settings, window, cx));
+        }
         if let Some(page) = self.languages_servers_page.clone() {
             page.update(cx, |page, cx| page.settings_updated(settings, window, cx));
         }
@@ -2041,6 +2060,7 @@ impl Render for SettingsWindow {
                                     .children(self.interpreters_page.iter().cloned())
                                     .children(self.inspections_page.iter().cloned())
                                     .children(self.todo_page.iter().cloned())
+                                    .children(self.color_scheme_page.iter().cloned())
                                     .children(self.trust_page.iter().cloned())
                                     .children(self.languages_servers_page.iter().cloned())
                                     .children(self.tools_external_tools_page.iter().cloned())
