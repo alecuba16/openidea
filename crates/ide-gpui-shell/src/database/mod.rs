@@ -10,6 +10,7 @@ pub mod drivers;
 pub mod grid;
 pub mod model;
 pub mod objects;
+pub mod output_window;
 pub mod results;
 pub mod source_dialog;
 pub mod sources;

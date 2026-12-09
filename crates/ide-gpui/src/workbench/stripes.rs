@@ -200,8 +200,8 @@ pub struct MoreWindow {
 /// pane-less registrations the reference also lists (their rows run
 /// inert actions). Windows with a port stripe button (Project, Agents,
 /// Notifications, Maven, Gradle, sbt, Remote Host, Endpoints, Plots, Run,
-/// Build, Debug, Problems, TODO, Git, Services, Ports, GraphQL, Hierarchy)
-/// stay out, exactly like the TS filter.
+/// Build, Debug, Problems, TODO, Git, Services, Ports, GraphQL, Hierarchy,
+/// Documentation, Database Output) stay out, exactly like the TS filter.
 pub fn more_windows() -> Vec<MoreWindow> {
     vec![
         // live panes
@@ -220,13 +220,11 @@ pub fn more_windows() -> Vec<MoreWindow> {
         MoreWindow { id: "duplicates", title: "Duplicates", order: 37.0 },
         // pane-less registrations, listed like the reference lists them
         MoreWindow { id: "githubIssues", title: "GitHub Issues", order: 3.0 },
-        MoreWindow { id: "databaseOutput", title: "Database Output", order: 9.0 },
         MoreWindow { id: "profiler", title: "Profiler", order: 25.0 },
         MoreWindow { id: "logcat", title: "Logcat", order: 26.0 },
         MoreWindow { id: "nuget", title: "NuGet Packages", order: 29.0 },
         MoreWindow { id: "coverage", title: "Coverage", order: 30.0 },
         MoreWindow { id: "jupyterVariables", title: "Jupyter Variables", order: 28.0 },
-        MoreWindow { id: "documentation", title: "Documentation", order: 90.0 },
     ]
 }
 
@@ -241,7 +239,20 @@ pub fn more_menu_rows() -> Vec<MoreWindow> {
 
 // The windows with a port stripe button (ToolWindows.tsx:546's
 // `onStripe`: hasStripeButton or active) stay out of the More list;
-// hierarchy joined them when its stripe slot landed.
+// hierarchy, documentation and database output joined them when their
+// stripe slots landed.
+
+/// The right stripe's Documentation slot (editor/lsp/index.ts:172-182's
+/// "documentation" tool window, anchor right, order 90, secondary).
+pub fn documentation_slot() -> StripeSlot {
+    StripeSlot { id: "documentation", label: "Documentation" }
+}
+
+/// The bottom stripe's Database Output slot (database/index.ts:77-86's
+/// "databaseOutput" tool window, anchor bottom, order 9).
+pub fn database_output_slot() -> StripeSlot {
+    StripeSlot { id: "databaseOutput", label: "Database Output" }
+}
 
 /// Whether `slot` is the active tool window. The Project island is docked
 /// permanently in the spike, so it is active by construction; the Agents
@@ -281,6 +292,8 @@ pub fn slot_by_id(id: &str) -> Option<StripeSlot> {
         "githubActions" => Some(github_actions_slot()),
         "logcat" => Some(logcat_slot()),
         "nuget" => Some(nuget_slot()),
+        "documentation" => Some(documentation_slot()),
+        "databaseOutput" => Some(database_output_slot()),
         _ => None,
     }
 }
@@ -742,6 +755,8 @@ pub fn right_stripe_with_plots_sbt_remote(
     on_plots_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
     hierarchy_active: bool,
     on_hierarchy_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    documentation_active: bool,
+    on_documentation_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     div()
         .id("right-stripe")
@@ -781,7 +796,22 @@ pub fn right_stripe_with_plots_sbt_remote(
             on_endpoints_activate,
         ))
         .child(stripe_slot_button(plots_slot(), theme.clone(), focus, plots_active, None, on_plots_activate))
-        .child(stripe_slot_button(hierarchy_slot(), theme, focus, hierarchy_active, None, on_hierarchy_activate))
+        .child(stripe_slot_button(
+            hierarchy_slot(),
+            theme.clone(),
+            focus,
+            hierarchy_active,
+            None,
+            on_hierarchy_activate,
+        ))
+        .child(stripe_slot_button(
+            documentation_slot(),
+            theme,
+            focus,
+            documentation_active,
+            None,
+            on_documentation_activate,
+        ))
         .into_any_element()
 }
 
@@ -852,6 +882,7 @@ pub fn bottom_stripe(
         todo_slot(),
         git_slot(),
         services_slot(),
+        database_output_slot(),
         ports_slot(),
         graphql_slot(),
         github_actions_slot(),
@@ -868,6 +899,7 @@ pub fn bottom_stripe(
             "problems" => badges.problems.clone(),
             "todo" => badges.todo.clone(),
             "services" => badges.services.clone(),
+            "databaseOutput" => None,
             "remote.ports" => None,
             "graphql" => None,
             "githubActions" => None,
