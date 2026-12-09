@@ -5841,11 +5841,189 @@ impl Shell {
                 self.show_bottom_window(BottomWindow::Run, window, cx);
                 run.update(cx, |run, cx| run.run_temporary(config, window, cx));
             }
+            // dotnet.userSecrets (index.ts:203, userSecrets.ts:31
+            // manageUserSecrets): save all, read the UserSecretsId through
+            // `dotnet msbuild -getProperty:UserSecretsId,MSBuildProjectName`
+            // (the JSON block MSBuild answers with, apart from the console's
+            // own lines), offer `dotnet user-secrets init` when the project
+            // has no id, then open the secrets file the host op returns in
+            // the editor, like the TS openFile.
+            "userSecrets" => {
+                let Some(file) = dotnet_target.filter(|p| {
+                    let lower = p.to_string_lossy().to_ascii_lowercase();
+                    lower.ends_with(".csproj") || lower.ends_with(".fsproj") || lower.ends_with(".vbproj")
+                }) else {
+                    self.build_tool_notice("dotnet: no .NET project or solution in focus", window, cx);
+                    return;
+                };
+                if let Some(host) = ide_gpui::platform::ipc::try_host(cx) {
+                    ide_gpui_shell::editor::save_all::sweep_dirty_docs(&host);
+                }
+                self.dotnet_manage_user_secrets(file, window, cx);
+            }
             "audit" => self.build_tool_notice("dotnet.audit", window, cx),
             "packages" => self.build_tool_notice("dotnet.packages", window, cx),
             "checkUpdates" => self.build_tool_notice("dotnet.checkUpdates", window, cx),
             _ => {}
         }
+    }
+
+    /// dotnet.userSecrets (userSecrets.ts:31 manageUserSecrets): the
+    /// read/init/open chain of Manage User Secrets. The TS flow asks
+    /// `dotnet msbuild -getProperty:UserSecretsId,MSBuildProjectName` in the
+    /// project folder (the properties as MSBuild evaluates them, so one in
+    /// `Directory.Build.props` counts), offers `dotnet user-secrets init`
+    /// when the project has no id, then opens the secrets file the host's
+    /// sdk_dotnet_user_secrets returns. The chain is plain `dotnet` runs
+    /// plus the host op, so it runs off the UI thread; every failure
+    /// surfaces as the "Could not open the user secrets" notification,
+    /// like the TS catch.
+    fn dotnet_manage_user_secrets(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let cwd = project.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| project.clone());
+        let name = project
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| project.to_string_lossy().into_owned());
+        let project_key = project.to_string_lossy().into_owned();
+        let runtime = host.runtime.clone();
+        // The TS `read` helper (userSecrets.ts:29): one closure serves the
+        // read before init and the re-read after it.
+        let read_id = {
+            let project_key = project_key.clone();
+            let cwd = cwd.clone();
+            move || -> Result<String, String> {
+                let output = dotnet_msbuild_get_property(&project_key, &cwd)?;
+                Ok(user_secrets_id(&output).unwrap_or_default())
+            }
+        };
+        let read = runtime.spawn_blocking(read_id);
+        cx.spawn_in(window, async move |this, cx| {
+            let read_result = match read.await {
+                Ok(inner) => inner,
+                Err(e) => Err(e.to_string()),
+            };
+            match read_result {
+                Ok(id) if !id.is_empty() => {
+                    let file = open_user_secrets_file(&host, &runtime, &id);
+                    let _ = this.update_in(cx, |shell, window, cx| match file {
+                        Ok(path) => shell.open_editor(path, window, cx),
+                        Err(e) => shell.dotnet_user_secrets_failed(e, cx),
+                    });
+                }
+                // The confirm of userSecrets.ts:36-40: Initialize User
+                // Secrets on the project's own name; `init` rewrites the
+                // project file, so it runs only on a real OK.
+                Ok(_) => {
+                    let _ = this.update_in(cx, |shell, window, cx| {
+                        let tx = i18n::text_catalogs(cx);
+                        let title = tx.tx("Initialize User Secrets", &[]).to_string();
+                        let message = tx
+                            .tx(
+                                "{name} has no UserSecretsId. dotnet user-secrets init adds one to the project file.",
+                                &[("name", &name)],
+                            )
+                            .to_string();
+                        let ok = tx.tx("Initialize", &[]).to_string();
+                        let spec =
+                            ide_gpui_shell::overlays::prompt::PromptSpec::confirm(title, message).with_ok_label(ok);
+                        let host = host.clone();
+                        let runtime = runtime.clone();
+                        // userSecrets.ts:40-45: init, read again, open; a
+                        // failure or an id still missing afterwards lands
+                        // in the same catch.
+                        shell.open_prompt(
+                            spec,
+                            move |_shell, _result, window, cx| {
+                                cx.spawn_in(window, async move |this, cx| {
+                                    let init = runtime.spawn_blocking({
+                                        let cwd = cwd.clone();
+                                        let project_key = project_key.clone();
+                                        move || dotnet_init_user_secrets(&project_key, &cwd)
+                                    });
+                                    match init.await {
+                                        Ok(Ok(())) => {}
+                                        Ok(Err(e)) => {
+                                            this.update_in(cx, |shell, _window, cx| {
+                                                shell.dotnet_user_secrets_failed(e, cx);
+                                            })
+                                            .ok();
+                                            return;
+                                        }
+                                        Err(e) => {
+                                            this.update_in(cx, |shell, _window, cx| {
+                                                shell.dotnet_user_secrets_failed(e.to_string(), cx);
+                                            })
+                                            .ok();
+                                            return;
+                                        }
+                                    }
+                                    let read = runtime.spawn_blocking({
+                                        let project_key = project_key.clone();
+                                        let cwd = cwd.clone();
+                                        move || {
+                                            dotnet_msbuild_get_property(&project_key, &cwd)
+                                                .map(|output| user_secrets_id(&output).unwrap_or_default())
+                                        }
+                                    });
+                                    let id = match read.await {
+                                        Ok(Ok(id)) => id,
+                                        Ok(Err(e)) => {
+                                            this.update_in(cx, |shell, _window, cx| {
+                                                shell.dotnet_user_secrets_failed(e, cx);
+                                            })
+                                            .ok();
+                                            return;
+                                        }
+                                        Err(e) => {
+                                            this.update_in(cx, |shell, _window, cx| {
+                                                shell.dotnet_user_secrets_failed(e.to_string(), cx);
+                                            })
+                                            .ok();
+                                            return;
+                                        }
+                                    };
+                                    if id.is_empty() {
+                                        this.update_in(cx, |shell, _window, cx| {
+                                            shell.dotnet_user_secrets_failed(
+                                                "dotnet user-secrets init added no UserSecretsId".to_owned(),
+                                                cx,
+                                            );
+                                        })
+                                        .ok();
+                                        return;
+                                    }
+                                    let file = open_user_secrets_file(&host, &runtime, &id);
+                                    let _ = this.update_in(cx, |shell, window, cx| match file {
+                                        Ok(path) => shell.open_editor(path, window, cx),
+                                        Err(e) => shell.dotnet_user_secrets_failed(e, cx),
+                                    });
+                                })
+                                .detach();
+                            },
+                            |_, _, _| {},
+                            window,
+                            cx,
+                        );
+                    });
+                }
+                Err(e) => {
+                    let _ = this.update_in(cx, |shell, _window, cx| shell.dotnet_user_secrets_failed(e, cx));
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The catch of manageUserSecrets (userSecrets.ts:52-58): the
+    /// "Could not open the user secrets" notification with what failed.
+    fn dotnet_user_secrets_failed(&mut self, error: String, cx: &mut Context<Self>) {
+        ide_gpui_shell::notifications::notify(
+            NotificationLevel::Error,
+            &i18n::text_catalogs(cx).tx("Could not open the user secrets", &[]),
+            Some(error.trim().to_owned()),
+        );
+        self.refresh_notifications(cx);
     }
 
     /// The maven.* family's arms (build-tools/index.ts:349-481): the pane
@@ -31422,6 +31600,69 @@ fn main() {
                 .detach();
             }
         });
+}
+
+/// The `UserSecretsId` MSBuild prints for `-getProperty:UserSecretsId,MSBuildProjectName`
+/// (userSecrets.ts:20 userSecretsId over dotnet.ts:118 jsonOutput): the JSON block
+/// MSBuild answers with, apart from the console's own lines.
+fn user_secrets_id(output: &str) -> Option<String> {
+    let start = output.find('{')?;
+    let end = output.rfind('}')?;
+    let value: serde_json::Value = serde_json::from_str(&output[start..=end]).ok()?;
+    value.pointer("/Properties/UserSecretsId").and_then(|v| v.as_str()).map(|s| s.trim().to_owned())
+}
+
+/// Runs `dotnet` and returns its stdout, like the TS `dotnet()` runner (dotnet.ts:95:
+/// `DOTNET_CLI_UI_LANGUAGE=en`, the console's own lines mixed into the same output).
+/// A non-zero exit reports the output, `dotnet exited with code {code}` when it printed
+/// nothing (dotnet.ts:110's message).
+fn dotnet_run(args: &[&str], cwd: &Path) -> Result<String, String> {
+    let dotnet = ide_core::process::find_executable("dotnet", &ide_core::tool_path::search_path_in(cwd))
+        .ok_or("dotnet is not on the search path")?;
+    let mut cmd = std::process::Command::new(&dotnet);
+    cmd.args(args)
+        .current_dir(cwd)
+        .env("DOTNET_CLI_UI_LANGUAGE", "en")
+        .env("PATH", ide_core::tool_path::search_path_in(cwd));
+    let output = ide_core::process::prepare(&mut cmd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if output.status.success() {
+        return Ok(text);
+    }
+    let merged = format!("{text}{}", String::from_utf8_lossy(&output.stderr));
+    Err(merged.trim().to_owned())
+}
+
+/// The UserSecretsId read of manageUserSecrets (userSecrets.ts:14-28): MSBuild
+/// evaluates the properties, so one in `Directory.Build.props` counts.
+fn dotnet_msbuild_get_property(project: &str, cwd: &Path) -> Result<String, String> {
+    dotnet_run(&["msbuild", project, "-nologo", "-getProperty:UserSecretsId,MSBuildProjectName"], cwd)
+}
+
+/// `dotnet user-secrets init --project` (userSecrets.ts:41): rewrites the project
+/// file with a fresh id.
+fn dotnet_init_user_secrets(project: &str, cwd: &Path) -> Result<(), String> {
+    dotnet_run(&["user-secrets", "init", "--project", project], cwd).map(drop)
+}
+
+/// sdk_dotnet_user_secrets (ops/sdk.rs:98) on the host runtime, the secrets file
+/// of the id, created with `{}` when missing.
+fn open_user_secrets_file(
+    host: &Arc<ide_host::Host>,
+    runtime: &tokio::runtime::Handle,
+    id: &str,
+) -> Result<PathBuf, String> {
+    let host = host.clone();
+    let id = id.to_owned();
+    runtime
+        .block_on(async move { ide_host::ops::sdk::sdk_dotnet_user_secrets(&host, WindowRegistry::MAIN, id).await })
+        .map_err(|e| e.to_string())
+        .map(|path| path.into_path_buf())
 }
 
 #[cfg(test)]
