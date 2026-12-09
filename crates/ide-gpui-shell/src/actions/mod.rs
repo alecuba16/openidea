@@ -6037,9 +6037,10 @@ fn install_services_remote_data(cx: &App) {
     // tools.promptInstall / tools.install / tools.languageServers
     // (tools/index.ts:46/:77/:65): the install prompts of buildToolRecovery
     // (buildToolRecovery.ts:16) need the notification-actions surface the
-    // shell lacks, and the Language Servers settings page has no shell
-    // PageId yet, so all three stay inert; tools_install exists backend-side
-    // (ops/tools.rs:77) and is the follow-up this lane flags.
+    // shell lacks; the Language Servers settings page has a shell PageId
+    // now but the #tool arg routing is not ported, so all three stay inert;
+    // tools_install exists backend-side (ops/tools.rs:77) and is the
+    // follow-up this lane flags.
     register(cx, hidden_spec("tools.promptInstall", "Install Missing Tool"));
     register(cx, hidden_spec("tools.install", "Install Language Server / Debugger"));
     register(cx, hidden_spec("tools.languageServers", "Language Servers…"));
