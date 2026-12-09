@@ -65,6 +65,9 @@ pub enum ShellAction {
     /// project.move (Move File…): opens the Move dialog on the tree's
     /// selected file (FileRefactorDialogs.tsx's MoveDialog).
     MoveSelectedFile,
+    /// agents.importSessions (taskActions.ts:319): the Import Sessions
+    /// dialog (ImportSessionsDialog.tsx) on external sessions.
+    ImportSessions,
     /// project.copyElement (Copy…): opens the Copy dialog on the tree's
     /// selected file (FileRefactorDialogs.tsx's CopyDialog).
     CopySelectedFile,
@@ -5667,12 +5670,13 @@ fn install_agents_parity(cx: &App) {
     // isTestFailure): RunFn carries no argument, so the row stays
     // inert like the other arg-gated rows (the tab-menu pattern).
     register(cx, hidden_spec_when("agents.diagnoseTestFailure", "Diagnose with Agent", "projectOpen"));
-    // taskActions.ts:319 (showImportSessions): the automations pane
-    // has an import overlay (import_open) for markdown, but the
-    // acp/session importer with its dialog is absent, registered
-    // inert; the overlay id agents.importSessions is the TS
-    // registration's, the host surface is flagged.
-    register(cx, hidden_spec_when("agents.importSessions", "Import Sessions…", "projectOpen"));
+    // taskActions.ts:319 (showImportSessions): the Import Sessions dialog
+    // (ImportSessionsDialog.tsx) over agent_external_sessions; the drain
+    // mounts the pane's dialog.
+    register(
+        cx,
+        spec("agents.importSessions", "Import Sessions…", Some("projectOpen"), None, ShellAction::ImportSessions),
+    );
     // index.ts:403 (addAgent): executeAction("file.settings",
     // REGISTRY_PAGE); same drain-arm gap as mcpServers, flagged.
     register(cx, hidden_spec("agents.addAgent", "More Agents…"));

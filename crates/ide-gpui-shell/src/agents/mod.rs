@@ -10,6 +10,7 @@ pub mod composer_images;
 pub mod custom;
 pub mod home;
 pub mod icons;
+pub mod import_sessions;
 pub mod list;
 pub mod mcp;
 pub mod memory;
