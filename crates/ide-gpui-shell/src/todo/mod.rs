@@ -7,13 +7,14 @@
 
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, KeyDownEvent, ParentElement, Render,
     ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ide_core::RequestId;
@@ -85,6 +86,34 @@ impl TodoScope {
             TodoScope::Changes => flat.into_iter().filter(|item| changed.contains(&item.path)).collect(),
         }
     }
+}
+
+/// changedPaths (model.ts:84) + localChangedPaths (contributions.ts:2538):
+/// the chosen list's changed paths, the active list when unset or gone,
+/// every changed file when there is only one list or none (the per-list
+/// cut only matters with the chooser, TodoView.tsx:299).
+fn changed_paths_set(
+    list_count: usize,
+    state: Option<&ide_vcs::ChangelistState>,
+    active_id: Option<String>,
+    selected: Option<&str>,
+    rows: &[(PathBuf, String)],
+) -> std::collections::HashSet<PathBuf> {
+    if list_count < 2 {
+        return rows.iter().map(|(path, _)| path.clone()).collect();
+    }
+    let Some(state) = state else {
+        return rows.iter().map(|(path, _)| path.clone()).collect();
+    };
+    let chosen = selected
+        .filter(|id| state.lists.iter().any(|l| l.id == *id))
+        .map(str::to_string)
+        .or(active_id)
+        .unwrap_or_default();
+    rows.iter()
+        .filter(|(_, rel)| crate::vcs::changelists::list_of(state, rel) == chosen)
+        .map(|(path, _)| path.clone())
+        .collect()
 }
 
 /// One TODO comment, todo.ts TodoItem.
@@ -252,9 +281,34 @@ pub struct TodoToolWindow {
     /// active path); None until the shell feeds it.
     current_file: Option<PathBuf>,
     /// The VCS-changed files the Changes tab filters to (useChangedPaths,
-    /// TodoView.tsx:231: the chosen change list's files; empty without VCS).
-    changed_paths: std::collections::HashSet<PathBuf>,
+    /// TodoView.tsx:231: the chosen change list's files; empty without VCS):
+    /// absolute path with its repo-relative form, the changelist lookup key.
+    changed_rows: Vec<(PathBuf, String)>,
+    /// The change lists (useLocalChanges' lists), loaded over
+    /// `vcs_changelists_load`; the bar shows with more than one (TodoView.tsx:299).
+    changelists: Vec<ChangelistChoice>,
+    /// The loaded lists' full state, the per-file lookup's source.
+    changelist_state: Option<ide_vcs::ChangelistState>,
+    /// The active list's id (initialChangelists' active).
+    active_changelist: String,
+    /// The Changes tab's chosen list (TodoView's `changelist`; None falls
+    /// back to the active one, TodoView.tsx:312 / changedPaths).
+    selected_changelist: Option<String>,
+    /// The chooser's menu, the agent chip's PopupMenu pattern (agents/home.rs:553).
+    changelist_menu: Option<gpui_kit::Entity<PopupMenu>>,
+    changelist_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The changelist load slot (cx.spawn into Option<Task<()>>).
+    _load: Option<gpui_kit::Task<()>>,
     scope_focus_handles: [FocusHandle; 3],
+}
+
+/// One change list with its changed-file count (LocalChangelist + files.length,
+/// contributions.ts:2520: name, active; the count from the loaded rows).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChangelistChoice {
+    id: String,
+    name: String,
+    files: usize,
 }
 
 impl EventEmitter<TodoToolWindowEvent> for TodoToolWindow {}
@@ -274,10 +328,18 @@ impl TodoToolWindow {
             error: None,
             scope: TodoScope::Project,
             current_file: None,
-            changed_paths: Default::default(),
+            changed_rows: Vec::new(),
+            changelists: Vec::new(),
+            changelist_state: None,
+            active_changelist: crate::vcs::changelists::DEFAULT_LIST_ID.to_string(),
+            selected_changelist: None,
+            changelist_menu: None,
+            changelist_menu_at: gpui_kit::point(px(0.), px(0.)),
+            _load: None,
             scope_focus_handles: [crate::tabbable(cx), crate::tabbable(cx), crate::tabbable(cx)],
         };
         pane.scan(cx);
+        pane.refresh_changelists(cx);
         pane
     }
 
@@ -304,7 +366,8 @@ impl TodoToolWindow {
     /// The stripe badge (useTodoBadge, TodoView.tsx:361): the project
     /// scope's item count, `None` at zero like the TS `n || null`.
     pub fn badge_count(&self) -> Option<usize> {
-        let n = TodoScope::Project.rows(&self.rows, self.current_file.as_deref(), &self.changed_paths).len();
+        let changed = self.changes_set();
+        let n = TodoScope::Project.rows(&self.rows, self.current_file.as_deref(), &changed).len();
         (n > 0).then_some(n)
     }
 
@@ -318,9 +381,95 @@ impl TodoToolWindow {
 
     /// The VCS-changed files the Changes tab filters to (setLocalChanges
     /// feeding useChangedPaths, TodoView.tsx:231-235): the shell feeds the
-    /// loaded status rows' paths after every refresh cycle.
-    pub fn set_changed_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.changed_paths = paths.into_iter().collect();
+    /// loaded status rows (absolute path + rel form) after every refresh
+    /// cycle; the per-list counts reload with them.
+    pub fn set_changed_paths(&mut self, rows: Vec<(PathBuf, String)>, cx: &mut Context<Self>) {
+        self.changed_rows = rows;
+        self.selected = 0;
+        self.refresh_changelists(cx);
+    }
+
+    /// changedPaths (model.ts:84) + localChangedPaths: the chosen list's
+    /// changed paths, the active list when unset or gone, every changed
+    /// file when there is only one list or none (the per-list cut only
+    /// matters with the chooser, TodoView.tsx:299).
+    fn changes_set(&self) -> std::collections::HashSet<PathBuf> {
+        changed_paths_set(
+            self.changelists.len(),
+            self.changelist_state.as_ref(),
+            self.changelists
+                .iter()
+                .find(|l| l.id == self.active_changelist)
+                .map(|l| l.id.clone())
+                .or_else(|| self.changelists.first().map(|l| l.id.clone())),
+            self.selected_changelist.as_deref(),
+            &self.changed_rows,
+        )
+    }
+
+    /// The chosen list's id (TodoView.tsx:312: selected, else active, else
+    /// the first list).
+    fn chosen_changelist(&self) -> String {
+        self.selected_changelist
+            .as_deref()
+            .filter(|id| self.changelists.iter().any(|l| l.id == *id))
+            .map(str::to_string)
+            .or_else(|| {
+                self.changelists
+                    .iter()
+                    .find(|l| l.id == self.active_changelist)
+                    .map(|l| l.id.clone())
+                    .or_else(|| self.changelists.first().map(|l| l.id.clone()))
+            })
+            .unwrap_or_default()
+    }
+
+    /// setChangelist (TodoView.tsx:318): the Changes tab's chosen list.
+    pub fn select_changelist(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.selected_changelist = id;
+        self.selected = 0;
+        self.changelist_menu = None;
+        cx.notify();
+    }
+
+    /// Loads the change lists (vcs_changelists_load) and keeps each list's
+    /// changed-file count in step (useLocalChanges' lists over the vcs
+    /// pane's rows). A gone selection falls back to the active list.
+    fn refresh_changelists(&mut self, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        self._load = Some(cx.spawn(async move |this, cx| {
+            let state = ide_host::ops::vcs::vcs_changelists_load(&host, WindowRegistry::MAIN).await;
+            let _ = this.update(cx, move |pane: &mut Self, cx| {
+                let Ok(state) = state else { return };
+                pane.active_changelist = crate::vcs::changelists::active_list(&state).id;
+                pane.changelist_state = Some(state);
+                pane.recount(cx);
+            });
+        }));
+    }
+
+    /// Recomputes the lists' file counts from the current rows and the
+    /// loaded state, then drops a selection that no longer exists.
+    fn recount(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.changelist_state.clone() else { return };
+        self.changelists = state
+            .lists
+            .iter()
+            .map(|list| ChangelistChoice {
+                id: list.id.clone(),
+                name: list.name.clone(),
+                files: self
+                    .changed_rows
+                    .iter()
+                    .filter(|(_, rel)| crate::vcs::changelists::list_of(&state, rel) == list.id)
+                    .count(),
+            })
+            .collect();
+        if let Some(id) = self.selected_changelist.as_deref()
+            && !self.changelists.iter().any(|l| l.id == id)
+        {
+            self.selected_changelist = None;
+        }
         self.selected = 0;
         cx.notify();
     }
@@ -328,7 +477,8 @@ impl TodoToolWindow {
     /// The items the active scope shows (useTodoGroups(tab)), refiltered
     /// client-side from the one project scan.
     fn scoped_rows(&self) -> Vec<&TodoItem> {
-        self.scope.rows(&self.rows, self.current_file.as_deref(), &self.changed_paths)
+        let changed = self.changes_set();
+        self.scope.rows(&self.rows, self.current_file.as_deref(), &changed)
     }
 
     /// One search_start scan (store.ts scanProject): streamed file matches
@@ -449,6 +599,133 @@ fn key_activates(event: &KeyDownEvent) -> bool {
 }
 
 impl TodoToolWindow {
+    /// ChangelistBar (TodoView.tsx:297-322): the "Changelist:" chooser row
+    /// above the Changes tab, only with more than one list. The TS Select
+    /// becomes the chip + PopupMenu pattern (Choose Agent menu,
+    /// agents/home.rs:488): each option the list's name with its file count
+    /// (Select's `detail`), the chosen one checked.
+    fn changelist_bar(&self, cx: &mut Context<Self>) -> Option<gpui_kit::gpui::AnyElement> {
+        if self.changelists.len() < 2 {
+            return None;
+        }
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let radius = IslandsTheme::RADIUS.control;
+        let tx = i18n::text_catalogs(cx);
+        let chosen_id = self.chosen_changelist();
+        let chosen = self.changelists.iter().find(|l| l.id == chosen_id);
+        let name = chosen.map(|l| l.name.clone()).unwrap_or_default();
+        let files = chosen.map(|l| l.files).unwrap_or(0);
+        let files_label =
+            tx.tx(if files == 1 { "{count} file" } else { "{count} files" }, &[("count", files.to_string().as_str())]);
+        Some(
+            div()
+                .id("todo-changelist-bar")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(spacing.two))
+                .px(px(spacing.two))
+                .h(px(24.))
+                .border_b_1()
+                .border_color(theme.hairline())
+                .child(
+                    Label::new(tx.tx("Changelist:", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink_muted()),
+                )
+                .child(
+                    div()
+                        .id("todo-changelist-choice")
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .aria_label(tx.tx("Changelist", &[]).to_string())
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing.one))
+                        .h(px(20.))
+                        .px(px(spacing.two))
+                        .rounded(px(radius))
+                        .text_color(theme.ink())
+                        .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                        .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                        .on_click(cx.listener(|pane, e: &ClickEvent, window, cx| {
+                            pane.open_changelist_menu(
+                                gpui_kit::Point { x: e.position().x, y: e.position().y },
+                                window,
+                                cx,
+                            );
+                        }))
+                        .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                            if key_activates(event) {
+                                pane.open_changelist_menu(
+                                    gpui_kit::Point { x: gpui_kit::px(0.), y: gpui_kit::px(0.) },
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }))
+                        .child(
+                            Label::new(format!("{name} ({files_label})"))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_ui))
+                                .whitespace_nowrap(),
+                        )
+                        .child(
+                            Label::new("▾")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_faint()),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The chooser's menu (Select's options): one row per list, name +
+    /// file count detail, the chosen one checked; a pick sets the list
+    /// (useTodoView.setState({ changelist }), TodoView.tsx:318).
+    fn open_changelist_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.changelist_menu.is_some() {
+            self.changelist_menu = None;
+            cx.notify();
+            return;
+        }
+        let chosen = self.chosen_changelist();
+        let lists = self.changelists.clone();
+        let weak = std::rc::Rc::new(cx.entity().downgrade());
+        let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            for list in lists {
+                let label = format!("{}  {}", list.name, list.files);
+                let id = list.id.clone();
+                let is_chosen = id == chosen;
+                let weak_row = weak.clone();
+                menu = menu.item(PopupMenuItem::new(label).checked(is_chosen).on_click(
+                    move |_, _window, cx: &mut gpui_kit::App| {
+                        weak_row.update(cx, |pane, cx| pane.select_changelist(Some(id.clone()), cx)).ok();
+                    },
+                ));
+            }
+            menu
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.changelist_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.changelist_menu = Some(menu);
+        self.changelist_menu_at = position;
+        cx.notify();
+    }
+
     /// TodoTabs (TodoView.tsx:493-530): the scope selector strip, Project /
     /// Current File / Changes, each with the scope's item count badge. The
     /// TS review tabs ride on the review flow the shell does not have.
@@ -473,7 +750,8 @@ impl TodoToolWindow {
             .border_color(theme.hairline());
         for (index, scope) in TodoScope::ALL.into_iter().enumerate() {
             let active = self.scope == scope;
-            let count = self.scope.rows(&self.rows, self.current_file.as_deref(), &self.changed_paths).len();
+            let changed = self.changes_set();
+            let count = self.scope.rows(&self.rows, self.current_file.as_deref(), &changed).len();
             let label_key = scope.label_key();
             let file_name = if scope == TodoScope::CurrentFile {
                 self.current_file.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())
@@ -611,6 +889,8 @@ impl Render for TodoToolWindow {
             .flex_col()
             .bg(theme.island())
             .child(self.scope_tabs(cx))
+            // TodoView.tsx:607: the bar rides the Changes tab only.
+            .when(self.scope == TodoScope::Changes, |el| el.when_some(self.changelist_bar(cx), |el, bar| el.child(bar)))
             .child(
                 div()
                     .id("todo-header")
@@ -645,6 +925,10 @@ impl Render for TodoToolWindow {
                         .text_color(theme.danger()),
                 )
             }))
+            .when_some(self.changelist_menu.clone(), |el, menu| {
+                let at = self.changelist_menu_at;
+                el.child(div().id("todo-changelist-menu").absolute().top(at.y).left(at.x).child(menu))
+            })
     }
 }
 
@@ -732,5 +1016,47 @@ mod tests {
         let changes = TodoScope::Changes.rows(&rows, None, &changed);
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].line, 2);
+    }
+
+    /// changedPaths (model.ts:84): with two lists only the chosen list's
+    /// files count (TodoView.tsx:299-322); one list means all changed files.
+    #[test]
+    fn changed_paths_set_cuts_per_changelist() {
+        let rows = vec![(PathBuf::from("/p/a.rs"), "a.rs".to_string()), (PathBuf::from("/p/b.rs"), "b.rs".to_string())];
+        let state = ide_vcs::ChangelistState {
+            lists: vec![
+                ide_vcs::Changelist {
+                    id: "cl-a".into(),
+                    name: "A".into(),
+                    comment: String::new(),
+                    applied_commit: None,
+                },
+                ide_vcs::Changelist {
+                    id: "cl-b".into(),
+                    name: "B".into(),
+                    comment: String::new(),
+                    applied_commit: None,
+                },
+            ],
+            active: "cl-a".into(),
+            files: [("b.rs".to_string(), "cl-b".to_string())].into_iter().collect(),
+        };
+        // No selection: the active list (cl-a) keeps a.rs only.
+        let active = changed_paths_set(2, Some(&state), Some("cl-a".into()), None, &rows);
+        assert!(active.contains(Path::new("/p/a.rs")));
+        assert!(!active.contains(Path::new("/p/b.rs")));
+        // Selected cl-b: only b.rs (TodoView.tsx:318).
+        let chosen = changed_paths_set(2, Some(&state), Some("cl-a".into()), Some("cl-b"), &rows);
+        assert!(chosen.contains(Path::new("/p/b.rs")));
+        assert!(!chosen.contains(Path::new("/p/a.rs")));
+        // A gone selection falls back to the active list (changedPaths).
+        let gone = changed_paths_set(2, Some(&state), Some("cl-a".into()), Some("cl-gone"), &rows);
+        assert_eq!(gone, active);
+        // With one list only, every changed file counts (bar hidden).
+        let all = changed_paths_set(1, Some(&state), None, None, &rows);
+        assert!(all.contains(Path::new("/p/a.rs")) && all.contains(Path::new("/p/b.rs")));
+        // No state loaded yet: honest all-changed.
+        let unloaded = changed_paths_set(2, None, None, None, &rows);
+        assert_eq!(unloaded.len(), 2);
     }
 }
