@@ -6480,10 +6480,9 @@ impl Shell {
         ]
         .into();
         // gearMenuItems' View Mode submenu (TitleBar.tsx:214 over
-        // quickSwitch.ts:108-112 VIEW_MODE_ITEMS): the zen, distraction
-        // free and fullscreen rows live under one submenu, TS order.
+        // quickSwitch.ts:108-112 VIEW_MODE_ITEMS): the distraction
+        // free, zen and fullscreen rows live under one submenu, TS order.
         let view_mode_rows: Vec<(&'static str, String)> = [
-            ("view.toggleZenMode", tx.tx("Toggle Zen Mode", &[]).to_string()),
             (
                 "editor.toggleZen",
                 tx.tx(
@@ -6492,6 +6491,7 @@ impl Shell {
                 )
                 .to_string(),
             ),
+            ("view.toggleZenMode", tx.tx("Toggle Zen Mode", &[]).to_string()),
             ("window.toggleFullScreen", tx.tx("Toggle Full Screen", &[]).to_string()),
         ]
         .into();
