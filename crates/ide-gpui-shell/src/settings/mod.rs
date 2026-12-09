@@ -14,6 +14,7 @@ pub mod dialogs;
 pub mod file_types_page;
 pub mod keymap_page;
 pub mod model;
+pub mod scopes_page;
 
 use crate::tabbable;
 use crate::theme::IslandsTheme;
@@ -85,6 +86,12 @@ pub struct SettingsWindow {
     automations_page: Option<gpui_kit::Entity<crate::agents::automations::AutomationsPane>>,
     registry_page: Option<gpui_kit::Entity<crate::agents::registry::RegistryPage>>,
     plugins_page: Option<gpui_kit::Entity<crate::agents::registry::PluginsPage>>,
+    /// The File Colors page entity, mounted while that page is selected
+    /// (scopes.ts:10, ScopesBody.tsx FileColorsEditor).
+    file_colors_page: Option<gpui_kit::Entity<scopes_page::FileColorsPage>>,
+    /// The Scopes page entity, mounted while that page is selected
+    /// (scopes.ts:26, ScopesBody.tsx ScopesEditor).
+    scopes_page: Option<gpui_kit::Entity<scopes_page::ScopesPage>>,
     focus_handle: FocusHandle,
     close_focus_handle: FocusHandle,
     /// The search field's input state (SettingsDialog.tsx:335 SearchField,
@@ -137,6 +144,8 @@ impl SettingsWindow {
             automations_page: None,
             registry_page: None,
             plugins_page: None,
+            file_colors_page: None,
+            scopes_page: None,
             focus_handle: cx.focus_handle(),
             // The close button is a DOM control, a tab stop in the reference
             // (DialogButtons' Cancel, SettingsDialog.tsx:440); the page list
@@ -263,6 +272,30 @@ impl SettingsWindow {
         } else {
             None
         };
+        // The File Colors / Scopes pages mount their entity the same way;
+        // their commits ride the window's settings connection.
+        self.file_colors_page = if self.page == PageId::FileColors {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| scopes_page::FileColorsPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &scopes_page::ScopesPageEvent, window, cx| {
+                this.commit_scopes_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.scopes_page = if self.page == PageId::ScopesPage {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| scopes_page::ScopesPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &scopes_page::ScopesPageEvent, window, cx| {
+                this.commit_scopes_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
         self.rows = active_page_rows(self.page)
             .iter()
             .map(|row| {
@@ -331,6 +364,50 @@ impl SettingsWindow {
                     Err(message) => this.error = Some(("files.fileTypes", message)),
                 }
                 if let Some(page) = this.file_types_page.clone() {
+                    let settings = this.settings.clone();
+                    page.update(cx, |page, cx| page.settings_updated(settings, window, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Persists a File Colors / Scopes page commit (ScopesPageEvent::Commit:
+    /// `fileColors` or `scopes`, Project scope per scopes.ts). The effective
+    /// settings come back and refresh the mounted page.
+    fn commit_scopes_page(
+        &mut self,
+        event: &scopes_page::ScopesPageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scopes_page::ScopesPageEvent::Commit(key, raw) = event;
+        let commit_key: &'static str = if key == "fileColors" { "fileColors" } else { "scopes" };
+        let key = key.clone();
+        let raw = raw.clone();
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let result = runtime.spawn_blocking(move || {
+            settings_set(&host, WindowRegistry::MAIN, SettingsScope::Project, key.clone(), raw.clone())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                match outcome {
+                    Ok(settings) => {
+                        this.settings = settings;
+                        this.error = None;
+                        this.footer_error = None;
+                    }
+                    Err(message) => this.error = Some((commit_key, message)),
+                }
+                if let Some(page) = this.file_colors_page.clone() {
+                    let settings = this.settings.clone();
+                    page.update(cx, |page, cx| page.settings_updated(settings, cx));
+                }
+                if let Some(page) = this.scopes_page.clone() {
                     let settings = this.settings.clone();
                     page.update(cx, |page, cx| page.settings_updated(settings, window, cx));
                 }
@@ -727,6 +804,13 @@ fn key_activates(event: &KeyDownEvent) -> bool {
     matches!(event.keystroke.key.as_ref(), "enter" | "space")
 }
 
+/// The English label of a row for the search index: the catalog carries the
+/// localized text, and a search must hit what the user sees, so the window
+/// owns the lookup (the catalog is window-level state in this shell).
+pub fn localized_label(_page: PageId, label: &str) -> &str {
+    label
+}
+
 impl Render for SettingsWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
@@ -916,7 +1000,9 @@ impl Render for SettingsWindow {
                                     .children(self.skills_page.iter().cloned())
                                     .children(self.automations_page.iter().cloned())
                                     .children(self.registry_page.iter().cloned())
-                                    .children(self.plugins_page.iter().cloned()),
+                                    .children(self.plugins_page.iter().cloned())
+                                    .children(self.file_colors_page.iter().cloned())
+                                    .children(self.scopes_page.iter().cloned()),
                             )
                             // Themed scrollbar over the content page, same
                             // global metrics (styles/global.css:280-299).

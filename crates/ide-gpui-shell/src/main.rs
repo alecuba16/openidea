@@ -4890,6 +4890,7 @@ impl Shell {
             None
         };
         let Some(entry) = active else { return };
+        let path = entry.path.clone();
         let many = if let ShellState::Ready { tabs, .. } = &self.state { tabs.entries().len() > 1 } else { false };
         let index = if let ShellState::Ready { tabs, .. } = &self.state {
             tabs.entries().iter().position(|e| e.active)
@@ -4904,6 +4905,15 @@ impl Shell {
             false
         };
         let has_closed = !self.closed_tabs.is_empty();
+        // The File Color submenu's inputs (controller.ts:2812 ownFileColor):
+        // the file's project-relative path and its current own colour.
+        let file_color_rel = self.project_relative_path_of(cx, &path);
+        let file_color_settings =
+            ide_host::ops::project::settings_get(&ide_gpui::platform::ipc::host(cx), WindowRegistry::MAIN);
+        let file_color_current = file_color_rel
+            .as_ref()
+            .and_then(|rel| ide_gpui_shell::settings::scopes_page::own_file_color(&file_color_settings, rel, false))
+            .map(|c| c.to_ascii_lowercase());
         let weak = cx.entity().downgrade();
         let path = entry.path.clone();
         let pinned = entry.pinned;
@@ -4938,6 +4948,8 @@ impl Shell {
             let send_to_agent = tx.tx("Send to Agent", &[]);
             let override_file_type = tx.tx("Override File Type", &[]);
             let file_color = tx.tx("File Color", &[]);
+            let file_color_clear = tx.tx("Clear File Color", &[]);
+            let file_color_edit = tx.tx("Edit File Colors…", &[]);
             let file_menu_label = tx.tx("File", &[]);
             let open_in_terminal = tx.tx("Open in Terminal", &[]);
             let open_in_associated_app = tx.tx("Associated Application", &[]);
@@ -5331,16 +5343,66 @@ impl Shell {
                         .ok();
                     }
                 }))
-                .item(PopupMenuItem::new(file_color.clone()).on_click({
+                // The File Color submenu (controller.ts:2810-2827): the
+                // palette rows as checked items over the file's own scope,
+                // Clear when one is set, then Edit File Colors… (file.editColors
+                // opens the settings page). No submenu when the path cannot
+                // carry one (fileColor.ts fileColorMenu's null case).
+                .submenu_with_icon(None, file_color.clone(), _window, _cx, {
                     let weak = weak.clone();
-                    move |_, window, cx| {
-                        weak.update(cx, |shell, cx| {
-                            shell.tab_actions_menu = None;
-                            shell.tab_menu_notice("fileColor", window, cx);
-                        })
-                        .ok();
+                    let path = path.clone();
+                    move |mut menu: PopupMenu, _window: &mut Window, _cx: &mut gpui_kit::Context<PopupMenu>| {
+                        let current = file_color_current.clone();
+                        let file_color_labels = {
+                            let tx = i18n::text_catalogs(_cx);
+                            ide_gpui_shell::settings::scopes_page::FILE_COLOR_NAMES
+                                .iter()
+                                .map(|(name, label)| (*name, tx.tx(label, &[])))
+                                .collect::<Vec<_>>()
+                        };
+                        for (name, label) in file_color_labels {
+                            let checked = current.as_deref() == Some(name);
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                                move |_, _window, cx| {
+                                    weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                                        shell.tab_actions_menu = None;
+                                        shell.set_tab_file_color(path.clone(), Some(name), window, cx);
+                                    })
+                                    .ok();
+                                },
+                            ));
+                        }
+                        if current.is_some() {
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            menu = menu.separator().item(PopupMenuItem::new(file_color_clear.clone()).on_click(
+                                move |_, _window, cx| {
+                                    weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                                        shell.tab_actions_menu = None;
+                                        shell.set_tab_file_color(path.clone(), None, window, cx);
+                                    })
+                                    .ok();
+                                },
+                            ));
+                        }
+                        let weak = weak.clone();
+                        menu =
+                            menu.item(PopupMenuItem::new(file_color_edit.clone()).on_click(move |_, _window, cx| {
+                                weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                                    shell.tab_actions_menu = None;
+                                    shell.open_settings_page(
+                                        ide_gpui_shell::settings::model::PageId::FileColors,
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .ok();
+                            }));
+                        menu
                     }
-                }))
+                })
                 .separator()
                 // The path-bound tail (controller.ts:2798-2819's slice): Local
                 // History, Git, Rename, Send to Agent, Override File Type.
@@ -5405,6 +5467,67 @@ impl Shell {
         root.update(cx, |root, cx| root.focus(window, cx));
         self.refactor_dialog = Some(root);
         cx.notify();
+    }
+
+    /// File Color of the tab's file (fileColor.ts setFileColor): writes the
+    /// file's own scope (`scopes`) and its File Colors entry (`fileColors`),
+    /// both Project scope, then refreshes the tab strip and tree colours.
+    fn set_tab_file_color(&mut self, path: PathBuf, color: Option<&str>, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rel) = self.project_relative_path_of(cx, &path) else { return };
+        let settings = ide_host::ops::project::settings_get(&ide_gpui::platform::ipc::host(cx), WindowRegistry::MAIN);
+        let Some((scopes, file_colors)) =
+            ide_gpui_shell::settings::scopes_page::with_own_file_color(&settings, &rel, false, color)
+        else {
+            return;
+        };
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let scopes_raw = serde_json::to_string(&scopes).unwrap_or_else(|_| "[]".into());
+        let colors_raw = serde_json::to_string(&file_colors).unwrap_or_else(|_| "{}".into());
+        let write = move || {
+            let _ = ide_host::ops::project::settings_set(
+                &host,
+                WindowRegistry::MAIN,
+                SettingsScope::Project,
+                "scopes".into(),
+                scopes_raw.clone(),
+            );
+            ide_host::ops::project::settings_set(
+                &host,
+                WindowRegistry::MAIN,
+                SettingsScope::Project,
+                "fileColors".into(),
+                colors_raw.clone(),
+            )
+        };
+        let result = runtime.spawn_blocking(write);
+        cx.spawn(async move |this, cx| {
+            let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if let Err(message) = outcome {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Error,
+                        &i18n::text_catalogs(cx).tx("File operation failed", &[]),
+                        Some(message),
+                    );
+                    shell.refresh_notifications(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The tab's path relative to the project root (fileColor.ts
+    /// relativePath): None when no project is open or the file is outside it.
+    fn project_relative_path_of(&self, cx: &App, path: &Path) -> Option<String> {
+        if let ShellState::Ready { tree, .. } = &self.state {
+            let root = tree.read(cx).model_root().to_path_buf();
+            path.strip_prefix(root).ok().map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        } else {
+            None
+        }
     }
 
     /// A rename's tab retarget: close the old path's tab entry, reopen the
