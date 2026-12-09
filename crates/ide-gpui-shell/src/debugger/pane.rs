@@ -33,7 +33,9 @@ use super::session::{self, DebugSession, EventOutcome, LaunchOutcome, SessionSta
 use super::variables::{VariableRow, VariablesFetcher};
 use super::view::{DisassemblyEntry, MemoryViewEntry};
 use super::watches::WatchList;
+use crate::console_find::{self as consolefind, ConsoleFind, FindBarHandlers, FindBarSnapshot, FindRow, FindToggle};
 use crate::theme::IslandsTheme;
+use gpui_kit::Focusable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::ContextMenuExt;
@@ -401,7 +403,25 @@ pub struct DebugPane {
     eval_history_open: bool,
     eval_history_active: usize,
     eval_history_focus: FocusHandle,
+    /// DebugConsole.tsx:194's find state (findOpen, query, findOptions,
+    /// activeMatchIndex): the console's own find bar.
+    find: ConsoleFind,
+    /// The bar's query field (findInput; the repl_input shape).
+    find_input: Entity<InputState>,
+    /// One tab stop shared by the bar's icon buttons and its toolbar
+    /// toggle (the mute_focus pattern).
+    find_button_focus: FocusHandle,
+    /// The find marks (marksByRow) over the console's lines, computed
+    /// per render while the bar is open (the run pane recomputes in its
+    /// body; the debug console's body is reached from several views).
+    marks_by_row: std::collections::BTreeMap<u64, Vec<consolefind::RowMark>>,
+    /// The search-match palette snapshot the marks render with.
+    marks_palette: ide_gpui::platform::theme::Palette,
 }
+
+/// The debug find bar's label: the TS passes none, ConsoleFindBar's
+/// default "Find in console" (DebugConsole.tsx:498's bare render).
+const DEBUG_FIND_LABEL: &str = "Find in console";
 
 /// The Set Value inline edit target (F1): the row's identity plus the
 /// container/evaluate-name pair `set_value` needs.
@@ -555,6 +575,17 @@ impl DebugPane {
             }
         })
         .detach();
+        // DebugConsole.tsx:193's findInput: the bar's query field; a
+        // Change re-scans through set_find_query (changeQuery).
+        let find_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx(DEBUG_FIND_LABEL, &[])));
+        cx.subscribe(&find_input, |pane, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let query = pane.find_input.read(cx).value().to_string();
+                pane.set_find_query(query, cx);
+            }
+        })
+        .detach();
         Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             model: DebugModel::default(),
@@ -612,6 +643,11 @@ impl DebugPane {
             eval_history_open: false,
             eval_history_active: 0,
             eval_history_focus: cx.focus_handle(),
+            find: ConsoleFind::default(),
+            find_input,
+            find_button_focus: cx.focus_handle(),
+            marks_by_row: std::collections::BTreeMap::new(),
+            marks_palette: ide_gpui::platform::theme::theme(cx).palette.clone(),
         }
     }
 
@@ -1544,6 +1580,167 @@ impl DebugPane {
         }
     }
 
+    // ----- DebugConsole.tsx's find -----
+
+    /// The find marks' overlay on one line (run/pane.rs render_line_marks's
+    /// shape: the line's plain text with the marked slices repainted in
+    /// the search-match tokens, the current match in the stronger one).
+    fn render_line_marks(
+        &self,
+        line: &DebugLine,
+        marks: &[consolefind::RowMark],
+        palette: &ide_gpui::platform::theme::Palette,
+    ) -> Option<AnyElement> {
+        if marks.is_empty() {
+            return None;
+        }
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let chars: Vec<char> = line.text.chars().collect();
+        let mut overlay = div().flex().items_baseline();
+        let mut at = 0;
+        for mark in marks {
+            let (start, end) = (mark.start.min(chars.len()), mark.end.min(chars.len()));
+            if start > at {
+                overlay = overlay.child(
+                    Label::new(chars[at..start].iter().collect::<String>())
+                        .font_family(typography.font_mono)
+                        .text_size(px(typography.fs_code))
+                        .text_color(gpui_kit::Hsla::transparent_black()),
+                );
+            }
+            let bg = if mark.current { palette.bg_search_match_current } else { palette.bg_search_match };
+            overlay = overlay.child(
+                div().rounded(px(2.0)).bg(bg).child(
+                    Label::new(chars[start..end].iter().collect::<String>())
+                        .font_family(typography.font_mono)
+                        .text_size(px(typography.fs_code))
+                        .text_color(palette.fg_search_match),
+                ),
+            );
+            at = end.max(at);
+        }
+        if at < chars.len() {
+            overlay = overlay.child(
+                Label::new(chars[at..].iter().collect::<String>())
+                    .font_family(typography.font_mono)
+                    .text_size(px(typography.fs_code))
+                    .text_color(gpui_kit::Hsla::transparent_black()),
+            );
+        }
+        Some(overlay.into_any_element())
+    }
+
+    /// The searchable rows for the console buffer (the `lines` the TS
+    /// feeds findInCutLines: every line, cut rows joined).
+    fn find_rows(&self) -> Vec<FindRow<'_>> {
+        self.model.console.lines().iter().map(|l| FindRow { id: l.id, text: &l.text, continues: l.continues }).collect()
+    }
+
+    /// The current scan (the `found` memo, :241).
+    fn find_result(&self) -> consolefind::FindResult {
+        if !self.find.open {
+            return consolefind::FindResult::default();
+        }
+        consolefind::find_in_cut_lines(&self.find_rows(), &self.find.query, self.find.options)
+    }
+
+    /// openFind (:258): the console has no per-row virtualizer, so the
+    /// find-anchor and the selected-text seeding are a gap — the walk
+    /// starts at the top.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.open();
+        let focus = self.find_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// closeFind (:271).
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.close();
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// changeQuery (:276).
+    fn set_find_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.find.set_query(query);
+        cx.notify();
+    }
+
+    /// The toolbar toggle (DebugConsole.tsx:466's Find… / :484-485's
+    /// pressed IconButton) and the console's ⌘F (:441) both land here.
+    fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.open {
+            self.close_find(window, cx);
+        } else {
+            self.open_find(window, cx);
+        }
+    }
+
+    /// The bar's close without a Window (the shared bar's closures only
+    /// get an App).
+    fn reclose_find(&mut self, cx: &mut Context<Self>) {
+        self.find.close();
+        cx.notify();
+    }
+
+    /// The find bar itself, when open (ConsoleFindBar's row).
+    fn find_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.find.open {
+            return None;
+        }
+        let found = self.find_result();
+        let snapshot = FindBarSnapshot {
+            options: self.find.options,
+            count: found.matches.len(),
+            active: self.find.active_index(found.matches.len()),
+            overflow: found.overflow,
+            invalid: found.invalid,
+        };
+        let theme = self.theme.clone();
+        let tx = i18n::text_catalogs(cx);
+        let input = self.find_input.clone();
+        let button_focus = self.find_button_focus.clone();
+        let weak = cx.weak_entity();
+        Some(consolefind::render_find_bar(
+            "debug-find-bar",
+            DEBUG_FIND_LABEL,
+            &input,
+            &button_focus,
+            &snapshot,
+            FindBarHandlers {
+                on_toggle: {
+                    let weak = weak.clone();
+                    std::rc::Rc::new(move |which: FindToggle, cx: &mut App| {
+                        let _ = weak.update(cx, |pane, cx| {
+                            pane.find.toggle(which);
+                            cx.notify();
+                        });
+                    })
+                },
+                on_step: {
+                    let weak = weak.clone();
+                    std::rc::Rc::new(move |delta: i32, cx: &mut App| {
+                        let _ = weak.update(cx, |pane, cx| {
+                            let count = pane.find_result().matches.len();
+                            pane.find.step(delta, count);
+                            cx.notify();
+                        });
+                    })
+                },
+                on_close: {
+                    let weak = weak.clone();
+                    std::rc::Rc::new(move |cx: &mut App| {
+                        let _ = weak.update(cx, |pane, cx| pane.reclose_find(cx));
+                    })
+                },
+            },
+            &theme,
+            &tx,
+            cx,
+        ))
+    }
+
     /// One console line as a row of span runs (run/pane.rs render_line's
     /// shape). The debug console's spans carry the debuggee's SGR
     /// colors; painting those palette slots and the themed scrollbar ride
@@ -1775,6 +1972,40 @@ impl DebugPane {
             // (main.rs's A::Debug* matches), so the pane stays IPC-free.
             // Disabled buttons render at faint ink, no fake enables.
             .children(self.step_controls(cx))
+            // Find… (DebugConsole.tsx:466/:484-485): the console find
+            // bar's toggle, checked while the bar is open. ⌘F is the
+            // console's own keydown arm (DebugConsole.tsx:441); the
+            // toolbar button is the port's seam for it.
+            .child(
+                div()
+                    .id("debug-find-button")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .track_focus(&self.find_button_focus)
+                    .aria_label(i18n::text_catalogs(cx).tx("Find…", &[]))
+                    .flex()
+                    .items_center()
+                    .h(px(22.0))
+                    .px(px(IslandsTheme::SPACING.one))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .text_color(if self.find.open { theme.ink() } else { theme.ink_secondary() })
+                    .when(self.find.open, |el| el.bg(theme.palette.bg_tree_selected))
+                    .when(!self.find.open, |el| el.hover(|s| s.bg(theme.palette.bg_tree_hover)))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
+                        pane.toggle_find(window, cx);
+                    }))
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                        if key_activates(event) {
+                            pane.toggle_find(window, cx);
+                        }
+                    }))
+                    .child(
+                        Label::new(i18n::text_catalogs(cx).tx("Find…", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
+                    ),
+            )
             // More (⋮) (DebugToolWindow.tsx's MoreActions, :90-130): the
             // TS MORE_ITEMS rows; every entry queues its stable action,
             // the shell's drain owns the host call.
@@ -4011,6 +4242,15 @@ impl DebugPane {
             .bg(theme.island());
         for line in self.model.console.lines() {
             list = list.child(self.render_line(line));
+            // The find marks (marksByRow): the marked slices repainted in
+            // the search-match tokens, laid as a second row under the
+            // styled spans (run/pane.rs render_line_marks's shape).
+            if let Some(marks) = self.marks_by_row.get(&line.id).filter(|m| !m.is_empty()) {
+                let palette = &self.marks_palette;
+                if let Some(overlay) = self.render_line_marks(line, marks, palette) {
+                    list = list.child(overlay);
+                }
+            }
         }
         list.into_any_element()
     }
@@ -4120,6 +4360,23 @@ impl DebugPane {
 impl Render for DebugPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
+        // The find marks (marksByRow) refresh every render while the bar
+        // is open (the run pane recomputes in its body; this pane's
+        // console body is reached from several views, so the render owns
+        // the recompute) and the search palette snapshot follows the
+        // live theme.
+        if self.find.open {
+            let found = self.find_result();
+            let active = self.find.active_index(found.matches.len());
+            let rows = self.find_rows();
+            self.marks_by_row = consolefind::marks_by_row(&found.matches, active, &rows)
+                .into_iter()
+                .map(|(row, marks)| (rows.get(row).map(|r| r.id).unwrap_or(0), marks))
+                .collect();
+            self.marks_palette = ide_gpui::platform::theme::theme(cx).palette.clone();
+        } else {
+            self.marks_by_row.clear();
+        }
         div()
             .id("debug-tool-window")
             .track_focus(&self.focus_handle)
@@ -4127,11 +4384,21 @@ impl Render for DebugPane {
             .flex()
             .flex_col()
             .bg(theme.island())
+            // DebugConsole.tsx:441's keydown: ⌘F opens the find bar from
+            // anywhere in the console (the pane root owns the key here).
+            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                let k = &event.keystroke;
+                if k.modifiers.platform && !k.modifiers.alt && !k.modifiers.shift && k.key.eq_ignore_ascii_case("f") {
+                    pane.open_find(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(self.toolbar(cx))
             // D3's view switcher: the strip under the toolbar, the body
             // it selects. The REPL row stays console-only (the reference
             // keeps the input on the console view).
             .child(self.view_strip(cx))
+            .children(self.find_bar(cx))
             .child(match self.view {
                 DebugView::Console => self.body(cx),
                 DebugView::Memory => self.memory_body(cx),
