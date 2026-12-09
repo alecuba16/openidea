@@ -8564,5 +8564,6 @@
   "text smoothing of editor text; subpixel is ClearType on Windows": "text smoothing of editor text; subpixel is ClearType on Windows",
   "Commands": "Commands",
   "MCP Servers…": "MCP Servers…",
-  "Add Context": "Add Context"
+  "Add Context": "Add Context",
+  "Remove Image": "Remove Image"
 }

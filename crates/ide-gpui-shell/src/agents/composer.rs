@@ -19,11 +19,14 @@ pub struct FileRef {
     pub attached: bool,
 }
 
-/// ComposerDraft, composerModel.ts:28. Images are the deferred slice.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// ComposerDraft, composerModel.ts:28.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ComposerDraft {
     pub text: String,
     pub files: Vec<FileRef>,
+    /// The image attachments (Composer.tsx:4): pasted or dropped images,
+    /// sent with the prompt. The strip renders them (ImageStrip.tsx).
+    pub images: Vec<ide_agent::AgentImage>,
 }
 
 impl ComposerDraft {
@@ -803,7 +806,7 @@ pub fn to_prompt(draft: &ComposerDraft) -> AgentPrompt {
     AgentPrompt {
         text: draft.text.trim().to_owned(),
         files: files.into_iter().map(ide_core::IpcPath).collect(),
-        images: Vec::new(),
+        images: draft.images.clone(),
     }
 }
 
@@ -819,7 +822,7 @@ pub fn shell_command(draft: &ComposerDraft) -> Option<String> {
 
 /// canSend, composerModel.ts:571.
 pub fn can_send(draft: &ComposerDraft) -> bool {
-    !draft.text.trim().is_empty() || draft.files.iter().any(|f| f.attached)
+    !draft.text.trim().is_empty() || draft.files.iter().any(|f| f.attached) || !draft.images.is_empty()
 }
 
 /// recall, composerModel.ts:577: ↑ / ↓ through sent messages (newest
@@ -876,7 +879,7 @@ mod tests {
     use super::*;
 
     fn draft(text: &str, files: Vec<FileRef>) -> ComposerDraft {
-        ComposerDraft { text: text.to_owned(), files }
+        ComposerDraft { text: text.to_owned(), files, ..Default::default() }
     }
 
     #[test]
@@ -1428,9 +1431,9 @@ mod send_tests {
     // canSend gates both.
     #[test]
     fn send_path_shells_bang_lines_and_prompts_the_rest() {
-        let bang = ComposerDraft { text: "!cargo test".to_owned(), files: vec![] };
+        let bang = ComposerDraft { text: "!cargo test".to_owned(), files: vec![], ..Default::default() };
         assert_eq!(send_path(&bang), Some(SendPath::Shell("cargo test".to_owned())));
-        let msg = ComposerDraft { text: "fix it".to_owned(), files: vec![] };
+        let msg = ComposerDraft { text: "fix it".to_owned(), files: vec![], ..Default::default() };
         assert_eq!(
             send_path(&msg),
             Some(SendPath::Prompt(AgentPrompt { text: "fix it".to_owned(), files: vec![], images: vec![] }))

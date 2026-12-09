@@ -20,6 +20,7 @@ use super::composer::{
     context_sources, fenced, match_commands, match_context_sources, mention_of, shell_command, to_prompt,
     utf16_to_byte,
 };
+use super::composer_images;
 use super::pickers::{
     next_auto_memory_override, next_mcp_overrides, next_skill_overrides, resolve_session_mcp, resolve_session_memory,
     resolve_session_skills,
@@ -31,12 +32,13 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::gpui::{AnyElement, Focusable, Role, prelude::FluentBuilder};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    App, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, ImageSource, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Task, Window, div, img, px,
 };
 use ide_agent::{
-    AgentCommand, AgentCommandChoice, AgentCommandSource, AgentConfigChoice, AgentContextUsage, AgentMemoryOverrides,
-    AgentProvider, AgentSkillState, AgentTask, Isolation, McpExternalSource, McpServer, NewAgentTask,
+    AgentCommand, AgentCommandChoice, AgentCommandSource, AgentConfigChoice, AgentContextUsage, AgentImage,
+    AgentMemoryOverrides, AgentProvider, AgentSkillState, AgentTask, Isolation, McpExternalSource, McpServer,
+    NewAgentTask,
 };
 use ide_core::settings::{AgentSkillMode, AutoMemoryMode};
 use ide_gpui::platform::i18n;
@@ -305,6 +307,9 @@ pub struct HomePane {
     /// query it was built from and its anchor point.
     completion: Option<Entity<PopupMenu>>,
     completion_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The strip's preview (ImageStrip.tsx:13 `open`): the attachment
+    /// index shown full-size, `None` closed.
+    preview: Option<usize>,
 }
 
 /// Convenience constructor; the editor-kind registration (HOME_KIND) is
@@ -354,6 +359,7 @@ impl HomePane {
             _pickers: None,
             completion: None,
             completion_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            preview: None,
         };
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|pane, cx| {
             pane.theme = ide_gpui::platform::theme::theme(cx).clone();
@@ -1382,11 +1388,210 @@ impl HomePane {
         cx.notify();
     }
 
-    /// The attached-file chips row (Composer.tsx:1994-2007's `context`
-    /// row): one chip per attached FileRef with a remove button. Image
-    /// attachments stay deferred (composerImages.ts, the draft's `images`
-    /// are always empty); the kit has `img` but the image attach surface
-    /// (pick, paste, drop) is not ported, so no image chip renders here.
+    /// attachImages: pasted or dropped images join the draft.
+    pub fn attach_images(&mut self, images: Vec<AgentImage>, cx: &mut Context<Self>) {
+        if images.is_empty() {
+            return;
+        }
+        self.model.draft.images.extend(images);
+        cx.notify();
+    }
+
+    /// The strip's remove (ImageStrip.tsx:43 `onRemove`): drop one
+    /// attachment by position.
+    pub fn remove_image(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.model.draft.images.len() {
+            self.model.draft.images.remove(index);
+            if self.preview == Some(index) {
+                self.preview = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// A paste over the textarea (Composer.tsx:4): the clipboard's image
+    /// entry attaches when the payload has no text to insert.
+    pub fn handle_paste(&mut self, event: &gpui_kit::gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        if !event.keystroke.modifiers.platform || event.keystroke.key != "v" {
+            return;
+        }
+        let Some(clipboard) = cx.read_from_clipboard() else { return };
+        if clipboard.text().is_some_and(|t| !t.is_empty()) {
+            return;
+        }
+        let tx_image = ide_gpui::platform::i18n::text_catalogs(cx).tx("Image", &[]).to_owned();
+        if let Some(image) = composer_images::image_from_clipboard(&clipboard, &tx_image) {
+            self.attach_images(vec![image], cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// An OS file drop on the textarea (Composer.tsx:1426): image files
+    /// attach, any other drop keeps its default behavior.
+    pub fn handle_drop(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        let images: Vec<AgentImage> =
+            composer_images::image_paths_in(paths).iter().filter_map(|p| composer_images::image_from_path(p)).collect();
+        self.attach_images(images, cx);
+    }
+
+    /// The image strip (ImageStrip.tsx:11): thumbnails with the hover
+    /// remove and the click-through preview.
+    fn render_image_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.model.draft.images.is_empty() {
+            return None;
+        }
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let thumbs = composer_images::thumbnails(&self.model.draft.images);
+        let mut row = div().id("home-image-strip").flex().flex_wrap().items_center().gap(px(spacing.one));
+        for (idx, (image, pixels)) in self.model.draft.images.iter().zip(thumbs).enumerate() {
+            let name = image.name.clone().unwrap_or_else(|| tx.tx("Image", &[]).to_string());
+            let thumb = match pixels {
+                Some(pixels) => img(ImageSource::Render(composer_images::render_of(&pixels)))
+                    .id(("home-image-thumb", idx as u64))
+                    .w(px(48.0))
+                    .h(px(48.0))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .into_any_element(),
+                None => div()
+                    .id(("home-image-placeholder", idx as u64))
+                    .w(px(48.0))
+                    .h(px(48.0))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .bg(theme.palette.bg_tree_hover)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Label::new(name.clone())
+                            .text_size(px(typography.fs_tiny))
+                            .font_family(typography.font_ui)
+                            .text_color(theme.ink_faint()),
+                    )
+                    .into_any_element(),
+            };
+            row = row.child(
+                div()
+                    .id(("home-image-item", idx as u64))
+                    .relative()
+                    .group("home-image-item")
+                    .child(
+                        div()
+                            .id(("home-image-button", idx as u64))
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .aria_label(name.clone())
+                            .overflow_hidden()
+                            .rounded(px(IslandsTheme::RADIUS.control))
+                            .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                                pane.preview = Some(idx);
+                                cx.notify();
+                            }))
+                            .child(thumb),
+                    )
+                    .child(
+                        div()
+                            .id(("home-image-remove", idx as u64))
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .aria_label(tx.tx("Remove Image", &[]))
+                            .absolute()
+                            .top(px(0.0))
+                            .right(px(0.0))
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(IslandsTheme::RADIUS.selection))
+                            .bg(theme.palette.bg_popup)
+                            .opacity(0.0)
+                            .group_hover("home-image-item", |s| s.opacity(1.0))
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                            .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                                pane.remove_image(idx, cx);
+                            }))
+                            .child(Label::new("x").text_size(px(typography.fs_tiny)).text_color(theme.ink_muted())),
+                    ),
+            );
+        }
+        Some(row.into_any_element())
+    }
+
+    /// The preview overlay (ImagePreview.tsx:10) over the home card.
+    fn render_image_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let idx = self.preview?;
+        let image = self.model.draft.images.get(idx)?;
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let title = image.name.clone().unwrap_or_else(|| tx.tx("Image", &[]).to_string());
+        let pixels = composer_images::pixels_of(image);
+        let full = match pixels {
+            Some(pixels) => img(ImageSource::Render(composer_images::render_of(&pixels)))
+                .id("home-image-preview-full")
+                .max_w(px(900.0))
+                .max_h(px(560.0))
+                .into_any_element(),
+            None => div()
+                .id("home-image-preview-placeholder")
+                .child(
+                    Label::new(tx.tx("Couldn't copy the image", &[]))
+                        .text_size(px(typography.fs_small))
+                        .font_family(typography.font_ui)
+                        .text_color(theme.ink_muted()),
+                )
+                .into_any_element(),
+        };
+        Some(
+            div()
+                .id("home-image-preview-backdrop")
+                .absolute()
+                .size_full()
+                .top_0()
+                .left_0()
+                .bg(gpui_kit::gpui::black().opacity(0.5))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(|pane, _e: &gpui_kit::gpui::MouseDownEvent, _w, cx| {
+                        pane.preview = None;
+                        cx.notify();
+                    }),
+                )
+                .on_key_down(cx.listener(|pane, event: &gpui_kit::gpui::KeyDownEvent, _w, cx| {
+                    if event.keystroke.key == "escape" {
+                        pane.preview = None;
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .id("home-image-preview-card")
+                        .max_w(px(900.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(spacing.one))
+                        .p(px(spacing.two))
+                        .rounded(px(IslandsTheme::RADIUS.popup))
+                        .bg(theme.palette.bg_popup)
+                        .child(
+                            Label::new(title)
+                                .text_size(px(typography.fs_small))
+                                .font_family(typography.font_ui)
+                                .text_color(theme.ink()),
+                        )
+                        .child(full),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_attachments(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let attached: Vec<&super::composer::FileRef> = self.model.draft.files.iter().filter(|f| f.attached).collect();
         if attached.is_empty() {
@@ -1597,7 +1802,17 @@ impl Render for HomePane {
                     .flex_col()
                     .gap(px(spacing.one))
                     .when_some(self.render_attachments(cx), |el, chips| el.child(chips))
-                    .child(Textarea::new(&self.input))
+                    .when_some(self.render_image_strip(cx), |el, strip| el.child(strip))
+                    .when_some(self.render_image_preview(cx), |el, overlay| el.child(overlay))
+                    .child(
+                        div()
+                            .id("home-textarea-wrap")
+                            .on_key_down(cx.listener(|pane, event: &gpui_kit::gpui::KeyDownEvent, _w, cx| {
+                                pane.handle_paste(event, cx)
+                            }))
+                            .on_drop(cx.listener(|pane, paths: &ExternalPaths, _w, cx| pane.handle_drop(paths, cx)))
+                            .child(Textarea::new(&self.input)),
+                    )
                     .child(
                         div()
                             .id("home-toolbar")
