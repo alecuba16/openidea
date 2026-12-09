@@ -1033,12 +1033,26 @@ pub enum TabMenuAction {
     RevealInProjectView(PathBuf),
     /// "Open In › " + the platform file manager (fileManagerName).
     RevealInFileManager(PathBuf),
+    /// "Open In › Terminal" (controller.ts:2863, project.openInTerminal):
+    /// the terminal tool window at the file's folder.
+    OpenInTerminal(PathBuf),
+    /// "Open In › Associated Application" (controller.ts:2853-2862,
+    /// project.openWithAssociatedApp).
+    OpenInAssociatedApp(PathBuf),
     /// "Compare With…" (controller.ts:2811, diff.compareWith).
     CompareWith(PathBuf),
     /// "Compare with Clipboard" (controller.ts:2812).
     CompareWithClipboard(PathBuf),
-    /// "Rename File…" (controller.ts:2814, project.rename): no rename-file
-    /// dialog in the shell, the honest notice.
+    /// "Copy Reference" (controller.ts:2796 + editorMenuActions' row): the
+    /// path's `path#L1`-style line reference, the TS copyPath menu's colon
+    /// form (agents/copyReference.ts mentionOf).
+    CopyReference(PathBuf),
+    /// "Git › Branches…" (contributions.ts:1963, vcs.branches on the file).
+    GitBranches(PathBuf),
+    /// "Git › Compare with Branch…" (contributions.ts:1949).
+    GitCompareWithBranch(PathBuf),
+    /// "Rename File…" (controller.ts:2814, project.rename): the shell's
+    /// file rename dialog (refactor_dialogs.rs RenameFileDialog).
     RenameFile(PathBuf),
     /// "Send to Agent" (agents.sendToAgent): no agent compose surface
     /// keyed to a file, the honest notice.

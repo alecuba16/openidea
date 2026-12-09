@@ -7883,5 +7883,10 @@
   "Address": "Address",
   "Previous Page": "Previous Page",
   "Next Page": "Next Page",
-  "Stack trace {title}": "Stack trace {title}"
+  "Stack trace {title}": "Stack trace {title}",
+  "Open in Terminal": "Open in Terminal",
+  "Rename file '{current}' and its usages to:": "Rename file '{current}' and its usages to:",
+  "Name cannot be empty": "Name cannot be empty",
+  "Name contains an invalid character": "Name contains an invalid character",
+  "Name cannot contain '/'": "Name cannot contain '/'"
 }
