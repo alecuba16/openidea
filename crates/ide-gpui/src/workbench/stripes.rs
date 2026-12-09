@@ -147,6 +147,24 @@ pub fn http_client_slot() -> StripeSlot {
     StripeSlot { id: "httpClient", label: "HTTP Client" }
 }
 
+/// The GitHub Actions tool window (github/index.ts:433-438, id
+/// "githubActions", anchor bottom, stripe "onUse").
+pub fn github_actions_slot() -> StripeSlot {
+    StripeSlot { id: "githubActions", label: "GitHub Actions" }
+}
+
+/// The Logcat tool window (logcat/index.ts:10-21, id "logcat",
+/// anchor bottom, order 26).
+pub fn logcat_slot() -> StripeSlot {
+    StripeSlot { id: "logcat", label: "Logcat" }
+}
+
+/// The NuGet Packages tool window (dotnet/index.ts:48-56, id "nuget",
+/// anchor bottom, order 29).
+pub fn nuget_slot() -> StripeSlot {
+    StripeSlot { id: "nuget", label: "NuGet Packages" }
+}
+
 /// The Plots tool window (plots/index.ts:4-11, id "plots", anchor
 /// right, stripe "onUse").
 pub fn plots_slot() -> StripeSlot {
@@ -187,6 +205,9 @@ pub fn slot_by_id(id: &str) -> Option<StripeSlot> {
         "remote.ports" => Some(ports_slot()),
         "graphql" => Some(graphql_slot()),
         "httpClient" => Some(http_client_slot()),
+        "githubActions" => Some(github_actions_slot()),
+        "logcat" => Some(logcat_slot()),
+        "nuget" => Some(nuget_slot()),
         _ => None,
     }
 }
@@ -754,6 +775,9 @@ pub fn bottom_stripe(
         services_slot(),
         ports_slot(),
         graphql_slot(),
+        github_actions_slot(),
+        logcat_slot(),
+        nuget_slot(),
     ]
     .into_iter()
     .map(|slot| {
@@ -767,6 +791,9 @@ pub fn bottom_stripe(
             "services" => badges.services.clone(),
             "remote.ports" => None,
             "graphql" => None,
+            "githubActions" => None,
+            "logcat" => None,
+            "nuget" => None,
             _ => badges.git.clone(),
         };
         let on_activate = {
