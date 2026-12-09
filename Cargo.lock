@@ -6683,6 +6683,7 @@ dependencies = [
  "gpui-kit",
  "ide-agent",
  "ide-build",
+ "ide-cli",
  "ide-core",
  "ide-dap",
  "ide-db",
