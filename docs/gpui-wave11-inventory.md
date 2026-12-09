@@ -19,3 +19,19 @@ coverage, profiler, notebook) are excluded from lanes; listed for backend ticket
 
 VERBATIM-TS-REGRESSION rows are folded into the lane that owns the file (fix the port to
 match TS verbatim; test expectations encode TS behavior, not the port's current drift).
+
+## Landing status
+
+| Lane  | Commit    | Merge                    | State               |
+| ----- | --------- | ------------------------ | ------------------- |
+| W11-A | c319ab0f8 | c319ab0f8 (fast-forward) | landed              |
+| W11-B | e195eb438 | 3b2abb9b1                | landed              |
+| W11-C | 3eeaa5e9d | 1bb4f4870                | landed              |
+| W11-D | 347e630b4 | 0a8cb6dac                | landed              |
+| W11-E | 73830467c | 270ab91c5                | landed              |
+| W11-H | e61f1040f | 3393ed893                | landed              |
+| W11-F | -         | -                        | running (clover)    |
+| W11-G | -         | -                        | running (sunflower) |
+
+Battery after A+C+E+B+D+H merges (tip 3393ed893): 2073 tests green (177 ide-gpui +
+1893 shell lib + 2 + 1). Locale ledger EN 8514 / ZH 13521, no new zh gaps.
