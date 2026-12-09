@@ -8213,5 +8213,14 @@
   "{count} running": "{count} running",
   "Not started": "Not started",
   "Copy Rows as CSV": "Copy Rows as CSV",
-  "No configurations of this type": "No configurations of this type"
+  "No configurations of this type": "No configurations of this type",
+  "Connecting…": "Connecting…",
+  "Connection successful: {status}": "Connection successful: {status}",
+  "Problem with connection: {message}": "Problem with connection: {message}",
+  "Proxy": "Proxy",
+  "Proxy type": "Proxy type",
+  "Proxy authentication": "Proxy authentication",
+  "Notification groups": "Notification groups",
+  "Popup type": "Popup type",
+  "Show in tool window": "Show in tool window"
 }

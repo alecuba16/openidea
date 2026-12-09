@@ -45,6 +45,7 @@ anyhow = "1"
 vte = "0.15.0"
 unicode-width = "0.2"
 tokio.workspace = true
+tokio-util.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 # Only for uitest dump_png: Window::render_to_image hands back an
