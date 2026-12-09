@@ -9010,5 +9010,22 @@
   "Cannot open in browser": "Cannot open in browser",
   "Cannot change automatic upload": "Cannot change automatic upload",
   "Could not refresh comparison: {error}": "Could not refresh comparison: {error}",
-  "Sync with Deployed to": "Sync with Deployed to"
+  "Sync with Deployed to": "Sync with Deployed to",
+  "Anonymize literals": "Anonymize literals",
+  "Anonymize variables, fields, methods and types": "Anonymize variables, fields, methods and types",
+  "Apply the language servers' automatic fixes": "Apply the language servers' automatic fixes",
+  "Directory": "Directory",
+  "File '{name}'": "File '{name}'",
+  "File mask": "File mask",
+  "File mask:": "File mask:",
+  "Locate Duplicates": "Locate Duplicates",
+  "Minimum duplicate size in tokens": "Minimum duplicate size in tokens",
+  "Minimum size": "Minimum size",
+  "Replace template": "Replace template",
+  "Run Code Cleanup": "Run Code Cleanup",
+  "Search template": "Search template",
+  "Specify Inspection Scope": "Specify Inspection Scope",
+  "Structural Replace": "Structural Replace",
+  "Structural Search": "Structural Search",
+  "{count} selected items": "{count} selected items"
 }

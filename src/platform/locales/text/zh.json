@@ -13592,5 +13592,6 @@
   "Manage User Secrets": "管理用户机密",
   "Show IL": "显示 IL",
   "Skipped: {skipped}": "已跳过：{skipped}",
-  "and {more} more": "另外 {more} 个"
+  "and {more} more": "另外 {more} 个",
+  "{count} selected items": "已选择 {count} 个项目"
 }

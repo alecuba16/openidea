@@ -138,12 +138,26 @@ pub fn problem_id(p: &InspectionProblem) -> String {
 }
 
 /// scope.ts ScopeChoice, the choices the shell's analyses offer. The
-/// `changed` / `custom` kinds are deferred with the scope resolver.
+/// `changed` / `custom` kinds resolve to `Files` / `Pattern` before a
+/// `ScopeChoice` is built (they need host calls the panes don't do).
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScopeChoice {
     Project,
-    Directory { directory: String },
-    File { file: Option<String> },
+    Directory {
+        directory: String,
+    },
+    File {
+        file: Option<String>,
+    },
+    /// scope.ts `changed` after changedFiles(): the paths with uncommitted
+    /// changes, deletions skipped.
+    Files {
+        paths: Vec<String>,
+    },
+    /// scope.ts `custom` with the named scope's pattern.
+    Pattern {
+        pattern: String,
+    },
 }
 
 impl ScopeChoice {
@@ -165,6 +179,16 @@ impl ScopeChoice {
                 file.map(|f| SearchScope::Files { paths: vec![ide_core::IpcPath::from(f)] })
                     .ok_or_else(|| "No file is open".to_string())
             }
+            ScopeChoice::Files { paths } => {
+                if paths.is_empty() {
+                    Err("There are no uncommitted files".to_string())
+                } else {
+                    Ok(SearchScope::Files {
+                        paths: paths.iter().map(|p| ide_core::IpcPath::from(p.as_str())).collect(),
+                    })
+                }
+            }
+            ScopeChoice::Pattern { pattern } => Ok(SearchScope::Pattern { pattern: pattern.clone() }),
         }
     }
 
@@ -189,6 +213,8 @@ impl ScopeChoice {
                     format!("File {}", rel(shown))
                 }
             }
+            ScopeChoice::Files { paths } => format!("Uncommitted files ({})", paths.len()),
+            ScopeChoice::Pattern { pattern } => format!("Scope {}", rel(pattern)),
         }
     }
 }

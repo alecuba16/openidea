@@ -459,6 +459,19 @@ impl DuplicatesPane {
 
     /// duplicates.ts locateDuplicates over `choice`.
     pub fn run(&mut self, choice: ScopeChoice, current_file: Option<&str>, cx: &mut Context<Self>) {
+        let options = self.options.clone();
+        self.run_with_options(choice, current_file, options, cx)
+    }
+
+    /// runDuplicates over the dialog's options (duplicates.ts
+    /// runDuplicates' options argument).
+    pub fn run_with_options(
+        &mut self,
+        choice: ScopeChoice,
+        current_file: Option<&str>,
+        options: ide_analysis::duplicates::DuplicateOptions,
+        cx: &mut Context<Self>,
+    ) {
         let root = InspectionPane::project_root(cx);
         let scope = match choice.resolve(current_file) {
             Ok(scope) => scope,
@@ -478,7 +491,6 @@ impl DuplicatesPane {
         cx.notify();
         let host = ipc::host(cx);
         let runtime = host.runtime.clone();
-        let options = self.options.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = runtime
                 .spawn(async move {

@@ -113,6 +113,12 @@ pub enum ShellAction {
     /// project.newFile / project.newInThisDirectory's popup form
     /// (actions.ts:318's showNewPopup, NewPopup.tsx): the typed create.
     OpenNewPopup,
+    /// analyze.inspectCode (analysis/index.ts:65): the Inspect Code
+    /// scope dialog (AnalysisDialogs.tsx:23).
+    OpenInspectCodeDialog,
+    /// analyze.locateDuplicates (analysis/index.ts:94): the Locate
+    /// Duplicates dialog (AnalysisDialogs.tsx:232).
+    OpenDuplicatesDialog,
     /// project.selectOpenedFile (HeaderActions.tsx:116): the active
     /// editor's file revealed in the tree (selectInProjectView).
     TreeSelectOpenedFile,
@@ -179,6 +185,17 @@ pub enum ShellAction {
     AnalyzeInspectFile,
     /// analyze.locateDuplicates (analysis/index.ts:94).
     AnalyzeLocateDuplicates,
+    /// code.cleanup (analysis/index.ts:80): the Code Cleanup dialog
+    /// (showCodeCleanupDialog) first, like inspectCode.
+    OpenCodeCleanupDialog,
+    /// code.reformatFiles (analysis/index.ts:88): the Reformat Code
+    /// dialog over `{ files, directories }` targets.
+    OpenReformatDialog,
+    /// find.structural (analysis/index.ts:113): the Structural Search dialog.
+    OpenStructuralSearch,
+    /// find.replaceStructural (analysis/index.ts:122): the Structural
+    /// Replace dialog.
+    OpenStructuralReplace,
     /// help.showLog (appActions.ts:29-38 showLog): reveal the app log
     /// file in the platform file manager.
     ShowLog,
@@ -2742,9 +2759,11 @@ fn install_editor_lsp_parity(cx: &App) {
     register(cx, hidden_spec_when("code.cleanupFile", "Code Cleanup in File", "projectOpen"));
     register(cx, hidden_spec_when("code.optimizeImportsFile", "Optimize Imports in File", "projectOpen"));
     // code.reformatFiles (analysis/index.ts:88, the delegated Reformat
-    // Code dialog opener over `{ files, directories }`): no reformat
-    // dialog in the port, inert like its code.reformat parent.
-    register(cx, hidden_spec_when("code.reformatFiles", "Reformat Files", "projectOpen"));
+    // Code dialog opener over `{ files, directories }`): opens the
+    // Reformat Code dialog (dialogs.rs) like the TS, when the caller
+    // passes targets; an empty arg stays a no-op (TS filters empty
+    // arrays too).
+    register(cx, hidden_chain("code.reformatFiles", "Reformat Code…", "projectOpen", ShellAction::OpenReformatDialog));
     // code.applyPastedImports (importsOnPaste.ts:394): the imports-on-
     // paste popup's Add Imports accept. The popup itself needs the paste
     // inspection feed the port lacks; the id resolves for the popup row.
@@ -6495,7 +6514,9 @@ fn install_app_chrome(cx: &App) {
     register(cx, hidden_spec_when("code.implementMethods", "Implement Methods…", EDITOR_WHEN));
     register(cx, hidden_spec_when("code.overrideMethods", "Override Methods…", EDITOR_WHEN));
     // code.cleanup / code.rearrange (analysis/index.ts:80, lsp/actions.ts:439).
-    register(cx, hidden_spec_when("code.cleanup", "Code Cleanup", "projectOpen"));
+    // cleanup opens the Code Cleanup dialog now (dialogs.rs); rearrange
+    // stays inert (lsp/actions.ts:439 needs the editor's rearrange op).
+    register(cx, hidden_chain("code.cleanup", "Code Cleanup…", "projectOpen", ShellAction::OpenCodeCleanupDialog));
     register(cx, hidden_spec_when("code.rearrange", "Rearrange Code", EDITOR_WHEN));
 
     // navigate.* (core/actions.ts:1800/:1807, search/index.ts:642/:649,
@@ -6538,14 +6559,13 @@ fn install_app_chrome(cx: &App) {
     }
 
     // analyze.* (analysis/index.ts:61/:105) + find.structural pair
-    // (:113/:122): inspectCode and locateDuplicates run the panes now;
-    // the structural pair stays inert (no SSR engine).
-    // analysis.dialogs' dialog stack (index.ts:37: the Inspect Code /
-    // Duplicates scope dialogs, Reformat Code, Code Cleanup) and the
+    // (:113/:122): inspectCode, locateDuplicates, cleanup and the
+    // structural pair open the analysis dialogs (dialogs.rs, the TS
+    // show*Dialog flow); inspectFile stays pane-direct (index.ts:78
+    // runs runInspection without a dialog).
     // analysis.python-inheritance editor contribution (:29, the
-    // navInheritance gutter marker over Python classes) are declared
-    // gaps: the panes run project-wide without the scope dialogs, and
-    // the editor-side marker machinery has no port surface.
+    // navInheritance gutter marker over Python classes) remains a
+    // declared gap: the editor-side marker machinery has no port surface.
     register(cx, hidden_chain("analyze.inspectCode", "Inspect Code…", "projectOpen", ShellAction::AnalyzeInspectCode));
     register(
         cx,
@@ -6556,8 +6576,19 @@ fn install_app_chrome(cx: &App) {
             ShellAction::AnalyzeLocateDuplicates,
         ),
     );
-    register(cx, hidden_spec_when("find.structural", "Search Structurally…", "projectOpen"));
-    register(cx, hidden_spec_when("find.replaceStructural", "Replace Structurally…", "projectOpen"));
+    register(
+        cx,
+        hidden_chain("find.structural", "Search Structurally…", "projectOpen", ShellAction::OpenStructuralSearch),
+    );
+    register(
+        cx,
+        hidden_chain(
+            "find.replaceStructural",
+            "Replace Structurally…",
+            "projectOpen",
+            ShellAction::OpenStructuralReplace,
+        ),
+    );
 
     // macro.* (macros/index.ts:171-219): the recorder lives in macros.rs;
     // the run handlers queue the shell's arms (prompt/notification
@@ -7507,9 +7538,14 @@ fn install_f1_registry(cx: &App) {
     );
     // :621-628 findUsages.
     register(cx, hidden_spec_when("project.findUsages", "Find Usages of File", "projectViewFocus"));
-    // :632-637 reformatCode, :640-644 optimizeImports, :651-657 compareWith
-    // (hidden rows in TS).
-    register(cx, hidden_spec_when("project.reformatCode", "Reformat Code", "projectViewFocus"));
+    // :632-637 reformatCode (reformatNodes: single non-dir file runs
+    // reformatFile, several or directories open the Reformat Code
+    // dialog), :640-644 optimizeImports, :651-657 compareWith (hidden
+    // rows in TS).
+    register(
+        cx,
+        hidden_chain("project.reformatCode", "Reformat Code", "projectViewFocus", ShellAction::OpenReformatDialog),
+    );
     register(cx, hidden_spec_when("project.optimizeImports", "Optimize Imports in File", "projectViewFocus"));
     register(cx, hidden_spec_gated("project.compareWith", "Compare With…", "projectViewFocus", "projectViewFocus"));
     // :677-682 reloadFromDisk.
