@@ -12664,7 +12664,7 @@ impl Shell {
         };
         match neighbour {
             Some(group) => {
-                if let Some(path) = self.active_editor_path(cx) {
+                if let Some(path) = self.active_tab_path(cx) {
                     let _ = group;
                     self.open_editor(path, window, cx);
                 }
@@ -12734,7 +12734,7 @@ impl Shell {
     }
 
     /// The active tab's path, the payload the opposite-group moves copy.
-    fn active_editor_path(&self, cx: &Context<Self>) -> Option<PathBuf> {
+    fn active_tab_path(&self, cx: &Context<Self>) -> Option<PathBuf> {
         match &self.state {
             ShellState::Ready { tabs, .. } => {
                 let _ = cx;
