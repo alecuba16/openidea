@@ -156,9 +156,11 @@ lane-zh/TS-zh presence; nothing removed on any merge).
 
 ## Merged-tip gates
 
-On close tip 653ad901d: cargo check 0, fmt 0, clippy 0 (ide-gpui-shell
-
-- ide-gpui). Closing battery `--workspace --no-fail-fast` in flight on
-  653ad901d (2-lane battery on 0521a1bdd completed first: 10172 run,
-  3 fails = known environmental set + long_lines_stay_fast which passed
-  isolated 1/1, load flake); results recorded at wave close.
+On close tip 653ad901d: cargo check 0, fmt 0, clippy 0 on both
+ide-gpui-shell and ide-gpui. Closing battery `--workspace
+--no-fail-fast`: 10209 run, 10206 passed, 3 failed, 284 skipped;
+the 3 are the known environmental set (agent_automations pair,
+ide-sdk virtualenv), identical to the wave-8 baseline, no new
+failures, no flakes (+64 tests vs the wave-8 close). The
+intermediate 2-lane battery on 0521a1bdd ran first (10172/10169/3
+plus long_lines_stay_fast, which passed isolated 1/1, load flake).
