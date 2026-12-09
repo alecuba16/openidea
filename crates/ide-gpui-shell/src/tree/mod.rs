@@ -1027,6 +1027,7 @@ impl ProjectTree {
         let copy_absolute = tx.tx("Copy Absolute Path", &[]);
         let path = row.path.clone();
         let is_dir = row.is_dir;
+        let row_path_lower = row.path.to_string_lossy().to_ascii_lowercase();
         // Registered actions run through the shell (RunAction), so the live
         // context and the drain's inert handling decide what really happens.
         let run_id = {
@@ -1181,6 +1182,50 @@ impl ProjectTree {
                 weak.update(cx, |tree, cx| tree.copy_path(&path, cx)).ok();
             }
         }))
+        // build.module (build/index.ts:208, projectView order 40): the
+        // single selected path's module build, through the registry.
+        .separator()
+        .item(PopupMenuItem::new(tx.tx("Build Module", &[])).on_click(run_id("build.buildModule")))
+        // build.compileFile (build/index.ts:219): a .java file's javac
+        // recompile row (label carries the file name in TS; the registry
+        // title is the row here until the arg plumbing lands).
+        .item(PopupMenuItem::new(tx.tx("Recompile", &[])).on_click(run_id("build.compileFile")))
+        // dotnet.project (dotnet/index.ts:282, order 45): the .NET
+        // build/restore/clean rows; only when the path is a .NET project
+        // or solution.
+        .when(
+            {
+                let lower = row_path_lower;
+                lower.ends_with(".csproj")
+                    || lower.ends_with(".fsproj")
+                    || lower.ends_with(".vbproj")
+                    || lower.ends_with(".sln")
+                    || lower.ends_with(".slnx")
+            },
+            |menu| {
+                menu.separator()
+                    .item(PopupMenuItem::new(tx.tx("Build .NET Project", &[])).on_click(run_id("dotnet.build")))
+                    .item(PopupMenuItem::new(tx.tx("Clean .NET Project", &[])).on_click(run_id("dotnet.clean")))
+                    .item(PopupMenuItem::new(tx.tx("Run dotnet format", &[])).on_click(run_id("dotnet.format")))
+                    .item(PopupMenuItem::new(tx.tx("Publish .NET Project…", &[])).on_click(run_id("dotnet.publish")))
+            },
+        )
+        // deployment (deployment/index.ts:98, order 60): the transfer
+        // rows over the configured servers; the registry's when-clauses
+        // and the drain decide what runs.
+        .separator()
+        .item(PopupMenuItem::new(tx.tx("Upload to Default Server", &[])).on_click(run_id("deployment.uploadToDefault")))
+        .item(
+            PopupMenuItem::new(tx.tx("Download from Default Server", &[]))
+                .on_click(run_id("deployment.downloadFromDefault")),
+        )
+        .item(PopupMenuItem::new(tx.tx("Sync with Deployed…", &[])).on_click(run_id("deployment.syncWith")))
+        .item(
+            PopupMenuItem::new(tx.tx("Compare with Deployed Version", &[]))
+                .on_click(run_id("deployment.compareWithDefault")),
+        )
+        .item(PopupMenuItem::new(tx.tx("Delete from Server", &[])).on_click(run_id("deployment.deleteFromServer")))
+        .item(PopupMenuItem::new(tx.tx("Browse Remote Host", &[])).on_click(run_id("deployment.browseRemoteHost")))
     }
 
     /// New File / New Directory: the inline input under `at` (the dir

@@ -7,6 +7,7 @@ pub mod build_tools;
 pub mod build_window;
 pub mod database;
 pub mod debugger;
+pub mod deployment;
 pub mod diff;
 pub mod editor;
 pub mod endpoints;

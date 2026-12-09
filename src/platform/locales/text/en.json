@@ -8510,5 +8510,7 @@
   "Reformat Files": "Reformat Files",
   "Reformat on Save": "Reformat on Save",
   "Toggle File Bookmark": "Toggle File Bookmark",
-  "Update Tag with Emmet": "Update Tag with Emmet"
+  "Update Tag with Emmet": "Update Tag with Emmet",
+  "No deployment server configured": "No deployment server configured",
+  "No sbt build in this project": "No sbt build in this project"
 }

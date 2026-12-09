@@ -5751,6 +5751,8 @@ impl Render for EditorPane {
                                     generate,
                                     local_history,
                                     python_console_selection,
+                                    debug_evaluate,
+                                    reload_changed_classes,
                                 ) = {
                                     let tx = i18n::text_catalogs(cx);
                                     (
@@ -5768,6 +5770,8 @@ impl Render for EditorPane {
                                         tx.tx("Generate…", &[]),
                                         tx.tx("Local History", &[]),
                                         tx.tx("Execute Selection in Python Console", &[]),
+                                        tx.tx("Evaluate Expression…", &[]),
+                                        tx.tx("Reload Changed Classes", &[]),
                                     )
                                 };
                                 // controller.ts:1023-1071: Cut / Copy / Paste ride
@@ -5998,12 +6002,32 @@ impl Render for EditorPane {
                                 // pythonConsole.editor (python-console/index.ts:49,
                                 // order 45): the Python row, Python documents
                                 // only (TS's editorLangId gate).
+                                .when(doc_language.as_deref() == Some("python"), |menu| {
+                                    menu.separator().item(PopupMenuItem::new(python_console_selection).on_click({
+                                        let run = run.clone();
+                                        move |_, _, cx| run(cx, "python.console.executeSelection")
+                                    }))
+                                })
+                                // debugger.evaluate (debugger/index.ts:126,
+                                // editor): Evaluate Expression while a
+                                // session is paused; the registry's
+                                // debugSessionActive gate and the drain
+                                // decide.
+                                .separator()
+                                .item(PopupMenuItem::new(debug_evaluate).on_click({
+                                    let run = run.clone();
+                                    move |_, _, cx| run(cx, "debug.evaluate")
+                                }))
+                                // debugger.hotswap (debugger/index.ts:135,
+                                // hotswap.ts:64): the .java reload row;
+                                // hotSwapSessions has no port state yet,
+                                // the language gate keeps the row honest.
                                 .when(
-                                    doc_language.as_deref() == Some("python"),
+                                    doc_language.as_deref().map(|l| l.eq_ignore_ascii_case("java")).unwrap_or(false),
                                     |menu| {
-                                        menu.separator().item(PopupMenuItem::new(python_console_selection).on_click({
+                                        menu.item(PopupMenuItem::new(reload_changed_classes).on_click({
                                             let run = run.clone();
-                                            move |_, _, cx| run(cx, "python.console.executeSelection")
+                                            move |_, _, cx| run(cx, "debug.reloadChangedClasses")
                                         }))
                                     },
                                 )

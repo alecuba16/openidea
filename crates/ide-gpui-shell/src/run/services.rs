@@ -278,7 +278,7 @@ impl ServicesPane {
 
     /// The kind a drain's target acts on: the selected group's, else the
     /// selected configuration's, else the only kind when one exists.
-    fn target_kind(&self) -> Option<String> {
+    pub fn target_kind(&self) -> Option<String> {
         self.selected_kind()
             .or_else(|| {
                 let id = self.selected_config()?;

@@ -66,6 +66,8 @@ impl EventQueue {
 pub enum LastRun {
     Build { kind: BuildKind, file: Option<String>, cmake: Option<String> },
     CompileFile { file: String },
+    Dotnet { command: ide_build::compile::DotnetCommand, file: String },
+    DotnetFormat { verify: bool, file: String },
 }
 
 impl LastRun {
@@ -75,6 +77,17 @@ impl LastRun {
             LastRun::Build { kind: BuildKind::Rebuild, .. } => t.tx("Rebuild", &[]),
             LastRun::Build { kind: BuildKind::Artifacts, .. } => t.tx("Build Artifacts", &[]),
             LastRun::CompileFile { .. } => t.tx("Compile File", &[]),
+            LastRun::Dotnet { command: ide_build::compile::DotnetCommand::Build, .. } => {
+                t.tx("Build .NET Project", &[])
+            }
+            LastRun::Dotnet { command: ide_build::compile::DotnetCommand::Clean, .. } => {
+                t.tx("Clean .NET Project", &[])
+            }
+            LastRun::Dotnet { command: ide_build::compile::DotnetCommand::Restore, .. } => {
+                t.tx("Restore .NET Project", &[])
+            }
+            LastRun::DotnetFormat { verify: false, .. } => t.tx("Run dotnet format", &[]),
+            LastRun::DotnetFormat { verify: true, .. } => t.tx("Verify dotnet format (No Changes)", &[]),
         }
     }
 }
@@ -301,6 +314,83 @@ impl BuildPane {
         );
     }
 
+    /// store.ts startDotnetTask (dotnet/index.ts buildDotnet):
+    /// `dotnet build` / `clean` / `restore` of the solution or project
+    /// `file`, streamed like a build. The NuGet-window ops without a
+    /// store chain (audit/search/publish dialog) stay deferred.
+    pub fn start_dotnet(&mut self, command: ide_build::compile::DotnetCommand, file: String, cx: &mut Context<Self>) {
+        if self.is_running() {
+            return;
+        }
+        let request = ipc::next_request_id();
+        let t = i18n::text_catalogs(cx);
+        let title = LastRun::Dotnet { command, file: file.clone() }.title(t);
+        self.last = Some(LastRun::Dotnet { command, file: file.clone() });
+        self.reset_for_run(request, title, cx);
+        let path = std::path::PathBuf::from(file);
+        let clear = self.files.iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+        self.spawn_run(
+            cx,
+            request,
+            BuildKind::Build,
+            Some(path.clone()),
+            None,
+            clear,
+            move |host, _kind, _file, _cmake, request, clear, channel| {
+                Box::pin(async move {
+                    ide_host::ops::build::build_dotnet_command(
+                        &host,
+                        WindowRegistry::MAIN,
+                        path,
+                        command,
+                        Vec::new(),
+                        request,
+                        clear,
+                        channel,
+                    )
+                    .await
+                })
+            },
+        );
+    }
+
+    /// store.ts startDotnetTask's format arm: `dotnet format` on the
+    /// solution or project `file` (`verify` = `--verify-no-changes`).
+    pub fn start_dotnet_format(&mut self, file: String, verify: bool, cx: &mut Context<Self>) {
+        if self.is_running() {
+            return;
+        }
+        let request = ipc::next_request_id();
+        let t = i18n::text_catalogs(cx);
+        let title = LastRun::DotnetFormat { verify, file: file.clone() }.title(t);
+        self.last = Some(LastRun::DotnetFormat { verify, file: file.clone() });
+        self.reset_for_run(request, title, cx);
+        let path = std::path::PathBuf::from(file);
+        let clear = Vec::new();
+        self.spawn_run(
+            cx,
+            request,
+            BuildKind::Build,
+            Some(path.clone()),
+            None,
+            clear,
+            move |host, _kind, _file, _cmake, request, clear, channel| {
+                Box::pin(async move {
+                    ide_host::ops::build::build_dotnet_format(
+                        &host,
+                        WindowRegistry::MAIN,
+                        path,
+                        verify,
+                        request,
+                        clear,
+                        channel,
+                    )
+                    .await
+                })
+            },
+        );
+    }
+
     fn reset_for_run(&mut self, request: RequestId, title: String, cx: &mut Context<Self>) {
         self.request = Some(request);
         self.system = None;
@@ -444,6 +534,8 @@ impl BuildPane {
         match self.last.clone() {
             Some(LastRun::Build { kind, file, cmake }) => self.start_build(kind, file, cmake, cx),
             Some(LastRun::CompileFile { file }) => self.start_compile_file(file, cx),
+            Some(LastRun::Dotnet { command, file }) => self.start_dotnet(command, file, cx),
+            Some(LastRun::DotnetFormat { verify, file }) => self.start_dotnet_format(file, verify, cx),
             None => self.start_build(BuildKind::Build, None, None, cx),
         }
     }

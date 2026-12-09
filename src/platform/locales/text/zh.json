@@ -13518,5 +13518,6 @@
   "Cannot show the image": "无法显示图像",
   "Rearrange on Save": "保存时重新排列代码",
   "Reformat Files": "重新格式化多个文件",
-  "Reformat on Save": "保存时重新格式化"
+  "Reformat on Save": "保存时重新格式化",
+  "No sbt build in this project": "No sbt build in this project"
 }

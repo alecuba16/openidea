@@ -84,6 +84,18 @@ pub fn endpoints_slot() -> StripeSlot {
     StripeSlot { id: "endpoints", label: "Endpoints" }
 }
 
+/// The right stripe's sbt slot (build-tools/index.ts:176's "sbt" tool
+/// window, anchor right, order 12).
+pub fn sbt_slot() -> StripeSlot {
+    StripeSlot { id: "sbt", label: "sbt" }
+}
+
+/// The right stripe's Remote Host slot (deployment/index.ts:86's
+/// "remotehost" tool window, anchor right, order 30).
+pub fn remote_host_slot() -> StripeSlot {
+    StripeSlot { id: "remotehost", label: "Remote Host" }
+}
+
 /// The bottom-anchored tool windows with badge sources (run/index.ts:611,
 /// debugger/index.ts:106, code-insight/index.ts:104, todo/index.ts:18,
 /// vcs/index.ts:175, services/index.ts:83). Each pane is live in the shell.
@@ -547,6 +559,130 @@ pub fn right_stripe_with_build_tools(
         gradle_active,
         on_gradle_activate,
     )
+}
+
+/// The right stripe's sbt + Remote Host extension
+/// ([`right_stripe_with_build_tools`] plus the sbt and Remote Host
+/// buttons).
+#[allow(clippy::too_many_arguments)]
+pub fn right_stripe_with_sbt_and_remote(
+    theme: Theme,
+    focus: &FocusHandle,
+    active: bool,
+    badge: Option<BadgeValue>,
+    on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    notifications_active: bool,
+    notifications_badge: Option<BadgeValue>,
+    on_notifications_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    endpoints_active: bool,
+    on_endpoints_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    maven_active: bool,
+    on_maven_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    gradle_active: bool,
+    on_gradle_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    sbt_active: bool,
+    on_sbt_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    remote_host_active: bool,
+    on_remote_host_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let spacing = Theme::SPACING;
+    div()
+        .id("right-stripe")
+        .w(px(STRIPE_WIDTH))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(spacing.one))
+        .pt(px(spacing.half))
+        .child(agents_stripe_button(theme.clone(), focus, active, badge, on_activate))
+        .child(stripe_slot_button(
+            notifications_slot(),
+            theme.clone(),
+            focus,
+            notifications_active,
+            notifications_badge,
+            on_notifications_activate,
+        ))
+        .child(stripe_slot_button(maven_slot(), theme.clone(), focus, maven_active, None, on_maven_activate))
+        .child(stripe_slot_button(gradle_slot(), theme.clone(), focus, gradle_active, None, on_gradle_activate))
+        .child(stripe_slot_button(sbt_slot(), theme.clone(), focus, sbt_active, None, on_sbt_activate))
+        .child(stripe_slot_button(
+            remote_host_slot(),
+            theme.clone(),
+            focus,
+            remote_host_active,
+            None,
+            on_remote_host_activate,
+        ))
+        .child(stripe_slot_button(endpoints_slot(), theme, focus, endpoints_active, None, on_endpoints_activate))
+        .into_any_element()
+}
+
+/// The full right stripe's wave-11 union: plots (E) plus the sbt and
+/// Remote Host slots (D) next to the build tools.
+#[allow(clippy::too_many_arguments)]
+pub fn right_stripe_with_plots_sbt_remote(
+    theme: Theme,
+    focus: &FocusHandle,
+    active: bool,
+    badge: Option<BadgeValue>,
+    on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    notifications_active: bool,
+    notifications_badge: Option<BadgeValue>,
+    on_notifications_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    endpoints_active: bool,
+    on_endpoints_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    maven_active: bool,
+    on_maven_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    gradle_active: bool,
+    on_gradle_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    sbt_active: bool,
+    on_sbt_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    remote_host_active: bool,
+    on_remote_host_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    plots_active: bool,
+    on_plots_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    div()
+        .id("right-stripe")
+        .w(px(STRIPE_WIDTH))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(Theme::SPACING.one))
+        .pt(px(Theme::SPACING.half))
+        .child(agents_stripe_button(theme.clone(), focus, active, badge, on_activate))
+        .child(stripe_slot_button(
+            notifications_slot(),
+            theme.clone(),
+            focus,
+            notifications_active,
+            notifications_badge,
+            on_notifications_activate,
+        ))
+        .child(stripe_slot_button(maven_slot(), theme.clone(), focus, maven_active, None, on_maven_activate))
+        .child(stripe_slot_button(gradle_slot(), theme.clone(), focus, gradle_active, None, on_gradle_activate))
+        .child(stripe_slot_button(sbt_slot(), theme.clone(), focus, sbt_active, None, on_sbt_activate))
+        .child(stripe_slot_button(
+            remote_host_slot(),
+            theme.clone(),
+            focus,
+            remote_host_active,
+            None,
+            on_remote_host_activate,
+        ))
+        .child(stripe_slot_button(
+            endpoints_slot(),
+            theme.clone(),
+            focus,
+            endpoints_active,
+            None,
+            on_endpoints_activate,
+        ))
+        .child(stripe_slot_button(plots_slot(), theme, focus, plots_active, None, on_plots_activate))
+        .into_any_element()
 }
 
 /// One button in a stripe column: the slot, its active state and its

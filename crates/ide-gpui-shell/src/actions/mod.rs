@@ -1539,6 +1539,218 @@ fn install_toolwindows(cx: &App) {
     );
     install_maven(cx);
     install_gradle(cx);
+    install_sbt(cx);
+    install_dotnet(cx);
+    activate_deployment_surfaces(cx);
+}
+
+/// The sbt.* family (build-tools/index.ts:571-590): the pane owns reload
+/// and expand/collapse over the sbt model; SBT_WHEN = "projectOpen &&
+/// build.sbt" gates every row.
+fn install_sbt(cx: &App) {
+    // The sbt tool window itself (index.ts:176, anchor right, order 12).
+    register(cx, spec("toolwindow.sbt", "sbt", None, None, ShellAction::BuildToolAction { id: "sbt.show".into() }));
+    for (id, title, hidden) in [
+        ("sbt.reload", "Reload sbt Projects", false),
+        ("sbt.expandAll", "Expand All", true),
+        ("sbt.collapseAll", "Collapse All", true),
+    ] {
+        register(
+            cx,
+            ActionSpec {
+                hidden,
+                ..spec(
+                    id,
+                    title,
+                    Some("projectOpen && build.sbt"),
+                    None,
+                    ShellAction::BuildToolAction { id: id.into() },
+                )
+            },
+        );
+    }
+}
+
+/// The dotnet.* family (dotnet/index.ts:60-282): reload, cancel, the
+/// solution/project-reference edit ids, build/restore/clean, format,
+/// publish, the NuGet package ops, tests, TRX install. The shell owns a
+/// NuGet pane surface through the BuildToolAction drain; ops whose
+/// backend surface has no pane register hidden chained to the notice
+/// arm (the drain's default names the op).
+fn install_dotnet(cx: &App) {
+    register(
+        cx,
+        spec(
+            "dotnet.reload",
+            "Reload .NET Workspace",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "dotnet.reload".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "dotnet.cancel",
+            "Cancel .NET Operation",
+            None,
+            None,
+            ShellAction::BuildToolAction { id: "dotnet.cancel".into() },
+        ),
+    );
+    // #7421's hidden solution/reference edit ids: the menu rows pass
+    // the paths; no arg plumbing exists yet, the drain names the gap.
+    for (id, title) in [
+        ("dotnet.solution.addProject", "Add Existing Project to Solution"),
+        ("dotnet.solution.removeProject", "Remove Project from Solution"),
+        ("dotnet.project.editFile", "Edit Project File"),
+        ("dotnet.project.addReference", "Add Project Reference"),
+        ("dotnet.project.removeReference", "Remove Project Reference"),
+        ("dotnet.select", "Select .NET Project"),
+        ("dotnet.search", "Search NuGet Packages"),
+        ("dotnet.packageChange", "Change NuGet Package"),
+        ("dotnet.centralRefresh", "Refresh Central Package Management"),
+        ("dotnet.sources", "Refresh NuGet Package Sources"),
+        ("dotnet.sourceChange", "Change NuGet Package Source"),
+    ] {
+        register(cx, hidden_spec(id, title));
+    }
+    register(
+        cx,
+        spec(
+            "dotnet.build",
+            "Build .NET Project",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "dotnet.build".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "dotnet.restore",
+            "Restore .NET Project",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "dotnet.restore".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "dotnet.clean",
+            "Clean .NET Project",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "dotnet.clean".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "dotnet.format",
+            "Run dotnet format",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "dotnet.format".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "dotnet.formatVerify",
+            "Verify dotnet format (No Changes)",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "dotnet.formatVerify".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "dotnet.publish",
+            "Publish .NET Project…",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "dotnet.publish".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "dotnet.audit",
+            "Audit NuGet Packages",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "dotnet.audit".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "dotnet.packages",
+            "Refresh NuGet Packages",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "dotnet.packages".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "dotnet.checkUpdates",
+            "Check NuGet Package Updates",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "dotnet.checkUpdates".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "dotnet.discover",
+            "Discover .NET Tests",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "dotnet.discover".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "dotnet.test",
+            "Run .NET Tests",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "dotnet.test".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "dotnet.installTrx",
+            "Install TRX reporting",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "dotnet.installTrx".into() },
+        ),
+    );
+}
+
+/// The deployment surface's activation rows (deployment/index.ts:86-88):
+/// the Remote Host tool window and the transfer ids the shell drains
+/// over `ide_host::ops::deploy`.
+fn activate_deployment_surfaces(cx: &App) {
+    register(
+        cx,
+        spec(
+            "toolwindow.remotehost",
+            "Remote Host",
+            None,
+            None,
+            ShellAction::BuildToolAction { id: "deployment.browseRemoteHost".into() },
+        ),
+    );
 }
 
 /// The maven.* family (build-tools/index.ts:349-481): the real chains the
@@ -1586,6 +1798,25 @@ fn install_maven(cx: &App) {
             ShellAction::BuildToolAction { id: "maven.addProjects".into() },
         ),
     );
+    // maven.importExternal (build-tools/index.ts:364, "Import Module
+    // from Existing Sources"): the directory picker the flow opens has
+    // no port surface, the arm names the gap.
+    register(
+        cx,
+        spec(
+            "maven.importExternal",
+            "Import Module from Existing Sources",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "maven.importExternal".into() },
+        ),
+    );
+    // build-tools.pomNavigation / pomCompletion / versionCatalog
+    // (index.ts:260-263, CodeMirror editor extensions over
+    // mavenGotoDeclaration / mavenDependencyCompletion /
+    // mavenManagedDeclarations): the ops exist in ide-host, the
+    // editor-side hover/completion extension machinery is a declared
+    // gap; no spec rows exist to bind.
     register(
         cx,
         spec(
@@ -5875,6 +6106,12 @@ fn install_app_chrome(cx: &App) {
     // analyze.* (analysis/index.ts:61/:105) + find.structural pair
     // (:113/:122): inspectCode and locateDuplicates run the panes now;
     // the structural pair stays inert (no SSR engine).
+    // analysis.dialogs' dialog stack (index.ts:37: the Inspect Code /
+    // Duplicates scope dialogs, Reformat Code, Code Cleanup) and the
+    // analysis.python-inheritance editor contribution (:29, the
+    // navInheritance gutter marker over Python classes) are declared
+    // gaps: the panes run project-wide without the scope dialogs, and
+    // the editor-side marker machinery has no port surface.
     register(cx, hidden_chain("analyze.inspectCode", "Inspect Code…", "projectOpen", ShellAction::AnalyzeInspectCode));
     register(
         cx,

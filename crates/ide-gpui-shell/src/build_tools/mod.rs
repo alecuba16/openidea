@@ -26,6 +26,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub mod execute;
+pub mod sbt;
 pub use execute::ExecutePopup;
 
 /// Phases under "Lifecycle" (IDEA's default list, ide-build maven.rs LIFECYCLE).
@@ -33,7 +34,7 @@ pub const LIFECYCLE: &[&str] =
     &["clean", "validate", "compile", "test", "package", "verify", "install", "site", "deploy"];
 
 /// Tree row height, the density token scale like structure/mod.rs.
-fn row_height() -> f32 {
+pub(crate) fn row_height() -> f32 {
     26.0
 }
 
