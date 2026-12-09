@@ -287,11 +287,8 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         }
     });
 
-    dispatcher.add("project_trust_add_location", TrustClass::Always, |c| async move {
-        let path: PathBuf = c.arg("path")?;
-        c.host.trust.add_location(&path)?;
-        Ok(Value::Null)
-    });
+    // project_trust_add_location is registered by the derived domain!
+    // macro (ops/project.rs), no hand-written duplicate here.
 
     // Launch & window lifecycle.
     let s = shell.clone();
