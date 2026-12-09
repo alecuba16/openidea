@@ -20499,10 +20499,9 @@ impl Shell {
                 });
             }
             A::OpenSshSettings => {
-                // ssh/index.ts:32 runs file.settings on the SSH page; the
-                // port's settings window has no SSH page, the settings
-                // window itself is the honest fallback.
-                self.open_settings(window, cx);
+                // ssh.configurations (ssh/index.ts:32) runs file.settings on
+                // the SSH page (SSH_SETTINGS_PAGE "tools.sshConfigurations").
+                self.open_settings_page(ide_gpui_shell::settings::model::PageId::ToolsSshConfigurations, window, cx);
             }
             A::OpenGhSignIn => {
                 self.open_cli_sign_in(ide_gpui_shell::overlays::cli_sign_in::SignInTarget::Gh, window, cx)
@@ -26682,6 +26681,15 @@ fn main() {
                     // at store creation); the host is up by now (the same
                     // Shell::new that owns the wiring below).
                     ide_gpui_shell::macros::load(&ide_gpui::platform::ipc::host(cx));
+                    // startPasswordMigrationNotice (ssh/index.ts:18): the
+                    // first ssh_legacy_passwords check round, its notice
+                    // lands through the notifications store.
+                    {
+                        let host = ide_gpui::platform::ipc::host(cx);
+                        let runtime = host.runtime.clone();
+                        let catalogs = ide_gpui::platform::i18n::text_catalogs(cx);
+                        ide_gpui_shell::ssh::start_password_migration_notice(host.clone(), runtime, catalogs);
+                    }
                     // The saved macros' play rows register after the load
                     // (macros/index.ts registerSavedMacroActions sync).
                     ide_gpui_shell::actions::register_saved_macro_actions(cx);
