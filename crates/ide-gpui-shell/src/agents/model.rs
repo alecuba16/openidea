@@ -409,7 +409,6 @@ pub fn test_task(id: &str, status: AgentStatus) -> AgentTask {
         unread: false,
         recovery_window_mins: None,
         automation: None,
-        swarm: None,
     }
 }
 
