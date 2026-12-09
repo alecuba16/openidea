@@ -671,6 +671,9 @@ struct Shell {
     /// The NuGet Packages tool window pane (dotnet/index.ts:48-56
     /// "nuget", bottom slot), built on first show.
     nuget_window: Option<Entity<ide_gpui_shell::nuget::NugetPane>>,
+    /// The Unit Tests tool window pane (run/index.ts:619-627
+    /// "unitTests", bottom slot, stripe "onUse"), built on first show.
+    unit_tests_window: Option<Entity<ide_gpui_shell::unit_tests::UnitTestsPane>>,
     /// The Coverage tool window shell (z6-30), built on first show.
     coverage_window: Option<Entity<ide_gpui_shell::coverage::CoveragePane>>,
     /// The Profiler tool window shell (z6-31), built on first show.
@@ -1071,6 +1074,10 @@ pub(crate) enum BottomWindow {
     /// The NuGet Packages tool window (dotnet/index.ts:48-56
     /// registerToolWindow id "nuget", anchor "bottom", order 29).
     NuGet,
+    /// The Unit Tests tool window (run/index.ts:619-627
+    /// registerToolWindow id "unitTests", anchor "bottom", order 7,
+    /// stripe "onUse").
+    UnitTests,
     /// The Coverage tool window shell (z6-30, backend a known skip).
     Coverage,
     /// The Profiler tool window shell (z6-31, backend a known skip).
@@ -1168,6 +1175,7 @@ impl BottomWindow {
             Self::GithubActions => "githubActions",
             Self::Logcat => "logcat",
             Self::NuGet => "nuget",
+            Self::UnitTests => "unitTests",
             Self::Coverage => "coverage",
             Self::Profiler => "profiler",
             Self::JupyterVariables => "jupyterVariables",
@@ -3112,6 +3120,7 @@ impl Shell {
             BottomWindow::GithubActions => self.github_actions_window.is_none(),
             BottomWindow::Logcat => self.logcat_window.is_none(),
             BottomWindow::NuGet => self.nuget_window.is_none(),
+            BottomWindow::UnitTests => self.unit_tests_window.is_none(),
             BottomWindow::Coverage => self.coverage_window.is_none(),
             BottomWindow::Profiler => self.profiler_window.is_none(),
             BottomWindow::JupyterVariables => self.jupyter_window.is_none(),
@@ -3134,6 +3143,19 @@ impl Shell {
             BottomWindow::NuGet => {
                 self.nuget_window = Some(ide_gpui_shell::nuget::nuget_pane(window, cx));
             }
+            BottomWindow::UnitTests => {
+                let pane = ide_gpui_shell::unit_tests::unit_tests_pane(window, cx);
+                self.unit_tests_window = Some(pane.clone());
+                cx.subscribe_in(
+                    &pane,
+                    window,
+                    |shell, _, event: &ide_gpui_shell::unit_tests::UnitTestsEvent, window, cx| {
+                        shell.run_unit_tests_event(event, window, cx);
+                    },
+                )
+                .detach();
+                self.load_unit_tests(Some(pane), cx);
+            }
             BottomWindow::Coverage => {
                 self.coverage_window = Some(ide_gpui_shell::coverage::coverage_pane(window, cx));
             }
@@ -3145,6 +3167,85 @@ impl Shell {
             }
             _ => {}
         }
+    }
+
+    /// Runs a Unit Tests pane decision (UnitTestsEvent): Run starts the
+    /// project's config in the Run pane (runUnitTests' run branch,
+    /// unitTests.ts:258), Debug hands the config to the debug pane
+    /// (the run.debugConfig branch, unitTests.ts:254), and Refresh
+    /// reloads the configs (discover(true), index.ts:664).
+    fn run_unit_tests_event(
+        &mut self,
+        event: &ide_gpui_shell::unit_tests::UnitTestsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.unit_tests_window.clone() else { return };
+        match event {
+            ide_gpui_shell::unit_tests::UnitTestsEvent::Run(index) => {
+                let Some(config) = pane.read(cx).row_config(*index).cloned() else {
+                    return;
+                };
+                let Some(run) =
+                    (if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None })
+                else {
+                    return;
+                };
+                self.show_bottom_window(BottomWindow::Run, window, cx);
+                run.update(cx, |run, cx| run.run_temporary(config, window, cx));
+            }
+            ide_gpui_shell::unit_tests::UnitTestsEvent::Debug(index) => {
+                let Some(config) = pane.read(cx).row_config(*index).cloned() else {
+                    return;
+                };
+                let Ok(project) = ide_gpui::platform::ipc::host(cx).project(WindowRegistry::MAIN) else {
+                    return;
+                };
+                let Some(debug) =
+                    (if let ShellState::Ready { debug, .. } = &self.state { Some(debug.clone()) } else { None })
+                else {
+                    return;
+                };
+                self.show_bottom_window(BottomWindow::Debug, window, cx);
+                debug.update(cx, |pane, cx| pane.start(config, project.root.clone(), BTreeMap::new(), window, cx));
+            }
+            ide_gpui_shell::unit_tests::UnitTestsEvent::Refresh => {
+                pane.update(cx, |pane, cx| pane.set_loading(cx));
+                self.load_unit_tests(Some(pane), cx);
+            }
+        }
+    }
+
+    /// Loads the test projects (discover, unitTests.ts:87): the
+    /// detected configs' dotnet-test rows. `pane` set keeps the pane
+    /// posted (its first load and every Refresh); without one (the
+    /// run_configs watch) the load only refreshes the Run pane's list.
+    fn load_unit_tests(
+        &mut self,
+        pane: Option<Entity<ide_gpui_shell::unit_tests::UnitTestsPane>>,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let inner = host.clone();
+            let configs = host.blocking(move || ide_host::ops::run::configs(&inner, WindowRegistry::MAIN)).await;
+            let _ = this.update(cx, move |_shell: &mut Shell, cx| {
+                match configs {
+                    Ok(configs) => {
+                        if let Some(pane) = &pane {
+                            pane.update(cx, |pane, cx| pane.configs_updated(configs, cx));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(pane) = &pane {
+                            pane.update(cx, |pane, cx| pane.load_failed(e.to_string(), cx));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// activateToolWindow (store.ts:642-647) with the default
@@ -3229,6 +3330,10 @@ impl Shell {
             BottomWindow::NuGet => {
                 self.nuget_window.as_ref().is_some_and(|pane| pane.read(cx).focus_handle().contains_focused(window, cx))
             }
+            BottomWindow::UnitTests => self
+                .unit_tests_window
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).focus_handle().contains_focused(window, cx)),
             BottomWindow::Coverage => self
                 .coverage_window
                 .as_ref()
@@ -3306,6 +3411,10 @@ impl Shell {
                 None => return,
             },
             BottomWindow::NuGet => match &self.nuget_window {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
+            BottomWindow::UnitTests => match &self.unit_tests_window {
                 Some(pane) => pane.read(cx).focus_handle(),
                 None => return,
             },
@@ -22380,6 +22489,29 @@ impl Shell {
             A::ActivateGithubActions => self.activate_bottom_window(BottomWindow::GithubActions, window, cx),
             A::ActivateLogcat => self.activate_bottom_window(BottomWindow::Logcat, window, cx),
             A::ActivateNuGet => self.activate_bottom_window(BottomWindow::NuGet, window, cx),
+            A::ActivateUnitTests => self.activate_bottom_window(BottomWindow::UnitTests, window, cx),
+            // unitTests.run/debug (unitTests.ts:241's no-selection
+            // branch): every test project's config starts, one pane
+            // decision per row.
+            A::UnitTestsRun | A::UnitTestsDebug => {
+                self.ensure_bottom_pane(BottomWindow::UnitTests, window, cx);
+                let Some(pane) = self.unit_tests_window.clone() else { return };
+                let count = pane.read(cx).row_count();
+                for index in 0..count {
+                    let event = if matches!(action, A::UnitTestsRun) {
+                        ide_gpui_shell::unit_tests::UnitTestsEvent::Run(index)
+                    } else {
+                        ide_gpui_shell::unit_tests::UnitTestsEvent::Debug(index)
+                    };
+                    self.run_unit_tests_event(&event, window, cx);
+                }
+            }
+            // unitTests.refresh (discover(true), index.ts:664).
+            A::UnitTestsRefresh => {
+                self.ensure_bottom_pane(BottomWindow::UnitTests, window, cx);
+                let event = ide_gpui_shell::unit_tests::UnitTestsEvent::Refresh;
+                self.run_unit_tests_event(&event, window, cx);
+            }
             A::ActivateGraphQL => self.activate_bottom_window(BottomWindow::GraphQL, window, cx),
             A::ActivateHttpClient => self.activate_bottom_window(BottomWindow::HttpClient, window, cx),
             A::ServicesRunAll | A::ServicesRestartAll => {
@@ -27104,6 +27236,10 @@ impl Render for Shell {
                             Some(pane) => pane.clone().into_any_element(),
                             None => div().into_any_element(),
                         },
+                        BottomWindow::UnitTests => match &self.unit_tests_window {
+                            Some(pane) => pane.clone().into_any_element(),
+                            None => div().into_any_element(),
+                        },
                         BottomWindow::Coverage => match &self.coverage_window {
                             Some(pane) => pane.clone().into_any_element(),
                             None => div().into_any_element(),
@@ -27166,6 +27302,7 @@ impl Render for Shell {
                             BottomWindow::GithubActions => Some("githubActions"),
                             BottomWindow::Logcat => Some("logcat"),
                             BottomWindow::NuGet => Some("nuget"),
+                            BottomWindow::UnitTests => Some("unitTests"),
                             BottomWindow::Coverage => Some("coverage"),
                             BottomWindow::Profiler => Some("profiler"),
                             BottomWindow::JupyterVariables => Some("jupyterVariables"),
@@ -27194,6 +27331,7 @@ impl Render for Shell {
                                     "githubActions" => BottomWindow::GithubActions,
                                     "logcat" => BottomWindow::Logcat,
                                     "nuget" => BottomWindow::NuGet,
+                                    "unitTests" => BottomWindow::UnitTests,
                                     "coverage" => BottomWindow::Coverage,
                                     "profiler" => BottomWindow::Profiler,
                                     "jupyterVariables" => BottomWindow::JupyterVariables,
@@ -28908,6 +29046,7 @@ fn main() {
                         github_actions_window: None,
                         logcat_window: None,
                         nuget_window: None,
+                        unit_tests_window: None,
                         coverage_window: None,
                         profiler_window: None,
                         jupyter_window: None,
@@ -29938,6 +30077,7 @@ mod tests {
             github_actions_window: None,
             logcat_window: None,
             nuget_window: None,
+            unit_tests_window: None,
             coverage_window: None,
             profiler_window: None,
             jupyter_window: None,
