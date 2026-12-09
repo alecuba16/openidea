@@ -36,67 +36,65 @@ Wave-9 folds three censuses:
   ActionsOnSave wf:774, VcsMappings wf:112, ShelfSettings wf:435,
   IssueLink wf:442, MarkdownSettings :1846, RustSettings :2107,
   TypeScriptSettings :2359).
-- C3 chrome verify (census-w9-c3-chrome.md): pending.
+- C3 chrome verify (census-w9-c3-chrome.md): Part A CLEAN. All 15
+  wave-8 row groups verified registered + drained + rendered + tested at
+  tip, no inert rows. Findings: locale parity miss "Project to run in"
+  (execute.rs:702, en=0/zh=1, port-invented aria string), stale
+  "build.executeGoal not available" fallback string main.rs:8611 (live
+  arm, message now stale), 4 pre-existing en-missing keys, 5
+  history-dialog body keys missing from BOTH catalogs (coordinator
+  verified all 10 via json at tip). Part B: completion docs side panel
+  landed in the vendored kit (completion_menu.rs:442-488; section
+  rows/dividers still missing, wording narrowed); auto-apply merge
+  pref GAP unchanged; run-gutter GAP (rides W9-2). Fresh sweep: 26
+  never-boarded surfaces. Headline cross-cutting finding: 148 of 358
+  backend menu-spec ids have no shell registry row, so the native
+  menubar serves clickable rows (help.showLog, app.checkForUpdates,
+  macro._, code.motions family, view.toggleZenMode, window.new,
+  layout._) that error-toast on click; fix rides W9-6.
 
-## Candidate lanes (from C2; final after C1/C3 fold)
+## Wave-9 lanes
 
-| Lane | Worker | Branch | Scope | Status |
-| ---- | ------ | ------ | ----- | ------ |
+All six dispatched from base 381dd9abf; workers build in ../uiw91..96,
+never commit (coordinator lands).
 
-Lane pool from C2 (settings, BUILDABLE rows only):
+| Lane | Worker  | Branch | Scope                                                                                                                                                                                                                                                                                                                             | Status   |
+| ---- | ------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| W9-1 | okapi   | uiw91  | Split-editor / GroupLayout over the kit dock split machinery: layout tree model, per-group tab strip + focus routing, SE Accepted{in_split} consumer, Split Right/Down + Split and Move drains, Terminal Move to Editor re-parent, editorSplit publication flip, gear view-mode picker slice                                      | building |
+| W9-2 | puffin  | uiw92  | Run-gutter family (regex target detection per TS runGutter.ts, no LSP lenses, marks + Run/Debug popup, launchSettings, markdown fence runner) + runContext/debugContext/modifyContext resolver un-hide + drag-reorder tabs                                                                                                        | building |
+| W9-3 | quokka  | uiw93  | Settings editor depth: 14 pages over editor_settings.rs structs (editor.general, .appearance, .autoImport, .breadcrumbs, .codeCompletion, .codeFolding, .editorTabs, .gutterIcons, .richTextCopy, .smartKeys, .inlineCompletion, .stickyLines, codeEditing, inlayHints flat rows) with per-option search index + round-trip tests | building |
+| W9-4 | tapir   | uiw94  | Settings build/vcs slice: build.compiler/.cmake/.toolchains/.console/.debugger/.pythonDebugger/.run/.runTargets (8 pages) + vcs.shelf/issueNavigation/mappings + editor.fileEncodings (4 pages) + FileColors/ScopesPage search labels + stale model.rs:1194 comment removal                                                       | building |
+| W9-5 | vulture | uiw95  | Services tool window (tree over run configs, Run All/Restart/Stop, badge feed, run.services.* un-hide) + DB result extras slice 1 over live ops (in-place edit + table page via db_table_page/db_apply_edits, Query Plan tab via db_explain)                                                                                      | building |
+| W9-6 | wombat  | uiw96  | App chrome completion: filter/fix 148 dead menubar rows (implement help.showLog, Keymap Reference, app.checkForUpdates, Invalidate Caches, CLI install/uninstall; map or filter the rest) + locale debt (10 keys: 1 aria, 4 stale en, 5 history-dialog bodies both files) + stale main.rs:8611 message fix                        | building |
 
-- A "editor depth" (7): editor.general, .appearance, .autoImport,
-  .breadcrumbs, .codeCompletion, .codeFolding, .editorTabs.
-- B "editor depth 2" (7): .gutterIcons, .richTextCopy, .smartKeys,
-  .inlineCompletion, .stickyLines, editor.codeEditing,
-  editor.inlayHints (flat rows only).
-- C "build/execution/debugger" (8): build.compiler, .cmake,
-  .toolchains, .console, .debugger, .pythonDebugger, .run,
-  .runTargets.
-- D "build jvm + tools" (7): build.gradle, build.maven,
-  tools.actionsOnSave, tools.externalDiff, tools.externalTools,
-  tools.downloadSources, tools.remoteDevelopment.
-- E "languages breadth" (8): typescript, rust, zig, swift, php, ruby,
-  flutter, markdown.
-- F "formatters + python sub" (7): prettier, oxfmt, biome, dprint,
-  python.docstrings, python.testing, python.black/ruff.
-- G "vcs remainder + scopes search" (5): vcs.shelf, vcs.issueNavigation,
-  vcs.mappings, editor.fileEncodings, FileColors/ScopesPage
-  search-label follow-up; also removes the stale model.rs:1194 comment
-  (ShelfSettings/IssueLink/VcsMappings now exist).
-- H "general/remote" (7): appearance.presentationAssistant,
-  general.httpProxy, general.settingsSync, tools.sshConfigurations,
-  build.deployment (+options), general.updates (partial),
-  notifications gap-fill.
-- I "code style" (2, M/L): editor.codeStyle + .other rows over
-  CodeStyleSettings, then dynamic per-language pages from the backend
-  language list; scheme copy/rename ops deferred.
+Stays BLOCKED (named asks, unchanged): ICU formatter (ide-gpui i18n);
+action arg plumbing (registration ask); 3-way merge/DirectoryCompare
+(ide-vcs ops); run.deleteConfig (ide-host op); file-drop/image-pick
+(ide-gpui window extension); review flow + TODO review tabs (new
+surface family, wave-10 candidate); TS-only surfaces (~110 catalog
+keys).
 
-Stays BLOCKED / PARTIAL (not in lanes): editor.colorScheme per-key
-color tree UI + import/export ops (data model exists, design task);
+## Wave-10 pool (deferred from this wave's censuses)
+
+Settings: C2 D "build jvm + tools" (7), E "languages breadth" (8),
+F "formatters + python sub" (7), H "general/remote" (7, incl.
+deployment page + updates page), I "code style" (rows + dynamic
+per-language pages; scheme copy/rename ops); Color Scheme per-key
+color tree UI + import/export (data model exists, design task);
 editor.inspections profile ops; python.interpreter/interpreters;
-languages.dotnet (needs new struct keys); agents.chat; icon-theme
-dynamic pages; code-style scheme management ops.
+languages.dotnet; agents.chat; icon-theme dynamic pages.
 
-C1 adds a non-settings lane pool:
-
-- W9-1 split-editor / GroupLayout (L): 6 pieces (layout tree model,
-  per-group tab strip + focus routing, SE Accepted{in_split} consumer,
-  Split Right/Down + Split and Move drain arms, Move to Editor
-  re-parent, editorSplit publication flip) over the kit dock split
-  machinery + gear view-mode picker slice.
-- W9-2 run-gutter + runContext (L): runGutter/launchSettings/markdown
-  regex target detection + ▶ marks + Run/Debug popup +
-  run/debug/modifyContext resolver un-hide + drag-reorder tabs.
-- W9-3 settings slice 2 (M/L): Code Style / Color Scheme / Deployment
-  pages + Tools/Build families + theme/keymap gear pickers + color
-  RowKind if kit color_picker (gpui-component has color_picker.rs).
-- W9-4 Services + DB extras (M/L): Services tree + badge + run.services.*
-  un-hide; DB extras slice 1 (in-place edit + table page over
-  db_table_page/db_apply_edits, Query Plan tab over db_explain).
-- W9-5 editor/diff chrome polish (M): completion docs panel (kit popover
-  suffices), quickDoc history/doc-links, ImageDiff slice (shell pins
-  image 0.25 png), stale notice cleanup main.rs:8611.
+Chrome: C3 L2 python family (console + packages windows), L3
+build/run outputs (Build window + build.running publication,
+Coverage slice, Profiler slice), L4 analysis (Inspection Results +
+Duplicates windows), L5 language-support breadth (graphql, logcat,
+libraries tree roots, color preview, django/jinja/rails/etc slices);
+completion section rows/dividers (kit gap); quickDoc history +
+doc-links; ImageDiff; auto-apply merge pref; notebook family (L,
+editor kind); HTTP client execution engine; macro recorder; live
+templates engine; gear theme/keymap pickers + toolbar customization
+model; LSP Messages window; Ports window; NuGet window; split-diff
+synced scroller.
 
 ## Locale ledger
 
