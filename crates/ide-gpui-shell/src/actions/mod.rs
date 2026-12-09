@@ -1357,6 +1357,7 @@ pub fn install(cx: &mut App) {
     install_debug(cx);
     install_notebook(cx);
     install_agents(cx);
+    install_agents_parity(cx);
     install_database(cx);
     install_view(cx);
     install_app_chrome(cx);
@@ -4845,6 +4846,101 @@ fn install_agents(cx: &App) {
     // replyActions.ts:75, hidden: the reply target (task + turn) resolves
     // at the drain from the open session's selection.
     register(cx, spec("agents.rollBackToMessage", "Roll Back to Here", None, None, ShellAction::RollBackToMessage));
+}
+
+/// The wave-11-C agents parity rows (features/agents: index.ts:298-502,
+/// taskActions.ts:319): the ids and titles are the TS registrations'
+/// literals, the when-clauses verbatim. The lane's brief forbids drain
+/// arms, so every run surface the shell owns through a drain stays
+/// registered inert with the gap named; the coordinator owns the arms.
+fn install_agents_parity(cx: &App) {
+    // index.ts:411 (MCP Connections…): executeAction("file.settings",
+    // MCP_PAGE). The port has the McpServer page (settings/model.rs);
+    // the arm would call open_settings_page, flagged for the
+    // coordinator's drain.
+    register(cx, hidden_spec_when("agents.mcpServers", "MCP Connections…", "projectOpen"));
+    // index.ts:420 (openAutomations): the port has the
+    // agent-automations editor kind (agents/automations.rs) but no
+    // open-kind arm in the drain yet, flagged.
+    register(cx, hidden_spec_when("agents.automations", "Agent Automations", "projectOpen"));
+    // index.ts:425 (openAutomationDialog): the AutomationDialogRequest
+    // model exists (automations.rs:445), the dialog surface + arm are
+    // the coordinator's, flagged.
+    register(cx, hidden_spec_when("agents.newAutomation", "New Agent Automation…", "projectOpen"));
+    // index.ts:430-446 (setAutomatedRunFilter), hidden rows that route
+    // the automated-runs filter; the run-filter state lives in the
+    // automations pane, the routing needs a drain arm, flagged.
+    register(cx, hidden_spec("agents.automatedRunsAttention", "Show Latest & Active Automated Runs"));
+    register(cx, hidden_spec("agents.automatedRunsAll", "Show All Automated Runs"));
+    register(cx, hidden_spec("agents.automatedRunsHidden", "Hide Automated Runs"));
+    // index.ts:133-145 (openSampleConversations): dev/perf-only in TS,
+    // the perf harness's long conversations; no port perf harness yet,
+    // registered inert like TS's hidden row.
+    register(cx, hidden_spec("agents.openSampleConversations", "Open Sample Conversations"));
+    // index.ts:490 (generateCommitMessage, when
+    // "projectOpen && vcsAvailable" verbatim): the commit-message surface
+    // needs the commit pane's composer + agent stream, no shell surface
+    // exists, registered inert; the menu-slot item (index.ts:267) rides
+    // the commit pane, out of this lane.
+    register(
+        cx,
+        hidden_spec_when(
+            "agents.generateCommitMessage",
+            "Generate Commit Message with Agent",
+            "projectOpen && vcsAvailable",
+        ),
+    );
+    // index.ts:298 (moveToNewWindow, NEEDS-BACKEND per the census:
+    // multi-window is out of the port's scope).
+    register(cx, hidden_spec_when("agents.moveToNewWindow", "Open in New Window", "projectOpen"));
+    // index.ts:360 (refreshModels): the model refresh lives on the
+    // home pane (home.rs refresh_models); routing there needs a drain
+    // arm, flagged.
+    register(cx, hidden_spec_when("agents.refreshModels", "Refresh models", "projectOpen"));
+    // index.ts:393 (closeAndNewTask): closeTask's tab-close surface is
+    // itself registered-inert (see the CloseAgentTask arm), this row
+    // chains onto it; inert until that lands.
+    register(cx, hidden_spec_when("agents.closeAndNewTask", "Close and New Agent Task", "projectOpen"));
+    // index.ts:474 (diagnoseTestFailure, hidden, arg-gated by
+    // isTestFailure): RunFn carries no argument, so the row stays
+    // inert like the other arg-gated rows (the tab-menu pattern).
+    register(cx, hidden_spec_when("agents.diagnoseTestFailure", "Diagnose with Agent", "projectOpen"));
+    // taskActions.ts:319 (showImportSessions): the automations pane
+    // has an import overlay (import_open) for markdown, but the
+    // acp/session importer with its dialog is absent, registered
+    // inert; the overlay id agents.importSessions is the TS
+    // registration's, the host surface is flagged.
+    register(cx, hidden_spec_when("agents.importSessions", "Import Sessions…", "projectOpen"));
+    // index.ts:403 (addAgent): executeAction("file.settings",
+    // REGISTRY_PAGE); same drain-arm gap as mcpServers, flagged.
+    register(cx, hidden_spec("agents.addAgent", "More Agents…"));
+}
+
+/// One action per saved macro (macros/index.ts:102-131
+/// registerSavedMacroActions, `macros.play.<name>`), kept in step with
+/// the saved list: registering the same id replaces the row, names that
+/// disappear stay as inert rows until the next restart (the port has no
+/// unregister; the TS disposes its rows, the stale row's run finds no
+/// macro and no-ops like TS's `if (macro)`).
+pub fn register_saved_macro_actions(cx: &App) {
+    for name in crate::macros::saved_names() {
+        let id = format!("macros.play.{name}");
+        let spec = ActionSpec {
+            id: id.clone(),
+            title: name,
+            category: Some("Macros".to_string()),
+            when: Some("!macroRecording".to_string()),
+            keywords: vec!["macro".to_string(), "play".to_string()],
+            run: Some(Box::new(move |_ctx: &ide_gpui::platform::actions::ActionContext| {
+                crate::macros::record_action(&id);
+                push(ShellAction::MacroPlaySaved);
+            })),
+            ..Default::default()
+        };
+        if let Err(e) = actions::register(cx, spec) {
+            tracing::warn!("macro action registration failed: {e}");
+        }
+    }
 }
 
 /// The db.* family beyond db.showToolWindow (registered in

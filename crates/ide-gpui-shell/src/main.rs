@@ -254,6 +254,12 @@ struct Shell {
     lsp_question_dialog: Option<Entity<ide_gpui_shell::overlays::lsp_messages::LspQuestionDialog>>,
     /// The pending server questions, fed by the "lspMessageRequest" drain.
     lsp_question_queue: ide_gpui_shell::overlays::lsp_messages::LspQuestionQueue,
+    /// The MCP tool-confirmation dialog (mcp/index.ts's McpConfirmHost),
+    /// fed by IdeEvent::McpRequest through the shell's confirm queue.
+    mcp_confirm_dialog: Option<Entity<ide_gpui_shell::overlays::mcp_confirm::McpConfirmDialog>>,
+    /// The pending MCP confirm requests (useMcpConfirms's queue), fed by
+    /// the "mcpRequest" event drain.
+    mcp_confirm_queue: ide_gpui_shell::overlays::mcp_confirm::McpConfirmQueue,
     /// The CLI sign-in dialog (CliSignInDialog.tsx), the IDE-managed PTY.
     cli_sign_in_dialog: Option<Entity<ide_gpui_shell::overlays::cli_sign_in::CliSignInDialog>>,
     /// The workspace dialog (WorkspaceDialog.tsx), create and manage.
@@ -527,6 +533,19 @@ struct Shell {
     /// same Drop rule.
     _lsp_question_events: Option<ipc::Subscription>,
     _lsp_question_done_events: Option<ipc::Subscription>,
+    /// The "mcpRequest" / "mcpRequestClosed" drains (W11-C, the askpass
+    /// shape); same Drop rule.
+    _mcp_request_events: Option<ipc::Subscription>,
+    _mcp_request_closed_events: Option<ipc::Subscription>,
+    /// The "mcpBackgroundProjectsChanged" drain (W11-C) feeding the
+    /// mcp.background widget's count.
+    _mcp_background_events: Option<ipc::Subscription>,
+    /// The "automationsChanged" drain (W11-C) keeping the agents.status
+    /// widget's counts fresh.
+    _automations_events: Option<ipc::Subscription>,
+    /// The background-project count refresh's in-flight run (one at a
+    /// time; the answer replaces the widget's feed).
+    mcp_background_refresh: Option<Task<()>>,
 }
 
 /// Tab reorder drag payload: the strip index the tab started from
@@ -1457,6 +1476,106 @@ impl Shell {
                 }
             })
             .detach();
+        }
+        // The MCP confirm drains (mcp/index.ts: onIdeEvent("mcpRequest") /
+        // "mcpRequestClosed"): the askpass shape, confirms into a queue,
+        // answers through the `mcp_respond` op (mcp/service.rs:321).
+        if self._mcp_request_events.is_none() {
+            use ide_gpui_shell::overlays::mcp_confirm::McpConfirm;
+            let requests: Arc<Mutex<Vec<McpConfirm>>> = Arc::default();
+            let closed: Arc<Mutex<Vec<u32>>> = Arc::default();
+            let wake = Arc::new(tokio::sync::Notify::new());
+            let requests_a = requests.clone();
+            let wake_a = wake.clone();
+            let _request_events = cx.global::<ipc::EventBus>().subscribe(
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                "mcpRequest",
+                Arc::new(move |event: &IdeEvent| {
+                    if let IdeEvent::McpRequest { id, request } = event
+                        && let Some(confirm) = McpConfirm::from_request(*id, request)
+                    {
+                        requests_a.lock().unwrap().push(confirm);
+                        wake_a.notify_one();
+                    }
+                }),
+            );
+            let wake_b = wake.clone();
+            let closed_spawn = closed.clone();
+            let _request_closed_events = cx.global::<ipc::EventBus>().subscribe(
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                "mcpRequestClosed",
+                Arc::new(move |event: &IdeEvent| {
+                    if let IdeEvent::McpRequestClosed { id } = event {
+                        closed.lock().unwrap().push(*id);
+                        wake_b.notify_one();
+                    }
+                }),
+            );
+            self._mcp_request_events = Some(_request_events);
+            self._mcp_request_closed_events = Some(_request_closed_events);
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    wake.notified().await;
+                    let queued: Vec<_> = requests.lock().unwrap().drain(..).collect();
+                    let done: Vec<_> = closed_spawn.lock().unwrap().drain(..).collect();
+                    let _ = this.update_in(cx, |shell, window, cx| {
+                        for confirm in queued {
+                            shell.mcp_confirm_queue.enqueue(confirm);
+                        }
+                        for id in done {
+                            shell.mcp_confirm_queue.drop_request(id);
+                        }
+                        shell.refresh_mcp_confirm(window, cx);
+                    });
+                }
+            })
+            .detach();
+        }
+        // The window tells the host it can answer MCP requests (mcp/index.ts
+        // ready(): mcpUiReady(true) once a trusted project is open; the
+        // port answers from the Ready state, the only state with a
+        // project). Deny-all on close (requests.ts denyAll) is the queue's
+        // own_ids sweep below.
+        {
+            let host = ide_gpui::platform::ipc::host(cx);
+            if let Err(e) =
+                ide_host::mcp::service::mcp_ui_ready(&host, ide_gpui::platform::window::WindowRegistry::MAIN, true)
+            {
+                tracing::warn!("mcp_ui_ready: {e}");
+            }
+        }
+        // The mcp.background widget's feed: "mcpBackgroundProjectsChanged"
+        // re-reads mcp_background_projects (mcpBackground.ts's refresh).
+        if self._mcp_background_events.is_none() {
+            let wake = Arc::new(tokio::sync::Notify::new());
+            let wake_a = wake.clone();
+            let _background_events = cx.global::<ipc::EventBus>().subscribe(
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                "mcpBackgroundProjectsChanged",
+                Arc::new(move |_event: &IdeEvent| wake_a.notify_one()),
+            );
+            self._mcp_background_events = Some(_background_events);
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    wake.notified().await;
+                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                        shell.refresh_mcp_background(cx);
+                    });
+                }
+            })
+            .detach();
+        }
+        // The agents.status widget's scheduler half reacts to host-side
+        // automation/run changes (AgentsStatus's useAutomationsSync over
+        // "automationsChanged"); the widget's counts come off the pane's
+        // task store each render, this only re-renders.
+        if self._automations_events.is_none() {
+            let _automations_events = cx.global::<ipc::EventBus>().subscribe(
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                "automationsChanged",
+                Arc::new(move |_event: &IdeEvent| ()),
+            );
+            self._automations_events = Some(_automations_events);
         }
         let tree: Entity<ProjectTree> = cx.new(|cx| ProjectTree::new(snapshot, cx));
         let notifications: Entity<NotificationsToolWindow> = cx.new(|cx| NotificationsToolWindow::new(window, cx));
@@ -4166,6 +4285,106 @@ impl Shell {
         cx.notify();
     }
 
+    /// The MCP confirm dialog over the queue head
+    /// (`refresh_askpass`'s shape): no head closes the dialog, a new head
+    /// recreates it, the same head keeps the dialog. Answers route through
+    /// `mcp_respond` (mcp/service.rs:321).
+    fn refresh_mcp_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::mcp_confirm::{McpConfirmDialog, McpConfirmEvent};
+        let head = self.mcp_confirm_queue.head().cloned();
+        let waiting = self.mcp_confirm_queue.len().saturating_sub(1);
+        match (&head, &self.mcp_confirm_dialog) {
+            (None, _) => {
+                if self.mcp_confirm_dialog.take().is_some() {
+                    self.focus_editor_after_overlay(window, cx);
+                }
+            }
+            (Some(request), None) => {
+                let request = request.clone();
+                let dialog = cx.new(|cx| McpConfirmDialog::new(request, waiting, window, cx));
+                cx.subscribe_in(&dialog, window, |shell, _, event: &McpConfirmEvent, window, cx| match event {
+                    McpConfirmEvent::Answered { id, allow } => {
+                        shell.mcp_confirm_queue.drop_request(*id);
+                        let host = ide_gpui::platform::ipc::host(cx);
+                        if let Err(e) = ide_host::mcp::service::mcp_respond(
+                            &host,
+                            ide_gpui::platform::window::WindowRegistry::MAIN,
+                            *id,
+                            *allow,
+                            None,
+                        ) {
+                            tracing::warn!("mcp_respond: {e}");
+                        }
+                        if shell.mcp_confirm_queue.head().is_none() {
+                            shell.mcp_confirm_dialog = None;
+                            shell.focus_editor_after_overlay(window, cx);
+                        }
+                        shell.refresh_mcp_confirm(window, cx);
+                    }
+                })
+                .detach();
+                dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+                self.mcp_confirm_dialog = Some(dialog);
+            }
+            (Some(_), Some(_)) => {}
+        }
+        cx.notify();
+    }
+
+    /// One mcp.background count refresh (mcpBackground.ts's load): the
+    /// host op reads the current background projects, the count lands in
+    /// the status data. One in-flight run at a time.
+    fn refresh_mcp_background(&mut self, cx: &mut Context<Self>) {
+        if self.mcp_background_refresh.is_some() {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        self.mcp_background_refresh = Some(cx.spawn(async move |this, cx| {
+            let projects = ide_host::mcp::service::mcp_background_projects(&host);
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                shell.mcp_background_refresh = None;
+                let count = match projects {
+                    Ok(projects) => Some(projects.len()),
+                    // A remote window's commands reach its server, which
+                    // serves none (BackgroundStatus's remote rule): an error
+                    // keeps the widget hidden.
+                    Err(_) => None,
+                };
+                if let ShellState::Ready { status, .. } = &mut shell.state {
+                    status.mcp_background_count = count;
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The agents.status widget's label (AgentsStatus.tsx:47-89) off the
+    /// pane's task store: every nonzero count renders its part, in the TS
+    /// order input/interrupted/running/unread; `None` hides the widget
+    /// (the TS component returns null there).
+    fn agents_status_snapshot(&self, cx: &Context<Self>) -> Option<String> {
+        let ShellState::Ready { agents, .. } = &self.state else { return None };
+        let store = agents.read(cx).store();
+        let tx = i18n::text_catalogs(cx);
+        let mut parts: Vec<String> = Vec::new();
+        let mut count = |key: &str, n: usize| {
+            if n > 0 {
+                parts.push(format!("{} {}", n, tx.tx(key, &[])));
+            }
+        };
+        count("needs input", store.tasks().filter(|t| t.status == ide_agent::AgentStatus::NeedsInput).count());
+        count("interrupted", store.tasks().filter(|t| ide_gpui_shell::agents::model::is_interrupted(t)).count());
+        count(
+            "running",
+            store
+                .tasks()
+                .filter(|t| matches!(t.status, ide_agent::AgentStatus::Running | ide_agent::AgentStatus::Starting))
+                .count(),
+        );
+        count("unread", store.unread_count());
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+
     /// workspace.create / workspace.manage (WorkspaceDialog.tsx): the
     /// workspace dialog. Host work (save, discovery) runs through the
     /// shell's host hop in the Save arm; the create defaults follow the TS
@@ -5326,6 +5545,7 @@ impl Shell {
         }
         .with_tasks(tasks)
         .with_indent(self.statusbar_indent(cx))
+        .with_agents_attention(self.agents_status_snapshot(cx))
         .with_macro_recording(
             ide_gpui_shell::macros::is_recording()
                 .then(|| i18n::text_catalogs(cx).tx("Recording macro…", &[]).to_string()),
@@ -21911,11 +22131,13 @@ impl Render for Shell {
                 let overrides = settings_get_global(&ide_gpui::platform::ipc::host(cx)).appearance.status_bar_widgets;
                 let tasks_snapshot = self.tasks.lock().map(|t| t.clone()).unwrap_or_default();
                 let interpreter_snapshot = self.interpreter_status_snapshot(cx);
+                let agents_attention_snapshot = self.agents_status_snapshot(cx);
                 let status_snapshot = (**status)
                     .clone()
                     .with_tasks(tasks_snapshot)
                     .with_indent(self.statusbar_indent(cx))
                     .with_interpreter(interpreter_snapshot)
+                    .with_agents_attention(agents_attention_snapshot)
                     .with_macro_recording(
                         ide_gpui_shell::macros::is_recording()
                             .then(|| i18n::text_catalogs(cx).tx("Recording macro…", &[]).to_string()),
@@ -22140,6 +22362,11 @@ impl Render for Shell {
             )
             .children(
                 self.lsp_question_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.mcp_confirm_dialog
                     .clone()
                     .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
@@ -23169,6 +23396,11 @@ fn main() {
                         _askpass_done_events: None,
                         _lsp_question_events: None,
                         _lsp_question_done_events: None,
+                        _mcp_request_events: None,
+                        _mcp_request_closed_events: None,
+                        _mcp_background_events: None,
+                        _automations_events: None,
+                        mcp_background_refresh: None,
                         refactor_dialog: None,
             usages: None,
             hierarchy_dialog: None,
@@ -23231,6 +23463,8 @@ fn main() {
                         askpass_queue: ide_gpui_shell::overlays::askpass::AskpassQueue::default(),
                         lsp_question_dialog: None,
                         lsp_question_queue: ide_gpui_shell::overlays::lsp_messages::LspQuestionQueue::default(),
+            mcp_confirm_dialog: None,
+            mcp_confirm_queue: ide_gpui_shell::overlays::mcp_confirm::McpConfirmQueue::default(),
                         askpass_server: None,
                         cli_sign_in_dialog: None,
                         workspace_dialog: None,
@@ -23315,6 +23549,9 @@ fn main() {
                     // at store creation); the host is up by now (the same
                     // Shell::new that owns the wiring below).
                     ide_gpui_shell::macros::load(&ide_gpui::platform::ipc::host(cx));
+                    // The saved macros' play rows register after the load
+                    // (macros/index.ts registerSavedMacroActions sync).
+                    ide_gpui_shell::actions::register_saved_macro_actions(cx);
                     // The Shell's own theme copy follows the global too (its
                     // render and the tab strip read it directly).
                     cx.observe_global::<ide_gpui::platform::theme::Theme>(|shell: &mut Shell, cx| {
@@ -24177,6 +24414,8 @@ mod tests {
             askpass_queue: ide_gpui_shell::overlays::askpass::AskpassQueue::default(),
             lsp_question_dialog: None,
             lsp_question_queue: ide_gpui_shell::overlays::lsp_messages::LspQuestionQueue::default(),
+            mcp_confirm_dialog: None,
+            mcp_confirm_queue: ide_gpui_shell::overlays::mcp_confirm::McpConfirmQueue::default(),
             askpass_server: None,
             cli_sign_in_dialog: None,
             workspace_dialog: None,
@@ -24199,6 +24438,11 @@ mod tests {
             scratch_recent: Vec::new(),
             _lsp_question_events: None,
             _lsp_question_done_events: None,
+            _mcp_request_events: None,
+            _mcp_request_closed_events: None,
+            _mcp_background_events: None,
+            _automations_events: None,
+            mcp_background_refresh: None,
             scratch_buffer: 0,
             run_anything_history: Vec::new(),
             diff_view: None,

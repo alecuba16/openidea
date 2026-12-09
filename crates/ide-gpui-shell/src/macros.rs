@@ -101,7 +101,8 @@ pub fn record_step(step: MacroStep) {
 }
 
 /// Records an action id (index.ts onActionExecuted): the macro's own ids
-/// never record, a playback's actions neither.
+/// never record, a playback's actions neither (record_step checks the
+/// recording state).
 pub fn record_action(id: &str) {
     if id.starts_with("macro.") || id.starts_with("macros.") {
         return;
