@@ -7868,5 +7868,9 @@
   "Filter symbols": "Filter symbols",
   "No active editor": "No active editor",
   "Show fields": "Show fields",
-  "Show non-public": "Show non-public"
+  "Show non-public": "Show non-public",
+  "Include non-project items": "Include non-project items",
+  "Include disabled actions": "Include disabled actions",
+  "Open In Right Split": "Open In Right Split",
+  "Actions": "Actions"
 }
