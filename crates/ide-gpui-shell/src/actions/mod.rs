@@ -1455,6 +1455,10 @@ pub enum ShellAction {
     BuildToolAction {
         id: String,
     },
+    /// The dotnet-ef restore/install notification's action (ef.ts:113-128
+    /// offerTool): the command's arguments and the folder to run them in;
+    /// the drain runs `dotnet` off the UI thread and notifies.
+    EfInstall(crate::dotnet_ef::EfInstall),
     /// macro.* (macros/index.ts:171-219): the recorder now exists
     /// (macros.rs); the arms run through the shell for the prompt and
     /// notification surfaces.
@@ -2110,19 +2114,49 @@ fn install_dotnet(cx: &App) {
             ShellAction::BuildToolAction { id: "dotnet.installTrx".into() },
         ),
     );
-    // The EF Core rows (dotnet/index.ts:195-201, EF_ACTIONS at :54-59): the
-    // TS flow asks for startup project / DbContext / migration name, builds
-    // the startup project, then runs `dotnet ef` in the Build window; the
-    // port host has no dotnet ef plan or op (ide-build compile/mod.rs has
-    // command/publish/format plans only) and no workspace model to pick
-    // the projects from, so the gap is declared here.
-    register(cx, hidden_spec_when("dotnet.ef.add", "Add EF Core Migration…", "projectOpen && !build.running"));
+    // The EF Core rows (dotnet/index.ts:195-201, EF_ACTIONS at :54-59,
+    // ef.ts `flow`): the TS flow asks for the migration name, picks the
+    // startup project / DbContext / framework through its workspace
+    // model, then runs `dotnet ef` in the Build window over the host's
+    // build_dotnet_ef; the port's run_dotnet_ef (main.rs) walks the same
+    // chain with the .NET projects it reads from the solution's project
+    // files, so the rows are live.
     register(
         cx,
-        hidden_spec_when("dotnet.ef.remove", "Remove Last EF Core Migration…", "projectOpen && !build.running"),
+        hidden_spec_when_action(
+            "dotnet.ef.add",
+            "Add EF Core Migration…",
+            "projectOpen && !build.running",
+            ShellAction::BuildToolAction { id: "dotnet.ef.add".into() },
+        ),
     );
-    register(cx, hidden_spec_when("dotnet.ef.list", "List EF Core Migrations", "projectOpen && !build.running"));
-    register(cx, hidden_spec_when("dotnet.ef.update", "Update Database (EF Core)…", "projectOpen && !build.running"));
+    register(
+        cx,
+        hidden_spec_when_action(
+            "dotnet.ef.remove",
+            "Remove Last EF Core Migration…",
+            "projectOpen && !build.running",
+            ShellAction::BuildToolAction { id: "dotnet.ef.remove".into() },
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "dotnet.ef.list",
+            "List EF Core Migrations",
+            "projectOpen && !build.running",
+            ShellAction::BuildToolAction { id: "dotnet.ef.list".into() },
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "dotnet.ef.update",
+            "Update Database (EF Core)…",
+            "projectOpen && !build.running",
+            ShellAction::BuildToolAction { id: "dotnet.ef.update".into() },
+        ),
+    );
     // dotnet.userSecrets (dotnet/index.ts:203, userSecrets.ts:31 manageUserSecrets):
     // save all, read the UserSecretsId through `dotnet msbuild -getProperty`, offer
     // `dotnet user-secrets init` when missing, then open the secrets file the host op

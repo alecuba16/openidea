@@ -85,6 +85,15 @@ pub enum LastRun {
     DotnetPublish {
         file: String,
     },
+    /// The EF Core runs (store.ts:361 startDotnetEf, ef.ts `build`):
+    /// `dotnet ef <args>` on `file` run by `startup`, the Rerun row the
+    /// dotnet.ef.* flow leaves behind.
+    DotnetEf {
+        file: String,
+        startup: String,
+        framework: String,
+        args: Vec<String>,
+    },
 }
 
 impl LastRun {
@@ -106,6 +115,7 @@ impl LastRun {
             LastRun::DotnetFormat { verify: false, .. } => t.tx("Run dotnet format", &[]),
             LastRun::DotnetFormat { verify: true, .. } => t.tx("Verify dotnet format (No Changes)", &[]),
             LastRun::DotnetPublish { .. } => t.tx("Publish .NET Project…", &[]),
+            LastRun::DotnetEf { .. } => t.tx("dotnet ef", &[]),
         }
     }
 }
@@ -450,6 +460,65 @@ impl BuildPane {
         );
     }
 
+    /// store.ts:361 startDotnetEf (ef.ts `build`): `dotnet ef <args>` on
+    /// `file` run by `startup`, streamed like a build after building the
+    /// startup project, over the host's build_dotnet_ef.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_dotnet_ef(
+        &mut self,
+        file: String,
+        startup: String,
+        framework: String,
+        args: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_running() {
+            return;
+        }
+        let request = ipc::next_request_id();
+        let t = i18n::text_catalogs(cx);
+        let title = LastRun::DotnetEf {
+            file: file.clone(),
+            startup: startup.clone(),
+            framework: framework.clone(),
+            args: args.clone(),
+        }
+        .title(t);
+        self.last = Some(LastRun::DotnetEf {
+            file: file.clone(),
+            startup: startup.clone(),
+            framework: framework.clone(),
+            args: args.clone(),
+        });
+        self.reset_for_run(request, title, cx);
+        let (path, startup_path) = (std::path::PathBuf::from(file), std::path::PathBuf::from(startup));
+        let clear = Vec::new();
+        self.spawn_run(
+            cx,
+            request,
+            BuildKind::Build,
+            Some(path.clone()),
+            None,
+            clear,
+            move |host, _kind, _file, _cmake, request, clear, channel| {
+                Box::pin(async move {
+                    ide_host::ops::build::build_dotnet_ef(
+                        &host,
+                        WindowRegistry::MAIN,
+                        path,
+                        startup_path,
+                        framework,
+                        args,
+                        request,
+                        clear,
+                        channel,
+                    )
+                    .await
+                })
+            },
+        );
+    }
+
     fn reset_for_run(&mut self, request: RequestId, title: String, cx: &mut Context<Self>) {
         self.request = Some(request);
         self.system = None;
@@ -596,6 +665,9 @@ impl BuildPane {
             Some(LastRun::Dotnet { command, file }) => self.start_dotnet(command, file, cx),
             Some(LastRun::DotnetFormat { verify, file }) => self.start_dotnet_format(file, verify, cx),
             Some(LastRun::DotnetPublish { file }) => self.start_dotnet_publish(file, cx),
+            Some(LastRun::DotnetEf { file, startup, framework, args }) => {
+                self.start_dotnet_ef(file, startup, framework, args, cx);
+            }
             None => self.start_build(BuildKind::Build, None, None, cx),
         }
     }
