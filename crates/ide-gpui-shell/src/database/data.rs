@@ -98,6 +98,39 @@ pub fn format_order_by(sort: &[SortKey]) -> String {
         .join(", ")
 }
 
+/// csv.ts `toCsv`: one CSV field, RFC 4180 - a field quoting when it holds
+/// a comma, quote, CR or LF, inner quotes doubled.
+pub fn csv_field(value: &str) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    if !value.contains([',', '"', '\r', '\n']) {
+        return value.to_string();
+    }
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+/// The loaded page as CSV (Grid's Copy Rows as CSV over `dbTablePage`'s
+/// page): a header row of column names, then the rows, SQL NULL as an empty
+/// field.
+pub fn page_as_csv(names: &[String], rows: &[Vec<Option<String>>]) -> String {
+    let mut out = String::new();
+    for name in names {
+        out.push_str(&csv_field(name));
+        out.push(',');
+    }
+    out.push('\n');
+    for row in rows {
+        for cell in row {
+            // csv.ts: a NULL copies as empty, not the `<null>` marker.
+            out.push_str(&csv_field(cell.as_deref().unwrap_or("")));
+            out.push(',');
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// model.ts:206 `parseOrderBy`: `col [ASC|DESC], …`, names matched
 /// case-insensitively; `None` when a part is not a column.
 pub fn parse_order_by(text: &str, columns: &[String]) -> Option<Vec<SortKey>> {
@@ -1045,6 +1078,28 @@ mod tests {
         assert_eq!(read_only_notice(None, Some(&ro), 1), Some("Read-only data source."));
         assert_eq!(read_only_notice(None, Some(&sqlite), 1), None);
         assert_eq!(read_only_notice(Some("cat"), Some(&sqlite), 0), None);
+    }
+
+    /// csv.ts toCsv: RFC 4180 quoting - comma, quote, CR/LF force quotes,
+    /// inner quotes double, NULL copies empty.
+    #[test]
+    fn csv_field_quotes_and_escapes() {
+        assert_eq!(csv_field("plain"), "plain");
+        assert_eq!(csv_field(""), "");
+        assert_eq!(csv_field("a,b"), "\"a,b\"");
+        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field("line\nbreak"), "\"line\nbreak\"");
+    }
+
+    /// Copy Rows as CSV over a loaded page: the header row, then the rows,
+    /// SQL NULL as an empty field.
+    #[test]
+    fn page_as_csv_writes_header_and_null_rows() {
+        let csv = page_as_csv(
+            &["id".into(), "note".into()],
+            &[vec![Some("1".into()), None], vec![Some("2".into()), Some("a,b".into())]],
+        );
+        assert_eq!(csv, "id,note,\n1,,\n2,\"a,b\",\n");
     }
 
     /// TableEditor.tsx:146/149: a load clears the edits and error, a failure

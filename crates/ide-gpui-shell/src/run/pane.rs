@@ -480,6 +480,45 @@ impl RunPane {
         self.configs.iter().any(|c| c.id == id)
     }
 
+    /// The live state per config id, off the session tabs (the Services
+    /// tree's `latest` map, services.tsx:412 `currentServiceSessions`):
+    /// a config's newest tab wins.
+    pub fn config_states(&self) -> std::collections::BTreeMap<String, RunState> {
+        let mut out = std::collections::BTreeMap::new();
+        for tab in &self.tabs {
+            let Some(session) = self.sessions.get(&tab.id) else { continue };
+            out.insert(session.info.config_id.clone(), tab.state.clone());
+        }
+        out
+    }
+
+    /// Start the config `id` without touching the picker's pick (the
+    /// Services tree's per-config Run, services.tsx:502 `startRun` with
+    /// `show: false`).
+    pub fn start_config_id(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(config) = self.configs.iter().find(|c| c.id == id).cloned() else { return };
+        let name = config.name.clone();
+        self.start_config(config, &name, window, cx);
+    }
+
+    /// Stop the session of config `id` (stopServiceSessions,
+    /// services.tsx:636): the config's newest live tab; nothing when none
+    /// runs.
+    pub fn stop_config_id(&mut self, id: &str, cx: &mut Context<Self>) {
+        let session_id = self
+            .sessions
+            .iter()
+            .filter(|(tab_id, session)| {
+                session.info.config_id == id && self.tabs.iter().any(|t| t.id == **tab_id && t.state.is_live())
+            })
+            .map(|(_, session)| session.id())
+            .next_back();
+        if let Some(session_id) = session_id {
+            stop_run(&self.host_host(cx), &self.runtime(cx), session_id);
+        }
+        cx.notify();
+    }
+
     /// The selected config's name, the run widget's label
     /// (RunWidget.tsx's selectedName); `None` without a selection, the
     /// widget then shows the placeholder instead.

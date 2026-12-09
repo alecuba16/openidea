@@ -8206,5 +8206,12 @@
   "'{file}' is deleted in the revision. Delete the local copy?": "'{file}' is deleted in the revision. Delete the local copy?",
   "Check out revision {commit}? This detaches HEAD at the commit.": "Check out revision {commit}? This detaches HEAD at the commit.",
   "Extract the changes to '{file}' in commit {id} into a new commit?": "Extract the changes to '{file}' in commit {id} into a new commit?",
-  "Replace '{file}' with its content from the revision? Local changes to it are lost.": "Replace '{file}' with its content from the revision? Local changes to it are lost."
+  "Replace '{file}' with its content from the revision? Local changes to it are lost.": "Replace '{file}' with its content from the revision? Local changes to it are lost.",
+  "Add Service": "Add Service",
+  "Remove from Services": "Remove from Services",
+  "Stopped": "Stopped",
+  "{count} running": "{count} running",
+  "Not started": "Not started",
+  "Copy Rows as CSV": "Copy Rows as CSV",
+  "No configurations of this type": "No configurations of this type"
 }

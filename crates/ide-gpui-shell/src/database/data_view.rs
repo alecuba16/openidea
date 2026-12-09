@@ -13,6 +13,7 @@ use crate::theme::IslandsTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::table::TableEvent;
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::gpui::{AnyElement, App, Div, KeyDownEvent, Stateful};
 use gpui_kit::prelude::*;
@@ -132,10 +133,10 @@ impl TableDataView {
                 .await
                 .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
             let _ = request;
-            let _ = this.update(cx, |view, cx| match result {
+            let _ = this.update_in(cx, |view, _window, cx| match result {
                 Ok(page) => {
                     view.editor.loaded(page);
-                    view.refresh_grid(cx);
+                    view.refresh_grid(_window, cx);
                 }
                 Err(e) => view.editor.failed(e.to_string()),
             });
@@ -144,12 +145,42 @@ impl TableDataView {
 
     /// Re-keys the grid entity over the loaded page so the kit table
     /// state never carries stale rows.
-    fn refresh_grid(&mut self, cx: &mut Context<Self>) {
+    fn refresh_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &self.editor.page else { return };
         self.grid_id = self.next_grid_id;
         self.next_grid_id += 1;
         let grid = GridData::from_query_result(&page.page.result);
+        let editable = self.editable;
+        let loaded = page.loaded;
         self.grid = cx.new(|_| GridModel::new(grid));
+        // Grid.tsx:414-440: a double-click opens the in-place editor on
+        // an editable loaded cell; the input's Enter commits into the
+        // pending edits, Escape cancels (the dialog's key handler).
+        let table = self.grid.update(cx, |model, cx| model.table(self.grid.clone(), window, cx));
+        cx.subscribe_in(&table, window, move |view, _, event: &TableEvent, window, cx| {
+            if !editable {
+                return;
+            }
+            if let TableEvent::DoubleClickedCell(row, col) = event
+                && *row < loaded
+            {
+                let grid = view.grid.clone();
+                view.grid.update(cx, |model, cx| model.start_editing(*row, *col, window, cx));
+                // The new input's Enter commits (Grid.tsx:386-405).
+                let Some(editing) = grid.read(cx).editing().map(|e| e.input.clone()) else { return };
+                cx.subscribe_in(&editing, window, move |view, _state, event: &InputEvent, _window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        let committed = view.grid.update(cx, |model, cx| model.commit_editing(cx));
+                        if let Some((row, col, value)) = committed {
+                            view.editor.edit_cell(row, col, value);
+                            cx.notify();
+                        }
+                    }
+                })
+                .detach();
+            }
+        })
+        .detach();
         cx.notify();
     }
 
@@ -256,6 +287,20 @@ impl TableDataView {
                     view.page_move(true, host_next.clone(), window, cx);
                 }),
             ))
+            // Grid's Copy Rows as CSV over the loaded page (db.copyRowsAsCsv,
+            // client-side per the W9-5 slice): the page as CSV onto the
+            // clipboard.
+            .child(
+                Button::new("data-view-copy-csv")
+                    .label(t.tx("Copy Rows as CSV", &[]))
+                    .small()
+                    .disabled(busy || rows == 0)
+                    .on_click(cx.listener(|view, _e, _window, cx| {
+                        let Some(page) = view.editor.page.clone() else { return };
+                        let csv = data::page_as_csv(&page.names, &page.page.result.rows);
+                        cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(csv));
+                    })),
+            )
             .child(
                 div().id("data-view-count").ml_auto().child(
                     Label::new(format!("{rows}"))
@@ -343,6 +388,13 @@ impl Render for TableDataView {
             .flex_col()
             .on_key_down(cx.listener(|_view, event: &KeyDownEvent, _window, cx| {
                 if event.keystroke.key == "escape" {
+                    let editing = _view.grid.read(cx).editing().is_some();
+                    if editing {
+                        // Grid.tsx:436 `cancel`: Escape closes the cell
+                        // editor without committing, the dialog stays.
+                        _view.grid.update(cx, |model, cx| model.cancel_editing(cx));
+                        return;
+                    }
                     cx.stop_propagation();
                     cx.emit(DataViewEvent::Closed);
                 }
