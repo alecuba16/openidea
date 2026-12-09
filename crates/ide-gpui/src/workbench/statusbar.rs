@@ -63,6 +63,15 @@ pub struct StatusData {
     /// (PythonStatus.tsx's Status); `None` = no Python files and no
     /// configured interpreter, the widget hides like the TS one.
     pub interpreter: Option<InterpreterStatusInfo>,
+    /// The agents widget's feed (AgentsStatus.tsx): the localized
+    /// attention parts ("2 needs input, 1 running"), the shell tx's them
+    /// before they land here (the macro-recording label's pattern);
+    /// `None` = nothing to show, the widget hides.
+    pub agents_attention: Option<String>,
+    /// The background-projects widget's count feed (BackgroundStatus.tsx):
+    /// `None` = none loaded (or a remote window, whose commands reach a
+    /// server that serves none), the widget hides.
+    pub mcp_background_count: Option<usize>,
 }
 
 /// The interpreter widget's display state: the label the bar paints and
@@ -129,6 +138,8 @@ impl StatusData {
             tasks: Vec::new(),
             interpreter: None,
             macro_recording_label: None,
+            agents_attention: None,
+            mcp_background_count: None,
         }
     }
 
@@ -170,6 +181,13 @@ impl StatusData {
     /// the localized label while a recording is open.
     pub fn with_macro_recording(mut self, label: Option<String>) -> Self {
         self.macro_recording_label = label;
+        self
+    }
+
+    /// The agents widget's feed (AgentsStatus.tsx): the localized label
+    /// (the shell composes it).
+    pub fn with_agents_attention(mut self, label: Option<String>) -> Self {
+        self.agents_attention = label;
         self
     }
 
@@ -267,6 +285,15 @@ pub fn widget_registry() -> Vec<StatusWidget> {
         // stops the recording (the shell wires the row to
         // macro.stopRecording).
         StatusWidget::new("macros.recording", None, true, WidgetAlign::Left),
+        // agents.status (agents/index.ts:279, right priority 3, title
+        // "Agents", AgentsStatus): the attention counts over the task
+        // store; untitled in TS, data-fed (hidden without tasks).
+        StatusWidget::new("agents.status", None, true, WidgetAlign::Right),
+        // mcp.background (mcp/index.ts:15, right priority 4, title
+        // "Background Projects", lightEdit, BackgroundStatus): the count
+        // of projects the MCP server holds open without a window; hidden
+        // without data like the TS one.
+        StatusWidget::new("mcp.background", Some("Background Projects"), true, WidgetAlign::Right),
     ]
 }
 
@@ -310,6 +337,12 @@ pub fn widget_text(widget: &StatusWidget, data: &StatusData) -> Option<String> {
         // "Recording macro…" label while the recorder runs (the shell
         // tx's it into the data).
         "macros.recording" => data.macro_recording_label.clone().filter(|l| !l.is_empty()),
+        // AgentsStatus (AgentsStatus.tsx:47-89): the shell-localized
+        // attention parts, hidden without data (the TS one returns null).
+        "agents.status" => data.agents_attention.clone().filter(|l| !l.is_empty()),
+        // BackgroundStatus (BackgroundStatus.tsx:29-35): the project
+        // count; the popup itself is a shell gap, the count paints.
+        "mcp.background" => data.mcp_background_count.filter(|n| *n > 0).map(|n| n.to_string()),
         _ => None,
     }
 }
@@ -860,6 +893,8 @@ mod tests {
                 "vim.mode",
                 "python.interpreter",
                 "macros.recording",
+                "agents.status",
+                "mcp.background",
             ]
         );
         // Defaults match the reference declarations.
@@ -914,7 +949,7 @@ mod tests {
         // statusBarMenu: titled widgets in bar order, checked = visible.
         let overrides = [("vcs.statusBranch".to_string(), true)].into();
         let rows = widget_menu_rows(&overrides);
-        assert_eq!(rows.len(), 8, "untitled widgets are not listed");
+        assert_eq!(rows.len(), 9, "untitled widgets are not listed");
         assert_eq!(rows[0], ("editor.caret", "Line:Column Number", true));
         assert_eq!(rows[1], ("vcs.statusBranch", "Git Branch", true));
     }
@@ -965,8 +1000,9 @@ mod tests {
     /// registerStatusItem):
     /// - workbench.info: no transient status bus in the port yet.
     /// - editor.breadcrumbs: no host op feeds it.
-    /// - editor-lsp.usagesStatus, agents.status, macros.recording,
-    ///   mcp.background, code-insight.servers, remote.*: features absent.
+    /// - editor-lsp.usagesStatus, code-insight.servers, remote.*:
+    ///   features absent. agents.status, macros.recording and
+    ///   mcp.background landed in wave 11.
     /// - perf.memory: no memory HUD in the port.
     /// - plugin.*: no plugin runtime in the port.
     ///

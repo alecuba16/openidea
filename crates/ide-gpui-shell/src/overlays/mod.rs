@@ -14,6 +14,7 @@ pub mod github_dialogs;
 pub mod keymap_reference;
 pub mod local_changes_review;
 pub mod lsp_messages;
+pub mod mcp_confirm;
 pub mod multi_push;
 pub mod nav_bar;
 pub mod new_popup;
