@@ -6057,10 +6057,26 @@ fn install_database(cx: &App) {
         ("db.openConsole", "Query Console"),
         ("db.queryWorkspace", "Query Workspace"),
         ("db.queryHistory", "Browse Query History"),
-        ("db.newDataSource", "New Data Source…"),
     ] {
         register(cx, hidden_spec_when(id, title, "projectOpen"));
     }
+    // db.newDataSource (index.ts:407, not hidden in TS, when
+    // projectOpen): the port's New menu opens the source dialog directly
+    // on the Database pane (open_new_menu, tree.rs), but the action drain
+    // cannot reach the pane's dialog surface, so the row registers visible
+    // yet inert — the id resolves and the palette shows it, the
+    // datasource-creation surface (openSourceDialog, store.ts) has no
+    // shell action path yet.
+    register(
+        cx,
+        ActionSpec {
+            id: "db.newDataSource".into(),
+            title: "New Data Source…".into(),
+            when: Some("projectOpen".into()),
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
+    );
     for (id, title) in
         [("db.disconnect", "Deactivate"), ("db.new", "New…"), ("db.pluginConnect", "Connect Plugin Data Source")]
     {
@@ -7554,8 +7570,25 @@ fn install_f1_registry(cx: &App) {
     // action's target is the active editor's path and the port does not
     // route editor paths through the ActionContext yet, so the run stays
     // inert; the shell's own browser surfaces (Open In menu) call
-    // `open_in_browser` directly. No preview surface: web.togglePreview
-    // stays unregistered for now (a later slice).
+    // `open_in_browser` directly. No preview surface yet: the port's
+    // web.rs has no built-in preview pane beside the editor (the TS
+    // previewTab/togglePreview split, WebEditor.tsx), so web.togglePreview
+    // registers visible yet inert until that slice — the id and the
+    // palette row exist, nothing runs.
+    register(
+        cx,
+        ActionSpec {
+            id: "web.togglePreview".into(),
+            title: "Built-in Preview".into(),
+            description: Some("Show the HTML file rendered beside the editor".into()),
+            category: Some("View".into()),
+            icon: Some("eye".into()),
+            when: Some("textEditorActive && editorLangId == html".into()),
+            keywords: vec!["browser".into(), "html".into(), "preview".into(), "live".into()],
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
+    );
     register(
         cx,
         hidden_spec_gated(
