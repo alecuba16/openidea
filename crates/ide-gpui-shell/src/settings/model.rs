@@ -22,12 +22,20 @@ pub enum PageId {
     Terminal,
     Database,
     McpServer,
+    /// The `agents.mcp` group and `agents.mcp.servers` (External Servers list,
+    /// agents/settingsPages.ts:79-102) stay out because this port only has the
+    /// IDE Server page; the external server list is a list editor the row model
+    /// cannot express.
     Python,
     Java,
     JavaScriptRuntime,
     Go,
     /// Agents › General (tools.tsx:977's `agents.chat` page, title "General").
     AgentsGeneral,
+    /// `agents.swarm` (Swarm, agents/settingsPages.ts:29-37) rides the agents
+    /// settings group as a custom SwarmSettingsPage body; see the swarm lane.
+    /// `agents.policy` (Permissions, agents/settingsPages.ts:38-57) stays out
+    /// because the agent exec policy is not wired in this port yet.
     /// Agents › Memory (MemoryPage, the TS settings surface's page).
     AgentsMemory,
     /// Agents › Skills (SkillsPage).
@@ -146,6 +154,9 @@ pub enum PageId {
     VcsIssueNavigation,
     /// Settings › Version Control › Directory Mappings (vcs.tsx:1055).
     VcsMappings,
+    /// `vcs.github` (github/settingsPages.ts:6) and `vcs.log`
+    /// (vcs/settingsPages.ts:16) stay out because neither the GitHub
+    /// diff/review feature nor a log view prefs surface is ported here yet.
     /// Settings › Editor › File Encodings (codeStyle.tsx:632).
     EditorFileEncodings,
     /// Settings › Appearance › Presentation Assistant (behavior.tsx:1092).
