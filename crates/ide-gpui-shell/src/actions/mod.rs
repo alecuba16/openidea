@@ -1390,6 +1390,9 @@ pub enum ShellAction {
     /// deployment.syncWith (actions.tsx:636): pick a covering server,
     /// open the Sync dialog on the selection.
     DeploymentSyncWith,
+    /// deployment.syncWithDefault (actions.tsx:649): open the Sync dialog
+    /// on the selection against the default server.
+    DeploymentSyncWithDefault,
     /// deployment.compareWithDefault (actions.tsx:618): the single
     /// selection's deployed counterpart check.
     DeploymentCompareWithDefault,
@@ -6765,10 +6768,12 @@ fn install_app_chrome(cx: &App) {
     // host (ide_host::ops::deploy); the shell drains the variants in
     // main.rs (coverage check, transfer, sync dialog, settings). The
     // menubar also carries the raw deployment.browseRemoteHost id, whose
-    // drain (run_build_tool_action) opens the Remote Host tool window;
-    // the hidden Remote-Host-only rows (uploadLocalInto, uploadFiles,
-    // uploadFolder, downloadRemoteInto) have no caller surface in the
-    // port.
+    // drain (run_build_tool_action) opens the Remote Host tool window.
+    // The hidden Remote-Host-only rows (uploadLocalInto, uploadFiles,
+    // uploadFolder, downloadRemoteInto, syncWithLocal) take arg payloads
+    // from RemoteHostView's menu; the shell surfaces them through the
+    // pane's RemoteHostEvent drain instead, so the ids below register
+    // inert — no arg-caller surface exists in the port.
     for (id, title, action) in [
         (
             "deployment.browseRemoteHost",
@@ -6780,6 +6785,7 @@ fn install_app_chrome(cx: &App) {
         ("deployment.downloadFromDefault", "Download from Default Server", ShellAction::DeploymentDownloadFromDefault),
         ("deployment.downloadFrom", "Download from…", ShellAction::DeploymentDownloadFrom),
         ("deployment.syncWith", "Sync with Deployed…", ShellAction::DeploymentSyncWith),
+        ("deployment.syncWithDefault", "Sync with Deployed to Default Server", ShellAction::DeploymentSyncWithDefault),
         ("deployment.compareWithDefault", "Compare with Deployed Version", ShellAction::DeploymentCompareWithDefault),
         ("deployment.compareWith", "Compare with Deployed Version on…", ShellAction::DeploymentCompareWith),
         ("deployment.deleteFromServer", "Delete from Server", ShellAction::DeploymentDeleteFromServer),
@@ -6789,6 +6795,32 @@ fn install_app_chrome(cx: &App) {
     ] {
         register(cx, hidden_spec_gated_action(id, title, "projectOpen", "projectOpen", action));
     }
+    // The hidden Remote-Host-rows (actions.tsx:527-567, 594-601) carry
+    // {server, path(s), target} args only RemoteHostView's menu supplies;
+    // the shell's pane emits RemoteHostEvent for each instead (drained in
+    // main.rs), so the ids register inert — the port has no arg-caller
+    // surface for them.
+    register(cx, hidden_spec("deployment.uploadLocalInto", "Upload Local Files Into Remote Folder"));
+    register(cx, hidden_spec("deployment.uploadFiles", "Upload Files…"));
+    register(cx, hidden_spec("deployment.syncWithLocal", "Sync with Local…"));
+    register(cx, hidden_spec("deployment.uploadFolder", "Upload Folder…"));
+    register(cx, hidden_spec("deployment.downloadRemoteInto", "Download Remote Files Into Folder"));
+    // deployment.dialogs (index.ts:86, overlay): the TS mounts its
+    // SecretDialog + SyncDialog host component. The shell mounts each
+    // dialog itself (deploy_open_sync_dialog, the deployment secret
+    // prompt), no host component exists to toggle — registered inert,
+    // the gap stated here.
+    register(
+        cx,
+        ActionSpec {
+            id: "deployment.dialogs".into(),
+            title: "Deployment Dialogs".into(),
+            category: Some("Deployment".into()),
+            hidden: true,
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
+    );
 
     // github.* (github/index.ts:147-177): the port's GitHub surface is
     // the Pull Requests pane; no gist/share/actions surfaces.

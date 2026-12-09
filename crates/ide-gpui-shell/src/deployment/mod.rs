@@ -7,6 +7,7 @@
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::gpui::{AnyElement, SharedString};
 use gpui_kit::prelude::*;
@@ -32,6 +33,19 @@ pub fn server_label(server: &DeploymentServer) -> String {
 pub enum RemoteHostEvent {
     /// A remote file should open for editing (remote_open's copy).
     OpenRemote { connection: ide_ssh::FsConnection, path: String },
+    /// deployment.syncWithLocal (RemoteHostView.tsx:118): compare the
+    /// remote path with the local folder or file its mapping gives.
+    SyncWithLocal { server: String, path: String },
+    /// deployment.uploadFiles (RemoteHostView.tsx:145): pick local files
+    /// for the remote folder `target`.
+    UploadFiles { server: String, target: String },
+    /// deployment.uploadFolder (RemoteHostView.tsx:152): one picked
+    /// local folder into `target`.
+    UploadFolder { server: String, target: String },
+    /// deployment.downloadRemoteInto (remoteHost.ts downloadTo): the
+    /// entries into a picked local folder, without the server path above
+    /// them.
+    DownloadInto { server: String, paths: Vec<String> },
 }
 
 impl EventEmitter<RemoteHostEvent> for RemoteHostPane {}
@@ -49,6 +63,10 @@ pub struct RemoteHostPane {
     entries: BTreeMap<String, Vec<RemoteEntry>>,
     /// Expanded server paths, keyed `server id -> remote path`.
     expanded: std::collections::BTreeSet<(String, String)>,
+    /// Each server's remote root path (ensureRoot), the path the
+    /// toolbar's Sync with Local… compares when nothing is selected
+    /// (RemoteHostView.tsx:120 toolbarSyncPath).
+    roots: BTreeMap<String, String>,
     selected: Option<(String, String)>,
     focus_handle: FocusHandle,
     refresh_focus_handle: FocusHandle,
@@ -65,6 +83,7 @@ impl RemoteHostPane {
             connections: BTreeMap::new(),
             entries: BTreeMap::new(),
             expanded: std::collections::BTreeSet::new(),
+            roots: BTreeMap::new(),
             selected: None,
             focus_handle,
             refresh_focus_handle,
@@ -94,6 +113,7 @@ impl RemoteHostPane {
                     .map(|s| (s.id.clone(), crate::settings::tools_pages::deployment_connection(s)))
                     .collect();
                 pane.entries.clear();
+                pane.roots.clear();
                 cx.notify();
             });
         });
@@ -109,6 +129,7 @@ impl RemoteHostPane {
         } else {
             id_server.root_path.trim().to_string()
         };
+        self.roots.insert(server.to_string(), root.clone());
         self.fetch_entries(server, root, cx);
     }
 
@@ -155,8 +176,25 @@ impl RemoteHostPane {
         cx.emit(RemoteHostEvent::OpenRemote { connection, path: path.to_string() });
     }
 
+    /// The path the toolbar's Sync with Local… compares
+    /// (RemoteHostView.tsx:118-123 toolbarSyncPath): the one selected
+    /// entry, else the server's root; None before any root loaded.
+    pub fn sync_path(&self) -> Option<(String, String)> {
+        match self.selected.as_ref() {
+            Some((server, path)) if !path.is_empty() => Some((server.clone(), path.clone())),
+            Some(_) => None,
+            None => self.servers.iter().find_map(|s| self.roots.get(&s.id).map(|r| (s.id.clone(), r.clone()))),
+        }
+    }
+
     pub fn servers(&self) -> &[DeploymentServer] {
         &self.servers
+    }
+
+    /// The connection each server opens with (deploymentConnection);
+    /// the shell's transfer flows read it.
+    pub fn connections(&self) -> &BTreeMap<String, ide_ssh::FsConnection> {
+        &self.connections
     }
 
     pub fn selected(&self) -> Option<(&str, &str)> {
@@ -174,12 +212,29 @@ impl RemoteHostPane {
         on_click: Option<impl Fn(&mut Self, &gpui_kit::ClickEvent, &mut Window, &mut Context<Self>) + 'static>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        self.row_with_menu(server, name, path, is_dir, depth, on_click, None, cx)
+    }
+
+    /// [`Self::row`] plus the entry menu (RemoteHostView.tsx menuFor):
+    /// upload, download and Sync with Local rows over the entry.
+    #[allow(clippy::too_many_arguments)]
+    fn row_with_menu(
+        &self,
+        server: &str,
+        name: &str,
+        path: &str,
+        is_dir: bool,
+        depth: f32,
+        on_click: Option<impl Fn(&mut Self, &gpui_kit::ClickEvent, &mut Window, &mut Context<Self>) + 'static>,
+        menu: Option<Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;
         let selected = self.selected.as_ref().is_some_and(|(s, p)| s == server && p == path);
         let chevron = if is_dir { "▸" } else { "" };
-        div()
+        let el = div()
             .id(SharedString::from(format!("remote-host-{server}-{path}")))
             .role(Role::TreeItem)
             .tab_index(0)
@@ -199,8 +254,11 @@ impl RemoteHostPane {
             )
             .when_some(on_click, |el, cb| {
                 el.on_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, window, cx| cb(this, e, window, cx)))
-            })
-            .into_any_element()
+            });
+        match menu {
+            Some(builder) => el.context_menu(move |menu, window, cx| builder(menu, window, cx)).into_any_element(),
+            None => el.into_any_element(),
+        }
     }
 }
 
@@ -210,6 +268,7 @@ impl Render for RemoteHostPane {
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS;
         let spacing = IslandsTheme::SPACING;
+        let sync_focus_handle = tabbable(cx);
         let t = i18n::text_catalogs(cx);
         let servers = self.servers.clone();
         let entries = self.entries.clone();
@@ -221,7 +280,6 @@ impl Render for RemoteHostPane {
             let expanded_here = expanded.iter().any(|(s, _)| s == &id);
             let server_id = id.clone();
             let server_id_click = id.clone();
-            let server_id_click2 = server_id_click.clone();
             tree.push(self.row(
                 &id,
                 &label,
@@ -231,7 +289,6 @@ impl Render for RemoteHostPane {
                 Some(move |this: &mut Self, _: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                     this.selected = Some((server_id_click.clone(), String::new()));
                     this.toggle_server(&server_id, cx);
-                    let _ = server_id_click2;
                 }),
                 cx,
             ));
@@ -245,7 +302,126 @@ impl Render for RemoteHostPane {
                         let server_of_entry = id.clone();
                         let path_of_entry = entry.path.clone();
                         let is_dir = entry.is_dir;
-                        tree.push(self.row(
+                        let entry_for_menu = entry.clone();
+                        let menu = {
+                            let weak = cx.entity().downgrade();
+                            let server_id = id.clone();
+                            move |mut menu: PopupMenu,
+                                  _window: &mut Window,
+                                  cx: &mut gpui_kit::Context<PopupMenu>|
+                                  -> PopupMenu {
+                                let tx = i18n::text_catalogs(cx);
+                                // menuFor's `dest` (RemoteHostView.tsx:131):
+                                // the folder itself, else the file's parent.
+                                let dest = if entry_for_menu.is_dir {
+                                    entry_for_menu.path.clone()
+                                } else {
+                                    entry_for_menu
+                                        .path
+                                        .rsplit_once('/')
+                                        .map(
+                                            |(parent, _)| {
+                                                if parent.is_empty() { "/".to_string() } else { parent.to_string() }
+                                            },
+                                        )
+                                        .unwrap_or_else(|| entry_for_menu.path.clone())
+                                };
+                                let upload_files = {
+                                    let weak = weak.clone();
+                                    let server = server_id.clone();
+                                    let dest = dest.clone();
+                                    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
+                                        weak.update(cx, |_, cx| {
+                                            cx.emit(RemoteHostEvent::UploadFiles {
+                                                server: server.clone(),
+                                                target: dest.clone(),
+                                            })
+                                        })
+                                        .ok();
+                                    }
+                                };
+                                let upload_folder = {
+                                    let weak = weak.clone();
+                                    let server = server_id.clone();
+                                    let dest = dest.clone();
+                                    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
+                                        weak.update(cx, |_, cx| {
+                                            cx.emit(RemoteHostEvent::UploadFolder {
+                                                server: server.clone(),
+                                                target: dest.clone(),
+                                            })
+                                        })
+                                        .ok();
+                                    }
+                                };
+                                let sync_with_local = {
+                                    let weak = weak.clone();
+                                    let server = server_id.clone();
+                                    let path = entry_for_menu.path.clone();
+                                    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
+                                        weak.update(cx, |_, cx| {
+                                            cx.emit(RemoteHostEvent::SyncWithLocal {
+                                                server: server.clone(),
+                                                path: path.clone(),
+                                            })
+                                        })
+                                        .ok();
+                                    }
+                                };
+                                let download_to = {
+                                    let weak = weak.clone();
+                                    let server = server_id.clone();
+                                    let path = entry_for_menu.path.clone();
+                                    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
+                                        weak.update(cx, |_, cx| {
+                                            cx.emit(RemoteHostEvent::DownloadInto {
+                                                server: server.clone(),
+                                                paths: vec![path.clone()],
+                                            })
+                                        })
+                                        .ok();
+                                    }
+                                };
+                                let refresh = {
+                                    let weak = weak.clone();
+                                    let server = server_id.clone();
+                                    let path = entry_for_menu.path.clone();
+                                    let is_dir = entry_for_menu.is_dir;
+                                    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
+                                        weak.update(cx, |pane, cx| {
+                                            if is_dir {
+                                                pane.fetch_entries(&server, path.clone(), cx);
+                                            } else {
+                                                pane.reload(cx);
+                                            }
+                                        })
+                                        .ok();
+                                    }
+                                };
+                                menu = menu
+                                    .item(
+                                        PopupMenuItem::new(tx.tx("Upload Files…", &[]).to_string())
+                                            .on_click(upload_files),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new(tx.tx("Upload Folder…", &[]).to_string())
+                                            .on_click(upload_folder),
+                                    )
+                                    .separator()
+                                    .item(
+                                        PopupMenuItem::new(tx.tx("Sync with Local…", &[]).to_string())
+                                            .on_click(sync_with_local),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new(tx.tx("Download to…", &[]).to_string())
+                                            .on_click(download_to),
+                                    )
+                                    .separator()
+                                    .item(PopupMenuItem::new(tx.tx("Refresh", &[]).to_string()).on_click(refresh));
+                                menu
+                            }
+                        };
+                        tree.push(self.row_with_menu(
                             &id,
                             &entry.name,
                             &entry.path,
@@ -266,6 +442,7 @@ impl Render for RemoteHostPane {
                                     }
                                 },
                             ),
+                            Some(Box::new(menu)),
                             cx,
                         ));
                     }
@@ -273,6 +450,11 @@ impl Render for RemoteHostPane {
             }
         }
         let refresh_label = t.tx("Refresh", &[]).to_string();
+        // The toolbar's Sync with Local… (RemoteHostView.tsx:231-236):
+        // the selection, else the server's root; the row stays hidden
+        // until a root is loaded (toolbarSyncMapped).
+        let sync_path = self.sync_path();
+        let sync_label = t.tx("Sync with Local…", &[]).to_string();
         div()
             .id("remote-host-pane")
             .track_focus(&self.focus_handle)
@@ -312,7 +494,37 @@ impl Render for RemoteHostPane {
                                     .font_family(typography.font_ui)
                                     .text_size(px(typography.fs_small)),
                             ),
-                    ),
+                    )
+                    .when_some(sync_path.map(|(server, path)| (server, path)), |el, (server, path)| {
+                        el.child(
+                            div()
+                                .id("remote-host-sync-local")
+                                .role(Role::Button)
+                                .tab_index(0)
+                                .track_focus(&sync_focus_handle)
+                                .aria_label(sync_label.clone())
+                                .flex()
+                                .items_center()
+                                .h(px(24.0))
+                                .px(px(spacing.two))
+                                .rounded(px(radius.control))
+                                .text_color(theme.ink_secondary())
+                                .hover(|s| s.bg(theme.palette.bg_tree_hover).text_color(theme.ink()))
+                                .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                                .on_click(cx.listener(move |this, _e: &gpui_kit::ClickEvent, _window, cx| {
+                                    this.selected = Some((server.clone(), path.clone()));
+                                    cx.emit(RemoteHostEvent::SyncWithLocal {
+                                        server: server.clone(),
+                                        path: path.clone(),
+                                    });
+                                }))
+                                .child(
+                                    Label::new(sync_label)
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_small)),
+                                ),
+                        )
+                    }),
             )
             .when(servers.is_empty(), |el| {
                 let theme = theme.clone();
