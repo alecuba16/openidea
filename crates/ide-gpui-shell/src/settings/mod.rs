@@ -14,10 +14,12 @@ pub mod build_pages;
 pub mod color_scheme_page;
 pub mod dialogs;
 pub mod file_types_page;
+pub mod json_schemas_page;
 pub mod keymap_page;
 pub mod model;
 pub mod plugins_page;
 pub mod scopes_page;
+pub mod spelling_page;
 pub mod system_pages;
 pub mod templates_builtins;
 pub mod templates_pages;
@@ -148,6 +150,12 @@ pub struct SettingsWindow {
     languages_servers_page: Option<gpui_kit::Entity<system_pages::LanguageServersPage>>,
     /// The Vim page entity (VimSettingsPage.tsx).
     vim_page: Option<gpui_kit::Entity<vim_page::VimSettingsPage>>,
+    /// The Spelling page entity (spelling.tsx SpellingPage).
+    spelling_page: Option<gpui_kit::Entity<spelling_page::SpellingPage>>,
+    /// The Natural Languages page entity (spelling.tsx NaturalLanguagesPage).
+    natural_languages_page: Option<gpui_kit::Entity<spelling_page::NaturalLanguagesPage>>,
+    /// The JSON Schema Mappings page entity (JsonSchemasBody.tsx).
+    json_schemas_page: Option<gpui_kit::Entity<json_schemas_page::JsonSchemasPage>>,
     /// The External Tools page entity (tools.tsx ExternalToolsEditor).
     tools_external_tools_page: Option<gpui_kit::Entity<tools_pages::ExternalToolsPage>>,
     /// The SSH Configurations page entity (SshBody.tsx SshConfigsEditor).
@@ -230,6 +238,9 @@ impl SettingsWindow {
             trust_page: None,
             languages_servers_page: None,
             vim_page: None,
+            spelling_page: None,
+            natural_languages_page: None,
+            json_schemas_page: None,
             tools_external_tools_page: None,
             tools_ssh_configs_page: None,
             build_deployment_page: None,
@@ -648,6 +659,33 @@ impl SettingsWindow {
         } else {
             None
         };
+        self.spelling_page = if self.page == PageId::EditorSpelling {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| spelling_page::SpellingPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &spelling_page::SpellingPageEvent, window, cx| {
+                this.commit_spelling_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.natural_languages_page = if self.page == PageId::EditorNaturalLanguages {
+            Some(cx.new(|cx| spelling_page::NaturalLanguagesPage::new(window, cx)))
+        } else {
+            None
+        };
+        self.json_schemas_page = if self.page == PageId::JsonSchemas {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| json_schemas_page::JsonSchemasPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &json_schemas_page::JsonSchemasPageEvent, window, cx| {
+                this.commit_json_schemas_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
         self.rows = active_page_rows(self.page)
             .iter()
             .map(|row| {
@@ -760,6 +798,83 @@ impl SettingsWindow {
                     page.update(cx, |page, cx| page.settings_updated(settings, cx));
                 }
                 if let Some(page) = this.scopes_page.clone() {
+                    let settings = this.settings.clone();
+                    page.update(cx, |page, cx| page.settings_updated(settings, window, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Persists a Spelling page commit (spelling.tsx's useSetting scopes):
+    /// `spelling.projectWords` at Project scope, `spelling.ideWords`,
+    /// `spelling.customDictionaries` and `spelling.defaultDictionary` at
+    /// Global scope (ide-core inspection_settings.rs SpellingSettings).
+    /// Persists a Spelling page commit (spelling.tsx's useSetting scopes):
+    /// `spelling.projectWords` at Project scope, `spelling.ideWords`,
+    /// `spelling.customDictionaries` and `spelling.defaultDictionary` at
+    /// Global scope (ide-core inspection_settings.rs SpellingSettings).
+    fn commit_spelling_page(
+        &mut self,
+        event: &spelling_page::SpellingPageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let spelling_page::SpellingPageEvent::Commit(scope, key, raw) = event;
+        let (key, raw, scope) = (key.clone(), raw.clone(), *scope);
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let result = runtime.spawn_blocking(move || settings_set(&host, WindowRegistry::MAIN, scope, key, raw));
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                match outcome {
+                    Ok(settings) => {
+                        this.settings = settings;
+                        this.error = None;
+                        this.footer_error = None;
+                    }
+                    Err(message) => this.error = Some(("spelling", message)),
+                }
+                if let Some(page) = this.spelling_page.clone() {
+                    let settings = this.settings.clone();
+                    page.update(cx, |page, cx| page.settings_updated(settings, window, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Persists a JSON Schema Mappings commit (`jsonSchemas`, Project
+    /// scope per languages.tsx:229): one settings_set writing the whole list.
+    fn commit_json_schemas_page(
+        &mut self,
+        event: &json_schemas_page::JsonSchemasPageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let json_schemas_page::JsonSchemasPageEvent::Commit(key, raw) = event;
+        let (key, raw) = (key.clone(), raw.clone());
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let result =
+            runtime.spawn_blocking(move || settings_set(&host, WindowRegistry::MAIN, SettingsScope::Project, key, raw));
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                match outcome {
+                    Ok(settings) => {
+                        this.settings = settings;
+                        this.error = None;
+                        this.footer_error = None;
+                    }
+                    Err(message) => this.error = Some(("jsonSchemas", message)),
+                }
+                if let Some(page) = this.json_schemas_page.clone() {
                     let settings = this.settings.clone();
                     page.update(cx, |page, cx| page.settings_updated(settings, window, cx));
                 }
@@ -2186,6 +2301,9 @@ impl Render for SettingsWindow {
                                     .children(self.trust_page.iter().cloned())
                                     .children(self.languages_servers_page.iter().cloned())
                                     .children(self.vim_page.iter().cloned())
+                                    .children(self.spelling_page.iter().cloned())
+                                    .children(self.natural_languages_page.iter().cloned())
+                                    .children(self.json_schemas_page.iter().cloned())
                                     .children(self.tools_external_tools_page.iter().cloned())
                                     .children(self.tools_ssh_configs_page.iter().cloned())
                                     .children(self.build_deployment_page.iter().cloned())
@@ -2356,7 +2474,7 @@ mod tests {
             // (locale_key false), the locale commit the other one.
             let theme_rows = active_page_rows(PageId::Appearance);
             let theme_idx = theme_rows.iter().position(|r| r.key == "appearance.theme").unwrap();
-            let rows = active_page_rows(PageId::Behavior);
+            let rows = active_page_rows(PageId::LanguageRegion);
             let idx = rows.iter().position(|r| r.key == "appearance.locale").unwrap();
             locale_idx = idx;
             cx.update_window(window, |_, window, cx| {
@@ -2379,7 +2497,7 @@ mod tests {
         let (window, settings) = opened.clone().expect("window");
         cx.update_window(window, |_, window, cx| {
             settings.update(cx, |settings, cx| {
-                settings.select_page(PageId::Behavior, window, cx);
+                settings.select_page(PageId::LanguageRegion, window, cx);
                 let input = settings.rows[locale_idx].input.clone();
                 input.update(cx, |state, cx| state.set_value("zh".to_string(), window, cx));
                 settings.commit_row(locale_idx, window, cx);

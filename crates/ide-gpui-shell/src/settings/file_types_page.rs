@@ -3,7 +3,9 @@
 //! first (unit-testable without a window), the UI section renders it.
 //!
 //! Two tabs like the reference: Recognized File Types (per-language file
-//! name patterns and hashbangs over `files.fileTypes`) and Ignored Files and
+//! name patterns and hashbangs over `files.fileTypes`, plus builtins.tsx:65's
+//! "Files opened in associated applications" over
+//! `files.associatedApplications`) and Ignored Files and
 //! Folders (`files.ignoredNames`, `files.exclude`). Values persist through
 //! the same `settings_set` route the row pages use, Global scope: both
 //! lists and the file-type map are user-level settings in this port.
@@ -299,6 +301,9 @@ impl FileTypesPage {
                     make(lang.id.clone(), join(&patterns), window, cx);
                     make(format!("{}-hashbangs", lang.id), join(&hashbangs), window, cx);
                 }
+                // builtins.tsx:65 "Files opened in associated applications":
+                // the second section of the Recognized tab.
+                make("files.associatedApplications".into(), join(&snapshot.files.associated_applications), window, cx);
             }
             FileTypesTab::Ignored => {
                 make("files.ignoredNames".into(), join(&snapshot.files.ignored_names), window, cx);
@@ -367,6 +372,11 @@ impl FileTypesPage {
         let text = input.read(cx).value().to_string();
         match self.tab {
             FileTypesTab::Recognized => {
+                if label == "files.associatedApplications" {
+                    let raw = serde_json::Value::from(lines(&text));
+                    cx.emit(FileTypesPageEvent::Commit("files.associatedApplications".into(), raw.to_string()));
+                    return;
+                }
                 let Some(lang) = self.selected_language() else { return };
                 let raw = if label.ends_with("-hashbangs") {
                     let assoc = set_hashbangs(&self.settings.files.file_types, &lang.id, &lines(&text));
@@ -397,6 +407,10 @@ impl FileTypesPage {
         let typography = crate::theme::IslandsTheme::TYPOGRAPHY;
         let (label, input) = &self.fields[idx];
         let (title, hint) = match self.tab {
+            FileTypesTab::Recognized if label == "files.associatedApplications" => (
+                "File name patterns",
+                "Files matching these patterns open in their system application instead of an editor.",
+            ),
             FileTypesTab::Recognized if label.ends_with("-hashbangs") => {
                 ("Hashbang patterns", "Interpreters run by a #! first line, e.g. node for #!/usr/bin/env node.")
             }
