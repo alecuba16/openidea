@@ -65,6 +65,7 @@ use ide_lsp::types::{
     CodeAction, HierarchyChoice, HierarchyMembers, HierarchyRefactoring, MethodSignature, MoveInfo, ProblemSeverity,
     RefactoringProblem, ServerRefactored,
 };
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const PANEL_WIDTH: f32 = 520.0;
@@ -3209,6 +3210,214 @@ impl Render for ExtractInterfaceDialog {
 // name + type); plain handle ids keep it honest without a second lookup.
 
 // ---------------------------------------------------------------------------
+// Rename file dialog (FileRefactorDialogs.tsx RenameDialog:185).
+
+/// The ⋯ menu's Rename File… overlay (project.rename on a tab's file): the
+/// TS dialog's slice on fs_rename (ide-host ops/fs.rs:424), the name
+/// without the extension selected (FileRefactorDialogs.tsx:196-199), and
+/// on apply the shell retargets tabs pointing at the old path.
+pub struct RenameFileDialog {
+    host: Arc<ide_host::Host>,
+    runtime: tokio::runtime::Handle,
+    from: PathBuf,
+    current_name: String,
+    input: Entity<InputState>,
+    notice: Option<String>,
+    focus_handle: FocusHandle,
+    close_focus_handle: FocusHandle,
+    _task: Option<Task<()>>,
+}
+
+/// Rename File's own resolution: the renamed pair on success (the shell
+/// retargets tabs), the failure message, plain cancel.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RenameFileEvent {
+    Done { from: PathBuf, to: PathBuf },
+    Failed(String),
+    Cancelled,
+}
+
+/// A rename's stem (splitExtension's :0 slice, FileRefactorDialogs.tsx:197).
+fn name_stem(name: &str) -> &str {
+    match name.rfind('.') {
+        Some(at) if at > 0 => &name[..at],
+        _ => name,
+    }
+}
+
+impl EventEmitter<RenameFileEvent> for RenameFileDialog {}
+
+impl RenameFileDialog {
+    /// `from` is the file being renamed; the dialog renames on disk and
+    /// the shell's Done arm retargets the tabs (main.rs).
+    pub fn new(
+        host: Arc<ide_host::Host>,
+        runtime: tokio::runtime::Handle,
+        from: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let current_name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(current_name.clone(), window, cx);
+            state
+        });
+        cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        Self {
+            host,
+            runtime,
+            from,
+            current_name,
+            input,
+            notice: None,
+            focus_handle: cx.focus_handle(),
+            close_focus_handle: tabbable(cx),
+            _task: None,
+        }
+    }
+
+    pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let stem_len = name_stem(&self.current_name).len();
+        self.input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            let len = state.value().len();
+            state.set_selected_range(0..stem_len.min(len), cx);
+        });
+    }
+
+    fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self._task.is_some() {
+            return;
+        }
+        let name = self.input.read(cx).value().trim().to_string();
+        // validateName's slice (paths.ts:153-157): empty, NUL, '/'.
+        if name.is_empty() {
+            self.notice = Some(text_catalogs(cx).tx("Name cannot be empty", &[]).to_string());
+            cx.notify();
+            return;
+        }
+        if name == self.current_name {
+            cx.emit(RenameFileEvent::Cancelled);
+            return;
+        }
+        if name.contains('\u{0}') {
+            self.notice = Some(text_catalogs(cx).tx("Name contains an invalid character", &[]).to_string());
+            cx.notify();
+            return;
+        }
+        if name.contains('/') {
+            self.notice = Some(text_catalogs(cx).tx("Name cannot contain '/'", &[]).to_string());
+            cx.notify();
+            return;
+        }
+        let parent = self.from.parent().map(Path::to_path_buf).unwrap_or_default();
+        let to = parent.join(&name);
+        let from = self.from.clone();
+        let done_to = to.clone();
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let renamed = runtime
+                .spawn(async move { ide_host::ops::fs::fs_rename(&host, WindowRegistry::MAIN, from, to).await })
+                .await
+                .map_err(|e| e.to_string());
+            let _ = this.update(cx, |dialog: &mut Self, cx| {
+                dialog._task = None;
+                match renamed {
+                    Ok(Ok(())) => cx.emit(RenameFileEvent::Done { from: dialog.from.clone(), to: done_to }),
+                    Ok(Err(e)) => cx.emit(RenameFileEvent::Failed(e.to_string())),
+                    Err(e) => cx.emit(RenameFileEvent::Failed(e)),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}
+
+impl Render for RenameFileDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = text_catalogs(cx).tx("Rename", &[]).to_string();
+        let prompt = text_catalogs(cx)
+            .tx("Rename file '{current}' and its usages to:", &[("current", self.current_name.as_str())])
+            .to_string();
+        let refactor_label = text_catalogs(cx).tx("Refactor", &[]).to_string();
+        let cancel_label = text_catalogs(cx).tx("Cancel", &[]).to_string();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
+
+        let input_wrap = div()
+            .id("rename-file-input-wrap")
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "enter" {
+                    cx.stop_propagation();
+                    this.submit(window, cx);
+                }
+            }))
+            .child(
+                Input::new(&self.input)
+                    .h(px(INPUT_HEIGHT))
+                    .bordered(true)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui)),
+            );
+
+        let mut body = div()
+            .id("rename-file-body")
+            .flex()
+            .flex_col()
+            .gap(px(IslandsTheme::SPACING.one))
+            .p(px(IslandsTheme::SPACING.two))
+            .child(
+                Label::new(prompt)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink()),
+            );
+        if let Some(notice) = &self.notice {
+            body = body.child(
+                div().id("rename-file-notice").child(
+                    Label::new(notice.clone())
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.danger()),
+                ),
+            );
+        }
+        body = body.child(input_wrap);
+
+        let busy = self._task.is_some();
+        let ok = dialog_button("rename-file-ok", refactor_label, true, busy, tabbable(cx), cx)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.submit(window, cx)));
+        let cancel = dialog_button("rename-file-cancel", cancel_label, false, false, tabbable(cx), cx)
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(RenameFileEvent::Cancelled)));
+
+        let frame = chrome(
+            DialogChrome {
+                title: title.into(),
+                focus: &self.focus_handle,
+                close_focus: self.close_focus_handle.clone(),
+                body: body.into_any_element(),
+                footer: vec![cancel.into_any_element(), ok.into_any_element()],
+                width: PANEL_WIDTH,
+            },
+            cx,
+        );
+        div()
+            .id("rename-file-wrap")
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    cx.emit(RenameFileEvent::Cancelled);
+                }
+            }))
+            .size_full()
+            .child(frame)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The shell's single overlay slot: one root entity renders whichever
 // dialog is up (main.rs mounts one Option<Entity<RefactorDialog>>,
 // like goto_dialog but polymorphic across the family).
@@ -3218,6 +3427,7 @@ impl Render for ExtractInterfaceDialog {
 pub enum RefactorDialogKind {
     This(Entity<RefactorThisPopup>),
     Rename(Entity<RenameDialog>),
+    RenameFile(Entity<RenameFileDialog>),
     Extract(Entity<ExtractRefactorDialog>),
     Signature(Entity<ChangeSignatureDialog>),
     SafeDelete(Entity<SafeDeleteDialog>),
@@ -3246,6 +3456,9 @@ impl RefactorDialog {
                 dialog.update(cx, |dialog, cx| dialog.focus_list(window, cx));
             }
             RefactorDialogKind::Rename(dialog) => {
+                dialog.update(cx, |dialog, cx| dialog.focus_input(window, cx));
+            }
+            RefactorDialogKind::RenameFile(dialog) => {
                 dialog.update(cx, |dialog, cx| dialog.focus_input(window, cx));
             }
             RefactorDialogKind::Extract(dialog) => {
@@ -3280,6 +3493,7 @@ impl Render for RefactorDialog {
         let kind: AnyElement = match &self.kind {
             RefactorDialogKind::This(dialog) => dialog.clone().into_any_element(),
             RefactorDialogKind::Rename(dialog) => dialog.clone().into_any_element(),
+            RefactorDialogKind::RenameFile(dialog) => dialog.clone().into_any_element(),
             RefactorDialogKind::Extract(dialog) => dialog.clone().into_any_element(),
             RefactorDialogKind::Signature(dialog) => dialog.clone().into_any_element(),
             RefactorDialogKind::SafeDelete(dialog) => dialog.clone().into_any_element(),

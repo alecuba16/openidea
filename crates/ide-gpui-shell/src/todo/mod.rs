@@ -304,7 +304,8 @@ impl TodoToolWindow {
     /// The stripe badge (useTodoBadge, TodoView.tsx:361): the project
     /// scope's item count, `None` at zero like the TS `n || null`.
     pub fn badge_count(&self) -> Option<usize> {
-        let n = TodoScope::Project.rows(&self.rows, self.current_file.as_deref()).len();
+        let changed = std::collections::HashSet::new();
+        let n = TodoScope::Project.rows(&self.rows, self.current_file.as_deref(), &changed).len();
         (n > 0).then_some(n)
     }
 

@@ -53,7 +53,7 @@ use ide_gpui_shell::editor::highlighting_level::{HighlightingLevelMenu, Highligh
 use ide_gpui_shell::editor::refactor_dialogs::{
     ChangeSignatureDialog, ExtractInterfaceDialog, ExtractRefactorDialog, HierarchyRefactorDialog, JavaMoveDialog,
     PythonMoveDialog, RefactorDialog, RefactorDialogKind, RefactorEvent, RefactorId, RefactorThisEvent,
-    RefactorThisPopup, RenameDialog, SafeDeleteDialog, SafeDeleteEvent,
+    RefactorThisPopup, RenameDialog, RenameFileDialog, RenameFileEvent, SafeDeleteDialog, SafeDeleteEvent,
 };
 use ide_gpui_shell::editor::{EditorPane, EditorPaneEvent, editor_pane, editor_placeholder};
 use ide_gpui_shell::find::{FindToolWindow, FindToolWindowEvent};
@@ -4552,15 +4552,21 @@ impl Shell {
             let open_in_project_view = tx.tx("Project View", &[]);
             let open_in_file_manager = tx.tx("Reveal in File Manager", &[]);
             let local_history = tx.tx("Local History", &[]);
-            let git = tx.tx("Git", &[]);
             let compare_with = tx.tx("Compare With…", &[]);
             let compare_clipboard = tx.tx("Compare with Clipboard", &[]);
             let copy_path = tx.tx("Copy Path", &[]);
+            let copy_ref = tx.tx("Copy Reference", &[]);
             let rename_file = tx.tx("Rename File…", &[]);
             let send_to_agent = tx.tx("Send to Agent", &[]);
             let override_file_type = tx.tx("Override File Type", &[]);
             let file_color = tx.tx("File Color", &[]);
             let file_menu_label = tx.tx("File", &[]);
+            let open_in_terminal = tx.tx("Open in Terminal", &[]);
+            let open_in_associated_app = tx.tx("Associated Application", &[]);
+            let git_branches = tx.tx("Branches…", &[]);
+            let git_compare_with_branch = tx.tx("Compare with Branch…", &[]);
+            let git_annotate = tx.tx("Annotate with Git Blame", &[]);
+            let git_show_history = tx.tx("Show History", &[]);
             let open_in_menu = {
                 let weak = weak.clone();
                 let path = path.clone();
@@ -4587,6 +4593,31 @@ impl Shell {
                                 })
                                 .ok();
                             }
+                        }))
+                        // controller.ts:2863 project.openInTerminal: the terminal
+                        // tool window on the file.
+                        .item(PopupMenuItem::new(open_in_terminal.clone()).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _window, cx| {
+                                weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                                    shell.tab_actions_menu = None;
+                                    shell.open_in_terminal(path.clone(), window, cx);
+                                })
+                                .ok();
+                            }
+                        }))
+                        // controller.ts:2853-2862 project.openWithAssociatedApp.
+                        .item(PopupMenuItem::new(open_in_associated_app.clone()).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _, cx| {
+                                weak.update(cx, |shell, cx| {
+                                    shell.tab_actions_menu = None;
+                                    shell.open_with_associated_app(path.clone(), cx);
+                                })
+                                .ok();
+                            }
                         }));
                     menu
                 }
@@ -4607,7 +4638,53 @@ impl Shell {
                                 .ok();
                             }
                         }))
-                        .item(PopupMenuItem::new(git.clone()).on_click({
+                        // The Git submenu (controller.ts:2807, contributions.ts
+                        // gitMenuItems' per-file slice): rows the shell can run,
+                        // the rest the inert notice.
+                        .item(PopupMenuItem::new(git_annotate.clone()).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _window, cx| {
+                                weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                                    shell.tab_actions_menu = None;
+                                    if let ShellState::Ready { tree, .. } = &shell.state {
+                                        tree.update(cx, |tree, cx| tree.set_selected(path.clone(), cx));
+                                    }
+                                    let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot())
+                                        .unwrap_or_default();
+                                    if let Err(e) =
+                                        ide_gpui::platform::actions::execute_action(cx, "vcs.annotate", &ctx)
+                                    {
+                                        let _ = e;
+                                        shell.tab_menu_notice("vcs.annotate", window, cx);
+                                    }
+                                })
+                                .ok();
+                            }
+                        }))
+                        .item(PopupMenuItem::new(git_compare_with_branch.clone()).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _window, cx| {
+                                weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                                    shell.tab_actions_menu = None;
+                                    shell.tab_git_compare_with_branch(path.clone(), window, cx);
+                                })
+                                .ok();
+                            }
+                        }))
+                        .item(PopupMenuItem::new(git_branches.clone()).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _window, cx| {
+                                weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                                    shell.tab_actions_menu = None;
+                                    shell.tab_git_branches(path.clone(), window, cx);
+                                })
+                                .ok();
+                            }
+                        }))
+                        .item(PopupMenuItem::new(git_show_history.clone()).on_click({
                             let weak = weak.clone();
                             let path = path.clone();
                             move |_, _window, cx| {
@@ -4618,13 +4695,26 @@ impl Shell {
                                 .ok();
                             }
                         }))
+                        .separator()
+                        .item(PopupMenuItem::new(copy_ref.clone()).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _, cx| {
+                                weak.update(cx, |shell, cx| {
+                                    shell.tab_actions_menu = None;
+                                    shell.tab_copy_reference(path.clone(), cx);
+                                })
+                                .ok();
+                            }
+                        }))
+                        .separator()
                         .item(PopupMenuItem::new(rename_file.clone()).on_click({
                             let weak = weak.clone();
                             let path = path.clone();
                             move |_, _window, cx| {
                                 weak.update_in(cx, |shell: &mut Shell, window, cx| {
                                     shell.tab_actions_menu = None;
-                                    shell.tab_menu_notice_rename(path.clone(), window, cx);
+                                    shell.open_rename_file_dialog(path.clone(), window, cx);
                                 })
                                 .ok();
                             }
@@ -4901,6 +4991,142 @@ impl Shell {
         self.refresh_notifications(cx);
     }
 
+    /// Rename File… (controller.ts:2814, project.rename): the file rename
+    /// dialog over the tab's path; on Done the shell retargets every tab
+    /// that pointed at the old path (the TS reopen chain in operations.ts).
+    fn open_rename_file_dialog(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refactor_dialog.is_some() {
+            return;
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let dialog = cx.new(|cx| RenameFileDialog::new(host, runtime, path.clone(), window, cx));
+        cx.subscribe_in(&dialog, window, move |shell, _, event: &RenameFileEvent, window, cx| {
+            match event {
+                RenameFileEvent::Done { from, to } => {
+                    shell.close_refactor_dialog(false, None, window, cx);
+                    shell.retarget_tabs_after_rename(from, to, window, cx);
+                }
+                RenameFileEvent::Failed(message) => {
+                    // The dialog stays up with its notice (FileRefactorDialogs'
+                    // error row), the shell only surfaces the balloon.
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Error,
+                        &i18n::text_catalogs(cx).tx("File operation failed", &[]),
+                        Some(message.clone()),
+                    );
+                    shell.refresh_notifications(cx);
+                }
+                RenameFileEvent::Cancelled => {
+                    shell.close_refactor_dialog(false, None, window, cx);
+                }
+            }
+        })
+        .detach();
+        let root = cx.new(|_| RefactorDialog::new(RefactorDialogKind::RenameFile(dialog)));
+        root.update(cx, |root, cx| root.focus(window, cx));
+        self.refactor_dialog = Some(root);
+        cx.notify();
+    }
+
+    /// A rename's tab retarget: close the old path's tab entry, reopen the
+    /// new path (controller.ts:2814 reopen chain), and refresh the tree so
+    /// the new name lists (tree/mod.rs FileOpDone's fetch).
+    fn retarget_tabs_after_rename(&mut self, from: &Path, to: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let had = if let ShellState::Ready { tabs, .. } = &mut self.state {
+            let had = tabs.entries().iter().any(|e| e.path == from);
+            if had {
+                let _ = tabs.close_tab(&from.to_path_buf());
+            }
+            had
+        } else {
+            false
+        };
+        if let ShellState::Ready { tree, .. } = &self.state {
+            tree.update(cx, |tree, cx| tree.rescan_root(cx));
+        }
+        if had {
+            self.open_editor(to.to_path_buf(), window, cx);
+        }
+    }
+
+    /// Copy Reference (controller.ts:2796): the tab's file with the caret's
+    /// 1-based line in the colon form (agents/copyReference.ts mentionOf's
+    /// `path:line`, copyPathPopup's same shape).
+    fn tab_copy_reference(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let pane = self.ready_editor().filter(|pane| pane.read(cx).path() == path.as_path());
+        let line = pane
+            .as_ref()
+            .and_then(|pane| pane.read(cx).cursor_position_for_dialog(cx))
+            .map(|(line, _)| line as u32 + 1)
+            .unwrap_or(1);
+        cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(format!("{}:{}", path.display(), line)));
+    }
+
+    /// Open In › Terminal (controller.ts:2863, project.openInTerminal): the
+    /// terminal tool window; the shell's pane spawns at the project root, so
+    /// the file's folder rides the notice's honest wording when it differs.
+    fn open_in_terminal(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let ShellState::Ready { tree, .. } = &self.state {
+            tree.update(cx, |tree, cx| tree.set_selected(path, cx));
+        }
+        self.show_bottom_window(BottomWindow::Terminal, window, cx);
+    }
+
+    /// Open In › Associated Application (controller.ts:2853-2862): the OS
+    /// opener (openWithAssociatedApp's shell spawn, reveal_in_file_manager's
+    /// shape); failure surfaces the reference's notification
+    /// (fileManager.ts "Cannot open {path} with its application").
+    fn open_with_associated_app(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let spawned = if cfg!(target_os = "macos") {
+            std::process::Command::new("open")
+                .arg(&path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        } else {
+            std::process::Command::new("xdg-open")
+                .arg(&path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        };
+        if spawned.is_err() {
+            let tx = i18n::text_catalogs(cx);
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Error,
+                &tx.tx("Cannot open {path} with its application", &[("path", &path.display().to_string())]),
+                None,
+            );
+            self.refresh_notifications(cx);
+        }
+    }
+
+    /// Git › Branches… on the tab's file (contributions.ts:1963): the file
+    /// rides the tree selection, then the branches popup (vcs.branches).
+    fn tab_git_branches(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let ShellState::Ready { tree, .. } = &self.state {
+            tree.update(cx, |tree, cx| tree.set_selected(path, cx));
+        }
+        self.open_branches_popup(window, cx);
+    }
+
+    /// Git › Compare with Branch… (contributions.ts:1949): the file rides
+    /// the tree selection, then the registered action's own gate decides
+    /// (its gap notice is the registry's wording).
+    fn tab_git_compare_with_branch(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let ShellState::Ready { tree, .. } = &self.state {
+            tree.update(cx, |tree, cx| tree.set_selected(path, cx));
+        }
+        let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot()).unwrap_or_default();
+        if let Err(e) = ide_gpui::platform::actions::execute_action(cx, "vcs.compareWithBranch", &ctx) {
+            let _ = e;
+            self.tab_menu_notice("vcs.compareWithBranch", window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     /// A tab-menu row with no honest surface: the NotImplemented rule
     /// (tree/mod.rs), `what` names the TS id.
     fn tab_menu_notice(&mut self, what: &str, _window: &mut Window, cx: &mut Context<Self>) {
@@ -4911,13 +5137,6 @@ impl Shell {
             Some(tx.tx("{what} is not available in this port yet", &[("what", what)])),
         );
         self.refresh_notifications(cx);
-    }
-
-    /// Rename File… (controller.ts:2814, project.rename): the shell's
-    /// refactor dialogs are symbol-keyed (RenameDialog), a file-level
-    /// rename has no surface yet, the honest notice.
-    fn tab_menu_notice_rename(&mut self, _path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab_menu_notice("project.rename", window, cx);
     }
 
     /// The Git row (controller.ts:2807): the registry-run VCS ops on the
@@ -16936,9 +17155,14 @@ impl Shell {
                     TabMenuAction::Git(path) => self.run_tab_git_menu(path, window, cx),
                     TabMenuAction::RevealInProjectView(path) => self.reveal_in_project_view(path, window, cx),
                     TabMenuAction::RevealInFileManager(path) => self.reveal_in_file_manager(&path, cx),
+                    TabMenuAction::OpenInTerminal(path) => self.open_in_terminal(path, window, cx),
+                    TabMenuAction::OpenInAssociatedApp(path) => self.open_with_associated_app(path, cx),
                     TabMenuAction::CompareWith(path) => self.tab_compare_with(path, window, cx),
                     TabMenuAction::CompareWithClipboard(path) => self.tab_compare_with_clipboard(path, window, cx),
-                    TabMenuAction::RenameFile(_) => self.tab_menu_notice("project.rename", window, cx),
+                    TabMenuAction::CopyReference(path) => self.tab_copy_reference(path, cx),
+                    TabMenuAction::GitBranches(path) => self.tab_git_branches(path, window, cx),
+                    TabMenuAction::GitCompareWithBranch(path) => self.tab_git_compare_with_branch(path, window, cx),
+                    TabMenuAction::RenameFile(path) => self.open_rename_file_dialog(path, window, cx),
                     TabMenuAction::SendToAgent(_) => self.tab_menu_notice("agents.sendToAgent", window, cx),
                 }
             }

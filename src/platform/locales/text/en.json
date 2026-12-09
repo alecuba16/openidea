@@ -7875,5 +7875,10 @@
   "Actions": "Actions",
   "Edit…": "Edit…",
   "Pin": "Pin",
-  "Unpin": "Unpin"
+  "Unpin": "Unpin",
+  "Open in Terminal": "Open in Terminal",
+  "Rename file '{current}' and its usages to:": "Rename file '{current}' and its usages to:",
+  "Name cannot be empty": "Name cannot be empty",
+  "Name contains an invalid character": "Name contains an invalid character",
+  "Name cannot contain '/'": "Name cannot contain '/'"
 }
