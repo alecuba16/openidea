@@ -10,11 +10,13 @@
 //! shell (main.rs) swaps the whole-app theme on it. The overlay itself keeps
 //! showing the committed value, which is its own honest preview.
 
+pub mod build_pages;
 pub mod dialogs;
 pub mod file_types_page;
 pub mod keymap_page;
 pub mod model;
 pub mod scopes_page;
+pub mod vcs_pages;
 
 use crate::tabbable;
 use crate::theme::IslandsTheme;
@@ -92,6 +94,16 @@ pub struct SettingsWindow {
     /// The Scopes page entity, mounted while that page is selected
     /// (scopes.ts:26, ScopesBody.tsx ScopesEditor).
     scopes_page: Option<gpui_kit::Entity<scopes_page::ScopesPage>>,
+    /// The Toolchains page entity (toolchains.tsx ToolchainsBody).
+    build_toolchains_page: Option<gpui_kit::Entity<build_pages::ToolchainsPage>>,
+    /// The CMake page entity (cmake.tsx).
+    build_cmake_page: Option<gpui_kit::Entity<build_pages::CMakePage>>,
+    /// The Run Targets page entity (RunTargetsBody.tsx).
+    build_run_targets_page: Option<gpui_kit::Entity<build_pages::RunTargetsPage>>,
+    /// The Issue Navigation page entity (vcs.tsx IssueTable).
+    vcs_issue_navigation_page: Option<gpui_kit::Entity<vcs_pages::IssueNavigationPage>>,
+    /// The Directory Mappings page entity (vcs.tsx MappingsTable).
+    vcs_mappings_page: Option<gpui_kit::Entity<vcs_pages::MappingsPage>>,
     focus_handle: FocusHandle,
     close_focus_handle: FocusHandle,
     /// The search field's input state (SettingsDialog.tsx:335 SearchField,
@@ -146,6 +158,11 @@ impl SettingsWindow {
             plugins_page: None,
             file_colors_page: None,
             scopes_page: None,
+            build_toolchains_page: None,
+            build_cmake_page: None,
+            build_run_targets_page: None,
+            vcs_issue_navigation_page: None,
+            vcs_mappings_page: None,
             focus_handle: cx.focus_handle(),
             // The close button is a DOM control, a tab stop in the reference
             // (DialogButtons' Cancel, SettingsDialog.tsx:440); the page list
@@ -296,6 +313,68 @@ impl SettingsWindow {
         } else {
             None
         };
+        // The build pages mount their entities the same way. Their commits
+        // ride the window's settings connection; the Toolchains page also
+        // asks the host to detect toolchains, the CMake page to read
+        // CMakePresets.json.
+        self.build_toolchains_page = if self.page == PageId::BuildToolchains {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| build_pages::ToolchainsPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &build_pages::BuildPageEvent, window, cx| {
+                this.commit_build_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.build_cmake_page = if self.page == PageId::BuildCmake {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| build_pages::CMakePage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &build_pages::BuildPageEvent, window, cx| {
+                this.commit_build_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.build_run_targets_page = if self.page == PageId::BuildRunTargets {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| build_pages::RunTargetsPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &build_pages::BuildPageEvent, window, cx| {
+                this.commit_build_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        // The VCS pages mount their entities the same way. Mappings commits
+        // are project-scoped (vcs.tsx projectScope), and its roots refresh
+        // through the host's VCS ops.
+        self.vcs_issue_navigation_page = if self.page == PageId::VcsIssueNavigation {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| vcs_pages::IssueNavigationPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &vcs_pages::VcsPageEvent, window, cx| {
+                this.commit_vcs_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.vcs_mappings_page = if self.page == PageId::VcsMappings {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| vcs_pages::MappingsPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &vcs_pages::VcsPageEvent, window, cx| {
+                this.commit_vcs_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
         self.rows = active_page_rows(self.page)
             .iter()
             .map(|row| {
@@ -416,6 +495,212 @@ impl SettingsWindow {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Persists a build page commit (BuildPageEvent::Commit: `toolchains`,
+    /// `cmake.*` or `runTargets` / `run.defaultTarget`, Global scope) and
+    /// runs the page's side effects: `toolchains_detect` for the Toolchains
+    /// Detect button, `cmake_profiles` for the CMake page's presets.
+    fn commit_build_page(&mut self, event: &build_pages::BuildPageEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            build_pages::BuildPageEvent::Commit(key, raw) => {
+                let key = key.clone();
+                let raw = raw.clone();
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result = runtime
+                    .spawn_blocking(move || settings_set(&host, WindowRegistry::MAIN, SettingsScope::Global, key, raw));
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                        match outcome {
+                            Ok(settings) => {
+                                this.settings = settings;
+                                this.error = None;
+                                this.footer_error = None;
+                            }
+                            Err(message) => this.error = Some(("toolchains", message)),
+                        }
+                        this.refresh_build_pages(window, cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+            }
+            build_pages::BuildPageEvent::DetectToolchains => {
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result =
+                    runtime.spawn_blocking(move || host.runtime.block_on(ide_host::ops::build::toolchains_detect()));
+                cx.spawn_in(window, async move |this, cx| {
+                    let found = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _, cx| {
+                        if let Some(page) = this.build_toolchains_page.clone()
+                            && let Ok(found) = found
+                        {
+                            page.update(cx, |page, cx| page.detection_updated(found, cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            build_pages::BuildPageEvent::RefreshPresets => {
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result = runtime.spawn_blocking(move || {
+                    host.runtime.block_on(ide_host::ops::build::cmake_profiles(&host, WindowRegistry::MAIN))
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let presets = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                        if let Some(page) = this.build_cmake_page.clone() {
+                            let (profiles, error) = match presets {
+                                Ok(list) => (list.profiles, list.presets_error),
+                                Err(message) => (Vec::new(), Some(message)),
+                            };
+                            page.update(cx, |page, cx| page.presets_updated(profiles, error, window, cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Refreshes the mounted build pages after the effective settings come
+    /// back from a commit (the commit-and-refresh contract of `commit_row`).
+    fn refresh_build_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        if let Some(page) = self.build_toolchains_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(settings.clone(), window, cx));
+        }
+        if let Some(page) = self.build_cmake_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(settings.clone(), window, cx));
+        }
+        if let Some(page) = self.build_run_targets_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(settings, window, cx));
+        }
+    }
+
+    /// Persists a VCS page commit (VcsPageEvent::Commit, Project scope per
+    /// vcs.tsx `projectScope: true`), refreshes the detected roots when the
+    /// Mappings page asks, and opens the folder picker for its Add button.
+    fn commit_vcs_page(&mut self, event: &vcs_pages::VcsPageEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            vcs_pages::VcsPageEvent::Commit(key, raw) => {
+                let key = key.clone();
+                let raw = raw.clone();
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result = runtime.spawn_blocking(move || {
+                    settings_set(&host, WindowRegistry::MAIN, SettingsScope::Project, key, raw)
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                        match outcome {
+                            Ok(settings) => {
+                                this.settings = settings;
+                                this.error = None;
+                                this.footer_error = None;
+                            }
+                            Err(message) => this.error = Some(("vcs.mappings", message)),
+                        }
+                        if let Some(page) = this.vcs_issue_navigation_page.clone() {
+                            let settings = this.settings.clone();
+                            page.update(cx, |page, cx| page.settings_updated(settings, window, cx));
+                        }
+                        if let Some(page) = this.vcs_mappings_page.clone() {
+                            let settings = this.settings.clone();
+                            page.update(cx, |page, cx| page.settings_updated(settings, cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+            }
+            vcs_pages::VcsPageEvent::RefreshRoots => {
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result = runtime.spawn_blocking(move || {
+                    let detected = host
+                        .runtime
+                        .block_on(ide_host::ops::vcs::commands::vcs_detected_roots(&host, WindowRegistry::MAIN));
+                    let roots =
+                        host.runtime.block_on(ide_host::ops::vcs::commands::vcs_roots(&host, WindowRegistry::MAIN));
+                    (detected, roots)
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result.await;
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _, cx| {
+                        if let Some(page) = this.vcs_mappings_page.clone() {
+                            // Any project open at all carries its root; the
+                            // detected list distinguishes "host says none"
+                            // from "no project".
+                            let root = this.project_root(cx);
+                            let (detected, registered) = match outcome {
+                                Ok((Ok(detected), Ok(roots))) => (
+                                    Some(
+                                        detected
+                                            .into_iter()
+                                            .map(|p| p.to_string_lossy().into_owned())
+                                            .collect::<Vec<_>>(),
+                                    ),
+                                    roots
+                                        .into_iter()
+                                        .map(|r| {
+                                            let kind = serde_json::to_value(r.kind)
+                                                .ok()
+                                                .and_then(|v| v.as_str().map(str::to_string))
+                                                .unwrap_or_else(|| "git".into());
+                                            (r.root.to_string_lossy().into_owned(), kind)
+                                        })
+                                        .collect::<Vec<_>>(),
+                                ),
+                                _ => (None, Vec::new()),
+                            };
+                            let detected = detected.filter(|_| root.is_some());
+                            page.update(cx, |page, cx| page.roots_updated(root, detected, registered, cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            vcs_pages::VcsPageEvent::PickRoot => {
+                // The Add button picks a folder (vcs.tsx FolderPicker): its
+                // absolute path becomes the mapping key.
+                let root = self.project_root(cx);
+                let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: None,
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let Ok(Ok(Some(paths))) = receiver.await else { return };
+                    let Some(path) = paths.into_iter().next() else { return };
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _, cx| {
+                        let key = vcs_pages::mapping_key(root.as_deref().unwrap_or_default(), &path.to_string_lossy());
+                        if let Some(page) = this.vcs_mappings_page.clone() {
+                            page.update(cx, |page, cx| page.root_picked(key, cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// The open project's root path, if one is.
+    fn project_root(&self, cx: &App) -> Option<String> {
+        let host = ide_gpui::platform::ipc::host(cx);
+        host.project(WindowRegistry::MAIN).ok().map(|p| p.root.to_string_lossy().into_owned())
     }
 
     /// Rebuilds the live dispatcher table from the effective settings
@@ -1002,7 +1287,12 @@ impl Render for SettingsWindow {
                                     .children(self.registry_page.iter().cloned())
                                     .children(self.plugins_page.iter().cloned())
                                     .children(self.file_colors_page.iter().cloned())
-                                    .children(self.scopes_page.iter().cloned()),
+                                    .children(self.scopes_page.iter().cloned())
+                                    .children(self.build_toolchains_page.iter().cloned())
+                                    .children(self.build_cmake_page.iter().cloned())
+                                    .children(self.build_run_targets_page.iter().cloned())
+                                    .children(self.vcs_issue_navigation_page.iter().cloned())
+                                    .children(self.vcs_mappings_page.iter().cloned()),
                             )
                             // Themed scrollbar over the content page, same
                             // global metrics (styles/global.css:280-299).
