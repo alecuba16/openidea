@@ -8539,5 +8539,13 @@
   "Keymap…": "Keymap…",
   "Appearance…": "Appearance…",
   "Terminating": "Terminating",
-  "Open the Containing Folder as a Project": "Open the Containing Folder as a Project"
+  "Open the Containing Folder as a Project": "Open the Containing Folder as a Project",
+  "Commit Checks": "Commit Checks",
+  "Advanced Commit Checks": "Advanced Commit Checks",
+  "Run Git hooks": "Run Git hooks",
+  "Analyze code": "Analyze code",
+  "Check TODO": "Check TODO",
+  "Code analysis": "Code analysis",
+  "Limit body line": "Limit body line",
+  "Wrap when typing reaches right margin": "Wrap when typing reaches right margin"
 }
