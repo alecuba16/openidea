@@ -551,6 +551,16 @@ impl GithubPane {
         self.selected
     }
 
+    /// `githubPrTab` (toolwindow/store.ts:73-74): the pane's active tab
+    /// as the tab-specific shortcut gates read it ("list" or "create");
+    /// "pr" comes from the shell's mounted timeline tab.
+    pub fn pr_tab(&self) -> &'static str {
+        match self.active {
+            GhTabId::List => "list",
+            GhTabId::Create => "create",
+        }
+    }
+
     /// `github.selectOpenedPullRequest` (open.ts:38): the pane selects the PR
     /// whose timeline is the active editor. The shell calls this with the
     /// timeline's number; the row is selected (and scrolled into view by the

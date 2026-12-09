@@ -13460,7 +13460,6 @@
   "Show Log in Explorer": "在资源管理器中显示日志",
   "Show Log in Files": "在文件管理器中显示日志",
   "Quit OpenIDEA": "退出 OpenIDEA",
-  "Replace '{file}' with its content from the revision? Local changes to it are lost.": "用修订中的内容替换“{file}”？对其的本地更改将丢失。",
   "Zig": "Zig",
   "PHP": "PHP",
   "Markdown": "Markdown",
@@ -13499,5 +13498,7 @@
   "SSH configurations are shared by all projects: data source tunnels, deployment servers, run targets and Tools, Start SSH Session connect with them.": "SSH 配置由所有项目共享：数据源隧道、部署服务器、运行目标和工具中的启动 SSH 会话都使用它们连接。",
   "Add Server": "添加服务器",
   "Add Server Group": "添加服务器组",
-  "Names or wildcards separated by ;, e.g. .git;*.pyc. Matching files and folders are never transferred.": "以 ; 分隔的名称或通配符，例如 .git;*.pyc。匹配的文件和文件夹永远不会被传输。"
+  "Names or wildcards separated by ;, e.g. .git;*.pyc. Matching files and folders are never transferred.": "以 ; 分隔的名称或通配符，例如 .git;*.pyc。匹配的文件和文件夹永远不会被传输。",
+  "Settings › Appearance": "设置 › 外观",
+  "{count} changed pixels": "已更改 {count} 个像素"
 }

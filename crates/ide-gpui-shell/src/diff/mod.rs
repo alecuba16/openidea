@@ -7,6 +7,8 @@
 
 pub mod actions;
 pub mod dialogs;
+pub mod directory_compare;
+pub mod image_diff;
 pub mod parser;
 mod split;
 

@@ -6712,6 +6712,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
+ "smallvec",
  "tempfile",
  "tokio",
  "tokio-util",

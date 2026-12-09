@@ -55,6 +55,10 @@ pub struct StatusData {
     /// Live background tasks (workbench.tasks, upsertTask's store);
     /// empty = the widget hides.
     pub tasks: Vec<BackgroundTaskInfo>,
+    /// The macro-recording widget's feed (MacroStatus's dot row,
+    /// macros/index.ts:167); the shell localizes the label before it
+    /// lands here (the bar paints data strings raw).
+    pub macro_recording_label: Option<String>,
     /// The Python interpreter widget's display state
     /// (PythonStatus.tsx's Status); `None` = no Python files and no
     /// configured interpreter, the widget hides like the TS one.
@@ -124,6 +128,7 @@ impl StatusData {
             indent: None,
             tasks: Vec::new(),
             interpreter: None,
+            macro_recording_label: None,
         }
     }
 
@@ -158,6 +163,13 @@ impl StatusData {
     /// The background-tasks widget's feed (workbench.tasks, TaskStatus).
     pub fn with_tasks(mut self, tasks: Vec<BackgroundTaskInfo>) -> Self {
         self.tasks = tasks;
+        self
+    }
+
+    /// The macro-recording widget's feed (MacroStatus, macros/index.ts:167):
+    /// the localized label while a recording is open.
+    pub fn with_macro_recording(mut self, label: Option<String>) -> Self {
+        self.macro_recording_label = label;
         self
     }
 
@@ -249,6 +261,12 @@ pub fn widget_registry() -> Vec<StatusWidget> {
         // data (no Python files, no configured interpreter) like the TS
         // widget's own rule.
         StatusWidget::new("python.interpreter", Some("Python Interpreter"), true, WidgetAlign::Right),
+        // macros.recording (macros/index.ts:167 registerStatusItem, left
+        // priority 4, MacroStatus): the recording dot + label; untitled
+        // in TS, data-fed (hidden when no recording is open). Clicking
+        // stops the recording (the shell wires the row to
+        // macro.stopRecording).
+        StatusWidget::new("macros.recording", None, true, WidgetAlign::Left),
     ]
 }
 
@@ -288,6 +306,10 @@ pub fn widget_text(widget: &StatusWidget, data: &StatusData) -> Option<String> {
         // vim.mode: no engine in the port, the widget stays dark.
         "vim.mode" => None,
         "python.interpreter" => data.interpreter.as_ref().map(|i| i.label.clone()).filter(|l| !l.is_empty()),
+        // MacroStatus (MacrosDialog.tsx:18-33): the localized
+        // "Recording macro…" label while the recorder runs (the shell
+        // tx's it into the data).
+        "macros.recording" => data.macro_recording_label.clone().filter(|l| !l.is_empty()),
         _ => None,
     }
 }
