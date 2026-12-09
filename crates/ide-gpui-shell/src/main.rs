@@ -145,6 +145,9 @@ struct Shell {
     /// Run Anything overlay (RunAnything.tsx), opened with ⌃⌃
     /// (runAnything.show) like the reference's "Ctrl Ctrl" binding.
     run_anything: Option<Entity<RunAnythingOverlay>>,
+    /// The Execute Maven Goal / Execute Gradle Task popup (ExecutePopup.tsx),
+    /// opened by the build tool panes' actions and context-menu rows.
+    execute_popup: Option<Entity<ide_gpui_shell::build_tools::ExecutePopup>>,
     /// The Run/Debug Configurations editor (run.editConfigs,
     /// EditConfigsDialog.tsx), opened over the workbench like
     /// settings_window.
@@ -3287,7 +3290,9 @@ impl Shell {
             "gradle.linkProjects" | "gradle.unlinkProjects" => {
                 self.build_tool_notice("build.linkProjects/unlinkProjects", window, cx)
             }
-            "maven.executeGoal" | "gradle.executeTask" => self.build_tool_notice("build.executeGoal", window, cx),
+            // openExecute (index.ts:95): the Execute popup over the pane's
+            // model and history, no preselected project.
+            "maven.executeGoal" | "gradle.executeTask" => self.open_build_execute(None, window, cx),
             "maven.analyzeDependencies" | "gradle.analyzeDependencies" => {
                 self.build_tool_notice("build.analyzeDependencies", window, cx)
             }
@@ -3343,6 +3348,12 @@ impl Shell {
                 // run.editConfigs routed at the node's saved configuration:
                 // the dialog opens with it selected.
                 self.open_edit_configs_for(Some(id.clone()), window, cx);
+            }
+            ide_gpui_shell::build_tools::BuildToolEvent::ExecuteOpen { project } => {
+                self.open_build_execute(project.clone(), window, cx);
+            }
+            ide_gpui_shell::build_tools::BuildToolEvent::ExecuteRun { line, project } => {
+                self.run_build_execute_line(line.clone(), project.clone(), window, cx);
             }
         }
     }
@@ -8375,6 +8386,86 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// The Execute Maven Goal / Execute Gradle Task popup (openExecute,
+    /// index.ts:95): the pane's model and history, `project` preselected
+    /// when the context-menu row carried one (the pom or gradleProjectKey).
+    /// No model (no pom / build.gradle): the honest notice, like the TS
+    /// popup's empty project list refusing a run.
+    fn open_build_execute(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::build_tools::ExecutePopup;
+        use ide_gpui_shell::build_tools::execute::ExecuteEvent;
+        if self.execute_popup.is_some() {
+            return;
+        }
+        // Both panes answer for their own tool; the opening pane is the
+        // one whose drain arm ran (the action ids are tool-scoped), but
+        // the toolbar of the focused pane routes there too. Prefer the
+        // pane whose model is loaded.
+        let pane = self.maven.clone().filter(|pane| pane.read(cx).execute_model().is_some());
+        let pane = match pane {
+            Some(pane) => Some(pane),
+            None => self.gradle.clone().filter(|pane| pane.read(cx).execute_model().is_some()),
+        };
+        let Some(pane) = pane else {
+            let tx = i18n::text_catalogs(cx);
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Info,
+                &tx.tx("Not available in this port", &[]),
+                Some(tx.tx("{what} is not available in this port yet", &[("what", "build.executeGoal")])),
+            );
+            self.refresh_notifications(cx);
+            return;
+        };
+        let tool = pane.read(cx).tool();
+        let model = pane.read(cx).execute_model();
+        let history = pane.read(cx).execute_history().to_vec();
+        let Some(model) = model else { return };
+        let popup = cx.new(|cx| ExecutePopup::new(tool, model, history, project.as_deref(), window, cx));
+        cx.subscribe_in(&popup, window, |shell, _, event: &ExecuteEvent, window, cx| match event {
+            ExecuteEvent::Run { line, project } => {
+                shell.execute_popup = None;
+                shell.run_build_execute_line(line.clone(), project.clone(), window, cx);
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            ExecuteEvent::Closed => {
+                shell.execute_popup = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        popup.update(cx, |popup, cx| popup.focus_input(window, cx));
+        self.execute_popup = Some(popup);
+        cx.notify();
+    }
+
+    /// executeBuildLine (runAnything.ts:82): the confirmed line runs as a
+    /// temporary configuration through the Run pane (runConfig's "run"
+    /// path, the same route the tree menu's Run rows take), the stripped
+    /// line joins the history (pushHistory).
+    fn run_build_execute_line(&mut self, line: String, project: String, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self
+            .maven
+            .clone()
+            .filter(|pane| pane.read(cx).execute_model().is_some())
+            .or_else(|| self.gradle.clone().filter(|pane| pane.read(cx).execute_model().is_some()));
+        let Some(pane) = pane else { return };
+        let config = pane.update(cx, |pane, _cx| {
+            let config = pane.execute_config(&line, &project);
+            if config.is_some() {
+                pane.push_execute_history(&line);
+            }
+            config
+        });
+        let Some(config) = config else { return };
+        self.drain_build_tool_event(
+            &ide_gpui_shell::build_tools::BuildToolEvent::Launch { config: Box::new(config), debug: false },
+            window,
+            cx,
+        );
     }
 
     /// Opens the Run Anything popup (RunAnything.tsx), with the shell's
@@ -19058,6 +19149,9 @@ impl Render for Shell {
                 self.run_anything.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.execute_popup.clone().map(|popup| div().absolute().top_0().left_0().size_full().child(popup)),
+            )
+            .children(
                 self.edit_configs.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
@@ -19901,6 +19995,7 @@ fn main() {
                         settings_dialog: None,
                         search_everywhere: None,
                         run_anything: None,
+                        execute_popup: None,
                         edit_configs: None,
             run_chooser: None,
             run_chooser_at: gpui_kit::Point { x: gpui_kit::Pixels::ZERO, y: gpui_kit::Pixels::ZERO },
@@ -20838,6 +20933,7 @@ mod tests {
             settings_dialog: None,
             search_everywhere: None,
             run_anything: None,
+            execute_popup: None,
             edit_configs: None,
             run_chooser: None,
             run_chooser_at: gpui_kit::Point { x: gpui_kit::Pixels::ZERO, y: gpui_kit::Pixels::ZERO },
