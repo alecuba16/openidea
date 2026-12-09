@@ -5709,18 +5709,36 @@ fn install_f1_registry(cx: &App) {
         cx,
         hidden_spec_when("http.runRequest", "Run HTTP Request at Caret", "editorTextFocus && editorLangId == http"),
     );
-    // image.* (viewers/index.ts:54-62 image helper): imageViewerFocus
-    // never publishes (no image viewer in the port), the chords pass
-    // through.
+    // image.* (viewers/index.ts:54-62 image helper): the ImagePane exists
+    // (viewers/image.rs) but the imageViewerActive / imageViewerFocus
+    // context keys are not published yet (no viewer tab routing), so the
+    // chords pass through; zoom rows stay inert until the shell mounts
+    // the pane and publishes the keys. toggleChessboard is process-wide
+    // state (ImageViewer.tsx's store) and runs for real.
     for (id, title) in [
         ("image.zoomIn", "Zoom In"),
         ("image.zoomOut", "Zoom Out"),
         ("image.actualSize", "Actual Size"),
         ("image.fitToWindow", "Fit Zoom to Window"),
-        ("image.toggleChessboard", "Show Chessboard"),
     ] {
         register(cx, hidden_spec_gated(id, title, "imageViewerActive", "imageViewerFocus"));
     }
+    register(
+        cx,
+        ActionSpec {
+            id: "image.toggleChessboard".into(),
+            title: "Show Chessboard".into(),
+            when: Some("imageViewerActive".into()),
+            key_when: Some("imageViewerFocus".into()),
+            hidden: true,
+            keywords: vec!["transparency".into(), "background".into()],
+            toggled: Some(Box::new(|| crate::viewers::image::CHESSBOARD.load(std::sync::atomic::Ordering::Relaxed))),
+            run: Some(Box::new(|_| {
+                crate::viewers::image::toggle_chessboard();
+            })),
+            ..Default::default()
+        },
+    );
     // markdown.editorOnly / editorAndPreview / previewOnly (viewers/index.ts:101-107
     // mode helper): the markdown preview split; no preview surface in the
     // port.
@@ -5977,8 +5995,13 @@ fn install_f1_registry(cx: &App) {
             ShellAction::RerunSearchPane(RerunPane::Usages),
         ),
     );
-    // web.openInBrowser (web/index.ts:101): the built-in web server; no
-    // preview server surface in the port.
+    // web.openInBrowser (web/index.ts:101): the built-in web server. The
+    // port has the server and browser launch (viewers/web.rs), but the
+    // action's target is the active editor's path and the port does not
+    // route editor paths through the ActionContext yet, so the run stays
+    // inert; the shell's own browser surfaces (Open In menu) call
+    // `open_in_browser` directly. No preview surface: web.togglePreview
+    // stays unregistered for now (a later slice).
     register(
         cx,
         hidden_spec_gated(

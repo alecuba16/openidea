@@ -40,6 +40,7 @@ ide-github = { path = "../ide-github" }
 ide-analysis = { path = "../ide-analysis" }
 regex.workspace = true
 ide-tools = { path = "../ide-tools" }
+ide-web = { path = "../ide-web" }
 serde.workspace = true
 dunce.workspace = true
 similar = { version = "2.7", default-features = false }
@@ -52,8 +53,10 @@ serde_json.workspace = true
 tracing.workspace = true
 # Image decode for the diff view's image comparison (imageDiff.rs) and
 # uitest dump_png (Window::render_to_image hands back an image::RgbaImage).
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "avif"] }
+base64 = "0.22"
 smallvec = "1"
+parking_lot.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
