@@ -16,14 +16,14 @@ Wave-6 folds three censuses:
 
 | Lane | Worker      | Branch | Scope                                                                                                                   | Status   |
 | ---- | ----------- | ------ | ----------------------------------------------------------------------------------------------------------------------- | -------- |
-| W6-1 | squid       | uiw61  | Maven tool window (reusable build_tools module, W6-2 extends later)                                                     | building |
+| W6-1 | squid       | uiw61  | Maven tool window (reusable build_tools module, W6-2 extends later)                                                     | landed   |
 | W6-2 | swan        | uiw62  | Endpoints tool window (op check first)                                                                                  | building |
-| W6-3 | t-rex       | uiw63  | Structure depth (expand/collapse, View Options, inherited) + stripe badges (99+ cap, setting, chip shape, model wiring) | building |
+| W6-3 | t-rex       | uiw63  | Structure depth (expand/collapse, View Options, inherited) + stripe badges (99+ cap, setting, chip shape, model wiring) | landed   |
 | W6-4 | tiger       | uiw64  | package.json Run/Debug gutters (npmGutter/runGutter port)                                                               | landed   |
-| W6-5 | turkey      | uiw65  | SE scope tabs Classes/Endpoints/Actions + non-project toggle + Right Split/Project Files nuances                        | building |
+| W6-5 | turkey      | uiw65  | SE scope tabs Classes/Endpoints/Actions + non-project toggle + Right Split/Project Files nuances                        | landed   |
 | W6-6 | (staggered) | uiw6a  | Run/debug tabs deepening (per-tab console buffers, memory/disasm, stack-trace tabs)                                     | building |
-| W6-7 | whale       | uiw67  | Strip context menus (terminal Rename Session, Find/Usages per-tab, ConfigChooser row)                                   | building |
-| W6-8 | (staggered) | -      | Editor tab menu completion (Open In rows, Git submenu, Copy Reference, Rename File dialog via fs_rename)                | waiting  |
+| W6-7 | whale       | uiw67  | Strip context menus (terminal Rename Session, Find/Usages per-tab, ConfigChooser row)                                   | landed   |
+| W6-8 | (staggered) | uiw68  | Editor tab menu completion (Open In rows, Git submenu, Copy Reference, Rename File dialog via fs_rename)                | building |
 | W6-9 | turtle      | uiw69  | Tree/TODO/DB bridges (SelectOpened, notices, properties dialog, TODO Changes feed)                                      | landed   |
 
 Stagger rule: W6-6 and W6-8 touch main.rs/editor heavily and wait for the
@@ -41,11 +41,29 @@ W6-8 extends; run/debug deepening waits for W6-4's gutter work).
   Data Source Properties dialog (General subset, db_test/db_save_sources/
   db_set_password), TODO Changes feed off the VcsToolWindow. en.json +6 keys,
   zh SSH/SSL added raw (TS renders it untranslated).
+- W6-1 `a60e1af3e` merged `bfb9fbf3d`: build_tools/mod.rs pane (BuildNode
+  tree, sync stream, settings persistence), ShellAction::BuildToolAction,
+  12 maven.* registry rows, Maven stripe slot, ide-build dep. en.json +21
+  keys (zh pre-existing).
+- W6-3 `60835f9d0` merged `028cc4be7` (+ coordinator `253d06759` union fix):
+  Structure expand/collapse, View Options popup, inherited members;
+  badge machinery (BadgeValue 99+ cap, StripeEntry, bottom_stripe,
+  BottomStripeBadges, five live sources). Union with W6-1's Maven stripe
+  needed a BadgeValue signature reconcile in right_stripe_with_maven/
+  with_build_tools. en.json +9 keys.
+- W6-5 `7fe932449` merged `fecfa2cc0`: SE Classes/Actions scope tabs,
+  non-project toggle, scope chooser, Open In Right Split footer link,
+  Accepted{in_split}/RunAction drain arms. en.json +4 keys.
+- W6-7 `f923f1e33` merged `ed277d00a`: terminal Rename Session + tab menu
+  (Move to Editor disabled honestly), Find/Usages per-tab close/pin menus,
+  ConfigChooser Run/Debug/Pin row menu, NewTab toggle. en.json +3 keys
+  (Edit…, Pin, Unpin; zh pre-existing from TS catalog).
 
 ## Locale ledger
 
 Base at dispatch: EN 7820, ZH 13384 (verified at af9ce9c65 after dedupe).
 At 1727b2a97: EN 7841, ZH 13387, 0 duplicate keys in both files.
+At ed277d00a (after W6-1/3/5/7 batch): EN 7879, ZH 13387, 0 dups.
 Unions on merge; dedupe check after every landing (the c89005180 precedent:
 keep effective last-wins values).
 
