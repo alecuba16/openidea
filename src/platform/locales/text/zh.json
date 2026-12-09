@@ -13459,5 +13459,14 @@
   "Show Log in Finder": "在 Finder 中显示日志",
   "Show Log in Explorer": "在资源管理器中显示日志",
   "Show Log in Files": "在文件管理器中显示日志",
-  "Quit OpenIDEA": "退出 OpenIDEA"
+  "Quit OpenIDEA": "退出 OpenIDEA",
+  "Replace '{file}' with its content from the revision? Local changes to it are lost.": "用修订中的内容替换“{file}”？对其的本地更改将丢失。",
+  "Zig": "Zig",
+  "PHP": "PHP",
+  "Markdown": "Markdown",
+  "Prettier": "Prettier",
+  "oxfmt": "oxfmt",
+  "Biome": "Biome",
+  "dprint": "dprint",
+  "Ruff": "Ruff"
 }
