@@ -793,6 +793,9 @@ pub struct RenameDialog {
     doc: DocId,
     pos: Pos,
     old_name: String,
+    /// The document's language, "python" gates the pytest fixture
+    /// rename (pytest/index.ts:127).
+    language: String,
     input: Entity<InputState>,
     /// The computed edit awaiting the user's confirm (needsPreview).
     pending: Option<PendingEdit>,
@@ -820,6 +823,7 @@ impl RenameDialog {
         doc: DocId,
         pos: Pos,
         old_name: String,
+        language: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -835,6 +839,7 @@ impl RenameDialog {
             doc,
             pos,
             old_name,
+            language,
             input,
             pending: None,
             notice: None,
@@ -858,6 +863,17 @@ impl RenameDialog {
         }
         let new_name = self.input.read(cx).value().trim().to_string();
         if new_name.is_empty() || new_name == self.old_name {
+            return;
+        }
+        // pytest/index.ts:124 fixtureRename: a Python caret naming a
+        // fixture renames through `nav_pytest_fixture_rename`; a clash
+        // refuses the name. GAP (index.ts:143-154): when the fixture
+        // names its function, the reference also renames the function's
+        // Python references through lspRename and merges the edits
+        // (mergeEdits); the dialog applies the fixture rename only.
+        // merge_edits (language_features.rs) is the ready merge.
+        if self.language == "python" {
+            self.submit_fixture_rename(new_name, window, cx);
             return;
         }
         let host = self.host.clone();
@@ -891,6 +907,90 @@ impl RenameDialog {
                     }
                     Ok(Err(e)) => dialog.notice = Some(e.to_string()),
                     Err(e) => dialog.notice = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// pytest/index.ts:134-158 `edit`: the fixture rename through
+    /// `nav_pytest_fixture_rename`; the clash and a refused name surface
+    /// as the dialog's notice (the reference throws, the dialog shows the
+    /// message).
+    fn submit_fixture_rename(&mut self, new_name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self._task.is_some() {
+            return;
+        }
+        if !crate::language_features::valid_fixture_name(&new_name) {
+            // index.ts:135.
+            let catalogs = text_catalogs(cx);
+            self.notice =
+                Some(catalogs.tx("'{newName}' is not a valid fixture name", &[("newName", new_name.as_str())]));
+            cx.notify();
+            return;
+        }
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let doc = self.doc;
+        let pos = self.pos;
+        let request = ipc::next_request_id();
+        self._task = Some(cx.spawn_in(window, async move |this, cx| {
+            // index.ts:131: the target decides what Rename renames before
+            // the new name was asked for.
+            let host_target = host.clone();
+            let target = runtime
+                .spawn(async move { crate::language_features::pytest_fixture_target(&host_target, doc, pos).await })
+                .await
+                .unwrap_or(None);
+            let Some(target) = target else {
+                let _ = this.update_in(cx, |dialog: &mut Self, _window, cx| {
+                    dialog._task = None;
+                    cx.notify();
+                });
+                return;
+            };
+            if !target.in_project {
+                // index.ts:158: the refused rename.
+                let _ = this.update_in(cx, |dialog: &mut Self, _window, cx| {
+                    dialog._task = None;
+                    let catalogs = text_catalogs(cx);
+                    dialog.notice = Some(catalogs.tx("The fixture is defined outside the project", &[]));
+                    cx.notify();
+                });
+                return;
+            }
+            let renamed_name = new_name.clone();
+            let renamed = runtime
+                .spawn(async move {
+                    crate::language_features::pytest_fixture_rename(&host, request, doc, pos, &renamed_name).await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            let _ = this.update_in(cx, move |dialog: &mut Self, _window, cx| {
+                dialog._task = None;
+                let Ok(renamed) = renamed else {
+                    // The reference throws; the dialog shows the message.
+                    return;
+                };
+                if let Some(clash) = renamed.clash {
+                    // index.ts:138-140.
+                    let file = clash.path.display().to_string().rsplit('/').next().unwrap_or_default().to_string();
+                    let line = clash.range.start.line + 1;
+                    let catalogs = text_catalogs(cx);
+                    dialog.notice = Some(catalogs.tx(
+                        "'{newName}' is already used in {file}:{line}",
+                        &[("newName", new_name.as_str()), ("file", file.as_str()), ("line", line.to_string().as_str())],
+                    ));
+                    cx.notify();
+                    return;
+                }
+                let edit = renamed.edit;
+                let (files, occurrences, has_ops) = summarize_workspace_edit(&edit);
+                if needs_preview(files, has_ops) {
+                    dialog.pending = Some(PendingEdit { edit, files, occurrences, warning: None });
+                } else {
+                    dialog.apply_edit(edit, cx);
                 }
                 cx.notify();
             });

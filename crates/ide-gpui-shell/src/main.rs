@@ -183,6 +183,8 @@ struct Shell {
     /// Run Anything overlay (RunAnything.tsx), opened with ⌃⌃
     /// (runAnything.show) like the reference's "Ctrl Ctrl" binding.
     run_anything: Option<Entity<RunAnythingOverlay>>,
+    /// django.runManageTask's in-flight manage.py probe.
+    _django_probe: Option<Task<()>>,
     /// The Execute Maven Goal / Execute Gradle Task popup (ExecutePopup.tsx),
     /// opened by the build tool panes' actions and context-menu rows.
     execute_popup: Option<Entity<ide_gpui_shell::build_tools::ExecutePopup>>,
@@ -2498,8 +2500,10 @@ impl Shell {
                 if let Some(pane) = shell.ready_editor()
                     && let Some((doc, line, col, symbol)) = pane.read(cx).caret_context(cx)
                 {
+                    let path = pane.read(cx).path().to_str().map(str::to_string);
                     shell.ensure_usages_pane(window, cx);
-                    let query = ide_gpui_shell::usages::UsagesQuery { doc, pos: ide_core::Pos::new(line, col), symbol };
+                    let query =
+                        ide_gpui_shell::usages::UsagesQuery { doc, pos: ide_core::Pos::new(line, col), symbol, path };
                     if let Some(usages) = shell.usages.clone() {
                         shell.show_bottom_window(BottomWindow::Usages, window, cx);
                         usages.update(cx, |usages, cx| usages.search(query, window, cx));
@@ -4104,8 +4108,18 @@ impl Shell {
 
         let kind = match id {
             RefactorId::Rename => {
-                let dialog =
-                    cx.new(|cx| RenameDialog::new(host.clone(), runtime.clone(), doc, pos, symbol.clone(), window, cx));
+                let dialog = cx.new(|cx| {
+                    RenameDialog::new(
+                        host.clone(),
+                        runtime.clone(),
+                        doc,
+                        pos,
+                        symbol.clone(),
+                        language.clone(),
+                        window,
+                        cx,
+                    )
+                });
                 self.subscribe_refactor_done(&dialog, window, cx);
                 RefactorDialogKind::Rename(dialog)
             }
@@ -4187,8 +4201,12 @@ impl Shell {
                     SafeDeleteEvent::ViewUsages { doc, pos, symbol } => {
                         shell.refactor_dialog = None;
                         shell.ensure_usages_pane(window, cx);
-                        let query =
-                            ide_gpui_shell::usages::UsagesQuery { doc: *doc, pos: *pos, symbol: symbol.clone() };
+                        let query = ide_gpui_shell::usages::UsagesQuery {
+                            doc: *doc,
+                            pos: *pos,
+                            symbol: symbol.clone(),
+                            path: None,
+                        };
                         if let Some(usages) = shell.usages.clone() {
                             shell.show_bottom_window(BottomWindow::Usages, window, cx);
                             usages.update(cx, |usages, cx| usages.search(query, window, cx));
@@ -22873,6 +22891,36 @@ impl Shell {
             // runAnything.show (run-anything/index.ts): opens the Run
             // Anything popup over the workbench.
             A::OpenRunAnything => self.open_run_anything("", window, cx),
+            // django.runManageTask (django/index.ts:43-52): locate the
+            // project's manage.py, notify without one, else Run Anything
+            // prefilled with "manage.py ".
+            A::DjangoRunManageTask => {
+                let host = ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let near = self.ready_editor().and_then(|pane| pane.read(cx).path().to_str().map(str::to_string));
+                let probe = cx.spawn_in(window, async move |this, cx| {
+                    let manage = runtime
+                        .spawn(
+                            async move { ide_gpui_shell::language_features::find_manage(&host, near.as_deref()).await },
+                        )
+                        .await
+                        .unwrap_or(None);
+                    let _ = this.update_in(cx, move |shell: &mut Self, window, cx| {
+                        if manage.is_none() {
+                            let catalogs = ide_gpui::platform::i18n::text_catalogs(cx);
+                            ide_gpui_shell::notifications::notify(
+                                ide_gpui_shell::notifications::NotificationLevel::Info,
+                                &catalogs.tx("No manage.py in this project", &[]),
+                                None,
+                            );
+                            shell.refresh_notifications(cx);
+                        } else {
+                            shell.open_run_anything("manage.py ", window, cx);
+                        }
+                    });
+                });
+                self._django_probe = Some(probe);
+            }
             // file.newScratchFile (scratch/index.ts): opens the language
             // chooser; file.newScratchBuffer cycles the plain-text buffers.
             A::OpenScratchChooser => self.open_scratch_chooser(window, cx),
@@ -22929,8 +22977,10 @@ impl Shell {
                 else {
                     return;
                 };
+                let path = self.ready_editor().and_then(|pane| pane.read(cx).path().to_str().map(str::to_string));
                 self.ensure_usages_pane(window, cx);
-                let query = ide_gpui_shell::usages::UsagesQuery { doc, pos: ide_core::Pos::new(line, col), symbol };
+                let query =
+                    ide_gpui_shell::usages::UsagesQuery { doc, pos: ide_core::Pos::new(line, col), symbol, path };
                 let Some(usages) = self.usages.clone() else { return };
                 self.show_bottom_window(BottomWindow::Usages, window, cx);
                 usages.update(cx, |usages, cx| usages.search(query, window, cx));
@@ -26443,6 +26493,7 @@ fn main() {
                         import_sessions_dialog: None,
                         search_everywhere: None,
                         run_anything: None,
+            _django_probe: None,
                         execute_popup: None,
                         edit_configs: None,
             run_chooser: None,
@@ -27457,6 +27508,7 @@ mod tests {
             import_sessions_dialog: None,
             search_everywhere: None,
             run_anything: None,
+            _django_probe: None,
             execute_popup: None,
             edit_configs: None,
             run_chooser: None,
