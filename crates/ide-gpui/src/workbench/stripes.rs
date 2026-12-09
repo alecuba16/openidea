@@ -5,7 +5,7 @@
 
 use crate::platform::theme::Theme;
 use gpui_kit::component::label::Label;
-use gpui_kit::gpui::{AnyElement, FontWeight, IntoElement};
+use gpui_kit::gpui::{AnyElement, FontWeight, IntoElement, SharedString};
 use gpui_kit::{
     ClickEvent, Div, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, div, px,
@@ -16,6 +16,30 @@ use std::rc::Rc;
 pub const STRIPE_WIDTH: f32 = 40.0;
 /// Stripe button height, .stripeNamed min-height rhythm.
 const BUTTON_HEIGHT: f32 = 44.0;
+/// The badge chip's shape, ToolWindows.module.css .badge: 13px min-width
+/// and height, 3px side padding, 7px radius, 9px semibold text.
+const BADGE_H: f32 = 13.0;
+const BADGE_MIN_W: f32 = 13.0;
+const BADGE_RADIUS: f32 = 7.0;
+const BADGE_FONT: f32 = 9.0;
+
+/// A stripe badge value, StripeBadge's `number | string` (ToolWindows.tsx:379).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BadgeValue {
+    Number(usize),
+    Text(SharedString),
+}
+
+impl BadgeValue {
+    /// The 99+ cap (ToolWindows.tsx:384): numbers above 99 read "99+".
+    pub fn label(&self) -> SharedString {
+        match self {
+            BadgeValue::Number(n) if *n > 99 => SharedString::from("99+"),
+            BadgeValue::Number(n) => SharedString::from(n.to_string()),
+            BadgeValue::Text(t) => t.clone(),
+        }
+    }
+}
 
 /// A stripe slot. Only slots whose tool window is real exist.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +66,33 @@ pub fn notifications_slot() -> StripeSlot {
     StripeSlot { id: "notifications", label: "Notifications" }
 }
 
+/// The bottom-anchored tool windows with badge sources (run/index.ts:611,
+/// debugger/index.ts:106, code-insight/index.ts:104, todo/index.ts:18,
+/// vcs/index.ts:175, services/index.ts:83). Each pane is live in the shell.
+pub fn run_slot() -> StripeSlot {
+    StripeSlot { id: "run", label: "Run" }
+}
+
+pub fn debug_slot() -> StripeSlot {
+    StripeSlot { id: "debug", label: "Debug" }
+}
+
+pub fn problems_slot() -> StripeSlot {
+    StripeSlot { id: "problems", label: "Problems" }
+}
+
+pub fn todo_slot() -> StripeSlot {
+    StripeSlot { id: "todo", label: "TODO" }
+}
+
+pub fn git_slot() -> StripeSlot {
+    StripeSlot { id: "git", label: "Git" }
+}
+
+pub fn services_slot() -> StripeSlot {
+    StripeSlot { id: "services", label: "Services" }
+}
+
 /// Whether `slot` is the active tool window. The Project island is docked
 /// permanently in the spike, so it is active by construction; the Agents
 /// window reports the shell's right-slot state instead.
@@ -65,6 +116,11 @@ pub fn slot_by_id(id: &str) -> Option<StripeSlot> {
         "project" => Some(project_slot()),
         "agents" => Some(agents_slot()),
         "notifications" => Some(notifications_slot()),
+        "run" => Some(run_slot()),
+        "debug" => Some(debug_slot()),
+        "problems" => Some(problems_slot()),
+        "todo" => Some(todo_slot()),
+        "git" => Some(git_slot()),
         _ => None,
     }
 }
@@ -129,7 +185,7 @@ pub fn agents_stripe_button(
     theme: Theme,
     focus: &FocusHandle,
     active: bool,
-    badge: Option<usize>,
+    badge: Option<BadgeValue>,
     on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> Stateful<Div> {
     stripe_slot_button(agents_slot(), theme, focus, active, badge, on_activate)
@@ -142,7 +198,20 @@ fn stripe_slot_button(
     theme: Theme,
     focus: &FocusHandle,
     active: bool,
-    badge: Option<usize>,
+    badge: Option<BadgeValue>,
+    on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> Stateful<Div> {
+    stripe_button(slot, theme, focus, active, badge, on_activate)
+}
+
+/// The one button shape every stripe shares: label, optional badge chip,
+/// hover/active/focus states (StripeButton, ToolWindows.tsx:402-453).
+pub fn stripe_button(
+    slot: StripeSlot,
+    theme: Theme,
+    focus: &FocusHandle,
+    active: bool,
+    badge: Option<BadgeValue>,
     on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> Stateful<Div> {
     let on_activate: Activate = Rc::new(on_activate);
@@ -160,6 +229,7 @@ fn stripe_slot_button(
         .flex_col()
         .items_center()
         .justify_center()
+        .relative()
         .rounded(px(radius))
         .on_click(move |_: &ClickEvent, window, cx| click_activate(window, cx))
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -173,12 +243,31 @@ fn stripe_slot_button(
                 .text_size(px(typography.fs_tiny))
                 .font_weight(FontWeight::SEMIBOLD),
         );
-    if let Some(n) = badge {
+    // The badge chip (ToolWindows.module.css .badge): an overlay anchored at
+    // the icon's top-right corner; here the label's, centered above the
+    // button. bg-active over fg-emphasis, both tokens.
+    if let Some(badge) = badge {
         button = button.child(
-            Label::new(n.to_string())
-                .font_family(typography.font_mono)
-                .text_size(px(typography.fs_tiny))
-                .text_color(if active { theme.island() } else { theme.accent() }),
+            div()
+                .id(format!("stripe-badge-{}", slot.id))
+                .absolute()
+                .top(px(3.))
+                .left(px((STRIPE_WIDTH - BADGE_MIN_W) / 2.0))
+                .h(px(BADGE_H))
+                .min_w(px(BADGE_MIN_W))
+                .px(px(3.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(BADGE_RADIUS))
+                .bg(theme.palette.bg_active)
+                .child(
+                    Label::new(badge.label())
+                        .font_family(typography.font_ui)
+                        .text_size(px(BADGE_FONT))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.palette.fg_emphasis),
+                ),
         );
     }
     if active {
@@ -220,7 +309,7 @@ pub fn right_stripe(
     theme: Theme,
     focus: &FocusHandle,
     active: bool,
-    badge: Option<usize>,
+    badge: Option<BadgeValue>,
     on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     right_stripe_with_notifications(theme, focus, active, badge, on_activate, false, None, |_window, _cx| {})
@@ -234,10 +323,10 @@ pub fn right_stripe_with_notifications(
     theme: Theme,
     focus: &FocusHandle,
     active: bool,
-    badge: Option<usize>,
+    badge: Option<BadgeValue>,
     on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
     notifications_active: bool,
-    notifications_badge: Option<usize>,
+    notifications_badge: Option<BadgeValue>,
     on_notifications_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     let spacing = Theme::SPACING;
@@ -260,6 +349,97 @@ pub fn right_stripe_with_notifications(
             on_notifications_activate,
         ))
         .into_any_element()
+}
+
+/// One button in a stripe column: the slot, its active state and its
+/// badge, plus the activate handler (ToolWindows.tsx's slot map rows).
+#[allow(clippy::type_complexity)]
+pub struct StripeEntry {
+    pub slot: StripeSlot,
+    pub active: bool,
+    pub badge: Option<BadgeValue>,
+    pub on_activate: Rc<dyn Fn(&mut gpui_kit::Window, &mut gpui_kit::App)>,
+}
+
+impl StripeEntry {
+    pub fn new(
+        slot: StripeSlot,
+        active: bool,
+        badge: Option<BadgeValue>,
+        on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    ) -> Self {
+        Self { slot, active, badge, on_activate: Rc::new(on_activate) }
+    }
+}
+
+/// A stripe column (ToolWindows.tsx's `<aside>`): any set of entries,
+/// frame-transparent, buttons top-aligned with the spike's gap rhythm.
+pub fn stripe_column(theme: Theme, focus: &FocusHandle, entries: Vec<StripeEntry>) -> Stateful<Div> {
+    let spacing = Theme::SPACING;
+    let mut column = div()
+        .id("stripe-column")
+        .w(px(STRIPE_WIDTH))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(spacing.one))
+        .pt(px(spacing.half));
+    for entry in entries {
+        column = column.child(stripe_button(
+            entry.slot,
+            theme.clone(),
+            focus,
+            entry.active,
+            entry.badge,
+            move |window, cx| (entry.on_activate)(window, cx),
+        ));
+    }
+    column
+}
+
+/// The bottom-anchored stripe (ToolWindows.tsx's bottom bar): Run,
+/// Problems, TODO and Git, the windows with pane state in the shell; their
+/// badges and active states come from the shell's bottom-window slot.
+pub fn bottom_stripe(
+    theme: Theme,
+    focus: &FocusHandle,
+    active_id: Option<&str>,
+    badges: BottomStripeBadges,
+    on_activate: impl Fn(&str, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> Stateful<Div> {
+    let on_activate = Rc::new(on_activate);
+    let entries = [run_slot(), debug_slot(), problems_slot(), todo_slot(), git_slot()]
+        .into_iter()
+        .map(|slot| {
+            let id = slot.id;
+            let badge = match id {
+                "run" => badges.run.clone(),
+                "debug" => badges.debug.clone(),
+                "problems" => badges.problems.clone(),
+                "todo" => badges.todo.clone(),
+                _ => badges.git.clone(),
+            };
+            let on_activate = {
+                let on_activate = on_activate.clone();
+                move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| on_activate(id, window, cx)
+            };
+            StripeEntry::new(slot, active_id == Some(id), badge, on_activate)
+        })
+        .collect();
+    stripe_column(theme, focus, entries)
+}
+
+/// The bottom stripe's badge values, one per window with a source
+/// (run/index.ts:611, code-insight/index.ts:111, todo/index.ts:18,
+/// vcs/index.ts:184).
+#[derive(Default)]
+pub struct BottomStripeBadges {
+    pub run: Option<BadgeValue>,
+    pub debug: Option<BadgeValue>,
+    pub problems: Option<BadgeValue>,
+    pub todo: Option<BadgeValue>,
+    pub git: Option<BadgeValue>,
 }
 
 #[cfg(test)]
@@ -288,7 +468,32 @@ mod tests {
         assert_eq!(slot_by_id("agents"), Some(agents_slot()));
         assert_eq!(slot_by_id("terminal"), None);
         assert_eq!(slot_by_id("vcs"), None);
-        assert_eq!(slot_by_id("run"), None);
+        assert_eq!(slot_by_id("services"), None);
+    }
+
+    #[test]
+    fn badge_numbers_cap_at_99() {
+        assert_eq!(BadgeValue::Number(0).label(), "0");
+        assert_eq!(BadgeValue::Number(99).label(), "99");
+        assert_eq!(BadgeValue::Number(100).label(), "99+");
+        assert_eq!(BadgeValue::Number(1234).label(), "99+");
+        assert_eq!(BadgeValue::Text("A".into()).label(), "A");
+    }
+
+    #[test]
+    fn badge_slot_ids_resolve() {
+        for id in ["run", "debug", "problems", "todo", "git"] {
+            assert!(slot_by_id(id).is_some(), "{id} missing");
+        }
+    }
+
+    #[test]
+    fn bottom_stripe_covers_the_bottom_anchored_windows() {
+        assert_eq!(run_slot().id, "run");
+        assert_eq!(debug_slot().id, "debug");
+        assert_eq!(problems_slot().id, "problems");
+        assert_eq!(todo_slot().id, "todo");
+        assert_eq!(git_slot().id, "git");
     }
 
     #[test]

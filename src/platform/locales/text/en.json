@@ -7829,5 +7829,14 @@
   "Browse SSH Host…": "Browse SSH Host…",
   "Show the files of a deployment server or SSH host in the Remote Host tool window": "Show the files of a deployment server or SSH host in the Remote Host tool window",
   "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).",
-  "Dismiss": "Dismiss"
+  "Dismiss": "Dismiss",
+  "Show inherited members": "Show inherited members",
+  "Sort Alphabetically": "Sort Alphabetically",
+  "Sort by Visibility": "Sort by Visibility",
+  "Narrow down on typing": "Narrow down on typing",
+  "Type to filter symbols": "Type to filter symbols",
+  "Filter symbols": "Filter symbols",
+  "No active editor": "No active editor",
+  "Show fields": "Show fields",
+  "Show non-public": "Show non-public"
 }

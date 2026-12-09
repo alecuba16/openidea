@@ -1272,9 +1272,34 @@ impl Shell {
         })
         .detach();
         let structure: Entity<StructureToolWindow> = cx.new(|cx| StructureToolWindow::new(window, cx));
-        cx.subscribe_in(&structure, window, move |shell, _, event, window, cx| {
-            let StructureToolWindowEvent::GotoSymbol { path, line, col } = event;
-            shell.open_editor_at(path.clone(), *line, *col, window, cx);
+        cx.subscribe_in(&structure, window, move |shell, _, event, window, cx| match event {
+            StructureToolWindowEvent::GotoSymbol { path, line, col } => {
+                shell.open_editor_at(path.clone(), *line, *col, window, cx)
+            }
+            // The View Options menu's toggles ride the registered action
+            // queue so the drain (and any keymap) runs the same arm.
+            StructureToolWindowEvent::RunAction { id: "structure.expandAll" } => {
+                ide_gpui_shell::actions::push(ide_gpui_shell::actions::ShellAction::StructureExpandAll)
+            }
+            StructureToolWindowEvent::RunAction { id: "structure.collapseAll" } => {
+                ide_gpui_shell::actions::push(ide_gpui_shell::actions::ShellAction::StructureCollapseAll)
+            }
+            StructureToolWindowEvent::RunAction { id: "structure.sortAlphabetically" } => {
+                ide_gpui_shell::actions::push(ide_gpui_shell::actions::ShellAction::StructureSortAlphabetically)
+            }
+            StructureToolWindowEvent::RunAction { id: "structure.sortByVisibility" } => {
+                ide_gpui_shell::actions::push(ide_gpui_shell::actions::ShellAction::StructureSortByVisibility)
+            }
+            StructureToolWindowEvent::RunAction { id: "structure.showFields" } => {
+                ide_gpui_shell::actions::push(ide_gpui_shell::actions::ShellAction::StructureShowFields)
+            }
+            StructureToolWindowEvent::RunAction { id: "structure.showNonPublic" } => {
+                ide_gpui_shell::actions::push(ide_gpui_shell::actions::ShellAction::StructureShowNonPublic)
+            }
+            StructureToolWindowEvent::RunAction { id: "structure.showInherited" } => {
+                ide_gpui_shell::actions::push(ide_gpui_shell::actions::ShellAction::StructureShowInherited)
+            }
+            StructureToolWindowEvent::RunAction { .. } => {}
         })
         .detach();
         let terminal: Entity<TerminalPane> = cx.new(|cx| TerminalPane::new(window, cx));
@@ -1775,7 +1800,11 @@ impl Shell {
         live.set("textEditorActive", ide_gpui::platform::context::ContextValue::Bool(text_editor_active));
         live.set("editorFocus", ide_gpui::platform::context::ContextValue::Bool(editor_focus));
         live.set("toolWindowFocus", ide_gpui::platform::context::ContextValue::Bool(tool_window_focus));
-        live.set("activeToolWindow", ide_gpui::platform::context::ContextValue::Str(active_tool_window));
+        live.set("activeToolWindow", ide_gpui::platform::context::ContextValue::Str(active_tool_window.clone()));
+        live.set(
+            "structureViewFocus",
+            ide_gpui::platform::context::ContextValue::Bool(active_tool_window == "structure"),
+        );
         live.set("vcsAvailable", ide_gpui::platform::context::ContextValue::Bool(vcs_available));
         live.set("debugSessionActive", ide_gpui::platform::context::ContextValue::Bool(debug_active));
         live.set("debugSessionPaused", ide_gpui::platform::context::ContextValue::Bool(debug_paused));
@@ -1949,7 +1978,10 @@ impl Shell {
 
     /// The Agents stripe badge (useBadge, index.ts:163-168): needsInput,
     /// interrupted or unread tasks; `None` when zero, TS's `n || null`.
-    fn agents_badge(&self, cx: &App) -> Option<usize> {
+    fn agents_badge(&self, cx: &App) -> Option<stripes::BadgeValue> {
+        if !self.badges_enabled(cx) {
+            return None;
+        }
         let ShellState::Ready { agents, .. } = &self.state else { return None };
         let pane = agents.read(cx);
         let store = pane.store();
@@ -1961,14 +1993,62 @@ impl Shell {
                     || store.is_unread(&t.id)
             })
             .count();
-        (n > 0).then_some(n)
+        (n > 0).then_some(stripes::BadgeValue::Number(n))
     }
 
     /// The Notifications stripe badge: unread notifications, `None` when
     /// zero like the Agents badge.
-    fn notifications_badge(&self, _cx: &App) -> Option<usize> {
+    fn notifications_badge(&self, _cx: &App) -> Option<stripes::BadgeValue> {
+        if !self.badges_enabled(_cx) {
+            return None;
+        }
         let n = ide_gpui_shell::notifications::store_unread_count();
-        (n > 0).then_some(n)
+        (n > 0).then_some(stripes::BadgeValue::Number(n))
+    }
+
+    /// showToolWindowBadges (workbench.ts's visibleSlot filter, the setting
+    /// at settings.ts `showToolWindowBadges`): false drops every stripe
+    /// badge without touching the buttons.
+    fn badges_enabled(&self, cx: &App) -> bool {
+        settings_get_global(&ide_gpui::platform::ipc::host(cx)).appearance.show_tool_window_badges
+    }
+
+    /// The bottom stripe's badges, one per window with a source:
+    /// run (useRunningCount, run/index.ts:595), problems (useErrorBadge,
+    /// code-insight/index.ts:53), TODO (useTodoBadge, TodoView.tsx:361),
+    /// Git (vcs/index.ts:184's status.length).
+    fn bottom_stripe_badges(&self, cx: &App) -> stripes::BottomStripeBadges {
+        if !self.badges_enabled(cx) {
+            return stripes::BottomStripeBadges::default();
+        }
+        let ShellState::Ready { run, problems, todo, vcs, .. } = &self.state else {
+            return stripes::BottomStripeBadges::default();
+        };
+        stripes::BottomStripeBadges {
+            run: run.read(cx).live_tab_count().map(stripes::BadgeValue::Number),
+            debug: self.debug_badge(cx),
+            problems: {
+                let n = problems.read(cx).project_error_count();
+                (n > 0).then_some(stripes::BadgeValue::Number(n as usize))
+            },
+            todo: todo.read(cx).badge_count().map(stripes::BadgeValue::Number),
+            git: {
+                let n = vcs.read(cx).rows().len();
+                (n > 0).then_some(stripes::BadgeValue::Number(n))
+            },
+        }
+    }
+
+    /// The Debug stripe badge (useLiveSessionCount, debugger/index.ts:80):
+    /// live root sessions; the child-session filter lives pane-side and the
+    /// spike's session model has no parents yet, so every live session counts.
+    fn debug_badge(&self, cx: &App) -> Option<stripes::BadgeValue> {
+        if !self.badges_enabled(cx) {
+            return None;
+        }
+        let ShellState::Ready { debug, .. } = &self.state else { return None };
+        let n = debug.read(cx).sessions().iter().filter(|s| s.state.is_live()).count();
+        (n > 0).then_some(stripes::BadgeValue::Number(n))
     }
 
     /// activateToolWindow for the right slot (store.ts:642-647): hidden ->
@@ -14046,6 +14126,29 @@ impl Shell {
             A::ActivateProblems => self.activate_bottom_window(BottomWindow::Problems, window, cx),
             A::ActivateTodo => self.activate_bottom_window(BottomWindow::Todo, window, cx),
             A::ActivateStructure => self.activate_structure(window, cx),
+            // Structure's toolbar pair and View Options toggles route to the
+            // pane's own state (StructureView.tsx:166-167/49-91).
+            A::StructureExpandAll
+            | A::StructureCollapseAll
+            | A::StructureSortAlphabetically
+            | A::StructureSortByVisibility
+            | A::StructureShowFields
+            | A::StructureShowNonPublic
+            | A::StructureShowInherited => {
+                if let ShellState::Ready { structure, .. } = &self.state {
+                    let id = match action {
+                        A::StructureExpandAll => "structure.expandAll",
+                        A::StructureCollapseAll => "structure.collapseAll",
+                        A::StructureSortAlphabetically => "structure.sortAlphabetically",
+                        A::StructureSortByVisibility => "structure.sortByVisibility",
+                        A::StructureShowFields => "structure.showFields",
+                        A::StructureShowNonPublic => "structure.showNonPublic",
+                        A::StructureShowInherited => "structure.showInherited",
+                        _ => "",
+                    };
+                    structure.update(cx, |structure, cx| structure.toggle_option(id, cx));
+                }
+            }
             A::ActivateCommit => self.activate_left_window(LeftWindow::Commit, window, cx),
             A::OpenBranchesPopup => self.open_branches_popup(window, cx),
             // vcs.toggleAmend / vcs.selectAmendTarget / vcs.keepAmendCommit
@@ -17147,9 +17250,35 @@ impl Render for Shell {
                 let bottom_row = div()
                     .id("bottom-row")
                     .flex()
-                    .flex_col()
+                    .min_h_0()
                     .gap(px(spacing.one))
-                    .when(maximized_any_bottom, |row| row.flex_1().min_h_0())
+                    .when(maximized_any_bottom, |row| row.flex_1())
+                    .child(stripes::bottom_stripe(
+                        theme.clone(),
+                        &stripe_focus,
+                        self.bottom_window.as_ref().and_then(|w| match w {
+                            BottomWindow::Run => Some("run"),
+                            BottomWindow::Debug => Some("debug"),
+                            BottomWindow::Problems => Some("problems"),
+                            BottomWindow::Todo => Some("todo"),
+                            BottomWindow::Git => Some("git"),
+                            _ => None,
+                        }),
+                        self.bottom_stripe_badges(cx),
+                        {
+                            let shell = cx.entity();
+                            move |id, window, cx| {
+                                let target = match id {
+                                    "run" => BottomWindow::Run,
+                                    "debug" => BottomWindow::Debug,
+                                    "problems" => BottomWindow::Problems,
+                                    "todo" => BottomWindow::Todo,
+                                    _ => BottomWindow::Git,
+                                };
+                                shell.update(cx, |shell, cx| shell.activate_bottom_window(target, window, cx));
+                            }
+                        },
+                    ))
                     .children(bottom_island);
                 let workbench = div()
                     .id("workbench")

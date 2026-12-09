@@ -292,6 +292,13 @@ impl TodoToolWindow {
         self.scope
     }
 
+    /// The stripe badge (useTodoBadge, TodoView.tsx:361): the project
+    /// scope's item count, `None` at zero like the TS `n || null`.
+    pub fn badge_count(&self) -> Option<usize> {
+        let n = TodoScope::Project.rows(&self.rows, self.current_file.as_deref()).len();
+        (n > 0).then_some(n)
+    }
+
     /// The open file the Current File tab filters to (useEditorRegistry's
     /// active path feeding TodoTabs' file basename).
     pub fn set_current_file(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {

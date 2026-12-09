@@ -163,6 +163,12 @@ pub fn run_pane(window: &mut Window, cx: &mut App) -> Entity<RunPane> {
 }
 
 impl RunPane {
+    /// The stripe badge (useRunningCount, run/index.ts:595): how many
+    /// live sessions the tabs hold, `None` at zero like the TS `n || null`.
+    pub fn live_tab_count(&self) -> Option<usize> {
+        let n = self.tabs.iter().filter(|t| t.state.is_live()).count();
+        (n > 0).then_some(n)
+    }
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stdin_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Send to stdin…", &[])));
