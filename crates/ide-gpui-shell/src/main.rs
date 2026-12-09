@@ -86,6 +86,7 @@ use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
 use ide_gpui_shell::uitest::{self, Action};
 use ide_gpui_shell::vcs::operations::{OperationsMenu, OperationsMenuEvent};
 use ide_gpui_shell::vcs::{VcsToolWindow, VcsToolWindowEvent};
+use ide_gpui_shell::viewers::markdown::MarkdownLayout;
 use ide_gpui_shell::welcome::{
     RecentPopupEvent, RecentProjectsPopup, RemoveDialog, RemoveDialogEvent, WelcomeEvent, WelcomePane,
 };
@@ -225,6 +226,16 @@ struct Shell {
     /// `toolwindow.<id>` action the window's shortcut would.
     stripe_more_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     stripe_more_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The mounted Markdown preview pane (viewers/markdown.rs), shown
+    /// beside the editor while a markdown tab is active and the mode is
+    /// Split or Preview. None on non-markdown tabs.
+    markdown_pane: Option<Entity<ide_gpui_shell::viewers::markdown::MarkdownPane>>,
+    /// The active markdown tab's layout mode (layoutModes.ts byTab,
+    /// per-tab with the last-chosen fallback).
+    markdown_layout: ide_gpui_shell::viewers::markdown::MarkdownLayout,
+    /// The last-chosen mode a new markdown tab starts in (layoutModes.ts
+    /// fallback, openidea.markdown.defaultMode).
+    markdown_layout_fallback: ide_gpui_shell::viewers::markdown::MarkdownLayout,
     /// GearButton.tsx's menu (gearMenuItems): the rows the shell's
     /// registry can run today.
     gear_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
@@ -2662,6 +2673,12 @@ impl Shell {
             ide_gpui::platform::context::ContextValue::Bool(ide_gpui_shell::macros::last_available()),
         );
         live.set("macrosSaved", ide_gpui::platform::context::ContextValue::Bool(ide_gpui_shell::macros::saved_exist()));
+        // markdownPreviewFocus (previewFontActions.ts:14-18's gate): true
+        // while the mounted Markdown preview pane holds focus, so the
+        // zoom keys stop being dead rows.
+        let markdown_preview_focus =
+            self.markdown_pane.as_ref().is_some_and(|pane| pane.read(cx).is_focused(window, cx));
+        live.set("markdownPreviewFocus", ide_gpui::platform::context::ContextValue::Bool(markdown_preview_focus));
     }
 
     /// Shows a bottom window, showToolWindow (store.ts:578-604): the slot
@@ -3373,6 +3390,10 @@ impl Shell {
                 problems.update(cx, |problems, cx| problems.set_current_path(Some(path.clone()), cx));
                 todo.update(cx, |todo, cx| todo.set_current_file(Some(path), cx));
             }
+            // The Markdown preview re-renders from the same notify
+            // (useLiveMarkdown's push; sync_markdown_pane feeds the pane
+            // the doc text and remounts on tab switches).
+            shell.sync_markdown_pane_shell(cx);
             cx.notify();
         })
         .detach();
@@ -14109,6 +14130,7 @@ impl Shell {
                 .map(|(l, c)| (l as u32, c as u32));
             status.caret = caret;
         }
+        self.sync_markdown_pane_shell(cx);
         self.refresh_status_document(cx);
         // openTab focuses the editor (controller.ts:1677-1678), so the
         // file that just opened owns the keystrokes; no pane open keeps
@@ -14587,6 +14609,39 @@ impl Shell {
             pane.update(cx, |pane, cx| pane.goto_position(line, col, window, cx));
         }
         cx.notify();
+    }
+
+    /// The Markdown preview's mount point (registerTextEditorWrapper
+    /// viewers/index.ts:183-193): a markdown tab shows the preview in its
+    /// mode's layout, a non-markdown tab unmounts it. The pane follows the
+    /// active editor's live text (useLiveMarkdown's feed; the observe
+    /// hook in subscribe_pane re-runs this on every pane notify).
+    fn sync_markdown_pane_shell(&mut self, cx: &mut Context<Self>) {
+        use ide_gpui_shell::viewers::markdown::{MarkdownPane, is_markdown_path};
+        let active_path = self.active_editor_path(cx);
+        let text = match (&active_path, &self.state) {
+            (Some(path), ShellState::Ready { editor: Some(pane), .. }) if is_markdown_path(path) => {
+                pane.read(cx).doc_text()
+            }
+            _ => None,
+        };
+        match (active_path, text) {
+            (Some(path), Some(text)) => {
+                let need_new = self.markdown_pane.as_ref().is_none_or(|pane| !pane.read(cx).previews(&path));
+                if need_new {
+                    // pin (layoutModes.ts): the new tab takes the
+                    // last-chosen mode, not the other tab's.
+                    self.markdown_layout = self.markdown_layout_fallback;
+                    self.markdown_pane = Some(cx.new(|cx| MarkdownPane::new(path.clone(), text, cx)));
+                } else if let Some(pane) = &self.markdown_pane {
+                    let pane = pane.clone();
+                    pane.update(cx, |pane, cx| pane.set_text(text, cx));
+                }
+            }
+            // No markdown tab active (or its doc still loading): the
+            // wrapper unmounts (matches isMarkdownPath, index.ts:169).
+            _ => self.markdown_pane = None,
+        }
     }
 
     /// editor.splitRight / editor.splitDown (actions.ts:2018-2033,
@@ -18864,6 +18919,33 @@ impl Shell {
                 self.open_cli_sign_in(ide_gpui_shell::overlays::cli_sign_in::SignInTarget::Gh, window, cx)
             }
             A::OpenMultiPushDialog => self.open_multi_push(window, cx),
+            // markdown.* (viewers/index.ts:101-107): the mode setter for
+            // the active markdown tab (layoutModes.ts set: byTab plus the
+            // last-chosen fallback). No markdown pane: a no-op like the
+            // TS enabled() gate returning false without a target.
+            A::MarkdownEditorOnly | A::MarkdownEditorAndPreview | A::MarkdownPreviewOnly => {
+                if self.markdown_pane.is_some() {
+                    self.markdown_layout = match action {
+                        A::MarkdownEditorOnly => MarkdownLayout::Editor,
+                        A::MarkdownEditorAndPreview => MarkdownLayout::Split,
+                        _ => MarkdownLayout::Preview,
+                    };
+                    self.markdown_layout_fallback = self.markdown_layout;
+                    cx.notify();
+                }
+            }
+            // markdown.preview.*FontSize (previewFontActions.ts:16-18):
+            // stepFocusedSurfaceFontZoom on the focused preview pane.
+            A::MarkdownPreviewIncreaseFontSize | A::MarkdownPreviewDecreaseFontSize => {
+                let delta = match action {
+                    A::MarkdownPreviewIncreaseFontSize => 1,
+                    _ => -1,
+                };
+                if let Some(pane) = &self.markdown_pane {
+                    let pane = pane.clone();
+                    pane.update(cx, |pane, cx| pane.step_font_zoom(delta, cx));
+                }
+            }
             A::OpenPathFilterDialog => self.open_path_filter(window, cx),
             A::OpenDateRangeDialog => self.open_date_range(window, cx),
             A::ActivateProject => self.activate_left_window(LeftWindow::Project, window, cx),
@@ -22744,7 +22826,25 @@ impl Render for Shell {
                         None => match editor {
                             Some(pane) => {
                                 let strip = self.tab_strip(tabs, cx);
-                                self.island(None).child(strip).child(pane.clone()).into_any_element()
+                                // MarkdownEditor.tsx:253-285's split render: the
+                                // preview beside the editor (Split), alone
+                                // (Preview; useSourceHidden hides the editor
+                                // but keeps it mounted, its caret drives the
+                                // preview), or absent (Editor).
+                                let surface: AnyElement = match (&self.markdown_pane, self.markdown_layout) {
+                                    (Some(preview), MarkdownLayout::Preview) => preview.clone().into_any_element(),
+                                    (Some(preview), MarkdownLayout::Split) => div()
+                                        .id("markdown-split")
+                                        .flex_1()
+                                        .min_h_0()
+                                        .flex()
+                                        .gap(px(spacing.one))
+                                        .child(div().flex_1().min_w_0().child(pane.clone()))
+                                        .child(div().flex_1().min_w_0().child(preview.clone()))
+                                        .into_any_element(),
+                                    _ => pane.clone().into_any_element(),
+                                };
+                                self.island(None).child(strip).child(surface).into_any_element()
                             }
                             None => self.island(None).child(editor_placeholder(cx)).into_any_element(),
                         },
@@ -24527,6 +24627,9 @@ fn main() {
             run_more_menu: None,
             run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             stripe_more_menu: None,
+            markdown_pane: None,
+            markdown_layout: ide_gpui_shell::viewers::markdown::MarkdownLayout::default(),
+            markdown_layout_fallback: ide_gpui_shell::viewers::markdown::MarkdownLayout::default(),
             stripe_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             gear_menu: None,
             gear_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
@@ -25498,6 +25601,9 @@ mod tests {
             run_more_menu: None,
             run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             stripe_more_menu: None,
+            markdown_pane: None,
+            markdown_layout: ide_gpui_shell::viewers::markdown::MarkdownLayout::default(),
+            markdown_layout_fallback: ide_gpui_shell::viewers::markdown::MarkdownLayout::default(),
             stripe_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             gear_menu: None,
             gear_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),

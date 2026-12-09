@@ -8574,5 +8574,7 @@
   "More Tool Windows": "More Tool Windows",
   "Inspection Results": "Inspection Results",
   "Duplicates": "Duplicates",
-  "Coverage": "Coverage"
+  "Coverage": "Coverage",
+  "Nothing to preview": "Nothing to preview",
+  "Extract Embedded Images…": "Extract Embedded Images…"
 }
