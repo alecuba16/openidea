@@ -39,7 +39,12 @@ flow, Services tool window, ICU formatter, action arg plumbing,
 drag-reorder tabs, runContext resolver port, merge/diff UI family
 (3-way, DirectoryCompare, ImageDiff), DB result extras, Code Style /
 Color Scheme / Deployment settings models, gear submenus, TS-only
-surfaces.
+surfaces. Lane deviations feeding wave-9: compare tool-window is a
+single replaceable Compare tab (TS allows multiple comparisons,
+compareTool.ts multi-tab family); commit-graph node dots are stroked
+circles (no hollow-vs-filled HEAD differentiation, PathBuilder has no
+fill on that surface); W8-6 composer image attachments deferred (kit
+primitive gap, per lane summary).
 
 ## Lane landings
 
