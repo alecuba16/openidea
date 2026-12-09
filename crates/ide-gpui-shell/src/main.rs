@@ -102,6 +102,7 @@ use ide_gpui_shell::tree::{ProjectTree, ProjectTreeEvent};
 use ide_gpui_shell::uitest::{self, Action};
 use ide_gpui_shell::vcs::operations::{OperationsMenu, OperationsMenuEvent};
 use ide_gpui_shell::vcs::{VcsToolWindow, VcsToolWindowEvent};
+use ide_gpui_shell::viewers::layout::LayoutMode;
 use ide_gpui_shell::viewers::markdown::MarkdownLayout;
 use ide_gpui_shell::welcome::{
     RecentPopupEvent, RecentProjectsPopup, RemoveDialog, RemoveDialogEvent, WelcomeEvent, WelcomePane,
@@ -292,6 +293,21 @@ struct Shell {
     /// The last-chosen mode a new markdown tab starts in (layoutModes.ts
     /// fallback, openidea.markdown.defaultMode).
     markdown_layout_fallback: ide_gpui_shell::viewers::markdown::MarkdownLayout,
+    /// The mounted RST preview pane (viewers/rst.rs), shown beside the
+    /// editor while an .rst tab is active and the mode is Split or
+    /// Preview. None on non-rst tabs.
+    rst_pane: Option<Entity<ide_gpui_shell::viewers::rst::RstPane>>,
+    /// The RST kinds' per-tab layout modes (RstLayoutActions.tsx's
+    /// createLayoutModes("openidea.rst.defaultMode"), one store per kind
+    /// like the TS's separate zustand stores).
+    rst_modes: ide_gpui_shell::viewers::layout::LayoutModes,
+    /// The mounted SVG preview pane (viewers/svg.rs), shown beside the
+    /// editor while an .svg tab is active and the mode is Split or
+    /// Preview; its body states the missing renderer honestly.
+    svg_pane: Option<Entity<ide_gpui_shell::viewers::svg::SvgPane>>,
+    /// The SVG kinds' per-tab layout modes (SvgEditor.tsx:20's
+    /// createLayoutModes("openidea.svg.defaultMode")).
+    svg_modes: ide_gpui_shell::viewers::layout::LayoutModes,
     /// The mounted Notebook editor pane (jupyter.rs), shown in place of
     /// the text editor while an .ipynb tab is active (NotebookEditor's
     /// editor kind, fileKinds.ts). None on non-notebook tabs.
@@ -4155,6 +4171,7 @@ impl Shell {
             // (useLiveMarkdown's push; sync_markdown_pane feeds the pane
             // the doc text and remounts on tab switches).
             shell.sync_markdown_pane_shell(cx);
+            shell.sync_rst_svg_panes_shell(cx);
             shell.sync_notebook_pane_shell(cx);
             cx.notify();
         })
@@ -18212,6 +18229,7 @@ impl Shell {
             status.caret = caret;
         }
         self.sync_markdown_pane_shell(cx);
+        self.sync_rst_svg_panes_shell(cx);
         self.sync_notebook_pane_shell(cx);
         self.refresh_status_document(cx);
         // openTab focuses the editor (controller.ts:1677-1678), so the
@@ -18759,6 +18777,66 @@ impl Shell {
             _ => self.markdown_pane = None,
         }
     }
+
+    /// The RST and SVG wrappers' mount point (registerTextEditorWrapper
+    /// viewers.rst / viewers.svg, index.ts:242-255): an .rst or .svg tab
+    /// shows its preview in the kind's mode's layout, any other tab
+    /// unmounts it. The pane follows the active editor's live text
+    /// (useLiveRst / useLiveSvg's feed), the same observe-driven feed
+    /// the markdown pane takes.
+    fn sync_rst_svg_panes_shell(&mut self, cx: &mut Context<Self>) {
+        use ide_gpui_shell::viewers::kinds::{is_rst_path, is_svg_path};
+        let active_path = self.active_editor_path(cx);
+        let text = match (&active_path, &self.state) {
+            (Some(path), ShellState::Ready { editor: Some(pane), .. }) if is_rst_path(path) || is_svg_path(path) => {
+                pane.read(cx).doc_text()
+            }
+            _ => None,
+        };
+        match (active_path, text) {
+            (Some(path), Some(text)) if is_rst_path(&path) => {
+                let key = path.to_string_lossy().into_owned();
+                let need_new = self.rst_pane.as_ref().is_none_or(|pane| !pane.read(cx).previews(&path));
+                if need_new {
+                    // pin: the new tab takes the kind's last-chosen mode.
+                    let _ = self.rst_modes.pin(&key);
+                    self.rst_pane =
+                        Some(cx.new(|cx| ide_gpui_shell::viewers::rst::RstPane::new(path.clone(), text, cx)));
+                } else if let Some(pane) = &self.rst_pane {
+                    let pane = pane.clone();
+                    pane.update(cx, |pane, cx| pane.render_preview(text, cx));
+                }
+                self.svg_pane = None;
+            }
+            (Some(path), Some(text)) if is_svg_path(&path) => {
+                let key = path.to_string_lossy().into_owned();
+                let need_new = self.svg_pane.as_ref().is_none_or(|pane| !pane.read(cx).previews(&path));
+                if need_new {
+                    let _ = self.svg_modes.pin(&key);
+                    self.svg_pane =
+                        Some(cx.new(|cx| ide_gpui_shell::viewers::svg::SvgPane::new(path.clone(), text, cx)));
+                } else if let Some(pane) = &self.svg_pane {
+                    let pane = pane.clone();
+                    pane.update(cx, |pane, cx| pane.set_text(text, cx));
+                }
+                self.rst_pane = None;
+            }
+            // No rst/svg tab active (or its doc still loading): both
+            // wrappers unmount (matches isRstPath / isSvgPath).
+            _ => {
+                self.rst_pane = None;
+                self.svg_pane = None;
+            }
+        }
+    }
+
+    /// The layout fallback's storage note: createLayoutModes keeps the
+    /// last-chosen mode under its localStorage key (openidea.rst /
+    /// openidea.svg .defaultMode) across sessions; the port's settings
+    /// store rejects keys outside the Settings schema (settings.rs
+    /// "unknown setting"), so the fallback stays session-scoped like the
+    /// markdown one (markdown_layout_fallback, same gap), and the write
+    /// lands with a client-side store slice.
 
     /// extractImages (extractImages.ts) natively: scan the active
     /// markdown doc, notify when nothing embedded is there, else find
@@ -23564,19 +23642,50 @@ impl Shell {
                 self.open_cli_sign_in(ide_gpui_shell::overlays::cli_sign_in::SignInTarget::Gh, window, cx)
             }
             A::OpenMultiPushDialog => self.open_multi_push(window, cx),
-            // markdown.* (viewers/index.ts:101-107): the mode setter for
-            // the active markdown tab (layoutModes.ts set: byTab plus the
-            // last-chosen fallback). No markdown pane: a no-op like the
-            // TS enabled() gate returning false without a target.
+            // markdown.* (viewers/index.ts:101-107, layoutTarget
+            // :84-99): the mode setter for the active tab's kind. The TS
+            // dispatches with the tabId arg and layoutTarget picks the
+            // kind's store (svgModes / rstModes / markdown); the shell's
+            // ActionContext carries no arg yet, so the active tab's file
+            // kind routes the same way. No pane of the routed kind: a
+            // no-op like the TS enabled() gate returning false without a
+            // target.
             A::MarkdownEditorOnly | A::MarkdownEditorAndPreview | A::MarkdownPreviewOnly => {
-                if self.markdown_pane.is_some() {
-                    self.markdown_layout = match action {
-                        A::MarkdownEditorOnly => MarkdownLayout::Editor,
-                        A::MarkdownEditorAndPreview => MarkdownLayout::Split,
-                        _ => MarkdownLayout::Preview,
-                    };
-                    self.markdown_layout_fallback = self.markdown_layout;
-                    cx.notify();
+                let mode = match action {
+                    A::MarkdownEditorOnly => LayoutMode::Editor,
+                    A::MarkdownEditorAndPreview => LayoutMode::Split,
+                    _ => LayoutMode::Preview,
+                };
+                let path = self.active_editor_path(cx);
+                // The port's tabs have no id (TabEntry keys by path), so
+                // the path string stands in for the TS tabId in byTab.
+                let key = path.as_ref().map(|p| p.to_string_lossy().into_owned());
+                match (path.as_deref().map(ide_gpui_shell::viewers::kinds::is_rst_path), &key) {
+                    (Some(true), Some(key)) => {
+                        if self.rst_pane.is_some() {
+                            self.rst_modes.set(key, mode);
+                            cx.notify();
+                        }
+                    }
+                    _ => match (path.as_deref().map(ide_gpui_shell::viewers::kinds::is_svg_path), &key) {
+                        (Some(true), Some(key)) => {
+                            if self.svg_pane.is_some() {
+                                self.svg_modes.set(key, mode);
+                                cx.notify();
+                            }
+                        }
+                        _ => {
+                            if self.markdown_pane.is_some() {
+                                self.markdown_layout = match action {
+                                    A::MarkdownEditorOnly => MarkdownLayout::Editor,
+                                    A::MarkdownEditorAndPreview => MarkdownLayout::Split,
+                                    _ => MarkdownLayout::Preview,
+                                };
+                                self.markdown_layout_fallback = self.markdown_layout;
+                                cx.notify();
+                            }
+                        }
+                    },
                 }
             }
             // markdown.preview.*FontSize (previewFontActions.ts:16-18):
@@ -28207,19 +28316,60 @@ impl Render for Shell {
                                 // preview beside the editor (Split), alone
                                 // (Preview; useSourceHidden hides the editor
                                 // but keeps it mounted, its caret drives the
-                                // preview), or absent (Editor).
-                                let surface: AnyElement = match (&self.markdown_pane, self.markdown_layout) {
-                                    (Some(preview), MarkdownLayout::Preview) => preview.clone().into_any_element(),
-                                    (Some(preview), MarkdownLayout::Split) => div()
-                                        .id("markdown-split")
-                                        .flex_1()
-                                        .min_h_0()
-                                        .flex()
-                                        .gap(px(spacing.one))
-                                        .child(div().flex_1().min_w_0().child(pane.clone()))
-                                        .child(div().flex_1().min_w_0().child(preview.clone()))
-                                        .into_any_element(),
-                                    _ => pane.clone().into_any_element(),
+                                // preview), or absent (Editor). RstEditor.tsx
+                                // and SvgEditor.tsx render the same three
+                                // layouts through their own modes stores
+                                // (RstLayoutActions.tsx / SvgEditor.tsx:20).
+                                let surface: AnyElement = if let Some(preview) = &self.rst_pane {
+                                    let key = self
+                                        .active_editor_path(cx)
+                                        .map(|p| p.to_string_lossy().into_owned())
+                                        .unwrap_or_default();
+                                    match self.rst_modes.mode_of(&key) {
+                                        LayoutMode::Preview => preview.clone().into_any_element(),
+                                        LayoutMode::Split => div()
+                                            .id("rst-split")
+                                            .flex_1()
+                                            .min_h_0()
+                                            .flex()
+                                            .gap(px(spacing.one))
+                                            .child(div().flex_1().min_w_0().child(pane.clone()))
+                                            .child(div().flex_1().min_w_0().child(preview.clone()))
+                                            .into_any_element(),
+                                        LayoutMode::Editor => pane.clone().into_any_element(),
+                                    }
+                                } else if let Some(preview) = &self.svg_pane {
+                                    let key = self
+                                        .active_editor_path(cx)
+                                        .map(|p| p.to_string_lossy().into_owned())
+                                        .unwrap_or_default();
+                                    match self.svg_modes.mode_of(&key) {
+                                        LayoutMode::Preview => preview.clone().into_any_element(),
+                                        LayoutMode::Split => div()
+                                            .id("svg-split")
+                                            .flex_1()
+                                            .min_h_0()
+                                            .flex()
+                                            .gap(px(spacing.one))
+                                            .child(div().flex_1().min_w_0().child(pane.clone()))
+                                            .child(div().flex_1().min_w_0().child(preview.clone()))
+                                            .into_any_element(),
+                                        LayoutMode::Editor => pane.clone().into_any_element(),
+                                    }
+                                } else {
+                                    match (&self.markdown_pane, self.markdown_layout) {
+                                        (Some(preview), MarkdownLayout::Preview) => preview.clone().into_any_element(),
+                                        (Some(preview), MarkdownLayout::Split) => div()
+                                            .id("markdown-split")
+                                            .flex_1()
+                                            .min_h_0()
+                                            .flex()
+                                            .gap(px(spacing.one))
+                                            .child(div().flex_1().min_w_0().child(pane.clone()))
+                                            .child(div().flex_1().min_w_0().child(preview.clone()))
+                                            .into_any_element(),
+                                        _ => pane.clone().into_any_element(),
+                                    }
                                 };
                                 self.island(None).child(strip).child(surface).into_any_element()
                             }
@@ -30149,6 +30299,10 @@ fn main() {
             notebook_pane: None,
             markdown_layout: ide_gpui_shell::viewers::markdown::MarkdownLayout::default(),
             markdown_layout_fallback: ide_gpui_shell::viewers::markdown::MarkdownLayout::default(),
+            rst_pane: None,
+            rst_modes: ide_gpui_shell::viewers::rst::rst_modes(None),
+            svg_pane: None,
+            svg_modes: ide_gpui_shell::viewers::svg::svg_modes(None),
             stripe_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             gear_menu: None,
             gear_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
@@ -31180,6 +31334,10 @@ mod tests {
             notebook_pane: None,
             markdown_layout: ide_gpui_shell::viewers::markdown::MarkdownLayout::default(),
             markdown_layout_fallback: ide_gpui_shell::viewers::markdown::MarkdownLayout::default(),
+            rst_pane: None,
+            rst_modes: ide_gpui_shell::viewers::rst::rst_modes(None),
+            svg_pane: None,
+            svg_modes: ide_gpui_shell::viewers::svg::svg_modes(None),
             stripe_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             gear_menu: None,
             gear_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
