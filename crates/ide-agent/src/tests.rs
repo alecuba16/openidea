@@ -7135,6 +7135,7 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7199,6 +7200,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
             memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
             idle: false,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7250,6 +7252,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
             memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::ReadOnly) }),
             idle: false,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7279,6 +7282,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
                 memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
                 idle: false,
                 ephemeral: false,
+                swarm: false,
             })
             .await
             .unwrap();
@@ -7329,6 +7333,7 @@ async fn per_session_skill_overrides_filter_commands_persist_and_reload_when_idl
             ]),
             memory_overrides: None,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7476,6 +7481,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7505,6 +7511,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();

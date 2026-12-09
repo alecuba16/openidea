@@ -18,6 +18,7 @@ mod elicitation;
 mod external;
 pub mod hermes;
 mod images;
+pub mod machines;
 pub mod mcp;
 pub mod mcp_registry;
 pub mod memory;
@@ -30,6 +31,8 @@ pub mod security;
 mod shell;
 pub mod skill_installer;
 pub mod skills;
+pub mod swarm;
+mod swarm_mcp;
 mod timeline;
 mod worktree;
 
@@ -217,6 +220,7 @@ const MAX_CHANGE_READS: usize = 4;
 pub struct AgentManager {
     shared: Arc<Shared>,
     tasks: RwLock<HashMap<String, Arc<Task>>>,
+    swarms: swarm::Swarms,
 }
 
 pub struct AgentPaths {
@@ -375,6 +379,10 @@ struct Shared {
     /// their captured epoch and exit quietly instead of failing the task or overwriting
     /// what shutdown persisted.
     shutdown_epoch: AtomicU64,
+    /// Other machines swarm members can run on (TS lib.rs:383); none registered means
+    /// every member runs on this computer.
+    machines: RwLock<Option<Arc<dyn machines::Machines>>>,
+    swarm_mcp: swarm_mcp::SwarmMcp,
 }
 
 /// What an agent offered, for the New Task page.
@@ -1006,6 +1014,19 @@ struct McpSessionNonceGuard {
     nonce: String,
 }
 
+impl McpSessionNonceGuard {
+    /// Issues a per-member board credential bound to `task` and `peer` (TS swarm_mcp.rs:124).
+    fn issue(
+        sessions: &Arc<Mutex<HashMap<String, McpNonceOwner>>>,
+        task_id: &str,
+        peer: &Peer,
+    ) -> std::io::Result<Self> {
+        let nonce = ide_mcp::mint_session_nonce()?;
+        sessions.lock().insert(nonce.clone(), McpNonceOwner { task_id: task_id.to_owned(), peer: peer.clone() });
+        Ok(Self { nonces: sessions.clone(), nonce })
+    }
+}
+
 impl Drop for McpSessionNonceGuard {
     fn drop(&mut self) {
         self.nonces.lock().remove(&self.nonce);
@@ -1027,6 +1048,7 @@ struct Live {
     resumable: bool,
     init: acp::Negotiated,
     mcp_nonce: Option<Arc<McpSessionNonceGuard>>,
+    _swarm_session: Option<Arc<swarm_mcp::SwarmSession>>,
 }
 
 struct Task {
@@ -1204,6 +1226,8 @@ impl AgentManager {
             plugins_policy_hook: RwLock::new(None),
             attention_seq: AtomicU64::new(0),
             shutdown_epoch: AtomicU64::new(0),
+            machines: RwLock::new(None),
+            swarm_mcp: Default::default(),
         });
         shared.paths.catalogs.subscribe(&shared);
         let mut tasks = HashMap::new();
@@ -1251,7 +1275,13 @@ impl AgentManager {
                 Err(e) => tracing::warn!("skipping agent task {}: {e}", path.display()),
             }
         }
-        Self { shared, tasks: RwLock::new(tasks) }
+        let swarms = swarm::Swarms::load(swarm::dir_for(&shared.paths.store_dir));
+        Self { shared, tasks: RwLock::new(tasks), swarms }
+    }
+
+    /// Lets swarm members run on other machines (TS lib.rs:1551).
+    pub fn set_machines(&self, machines: Arc<dyn machines::Machines>) {
+        *self.shared.machines.write() = Some(machines);
     }
 
     /// Routes events to `sink`, replacing only the sink `subscriber` (a view of the project) had;
@@ -1718,6 +1748,7 @@ impl AgentManager {
             recovery_window_mins: None,
             automation: None,
             prompt_suggestions: Box::default(),
+            swarm: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1816,6 +1847,7 @@ impl AgentManager {
             recovery_window_mins: None,
             automation: None,
             prompt_suggestions: Box::default(),
+            swarm: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1851,7 +1883,11 @@ impl AgentManager {
     /// Creates the task (and its worktree) and sends `req.prompt` as its first message, unless
     /// `req.idle`.
     pub async fn create(&self, req: NewAgentTask) -> IdeResult<AgentTask> {
-        self.create_with_meta(req, None, None).await
+        if req.swarm {
+            // Swarm coordinators ride task-create (TS lib.rs:1952).
+            return self.create_swarm_coordinator(req).await;
+        }
+        self.create_with_meta(req, None, None, None).await
     }
 
     /// Creates an automated task with an explicit display title and [`automation::AgentTaskAutomation`] provenance.
@@ -1861,7 +1897,7 @@ impl AgentManager {
         title: String,
         automation: automation::AgentTaskAutomation,
     ) -> IdeResult<AgentTask> {
-        self.create_with_meta(req, Some(title), Some(automation)).await
+        self.create_with_meta(req, Some(title), Some(automation), None).await
     }
 
     async fn create_with_meta(
@@ -1869,6 +1905,7 @@ impl AgentManager {
         req: NewAgentTask,
         explicit_title: Option<String>,
         automation_meta: Option<automation::AgentTaskAutomation>,
+        seat: Option<swarm::Seat>,
     ) -> IdeResult<AgentTask> {
         let spec = self
             .shared
@@ -1881,7 +1918,14 @@ impl AgentManager {
         let root = req.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone());
         let project_root = Some(IpcPath(root.clone()));
         let id = uuid::Uuid::new_v4().simple().to_string();
+        let scratch = seat.as_ref().is_some_and(|s| s.workspace == swarm::SwarmWorkspace::Scratch);
         let (cwd, branch, base, base_commit, before) = match req.isolation {
+            Isolation::Local if scratch => {
+                // A swarm scratch member's private folder (TS lib.rs:1991).
+                let cwd = self.shared.paths.store_dir.join("scratch").join(&id);
+                tokio::fs::create_dir_all(&cwd).await?;
+                (cwd, None, None, None, BTreeMap::new())
+            }
             Isolation::Worktree => {
                 if !git_enabled(&self.shared) {
                     return Err(IdeError::invalid(
@@ -2014,6 +2058,7 @@ impl AgentManager {
             recovery_window_mins: None,
             automation: automation_meta.clone().map(Box::new),
             prompt_suggestions: Box::default(),
+            swarm: seat.as_ref().map(|seat| Box::new(seat.meta.clone())),
         };
         let initial_scheduled = automation_meta.as_ref().map(|m| ScheduledTurnMeta {
             permissions: m.permissions,
@@ -2046,6 +2091,11 @@ impl AgentManager {
             if !req.idle {
                 s.pending_prompt = Some(prompt.clone());
                 s.active_scheduled_turn = initial_scheduled.clone();
+            }
+            if let Some(seat) = &seat {
+                // The member's preface, with its branch filled in now that the worktree has one
+                // (TS lib.rs:2195).
+                s.shell_context.push(swarm::fill_branch(&seat.preface, task.branch.as_deref()));
             }
         }
         let epoch = {
@@ -3529,6 +3579,8 @@ impl AgentManager {
         });
         self.tasks.write().remove(id);
         task.file.lock().deleted = true;
+        let snapshot = task.state.lock().task.clone();
+        self.forget_swarm_of(&snapshot);
         let _ = std::fs::remove_file(self.shared.paths.store_dir.join(format!("{id}.json")));
         let _ = std::fs::remove_dir_all(task.turn_dir());
         skills::remove_farm(&self.shared.paths.store_dir, id);
@@ -3995,6 +4047,7 @@ impl AgentManager {
             tasks.values().cloned().collect()
         };
         self.shared.mcp_session_nonces.lock().clear();
+        self.shared.swarm_mcp.clear();
         self.detach_sinks();
         for task in tasks {
             task.network_poke.notify_waiters();
@@ -6009,16 +6062,28 @@ impl Task {
                 self.shared
                     .mcp_session_nonces
                     .lock()
-                    .insert(nonce.clone(), McpNonceOwner { task_id: self.id.clone(), peer: raw_peer });
+                    .insert(nonce.clone(), McpNonceOwner { task_id: self.id.clone(), peer: raw_peer.clone() });
                 Arc::new(McpSessionNonceGuard { nonces: self.shared.mcp_session_nonces.clone(), nonce })
             })
         };
-        let mcp_servers = self.shared.mcp_servers_for_session(
+        let mut mcp_servers = self.shared.mcp_servers_for_session(
             &base_id,
             &init,
             &mcp_overrides,
             mcp_nonce.as_ref().map(|g| g.nonce.as_str()),
         );
+        let swarm_session = if self.state.lock().task.swarm.is_some() {
+            let (entry, session) = self
+                .open_swarm_mcp(&raw_peer, &init, spec.driver)
+                .await
+                .map_err(|e| SessionOpenError { message: e.message, allow_acp_fallback: false })?;
+            mcp_servers.servers.retain(|s| s["name"] != swarm_mcp::NAME);
+            mcp_servers.off.retain(|s| s != swarm_mcp::NAME);
+            mcp_servers.servers.push(entry);
+            Some(Arc::new(session))
+        } else {
+            None
+        };
         let roots = self.shared.additional_directories(&init, cwd, project_root.as_deref());
         let skills_delivery = self.stage_skills(stage_key(spec.driver), cwd).await;
         // Agents that compare canonical paths fail in a symlinked directory (macOS `/tmp`).
@@ -6398,6 +6463,7 @@ impl Task {
             resumable: can_load,
             init,
             mcp_nonce,
+            _swarm_session: swarm_session,
         })
     }
 

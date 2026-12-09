@@ -164,6 +164,10 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
 
 fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
+    // Ported from TS ide-host bin/server.rs: the private Swarm stdio bridge (swarm members).
+    if raw_args.get(1).map(String::as_str) == Some(ide_mcp::SWARM_STDIO_FLAG) {
+        std::process::exit(ide_mcp::stdio::run_swarm());
+    }
     if let Some(project) = ide_mcp::stdio_request(&raw_args) {
         let base = server_home();
         std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&base.join("data")), project));
