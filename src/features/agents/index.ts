@@ -8,7 +8,7 @@ import { onPhoneReconnect } from "@/phone/session";
 import { phoneServes } from "@/phone/route";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { resolveAgentSettings } from "./agentSettings";
+import { resolveAgentSettings } from "@/platform/agentSettings";
 import { tx } from "@/platform/i18n";
 import { clearContext, setContext } from "@/platform/context";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
