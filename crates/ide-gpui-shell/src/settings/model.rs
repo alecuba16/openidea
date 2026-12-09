@@ -106,6 +106,45 @@ pub enum PageId {
     VcsMappings,
     /// Settings › Editor › File Encodings (codeStyle.tsx:632).
     EditorFileEncodings,
+    /// Settings › Languages & Frameworks › TypeScript (languages.tsx:408).
+    TypeScript,
+    /// Settings › Languages & Frameworks › Rust (languages.tsx:389).
+    Rust,
+    /// Settings › Languages & Frameworks › Zig (languages.tsx:428).
+    Zig,
+    /// Settings › Languages & Frameworks › Swift (languages.tsx:418).
+    Swift,
+    /// Settings › Languages & Frameworks › PHP (languages.tsx:354).
+    Php,
+    /// Settings › Languages & Frameworks › Ruby (languages.tsx:379).
+    Ruby,
+    /// Settings › Languages & Frameworks › Flutter (languages.tsx:128).
+    Flutter,
+    /// Settings › Languages & Frameworks › Markdown (languages.tsx:206).
+    Markdown,
+    /// Settings › Languages & Frameworks › Prettier (languages.tsx:248).
+    Prettier,
+    /// Settings › Languages & Frameworks › oxfmt (languages.tsx:258).
+    Oxfmt,
+    /// Settings › Languages & Frameworks › Biome (languages.tsx:268).
+    Biome,
+    /// Settings › Languages & Frameworks › dprint (languages.tsx:278).
+    Dprint,
+    /// Settings › Python › Docstrings (languages.tsx:288).
+    PythonDocstrings,
+    /// Settings › Python › Testing (languages.tsx:305).
+    PythonTesting,
+    /// Settings › Python › Ruff (languages.tsx:324).
+    PythonRuff,
+    /// Settings › Python › Black formatter (languages.tsx:344).
+    PythonBlack,
+    /// Settings › Editor › Code Style (codeStyle.tsx:79).
+    EditorCodeStyle,
+    /// Settings › Editor › Code Style › Other File Types (codeStyle.tsx:99).
+    EditorCodeStyleOther,
+    /// Settings › Editor › Code Style › <Language>: one page per entry of
+    /// [`CODE_STYLE_LANGUAGES`] (codeStyle.tsx:591 codeStyleLanguagePages).
+    CodeStyleLanguage(usize),
 }
 
 impl PageId {
@@ -164,6 +203,27 @@ impl PageId {
             Self::VcsIssueNavigation => "Issue Navigation",
             Self::VcsMappings => "Directory Mappings",
             Self::EditorFileEncodings => "File Encodings",
+            Self::TypeScript => "TypeScript",
+            Self::Rust => "Rust",
+            Self::Zig => "Zig",
+            Self::Swift => "Swift",
+            Self::Php => "PHP",
+            Self::Ruby => "Ruby",
+            Self::Flutter => "Flutter",
+            Self::Markdown => "Markdown",
+            Self::Prettier => "Prettier",
+            Self::Oxfmt => "oxfmt",
+            Self::Biome => "Biome",
+            Self::Dprint => "dprint",
+            Self::PythonDocstrings => "Docstrings",
+            Self::PythonTesting => "Testing",
+            Self::PythonRuff => "Ruff",
+            Self::PythonBlack => "Black formatter",
+            Self::EditorCodeStyle => "Code Style",
+            Self::EditorCodeStyleOther => "Other File Types",
+            Self::CodeStyleLanguage(idx) => {
+                CODE_STYLE_LANGUAGES.get(idx).map(|(_, name, _)| *name).unwrap_or("Code Style")
+            }
         }
     }
 
@@ -193,7 +253,7 @@ impl PageId {
 /// The page list the left pane shows: (id, title), in order. Keymap sits
 /// after Behavior, the early position of builtins.tsx:150's `order: 10`.
 pub fn page_list() -> Vec<(PageId, &'static str)> {
-    vec![
+    let mut pages = vec![
         (PageId::Appearance, "Appearance"),
         (PageId::Behavior, "Behavior"),
         (PageId::Keymap, "Keymap"),
@@ -252,7 +312,38 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::VcsConfirmation, "Confirmation"),
         (PageId::VcsChangelists, "Changelists"),
         (PageId::VcsSvn, "Subversion"),
-    ]
+        // The language and formatter pages of languages.tsx, in its `order`
+        // sequence (Flutter 389, Markdown 400, Prettier 403.5, oxfmt .6,
+        // Biome .7, dprint .8, PHP/Ruby, Docstrings 403.2, Testing .25,
+        // Ruff .3, Black .4, Rust 404, Swift 404.5, TypeScript 405,
+        // Zig 406) after the four earlier language pages.
+        (PageId::Flutter, "Flutter"),
+        (PageId::Markdown, "Markdown"),
+        (PageId::Prettier, "Prettier"),
+        (PageId::Oxfmt, "oxfmt"),
+        (PageId::Biome, "Biome"),
+        (PageId::Dprint, "dprint"),
+        (PageId::Php, "PHP"),
+        (PageId::Ruby, "Ruby"),
+        (PageId::PythonDocstrings, "Docstrings"),
+        (PageId::PythonTesting, "Testing"),
+        (PageId::PythonRuff, "Ruff"),
+        (PageId::PythonBlack, "Black formatter"),
+        (PageId::Rust, "Rust"),
+        (PageId::Swift, "Swift"),
+        (PageId::TypeScript, "TypeScript"),
+        (PageId::Zig, "Zig"),
+        // Code Style (order 24) and Other File Types (order 1000) next to
+        // File Encodings (order 27), codeStyle.tsx's CODE_STYLE_PAGES.
+        (PageId::EditorCodeStyle, "Code Style"),
+        (PageId::EditorCodeStyleOther, "Other File Types"),
+    ];
+    // One page per language, right after Other File Types (codeStyle.tsx:589
+    // appends them after the static Code Style pages).
+    for (idx, (_, name, _)) in CODE_STYLE_LANGUAGES.iter().enumerate() {
+        pages.push((PageId::CodeStyleLanguage(idx), name));
+    }
+    pages
 }
 
 /// Filters the page list by a search query, case-insensitive, substring on
@@ -721,6 +812,111 @@ impl SettingsRow {
             "editor.encodings.properties" => settings.editor.encodings.properties.clone(),
             "editor.encodings.nativeToAscii" => bool_text(settings.editor.encodings.native_to_ascii),
             "editor.encodings.utf8Bom" => settings.editor.encodings.utf8_bom.clone(),
+            "languages.typescript.version" => settings.languages.typescript.version.clone(),
+            "languages.typescript.tsserverMaxMemory" => settings.languages.typescript.tsserver_max_memory.to_string(),
+            "languages.typescript.tsserverLog" => match settings.languages.typescript.tsserver_log {
+                ide_core::settings::TsServerLog::Off => "off".into(),
+                ide_core::settings::TsServerLog::Terse => "terse".into(),
+                ide_core::settings::TsServerLog::Normal => "normal".into(),
+                ide_core::settings::TsServerLog::RequestTime => "requestTime".into(),
+                ide_core::settings::TsServerLog::Verbose => "verbose".into(),
+            },
+            "languages.rust.toolchain" => settings.languages.rust.toolchain.clone(),
+            "languages.rust.stdlib" => settings.languages.rust.stdlib.clone(),
+            "languages.rust.checkOnSave" => bool_text(settings.languages.rust.check_on_save),
+            "languages.rust.checkCommand" => settings.languages.rust.check_command.clone(),
+            "languages.rust.rustfmtArgs" => settings.languages.rust.rustfmt_args.clone(),
+            "languages.zig.zig" => settings.languages.zig.zig.clone(),
+            "languages.swift.xcode" => settings.languages.swift.xcode.clone(),
+            "languages.php.interpreter" => settings.languages.php.interpreter.clone(),
+            "languages.php.languageLevel" => settings.languages.php.language_level.clone(),
+            "languages.php.phpstanConfig" => settings.languages.php.phpstan_config.clone(),
+            "languages.ruby.interpreter" => settings.languages.ruby.interpreter.clone(),
+            "languages.flutter.sdk" => settings.languages.flutter.sdk.clone(),
+            "languages.prettier.path" => settings.languages.prettier.path.clone(),
+            "languages.prettier.prefer" => bool_text(settings.languages.prettier.prefer),
+            "languages.prettier.runOnSave" => bool_text(settings.languages.prettier.run_on_save),
+            "languages.oxfmt.path" => settings.languages.oxfmt.path.clone(),
+            "languages.oxfmt.prefer" => bool_text(settings.languages.oxfmt.prefer),
+            "languages.oxfmt.runOnSave" => bool_text(settings.languages.oxfmt.run_on_save),
+            "languages.biome.path" => settings.languages.biome.path.clone(),
+            "languages.biome.prefer" => bool_text(settings.languages.biome.prefer),
+            "languages.biome.runOnSave" => bool_text(settings.languages.biome.run_on_save),
+            "languages.dprint.path" => settings.languages.dprint.path.clone(),
+            "languages.dprint.prefer" => bool_text(settings.languages.dprint.prefer),
+            "languages.dprint.runOnSave" => bool_text(settings.languages.dprint.run_on_save),
+            "languages.ruff.path" => settings.languages.ruff.path.clone(),
+            "languages.ruff.configurationDirectory" => settings.languages.ruff.configuration_directory.clone(),
+            "languages.ruff.prefer" => bool_text(settings.languages.ruff.prefer),
+            "languages.ruff.runOnSave" => bool_text(settings.languages.ruff.run_on_save),
+            "languages.ruff.fixOnSave" => bool_text(settings.languages.ruff.fix_on_save),
+            "languages.black.path" => settings.languages.black.path.clone(),
+            "languages.black.prefer" => bool_text(settings.languages.black.prefer),
+            "languages.black.runOnSave" => bool_text(settings.languages.black.run_on_save),
+            "languages.markdown.previewLayout" => match settings.languages.markdown.preview_layout {
+                ide_core::settings::MarkdownPreviewLayout::SideBySide => "sideBySide".into(),
+                ide_core::settings::MarkdownPreviewLayout::Stacked => "stacked".into(),
+            },
+            "languages.markdown.previewFontSize" => {
+                settings.languages.markdown.preview_font_size.map(|size| size.to_string()).unwrap_or_default()
+            }
+            "languages.markdown.softLineBreaks" => match settings.languages.markdown.soft_line_breaks {
+                ide_core::settings::MarkdownSoftLineBreaks::Standard => "standard".into(),
+                ide_core::settings::MarkdownSoftLineBreaks::Break => "break".into(),
+            },
+            "languages.markdown.mdxExecution" => match settings.languages.markdown.mdx_execution {
+                ide_core::settings::MdxExecutionPolicy::Ask => "ask".into(),
+                ide_core::settings::MdxExecutionPolicy::Trusted => "trusted".into(),
+                ide_core::settings::MdxExecutionPolicy::Off => "off".into(),
+            },
+            "languages.markdown.runCommands" => bool_text(settings.languages.markdown.run_commands),
+            "languages.markdown.commandDirectory" => settings
+                .languages
+                .markdown
+                .command_directory
+                .map(|dir| match dir {
+                    ide_core::settings::MarkdownCommandDirectory::Project => "project".to_string(),
+                    ide_core::settings::MarkdownCommandDirectory::File => "file".to_string(),
+                })
+                .unwrap_or_default(),
+            "editor.docstringFormat" => settings.editor.docstring_format.clone(),
+            "editor.codeStyle.lineSeparator" => settings.editor.code_style.line_separator.clone(),
+            "editor.codeStyle.hardWrapAt" => settings.editor.code_style.hard_wrap_at.to_string(),
+            "editor.codeStyle.visualGuides" => {
+                settings.editor.code_style.visual_guides.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")
+            }
+            "editor.codeStyle.detectIndents" => bool_text(settings.editor.code_style.detect_indents),
+            "editor.codeStyle.editorconfig" => bool_text(settings.editor.code_style.editorconfig),
+            "editor.codeStyle.doNotFormat" => settings.editor.code_style.do_not_format.join(", "),
+            "editor.codeStyle.formatterTagsEnabled" => bool_text(settings.editor.code_style.formatter_tags_enabled),
+            "editor.codeStyle.formatterOffTag" => settings.editor.code_style.formatter_off_tag.clone(),
+            "editor.codeStyle.formatterOnTag" => settings.editor.code_style.formatter_on_tag.clone(),
+            "editor.codeStyle.formatterTagsRegexp" => bool_text(settings.editor.code_style.formatter_tags_regexp),
+            key if code_style_language_field(key).is_some() => {
+                let (language, field) = code_style_language_field(key).expect("matched above");
+                let own = settings.editor.code_style.languages.get(language);
+                let base_tab = settings.editor.tab_size;
+                let base_use_tab = !settings.editor.insert_spaces;
+                let value = own.map(|own| match field {
+                    "useTab" => own.use_tab.map(bool_text),
+                    "tabSize" => own.tab_size.map(|v| v.to_string()),
+                    "indent" => own.indent.or(own.tab_size).map(|v| v.to_string()),
+                    "hardWrapAt" => own.hard_wrap_at.map(|v| v.to_string()),
+                    "lineCommentAtFirstColumn" => own.line_comment_at_first_column.map(bool_text),
+                    "lineCommentAddSpace" => own.line_comment_add_space.map(bool_text),
+                    _ => None,
+                });
+                let (default_at_first_column, default_add_space) = line_comment_defaults(language);
+                value.flatten().unwrap_or_else(|| match field {
+                    "useTab" => bool_text(base_use_tab),
+                    "tabSize" => base_tab.to_string(),
+                    "indent" => base_tab.to_string(),
+                    "hardWrapAt" => settings.editor.code_style.hard_wrap_at.to_string(),
+                    "lineCommentAtFirstColumn" => bool_text(default_at_first_column),
+                    "lineCommentAddSpace" => bool_text(default_add_space),
+                    _ => String::new(),
+                })
+            }
             _ => "Default".to_string(),
         }
     }
@@ -2810,6 +3006,28 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
         PageId::FileColors | PageId::ScopesPage => vec![],
         PageId::BuildCmake | PageId::BuildToolchains | PageId::BuildRunTargets => vec![],
         PageId::VcsIssueNavigation | PageId::VcsMappings => vec![],
+        PageId::TypeScript => typescript_rows(),
+        PageId::Rust => rust_rows(),
+        PageId::Zig => zig_rows(),
+        PageId::Swift => swift_rows(),
+        PageId::Php => php_rows(),
+        PageId::Ruby => ruby_rows(),
+        PageId::Flutter => flutter_rows(),
+        PageId::Markdown => markdown_rows(),
+        PageId::Prettier => formatter_rows("prettier"),
+        PageId::Oxfmt => formatter_rows("oxfmt"),
+        PageId::Biome => formatter_rows("biome"),
+        PageId::Dprint => formatter_rows("dprint"),
+        PageId::PythonDocstrings => python_docstrings_rows(),
+        PageId::PythonTesting => python_testing_rows(),
+        PageId::PythonRuff => formatter_rows("ruff"),
+        PageId::PythonBlack => formatter_rows("black"),
+        PageId::EditorCodeStyle => editor_code_style_rows(),
+        PageId::EditorCodeStyleOther => editor_code_style_other_rows(),
+        PageId::CodeStyleLanguage(idx) => CODE_STYLE_LANGUAGES
+            .get(idx)
+            .map(|(id, _, has_line_comment)| code_style_language_rows(id, *has_line_comment))
+            .unwrap_or_default(),
         PageId::AgentsMemory
         | PageId::AgentsSkills
         | PageId::AgentsAutomations
@@ -2857,6 +3075,34 @@ pub const LOCAL_HISTORY_MAX_MB: (f64, f64) = (16.0, 16384.0);
 pub const PYTHON_TEST_RUNNERS: &[&str] = &["auto", "pytest", "unittest"];
 /// `languages.python.profiler` (PythonSettings).
 pub const PYTHON_PROFILERS: &[&str] = &["auto", "cprofile", "py-spy", "yappi"];
+/// `languages.typescript.version` (TypeScriptSettings): bundled, the
+/// workspace's own, or any lib directory path typed into the row.
+pub const TYPESCRIPT_VERSIONS: &[&str] = &["bundled", "workspace"];
+/// `languages.typescript.tsserverMaxMemory` (TypeScriptSettings) in MB,
+/// the TS page's select (0 = Auto).
+pub const TSSERVER_MEMORY: &[&str] = &["0", "4096", "6144", "8192", "12288", "16384"];
+/// `languages.typescript.tsserverLog` (TsServerLog).
+pub const TSSERVER_LOG: &[&str] = &["off", "terse", "normal", "requestTime", "verbose"];
+/// `languages.rust.checkCommand` (RustSettings).
+pub const RUST_CHECK_COMMANDS: &[&str] = &["check", "clippy"];
+/// `languages.php.languageLevel` (PhpSettings), PHP_LANGUAGE_LEVELS in
+/// languageSettings.ts:81 (empty = Auto from composer.json).
+pub const PHP_LANGUAGE_LEVELS: &[&str] =
+    &["", "8.5", "8.4", "8.3", "8.2", "8.1", "8.0", "7.4", "7.3", "7.2", "7.1", "7.0", "5.6"];
+/// `languages.markdown.previewLayout` (MarkdownPreviewLayout).
+pub const MARKDOWN_PREVIEW_LAYOUTS: &[&str] = &["sideBySide", "stacked"];
+/// `languages.markdown.softLineBreaks` (MarkdownSoftLineBreaks).
+pub const MARKDOWN_SOFT_LINE_BREAKS: &[&str] = &["standard", "break"];
+/// `languages.markdown.mdxExecution` (MdxExecutionPolicy).
+pub const MDX_EXECUTION: &[&str] = &["ask", "trusted", "off"];
+/// `languages.markdown.commandDirectory` (MarkdownCommandDirectory); unset
+/// asks when the project and the file's folder differ.
+pub const MARKDOWN_COMMAND_DIRECTORY: &[&str] = &["project", "file"];
+/// `editor.docstringFormat` (EditorSettings): plain, rest, epytext,
+/// google or numpy (DocstringsPage.tsx DOCSTRING_FORMATS).
+pub const DOCSTRING_FORMATS: &[&str] = &["plain", "rest", "epytext", "google", "numpy"];
+/// `editor.codeStyle.lineSeparator` (CodeStyleSettings).
+pub const LINE_SEPARATORS: &[&str] = &["system", "lf", "crlf", "cr"];
 /// `languages.java.languageLevel` (JavaSettings).
 pub const JAVA_LANGUAGE_LEVELS: &[&str] = &["", "8", "11", "17", "21", "25"];
 /// `languages.node.packageManager` (NodeSettings).
@@ -3325,6 +3571,594 @@ pub fn go_rows() -> Vec<SettingsRow> {
     ]
 }
 
+/// The TypeScript page rows (LanguagePages.tsx:756 TypeScriptPage). The
+/// version feeds vtsls' tsserver, the memory limit its heap cap, the log
+/// its verbosity, watchProblems the tsc --watch problem source (not a
+/// row: languages.tsx has no row for it on this page).
+pub fn typescript_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "languages.typescript.version",
+            label: "TypeScript",
+            hint: "bundled, workspace (node_modules/typescript) or a lib directory",
+            kind: RowKind::Enum(TYPESCRIPT_VERSIONS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.typescript.tsserverMaxMemory",
+            label: "tsserver memory limit",
+            hint: "heap limit in MB; 0 = auto (8192 in Vue hybrid mode)",
+            kind: RowKind::Enum(TSSERVER_MEMORY),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.typescript.tsserverLog",
+            label: "tsserver log",
+            hint: "off, terse, normal, requestTime or verbose",
+            kind: RowKind::Enum(TSSERVER_LOG),
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The Rust page rows (LanguagePages.tsx:336 RustPage): the toolchain and
+/// stdlib (RUST_SRC_PATH) feed rust-analyzer, the check keys its external
+/// linter, rustfmtArgs the formatter.
+pub fn rust_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "languages.rust.toolchain",
+            label: "Toolchain location",
+            hint: "directory holding cargo/rustc; empty = PATH / rustup default",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.rust.stdlib",
+            label: "Standard library",
+            hint: "std sources (RUST_SRC_PATH); empty = from the toolchain",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.rust.checkOnSave",
+            label: "Run external linter on save",
+            hint: "rust-analyzer runs the tool after each save",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.rust.checkCommand",
+            label: "External tool",
+            hint: "check or clippy",
+            kind: RowKind::Enum(RUST_CHECK_COMMANDS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.rust.rustfmtArgs",
+            label: "Additional arguments",
+            hint: "passed to rustfmt, e.g. --edition 2024",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The Zig page rows (LanguagePages.tsx:899 ZigPage).
+pub fn zig_rows() -> Vec<SettingsRow> {
+    vec![SettingsRow {
+        key: "languages.zig.zig",
+        label: "Zig toolchain",
+        hint: "directory holding zig; empty = the one on PATH",
+        kind: RowKind::Text,
+        scope: SettingsScope::Project,
+    }]
+}
+
+/// The Swift page rows (LanguagePages.tsx:922 SwiftPage).
+pub fn swift_rows() -> Vec<SettingsRow> {
+    vec![SettingsRow {
+        key: "languages.swift.xcode",
+        label: "Xcode",
+        hint: "Xcode or DEVELOPER_DIR; empty = the xcode-select one",
+        kind: RowKind::Text,
+        scope: SettingsScope::Project,
+    }]
+}
+
+/// The PHP page rows (LanguagePages.tsx:199 PhpPage). The list-shaped
+/// include paths and stubs stay out: lists this row model cannot edit.
+pub fn php_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "languages.php.interpreter",
+            label: "PHP interpreter",
+            hint: "php CLI; empty = the one on PATH",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.php.languageLevel",
+            label: "PHP language level",
+            hint: "empty = from composer.json",
+            kind: RowKind::Enum(PHP_LANGUAGE_LEVELS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.php.phpstanConfig",
+            label: "Configuration file",
+            hint: "PHPStan config; empty = phpstan.neon in the project root",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The Ruby page rows (LanguagePages.tsx:314 RubyPage).
+pub fn ruby_rows() -> Vec<SettingsRow> {
+    vec![SettingsRow {
+        key: "languages.ruby.interpreter",
+        label: "Ruby interpreter",
+        hint: "empty = .ruby-version / mise / asdf, else ruby on PATH",
+        kind: RowKind::Text,
+        scope: SettingsScope::Project,
+    }]
+}
+
+/// The Flutter page rows (LanguagePages.tsx:866 FlutterPage).
+pub fn flutter_rows() -> Vec<SettingsRow> {
+    vec![SettingsRow {
+        key: "languages.flutter.sdk",
+        label: "Flutter SDK path",
+        hint: "SDK root holding bin/flutter; empty = flutter on PATH",
+        kind: RowKind::Text,
+        scope: SettingsScope::Project,
+    }]
+}
+
+/// The Markdown page rows (MarkdownPage.tsx): Global only, like IDEA's
+/// application-level Markdown settings, except mdxExecution which the
+/// backend keeps user-only.
+pub fn markdown_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "languages.markdown.previewLayout",
+            label: "Preview layout",
+            hint: "sideBySide or stacked",
+            kind: RowKind::Enum(MARKDOWN_PREVIEW_LAYOUTS),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "languages.markdown.previewFontSize",
+            label: "Preview font size",
+            hint: "px; 0 = follow the editor font size",
+            kind: RowKind::Number(0.0, 72.0),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "languages.markdown.softLineBreaks",
+            label: "Soft line breaks",
+            hint: "standard collapses a newline into a space, break renders it",
+            kind: RowKind::Enum(MARKDOWN_SOFT_LINE_BREAKS),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "languages.markdown.mdxExecution",
+            label: "MDX component execution",
+            hint: "ask, trusted or off; user setting only",
+            kind: RowKind::Enum(MDX_EXECUTION),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "languages.markdown.runCommands",
+            label: "Detect commands that can be run right from Markdown files",
+            hint: "gutter run icons on shell code blocks",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "languages.markdown.commandDirectory",
+            label: "Run commands from",
+            hint: "project or file; empty asks when they differ",
+            kind: RowKind::Enum(MARKDOWN_COMMAND_DIRECTORY),
+            scope: SettingsScope::Global,
+        },
+    ]
+}
+
+/// The formatter page rows shared by Prettier, oxfmt, Biome, dprint, Ruff
+/// and Black (FormatterPage.tsx). dprint has no languages row by design: it
+/// formats every file its configuration covers, so `languages` stays empty.
+pub fn formatter_rows(tool: &str) -> Vec<SettingsRow> {
+    let mut rows = vec![
+        SettingsRow {
+            key: Box::leak(format!("languages.{tool}.path").into_boxed_str()),
+            label: Box::leak(format!("{} path", tool_name(tool)).into_boxed_str()),
+            hint: "empty = auto detection (project node_modules, managed install, PATH)",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: Box::leak(format!("languages.{tool}.prefer").into_boxed_str()),
+            label: "Formatting provider",
+            hint: "automatic (language server first) or this tool",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: Box::leak(format!("languages.{tool}.runOnSave").into_boxed_str()),
+            label: "Run on save",
+            hint: "run for enabled languages when it is the selected provider",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ];
+    if tool == "ruff" {
+        rows.insert(
+            1,
+            SettingsRow {
+                key: "languages.ruff.configurationDirectory",
+                label: "Configuration directory",
+                hint: "empty = nearest pyproject.toml ([tool.ruff]), ruff.toml or .ruff.toml",
+                kind: RowKind::Text,
+                scope: SettingsScope::Project,
+            },
+        );
+        rows.push(SettingsRow {
+            key: "languages.ruff.fixOnSave",
+            label: "Fix safe lint issues on save",
+            hint: "ruff check --fix-only on save, separate from formatting",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        });
+    }
+    rows
+}
+
+/// The label of a formatter page's path row (FormatterPage.tsx pathLabel).
+fn tool_name(tool: &str) -> &str {
+    match tool {
+        "prettier" => "Prettier",
+        "oxfmt" => "oxfmt",
+        "biome" => "Biome",
+        "dprint" => "dprint",
+        "ruff" => "Ruff",
+        "black" => "Black",
+        _ => tool,
+    }
+}
+
+/// The Python › Docstrings page rows (DocstringsPage.tsx).
+pub fn python_docstrings_rows() -> Vec<SettingsRow> {
+    vec![SettingsRow {
+        key: "editor.docstringFormat",
+        label: "Documentation string format",
+        hint: "markup of docstring stubs and highlighting",
+        kind: RowKind::Enum(DOCSTRING_FORMATS),
+        scope: SettingsScope::Global,
+    }]
+}
+
+/// The Python › Testing page rows (PythonTestingPage.tsx): the same row
+/// python_rows already lists (model.rs python_rows), on its own page like
+/// the TS settings tree has it.
+pub fn python_testing_rows() -> Vec<SettingsRow> {
+    vec![SettingsRow {
+        key: "languages.python.testRunner",
+        label: "Default test runner",
+        hint: "auto, pytest or unittest",
+        kind: RowKind::Enum(PYTHON_TEST_RUNNERS),
+        scope: SettingsScope::Project,
+    }]
+}
+
+/// The Editor › Code Style page rows (codeStyle.tsx GENERAL_SECTIONS and
+/// codeStyleScheme.tsx FORMATTER_SECTIONS). `visualGuides`, `doNotFormat`
+/// and `languages.pluginFormatters` are lists this row model cannot edit;
+/// the scheme copy stays out until the port has scheme staging.
+pub fn editor_code_style_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.codeStyle.lineSeparator",
+            label: "Line separator",
+            hint: "system, lf, crlf or cr; used for new files",
+            kind: RowKind::Enum(LINE_SEPARATORS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeStyle.hardWrapAt",
+            label: "Hard wrap at",
+            hint: "right margin in columns",
+            kind: RowKind::Number(1.0, 999.0),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeStyle.visualGuides",
+            label: "Visual guides",
+            hint: "column numbers, comma or space separated",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeStyle.detectIndents",
+            label: "Detect and use existing file indents for editing",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeStyle.editorconfig",
+            label: "Enable EditorConfig support",
+            hint: ".editorconfig files override indentation and line separators",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeStyle.doNotFormat",
+            label: "Do not format",
+            hint: "file name patterns, comma separated, e.g. *.min.js, generated/**",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeStyle.formatterTagsEnabled",
+            label: "Turn formatter on/off with markers in code comments",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeStyle.formatterOffTag",
+            label: "Off",
+            hint: "the marker that turns formatting off",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeStyle.formatterOnTag",
+            label: "On",
+            hint: "the marker that turns formatting back on",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeStyle.formatterTagsRegexp",
+            label: "Enable regular expressions in formatter markers",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The Code Style family table: every language the registry ships (the
+/// SKIP set of codeStyle.tsx:589 excluded), in registry order, with its
+/// display name and whether it has a line comment (the Comment Code tab).
+/// The TS pages come from `commands.languages()` at runtime; the shell's
+/// registry is compile-time built-in, so the table mirrors it. A language
+/// added to `languages/*.toml` needs a row here too.
+pub const CODE_STYLE_LANGUAGES: &[(&str, &str, bool)] = &[
+    ("arduino", "Arduino", true),
+    ("asciidoc", "AsciiDoc", true),
+    ("astro", "Astro", false),
+    ("axaml", "Avalonia XAML", false),
+    ("bat", "Batch", true),
+    ("blade", "Blade", false),
+    ("c", "C", true),
+    ("clojure", "Clojure", true),
+    ("cmake", "CMake", true),
+    ("cpp", "C++", true),
+    ("csharp", "C#", true),
+    ("css", "CSS", false),
+    ("d", "D", true),
+    ("dart", "Dart", true),
+    ("django-html", "Django Template", false),
+    ("dockerfile", "Dockerfile", true),
+    ("dotenv", ".env", true),
+    ("elixir", "Elixir", true),
+    ("erb", "ERB", false),
+    ("erlang", "Erlang", true),
+    ("freemarker", "FreeMarker", false),
+    ("fsharp.signature", "F# Signature", true),
+    ("fsharp", "F#", true),
+    ("gdscript", "GDScript", true),
+    ("gdshader", "Godot Shader", true),
+    ("gherkin", "Gherkin", true),
+    ("go", "Go", true),
+    ("godot-resource", "Godot Resource", true),
+    ("go.mod", "Go Module", true),
+    ("gotmpl", "Go Template", false),
+    ("go.work", "Go Workspace", true),
+    ("graphql", "GraphQL", true),
+    ("groovy", "Groovy", true),
+    ("haskell", "Haskell", true),
+    ("hcl", "HCL", true),
+    ("helm-template", "Helm Template", true),
+    ("html", "HTML", false),
+    ("http", "HTTP Request", true),
+    ("ini", "INI", true),
+    ("java", "Java", true),
+    ("javascript", "JavaScript", true),
+    ("javascriptreact", "JavaScript JSX", true),
+    ("jinja-html", "Jinja2 HTML", false),
+    ("jinja", "Jinja2 Template", false),
+    ("json", "JSON", false),
+    ("jsonc", "JSON with Comments", true),
+    ("jsp", "JSP", false),
+    ("julia", "Julia", true),
+    ("kotlin", "Kotlin", true),
+    ("latex", "LaTeX", true),
+    ("less", "Less", true),
+    ("lua", "Lua", true),
+    ("makefile", "Makefile", true),
+    ("markdown", "Markdown", false),
+    ("mdx", "MDX", false),
+    ("nix", "Nix", true),
+    ("objective-c", "Objective-C", true),
+    ("objective-cpp", "Objective-C++", true),
+    ("ocaml.interface", "OCaml Interface", false),
+    ("ocaml", "OCaml", false),
+    ("odin", "Odin", true),
+    ("perl", "Perl", true),
+    ("php", "PHP", true),
+    ("powershell", "PowerShell", true),
+    ("prisma", "Prisma", true),
+    ("properties", "Properties", true),
+    ("proto", "Protocol Buffers", true),
+    ("python", "Python", true),
+    ("r", "R", true),
+    ("razor", "Razor", false),
+    ("restructuredtext", "reStructuredText", true),
+    ("ruby", "Ruby", true),
+    ("rust", "Rust", true),
+    ("sass", "Sass", true),
+    ("scala", "Scala", true),
+    ("scss", "SCSS", true),
+    ("shellscript", "Shell Script", true),
+    ("slint", "Slint", true),
+    ("sql", "SQL", true),
+    ("strings", "Strings", true),
+    ("svelte", "Svelte", false),
+    ("swift", "Swift", true),
+    ("terraform-vars", "Terraform Variables", true),
+    ("terraform", "Terraform", true),
+    ("toml", "TOML", true),
+    ("twig", "Twig", false),
+    ("typescript", "TypeScript", true),
+    ("typescriptreact", "TypeScript JSX", true),
+    ("typst", "Typst", true),
+    ("vue", "Vue", false),
+    ("xcconfig", "Xcode Config", true),
+    ("xml", "XML", false),
+    ("yaml", "YAML", true),
+    ("zig", "Zig", true),
+];
+
+/// The field suffixes the per-language Code Style rows write.
+const CODE_STYLE_LANGUAGE_FIELDS: &[&str] =
+    &["useTab", "tabSize", "indent", "hardWrapAt", "lineCommentAtFirstColumn", "lineCommentAddSpace"];
+
+/// Splits an `editor.codeStyle.languages.<id>.<field>` key the family's
+/// rows use; None for every other key.
+fn code_style_language_field(key: &str) -> Option<(&str, &str)> {
+    let rest = key.strip_prefix("editor.codeStyle.languages.")?;
+    let (language, field) = rest.rsplit_once('.')?;
+    if language.is_empty() || !CODE_STYLE_LANGUAGE_FIELDS.contains(&field) {
+        return None;
+    }
+    Some((language, field))
+}
+
+/// The Comment Code tab's language defaults (editorSettings.ts:96
+/// LINE_COMMENT_DEFAULTS): python, go and rust indent their line comment
+/// and add a space; every other language puts it at the first column
+/// without a space.
+fn line_comment_defaults(language: &str) -> (bool, bool) {
+    match language {
+        "python" | "go" | "rust" => (false, true),
+        _ => (true, false),
+    }
+}
+
+/// One Code Style › <Language> page (codeStyle.tsx:236 LanguageStyle):
+/// Tabs and Indents, Wrapping and, when the language has a line comment,
+/// Comment Code. Every row writes into the language's entry of the
+/// `editor.codeStyle.languages` map as a dotted key
+/// (`editor.codeStyle.languages.<id>.<field>`); settings_set splits it and
+/// deep-merges, so only the touched field changes and clearing a row back
+/// to its default leaves the rest of the entry intact.
+///
+/// Java's Formatting profile and Imports tabs, PHP's Alignment, SQL's Case
+/// and the TS style extras (Punctuation, Spaces, Imports) stay out for now:
+/// they need select/checkbox groups the row model does not carry yet.
+pub fn code_style_language_rows(language: &str, has_line_comment: bool) -> Vec<SettingsRow> {
+    let mut rows = vec![
+        SettingsRow {
+            key: Box::leak(format!("editor.codeStyle.languages.{language}.useTab").into_boxed_str()),
+            label: "Use tab character",
+            hint: "unset = the language's indent or the editor default",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: Box::leak(format!("editor.codeStyle.languages.{language}.tabSize").into_boxed_str()),
+            label: "Tab size",
+            hint: "columns per tab",
+            kind: RowKind::Number(1.0, 16.0),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: Box::leak(format!("editor.codeStyle.languages.{language}.indent").into_boxed_str()),
+            label: "Indent",
+            hint: "columns per indent level",
+            kind: RowKind::Number(1.0, 16.0),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: Box::leak(format!("editor.codeStyle.languages.{language}.hardWrapAt").into_boxed_str()),
+            label: "Hard wrap at",
+            hint: "shown as the right margin guide in the editor",
+            kind: RowKind::Number(1.0, 999.0),
+            scope: SettingsScope::Project,
+        },
+    ];
+    if has_line_comment {
+        let (at_first_column, add_space) = line_comment_defaults(language);
+        rows.push(SettingsRow {
+            key: Box::leak(format!("editor.codeStyle.languages.{language}.lineCommentAtFirstColumn").into_boxed_str()),
+            label: "Line comment at first column",
+            hint: if at_first_column { "default: on" } else { "default: off" },
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        });
+        rows.push(SettingsRow {
+            key: Box::leak(format!("editor.codeStyle.languages.{language}.lineCommentAddSpace").into_boxed_str()),
+            label: "Add a space at line comment start",
+            hint: if add_space { "default: on" } else { "default: off" },
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        });
+    }
+    rows
+}
+
+/// The page-list entries of the Code Style language family
+/// (codeStyle.tsx:591 codeStyleLanguagePages): the language's display name
+/// as the title, after the Editor › Code Style pages like the TS tree.
+pub fn code_style_language_page_entries() -> Vec<(&'static str, &'static str)> {
+    CODE_STYLE_LANGUAGES.iter().map(|(id, name, _)| (*id, *name)).collect()
+}
+
+/// The rows of one Code Style language page by id.
+pub fn code_style_language_page_rows(language: &str) -> Vec<SettingsRow> {
+    let Some((_, _, has_line_comment)) = CODE_STYLE_LANGUAGES.iter().find(|(id, _, _)| *id == language) else {
+        return Vec::new();
+    };
+    code_style_language_rows(language, *has_line_comment)
+}
+
+/// The Editor › Code Style › Other File Types page rows (codeStyle.tsx
+/// OTHER): the fallback tab size and indent every language without its
+/// own Code Style page uses.
+pub fn editor_code_style_other_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.insertSpaces",
+            label: "Use tab character",
+            hint: "on = indent with tabs, off = spaces",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabSize",
+            label: "Tab size",
+            hint: "columns per tab",
+            kind: RowKind::Number(1.0, 16.0),
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3350,8 +4184,8 @@ mod tests {
         let all = page_list();
         assert_eq!(
             all.len(),
-            53,
-            "Appearance, Behavior, Keymap, Editor with its 14 depth pages, File Types, Version Control, Terminal, Database, MCP Server, the four language pages, the five agents pages, File Colors, Scopes, the four VCS subpages, the nine build pages and File Encodings"
+            165,
+            "Appearance, Behavior, Keymap, Editor with its 14 depth pages, File Types, Version Control, Terminal, Database, MCP Server, the four language pages, the five agents pages, File Colors, Scopes, the four VCS subpages, the nine build pages, File Encodings, the sixteen W10-B language/formatter/code style pages, the Python subpages and the 94 Code Style language pages"
         );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::Behavior, "Behavior"));
@@ -3383,16 +4217,26 @@ mod tests {
         assert_eq!(all[29], (PageId::AgentsAutomations, "Automations"));
         assert_eq!(all[30], (PageId::AgentRegistry, "Agent Registry"));
         assert_eq!(all[31], (PageId::AgentPlugins, "Agent Plugins"));
+        // The W10-B pages: language/formatter pages in languages.tsx order,
+        // then Code Style, Other File Types and the 94 language pages.
+        assert_eq!(all[53], (PageId::Flutter, "Flutter"));
+        assert_eq!(all[67], (PageId::TypeScript, "TypeScript"));
+        assert_eq!(all[68], (PageId::Zig, "Zig"));
+        assert_eq!(all[69], (PageId::EditorCodeStyle, "Code Style"));
+        assert_eq!(all[70], (PageId::EditorCodeStyleOther, "Other File Types"));
+        assert_eq!(all[71], (PageId::CodeStyleLanguage(0), "Arduino"));
+        assert_eq!(all[164], (PageId::CodeStyleLanguage(93), "Zig"));
 
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
         // Title match plus row-label matches (spec.ts:77 the label filter):
         // the Editor and Editor Tabs titles, General's "Enable drag-and-drop
         // functionality in editor", Database's and VcsConfirmation's
-        // "Open diff as editor tab", File Colors' "Use in editor tabs".
+        // "Open diff as editor tab", File Colors' "Use in editor tabs" and
+        // Code Style's "Enable EditorConfig support".
         assert_eq!(
             hits.len(),
-            6,
+            7,
             "editor finds the editor-titled pages, the pages with an editor-label row and File Colors"
         );
         assert!(hits.contains(&(PageId::Editor, "Editor")));
