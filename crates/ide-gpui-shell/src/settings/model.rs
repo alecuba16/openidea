@@ -78,6 +78,34 @@ pub enum PageId {
     EditorCodeEditing,
     /// Settings › Editor › Inlay Hints (general.tsx:1069).
     EditorInlayHints,
+    /// Build, Execution, Deployment › Compiler (execution.tsx:196).
+    BuildCompiler,
+    /// Build, Execution, Deployment › CMake (execution.tsx:238).
+    BuildCmake,
+    /// Build, Execution, Deployment › Toolchains (execution.tsx:261).
+    BuildToolchains,
+    /// Build, Execution, Deployment › Console (execution.tsx:334).
+    BuildConsole,
+    /// Build, Execution, Deployment › Debugger (execution.tsx:368).
+    BuildDebugger,
+    /// Build, Execution, Deployment › Debugger › Data Views (execution.tsx:469).
+    BuildDebuggerDataViews,
+    /// Build, Execution, Deployment › Debugger › Stepping (execution.tsx:507).
+    BuildDebuggerStepping,
+    /// Build, Execution, Deployment › Python Debugger (execution.tsx:526).
+    BuildPythonDebugger,
+    /// Build, Execution, Deployment › Run/Debug (execution.tsx:551).
+    BuildRun,
+    /// Build, Execution, Deployment › Run Targets (runTargets.ts:11).
+    BuildRunTargets,
+    /// Settings › Version Control › Shelf (vcs.tsx:1326).
+    VcsShelf,
+    /// Settings › Version Control › Issue Navigation (vcs.tsx:1344).
+    VcsIssueNavigation,
+    /// Settings › Version Control › Directory Mappings (vcs.tsx:1055).
+    VcsMappings,
+    /// Settings › Editor › File Encodings (codeStyle.tsx:632).
+    EditorFileEncodings,
 }
 
 impl PageId {
@@ -122,6 +150,20 @@ impl PageId {
             Self::EditorGeneralStickyLines => "Sticky Lines",
             Self::EditorCodeEditing => "Code Editing",
             Self::EditorInlayHints => "Inlay Hints",
+            Self::BuildCompiler => "Compiler",
+            Self::BuildCmake => "CMake",
+            Self::BuildToolchains => "Toolchains",
+            Self::BuildConsole => "Console",
+            Self::BuildDebugger => "Debugger",
+            Self::BuildDebuggerDataViews => "Data Views",
+            Self::BuildDebuggerStepping => "Stepping",
+            Self::BuildPythonDebugger => "Python Debugger",
+            Self::BuildRun => "Run/Debug",
+            Self::BuildRunTargets => "Run Targets",
+            Self::VcsShelf => "Shelf",
+            Self::VcsIssueNavigation => "Issue Navigation",
+            Self::VcsMappings => "Directory Mappings",
+            Self::EditorFileEncodings => "File Encodings",
         }
     }
 
@@ -139,6 +181,11 @@ impl PageId {
                 | Self::AgentPlugins
                 | Self::FileColors
                 | Self::ScopesPage
+                | Self::BuildCmake
+                | Self::BuildToolchains
+                | Self::BuildRunTargets
+                | Self::VcsIssueNavigation
+                | Self::VcsMappings
         )
     }
 }
@@ -184,6 +231,22 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::AgentPlugins, "Agent Plugins"),
         (PageId::FileColors, "File Colors"),
         (PageId::ScopesPage, "Scopes"),
+        // The Build group (execution.tsx:194 orders Compiler before CMake,
+        // Toolchains between them) and its sub-pages.
+        (PageId::BuildCompiler, "Compiler"),
+        (PageId::BuildCmake, "CMake"),
+        (PageId::BuildToolchains, "Toolchains"),
+        (PageId::BuildConsole, "Console"),
+        (PageId::BuildDebugger, "Debugger"),
+        (PageId::BuildDebuggerDataViews, "Data Views"),
+        (PageId::BuildDebuggerStepping, "Stepping"),
+        (PageId::BuildPythonDebugger, "Python Debugger"),
+        (PageId::BuildRun, "Run/Debug"),
+        (PageId::BuildRunTargets, "Run Targets"),
+        (PageId::VcsShelf, "Shelf"),
+        (PageId::VcsIssueNavigation, "Issue Navigation"),
+        (PageId::VcsMappings, "Directory Mappings"),
+        (PageId::EditorFileEncodings, "File Encodings"),
         (PageId::Git, "Git"),
         (PageId::VcsCommit, "Commit"),
         (PageId::VcsConfirmation, "Confirmation"),
@@ -223,6 +286,74 @@ pub fn search_labels(page: PageId) -> Vec<&'static str> {
         PageId::AgentsAutomations => vec!["Automations"],
         PageId::AgentRegistry => vec!["Agents", "Registry"],
         PageId::AgentPlugins => vec!["Plugins"],
+        // scopes.ts:10 fileColors keywords (the File Colors editor's own
+        // rows) plus the TS list's search terms.
+        PageId::FileColors => vec![
+            "Enable file colors",
+            "Use in editor tabs",
+            "Use in project view",
+            "Scope",
+            "Color",
+            "Custom",
+            "Hex value",
+            "tab",
+            "background",
+            "tests",
+            "non-project",
+        ],
+        // scopes.ts:29 scopes keywords.
+        PageId::ScopesPage => vec!["Name", "Pattern", "scope", "file set", "pattern"],
+        // The custom-body pages' search entries (TS keywords lists).
+        PageId::BuildCmake => vec![
+            "profile",
+            "generator",
+            "Ninja",
+            "Build type",
+            "CMake arguments",
+            "Build directory",
+            "CMake options",
+            "Build options",
+            "Enable profile",
+            "Toolchain",
+            "Presets",
+            "Environment",
+            "Cache variables",
+        ],
+        PageId::BuildToolchains => vec![
+            "MinGW", "MSYS2", "compiler", "gcc", "clang", "make", "ninja", "gdb", "debugger", "CMake", "C++", "Name",
+            "Kind", "System",
+        ],
+        PageId::BuildRunTargets => vec![
+            "ssh",
+            "remote",
+            "target",
+            "run on",
+            "interpreter",
+            "upload",
+            "sync",
+            "docker",
+            "compose",
+            "container",
+            "SSH configuration",
+            "Project folder on target",
+            "Upload changed project files before each run",
+            "Python interpreter",
+            "Node.js interpreter",
+            "Java executable",
+            "PHP interpreter",
+            "Docker connection",
+            "Image",
+            "Compose files",
+            "Service",
+            "Container folder",
+            "Published ports",
+            "Run options",
+            "Default run target",
+        ],
+        PageId::VcsIssueNavigation => {
+            vec!["issue", "tracker", "jira", "youtrack", "link", "Issue ID", "Issue Link", "regex", "Add JIRA Pattern"]
+        }
+        PageId::VcsMappings => vec!["root", "repository", "vcs root", "Directory", "VCS", "Git"],
         _ => active_page_rows(page).iter().map(|row| row.label).collect(),
     }
 }
@@ -546,6 +677,50 @@ impl SettingsRow {
             "languages.go.goroot" => settings.languages.go.goroot.clone(),
             "languages.go.gopath" => settings.languages.go.gopath.clone(),
             "languages.go.gofumpt" => bool_text(settings.languages.go.gofumpt),
+            "build.openToolWindow" => settings.build.open_tool_window.clone(),
+            "build.focusToolWindow" => settings.build.focus_tool_window.clone(),
+            "build.xcodeIndexBuild" => bool_text(settings.build.xcode_index_build),
+            "console.softWrap" => bool_text(settings.console.soft_wrap),
+            "console.overrideBuffer" => bool_text(settings.console.override_buffer),
+            "console.bufferKb" => settings.console.buffer_kb.to_string(),
+            "console.encoding" => settings.console.encoding.clone(),
+            "console.logColors.enabled" => bool_text(settings.console.log_colors.enabled),
+            "debugger.showOnBreakpoint" => bool_text(settings.debugger.show_on_breakpoint),
+            "debugger.focusAppOnBreakpoint" => bool_text(settings.debugger.focus_app_on_breakpoint),
+            "debugger.hideOnTermination" => bool_text(settings.debugger.hide_on_termination),
+            "debugger.variablesOnBreakpoint" => bool_text(settings.debugger.variables_on_breakpoint),
+            "debugger.breakpointsAnyFile" => bool_text(settings.debugger.breakpoints_any_file),
+            "debugger.runToCursorInlay" => bool_text(settings.debugger.run_to_cursor_inlay),
+            "debugger.inlineValues" => bool_text(settings.debugger.inline_values),
+            "debugger.sortValues" => bool_text(settings.debugger.sort_values),
+            "debugger.liveWatches" => bool_text(settings.debugger.live_watches),
+            "debugger.valueTooltip" => bool_text(settings.debugger.value_tooltip),
+            "debugger.valueTooltipOnSelection" => bool_text(settings.debugger.value_tooltip_on_selection),
+            "debugger.valueTooltipDelay" => settings.debugger.value_tooltip_delay.to_string(),
+            "debugger.skipLibraryCode" => bool_text(settings.debugger.skip_library_code),
+            "debugger.debugServerPage" => bool_text(settings.debugger.debug_server_page),
+            "debugger.flutterHotReloadOnSave" => bool_text(settings.debugger.flutter_hot_reload_on_save),
+            "debugger.hotSwapAfterCompile" => match settings.debugger.hot_swap_after_compile {
+                ide_core::workflow_settings::HotSwapPolicy::Ask => "ask".into(),
+                ide_core::workflow_settings::HotSwapPolicy::Always => "always".into(),
+                ide_core::workflow_settings::HotSwapPolicy::Never => "never".into(),
+            },
+            "debugger.builtInServerPort" => settings.debugger.built_in_server_port.to_string(),
+            "debugger.cpp.gdbExecutable" => settings.debugger.cpp.gdb_executable.clone(),
+            "debugger.cpp.lldbDapExecutable" => settings.debugger.cpp.lldb_dap_executable.clone(),
+            "debugger.python.attachSubprocess" => bool_text(settings.debugger.python.attach_subprocess),
+            "debugger.python.gevent" => bool_text(settings.debugger.python.gevent),
+            "run.confirmRerun" => bool_text(settings.run.confirm_rerun),
+            "run.confirmTerminate" => bool_text(settings.run.confirm_terminate),
+            "run.showOnStart" => bool_text(settings.run.show_on_start),
+            "run.pinTabs" => bool_text(settings.run.pin_tabs),
+            "run.terminationTimeoutMs" => settings.run.termination_timeout_ms.to_string(),
+            "vcs.shelf.removeApplied" => bool_text(settings.vcs.shelf.remove_applied),
+            "editor.encodings.global" => settings.editor.encodings.global.clone(),
+            "editor.encodings.project" => settings.editor.encodings.project.clone(),
+            "editor.encodings.properties" => settings.editor.encodings.properties.clone(),
+            "editor.encodings.nativeToAscii" => bool_text(settings.editor.encodings.native_to_ascii),
+            "editor.encodings.utf8Bom" => settings.editor.encodings.utf8_bom.clone(),
             _ => "Default".to_string(),
         }
     }
@@ -2197,6 +2372,394 @@ pub fn vcs_svn_rows() -> Vec<SettingsRow> {
     ]
 }
 
+/// The `build.openToolWindow` / `focusToolWindow` choices
+/// (execution.tsx:175 BUILD_WINDOW_WHEN).
+pub const BUILD_WINDOW_WHEN: &[&str] = &["always", "onError", "never"];
+/// `debugger.hotSwapAfterCompile` (HotSwapPolicy).
+pub const DEBUGGER_HOT_SWAP: &[&str] = &["ask", "always", "never"];
+/// The output encodings `console.encoding` offers (execution.tsx:59
+/// CONSOLE_ENCODINGS).
+pub const CONSOLE_ENCODINGS: &[&str] = &[
+    "UTF-8",
+    "UTF-16LE",
+    "UTF-16BE",
+    "ISO-8859-1",
+    "windows-1250",
+    "windows-1251",
+    "windows-1252",
+    "GBK",
+    "GB18030",
+    "Big5",
+    "Shift_JIS",
+    "EUC-JP",
+    "EUC-KR",
+    "KOI8-R",
+];
+/// The encodings File Encodings offers (editorSettings.ts:442
+/// ENCODING_CHOICES, WHATWG labels).
+pub const FILE_ENCODINGS: &[&str] = &[
+    "utf-8",
+    "utf-16le",
+    "utf-16be",
+    "gbk",
+    "gb18030",
+    "big5",
+    "shift_jis",
+    "euc-kr",
+    "windows-1252",
+    "iso-8859-1",
+    "iso-8859-15",
+    "koi8-r",
+];
+/// `editor.encodings.utf8Bom` (codeStyle.tsx:669).
+pub const UTF8_BOM_MODES: &[&str] = &["never", "always", "windows"];
+/// The console buffer bounds (workflowSettings.ts:302 bufferKb).
+pub const CONSOLE_BUFFER_KB: (f64, f64) = (16.0, 1_048_576.0);
+/// The value tooltip delay bounds (workflowSettings.ts:303).
+pub const DEBUGGER_TOOLTIP_DELAY: (f64, f64) = (0.0, 10_000.0);
+/// The run termination timeout bounds (workflowSettings.ts:304).
+pub const RUN_TERMINATION_TIMEOUT_MS: (f64, f64) = (0.0, 600_000.0);
+/// The built-in server port bounds (execution.tsx:428).
+pub const BUILT_IN_SERVER_PORT: (f64, f64) = (1024.0, 65535.0);
+
+/// Build, Execution, Deployment › Compiler rows (execution.tsx:196-235).
+pub fn build_compiler_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "build.openToolWindow",
+            label: "Open Build tool window",
+            hint: "Automatic and explicit builds. Run/Debug before-launch builds stay hidden until they fail.",
+            kind: RowKind::Enum(BUILD_WINDOW_WHEN),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "build.focusToolWindow",
+            label: "Focus Build tool window",
+            hint: "When Build opens, whether it takes keyboard focus from the editor.",
+            kind: RowKind::Enum(BUILD_WINDOW_WHEN),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "build.xcodeIndexBuild",
+            label: "Build Xcode projects in the background for code insight",
+            hint: "Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// Build, Execution, Deployment › Console rows (execution.tsx:334-365).
+/// The fold-patterns list and the per-level log colours are custom bodies
+/// in TS and stay out of the row model; the log colour master switch rides
+/// the row below.
+pub fn build_console_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "console.softWrap",
+            label: "Use soft wraps in console",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "console.overrideBuffer",
+            label: "Override console cycle buffer size",
+            hint: "older output is discarded",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "console.bufferKb",
+            label: "Buffer size",
+            hint: "in KB",
+            kind: RowKind::Number(CONSOLE_BUFFER_KB.0, CONSOLE_BUFFER_KB.1),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "console.encoding",
+            label: "Default encoding",
+            hint: "Encoding of the output of processes started from Run configurations.",
+            kind: RowKind::Enum(CONSOLE_ENCODINGS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "console.logColors.enabled",
+            label: "Colour log lines by level",
+            hint: "a line whose level is detected (ERROR, WARN...) takes the level's colour; ANSI colours the program prints itself win over it",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// Build, Execution, Deployment › Debugger rows (execution.tsx:368-466).
+/// The C/C++ gdb/lldb paths are plain text keys of the same group.
+pub fn build_debugger_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "debugger.showOnBreakpoint",
+            label: "Show debug window on breakpoint hit",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.focusAppOnBreakpoint",
+            label: "Focus application on breakpoint",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.hideOnTermination",
+            label: "Hide debug window on process termination",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.variablesOnBreakpoint",
+            label: "Show variables on breakpoint",
+            hint: "a breakpoint or exception hit brings the Debug tool window's Threads & Variables tab to the front",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.hotSwapAfterCompile",
+            label: "Reload classes after compilation",
+            hint: "Reload changed classes into running Java debug sessions after a successful build, and after saving a Java file while debugging with java-analyzer.",
+            kind: RowKind::Enum(DEBUGGER_HOT_SWAP),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.debugServerPage",
+            label: "Debug a dev server's page in the browser",
+            hint: "Debugging a script that starts Vite, Next.js or another dev server also opens its page in Chrome or Edge with the debugger attached.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.flutterHotReloadOnSave",
+            label: "Hot reload on save",
+            hint: "Saving a Dart file of a running Flutter debug session reloads the app, unless the file has errors.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.breakpointsAnyFile",
+            label: "Allow placing breakpoints in any file",
+            hint: "Otherwise line breakpoints can only be set in files of languages that have a debugger.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.runToCursorInlay",
+            label: "Show inlay Run to Cursor popup",
+            hint: "While suspended, hovering the start of a line shows a Run to Cursor button.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.builtInServerPort",
+            label: "Port",
+            hint: "Starting loopback port for the built-in server (falls back to consecutive ports if already in use).",
+            kind: RowKind::Number(BUILT_IN_SERVER_PORT.0, BUILT_IN_SERVER_PORT.1),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.cpp.gdbExecutable",
+            label: "GDB executable",
+            hint: "Requires GDB 14 or newer. Leave empty for automatic discovery.",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.cpp.lldbDapExecutable",
+            label: "LLDB DAP executable",
+            hint: "Leave empty for automatic discovery.",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// Debugger › Data Views rows (execution.tsx:469-504).
+pub fn build_debugger_data_views_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "debugger.sortValues",
+            label: "Sort values alphabetically",
+            hint: "Data Views: list variables by name instead of the adapter's order.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.liveWatches",
+            label: "Evaluate watches while the program runs",
+            hint: "Where the debugger can do it without suspending (JavaScript). A watch with side effects runs again on each refresh.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.inlineValues",
+            label: "Show values inline",
+            hint: "Values of local variables are shown after the lines that use them while suspended.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.valueTooltip",
+            label: "Show value tooltip on mouse hover",
+            hint: "Hovering a variable while suspended evaluates it in the selected frame.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.valueTooltipDelay",
+            label: "Value tooltip delay (ms)",
+            hint: "",
+            kind: RowKind::Number(DEBUGGER_TOOLTIP_DELAY.0, DEBUGGER_TOOLTIP_DELAY.1),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.valueTooltipOnSelection",
+            label: "Show value tooltip on code selection",
+            hint: "While suspended, selecting an expression shows its value.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// Debugger › Stepping rows (execution.tsx:507-525).
+pub fn build_debugger_stepping_rows() -> Vec<SettingsRow> {
+    vec![SettingsRow {
+        key: "debugger.skipLibraryCode",
+        label: "Do not step into library scripts",
+        hint: "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals.",
+        kind: RowKind::Boolean,
+        scope: SettingsScope::Project,
+    }]
+}
+
+/// Build, Execution, Deployment › Python Debugger rows
+/// (execution.tsx:526-549, debugpy launch options).
+pub fn build_python_debugger_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "debugger.python.attachSubprocess",
+            label: "Attach to subprocess automatically while debugging",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "debugger.python.gevent",
+            label: "Gevent compatible",
+            hint: "Enable when debugging code that uses gevent monkey-patching.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// Build, Execution, Deployment › Run/Debug rows (execution.tsx:551-590).
+/// `run.defaultTarget` and `run.pinnedConfigs` belong to the Run Targets
+/// page's list UI and stay out of the row model.
+pub fn build_run_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "run.confirmRerun",
+            label: "Confirm rerun with process termination",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "run.confirmTerminate",
+            label: "Confirm closing a tab with a running process",
+            hint: "Ask before closing a Run tab whose process is still running.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "run.showOnStart",
+            label: "Show Run/Debug window when a process is started",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "run.pinTabs",
+            label: "Make configurations pinned by default",
+            hint: "A finished pinned tab stays open: a later run opens a new tab instead of taking its place.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "run.terminationTimeoutMs",
+            label: "Time limit for Run/Debug process termination",
+            hint: "After a configuration's stop command, the process gets this long to exit before it is interrupted. Press Stop again to kill a process that doesn't exit.",
+            kind: RowKind::Number(RUN_TERMINATION_TIMEOUT_MS.0, RUN_TERMINATION_TIMEOUT_MS.1),
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// Version Control › Shelf rows (vcs.tsx:1326-1341).
+pub fn vcs_shelf_rows() -> Vec<SettingsRow> {
+    vec![SettingsRow {
+        key: "vcs.shelf.removeApplied",
+        label: "Remove successfully applied files from the shelf",
+        hint: "Initial state of Unshelve's checkbox",
+        kind: RowKind::Boolean,
+        scope: SettingsScope::Project,
+    }]
+}
+
+/// Editor › File Encodings rows (codeStyle.tsx:632-712). The per-path
+/// `editor.encodings.mappings` list is the status bar's surface, not a row.
+pub fn editor_file_encodings_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.encodings.global",
+            label: "Global Encoding",
+            hint: "Decodes files outside the project that are not valid UTF-8.",
+            kind: RowKind::Enum(FILE_ENCODINGS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.encodings.project",
+            label: "Project Encoding",
+            hint: "Encoding of new files; decodes project files that are not valid UTF-8 and have no BOM.",
+            kind: RowKind::Enum(FILE_ENCODINGS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.encodings.properties",
+            label: "Default encoding for properties files",
+            hint: "",
+            kind: RowKind::Enum(FILE_ENCODINGS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.encodings.nativeToAscii",
+            label: "Transparent native-to-ascii conversion",
+            hint: "Display properties Unicode escapes as characters and save non-ASCII as escapes.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.encodings.utf8Bom",
+            label: "Create UTF-8 files",
+            hint: "never (no BOM), always (with BOM) or windows (with BOM on Windows)",
+            kind: RowKind::Enum(UTF8_BOM_MODES),
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
 /// The rows the active page shows. The Keymap page is not row-shaped (no
 /// single settings value per row; its tree edits `keymap`, `keymapOverrides`
 /// and `customKeymaps` together), so it owns no rows — settings/mod.rs
@@ -2235,7 +2798,18 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
         PageId::VcsConfirmation => vcs_confirmation_rows(),
         PageId::VcsChangelists => vcs_changelists_rows(),
         PageId::VcsSvn => vcs_svn_rows(),
+        PageId::VcsShelf => vcs_shelf_rows(),
+        PageId::EditorFileEncodings => editor_file_encodings_rows(),
+        PageId::BuildCompiler => build_compiler_rows(),
+        PageId::BuildConsole => build_console_rows(),
+        PageId::BuildDebugger => build_debugger_rows(),
+        PageId::BuildDebuggerDataViews => build_debugger_data_views_rows(),
+        PageId::BuildDebuggerStepping => build_debugger_stepping_rows(),
+        PageId::BuildPythonDebugger => build_python_debugger_rows(),
+        PageId::BuildRun => build_run_rows(),
         PageId::FileColors | PageId::ScopesPage => vec![],
+        PageId::BuildCmake | PageId::BuildToolchains | PageId::BuildRunTargets => vec![],
+        PageId::VcsIssueNavigation | PageId::VcsMappings => vec![],
         PageId::AgentsMemory
         | PageId::AgentsSkills
         | PageId::AgentsAutomations
@@ -2426,9 +3000,9 @@ pub fn behavior_rows() -> Vec<SettingsRow> {
 
 /// The Version Control page rows. The shell's VCS pane and the host's git
 /// hook read `vcs.git.enabled`; `vcs.git.executable` picks the git the host
-/// runs (ide-host/src/lib.rs:865). The reference's other vcs.* rows map to
-/// features this port has no surface for (changelists, shelf, confirmations,
-/// history limits, issue navigation, mappings, svn) and would be lies.
+/// runs (ide-host/src/lib.rs:865). The shelf, issue-navigation and mappings
+/// surfaces live on their own sub-pages (VcsShelf, VcsIssueNavigation,
+/// VcsMappings) over ShelfSettings, IssueLink and VcsMappings.
 pub fn version_control_rows() -> Vec<SettingsRow> {
     vec![
         SettingsRow {
@@ -2776,8 +3350,8 @@ mod tests {
         let all = page_list();
         assert_eq!(
             all.len(),
-            39,
-            "Appearance, Behavior, Keymap, Editor with its 14 depth pages, File Types, Version Control, Terminal, Database, MCP Server, the four language pages, the five agents pages, File Colors, Scopes and the four VCS subpages"
+            53,
+            "Appearance, Behavior, Keymap, Editor with its 14 depth pages, File Types, Version Control, Terminal, Database, MCP Server, the four language pages, the five agents pages, File Colors, Scopes, the four VCS subpages, the nine build pages and File Encodings"
         );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::Behavior, "Behavior"));
@@ -2815,14 +3389,31 @@ mod tests {
         // Title match plus row-label matches (spec.ts:77 the label filter):
         // the Editor and Editor Tabs titles, General's "Enable drag-and-drop
         // functionality in editor", Database's and VcsConfirmation's
-        // "Open diff as editor tab".
-        assert_eq!(hits.len(), 5, "editor finds the editor-titled pages and the pages with an editor-label row");
+        // "Open diff as editor tab", File Colors' "Use in editor tabs".
+        assert_eq!(
+            hits.len(),
+            6,
+            "editor finds the editor-titled pages, the pages with an editor-label row and File Colors"
+        );
         assert!(hits.contains(&(PageId::Editor, "Editor")));
         assert!(hits.contains(&(PageId::EditorGeneral, "General")));
         assert!(hits.contains(&(PageId::EditorGeneralEditorTabs, "Editor Tabs")));
         assert!(hits.contains(&(PageId::Database, "Database")));
         assert!(hits.contains(&(PageId::VcsConfirmation, "Confirmation")));
+        assert!(hits.contains(&(PageId::FileColors, "File Colors")));
         assert_eq!(search_pages("version control"), vec![(PageId::VersionControl, "Version Control")]);
+        // scopes.ts:29: the Scopes page's inner labels index it.
+        assert!(search_pages("pattern").contains(&(PageId::ScopesPage, "Scopes")));
+        // scopes.ts:10: the File Colors editor's own rows.
+        assert!(search_pages("hex value").contains(&(PageId::FileColors, "File Colors")));
+        assert!(
+            search_pages("toolchain").contains(&(PageId::BuildToolchains, "Toolchains")),
+            "toolchains keyword index"
+        );
+        assert!(
+            search_pages("docker").contains(&(PageId::BuildRunTargets, "Run Targets")),
+            "run targets keyword index"
+        );
         assert_eq!(search_pages("zzz"), Vec::<(PageId, &str)>::new(), "no fake pages on no match");
         assert_eq!(
             search_pages("  appearance "),
@@ -3441,5 +4032,144 @@ mod tests {
         assert!(python_rows().iter().all(|row| row.scope == SettingsScope::Project));
         assert!(node_rows().iter().all(|row| row.scope == SettingsScope::Project));
         assert!(go_rows().iter().all(|row| row.scope == SettingsScope::Project));
+    }
+
+    #[test]
+    fn build_pages_have_rows_and_round_trip_the_struct_values() {
+        // execution.tsx:196/:334/:368/:469/:507/:526/:551: every build row
+        // reads and writes the same key the host persists.
+        let mut settings = Settings::default();
+        settings.build.open_tool_window = "onError".into();
+        settings.build.focus_tool_window = "always".into();
+        settings.build.xcode_index_build = false;
+        settings.console.soft_wrap = true;
+        settings.console.buffer_kb = 2048;
+        settings.console.encoding = "GBK".into();
+        settings.console.log_colors.enabled = true;
+        settings.debugger.show_on_breakpoint = false;
+        settings.debugger.hot_swap_after_compile = ide_core::workflow_settings::HotSwapPolicy::Never;
+        settings.debugger.built_in_server_port = 63343;
+        settings.debugger.value_tooltip_delay = 300;
+        settings.debugger.sort_values = true;
+        settings.debugger.skip_library_code = false;
+        settings.debugger.python.gevent = true;
+        settings.debugger.cpp.gdb_executable = "/usr/bin/gdb".into();
+        settings.run.confirm_rerun = false;
+        settings.run.termination_timeout_ms = 5000;
+
+        let check = |rows: Vec<SettingsRow>, expect: &[(&str, &str)]| {
+            for (key, wanted) in expect {
+                let row = rows.iter().find(|r| r.key == *key).unwrap_or_else(|| panic!("missing {key}"));
+                assert_eq!(row.display_value(&settings), *wanted, "{}", key);
+            }
+        };
+        check(
+            active_page_rows(PageId::BuildCompiler),
+            &[
+                ("build.openToolWindow", "onError"),
+                ("build.focusToolWindow", "always"),
+                ("build.xcodeIndexBuild", "false"),
+            ],
+        );
+        check(
+            active_page_rows(PageId::BuildConsole),
+            &[
+                ("console.softWrap", "true"),
+                ("console.overrideBuffer", "true"),
+                ("console.bufferKb", "2048"),
+                ("console.encoding", "GBK"),
+                ("console.logColors.enabled", "true"),
+            ],
+        );
+        check(
+            active_page_rows(PageId::BuildDebugger),
+            &[
+                ("debugger.showOnBreakpoint", "false"),
+                ("debugger.hotSwapAfterCompile", "never"),
+                ("debugger.builtInServerPort", "63343"),
+                ("debugger.cpp.gdbExecutable", "/usr/bin/gdb"),
+            ],
+        );
+        check(
+            active_page_rows(PageId::BuildDebuggerDataViews),
+            &[
+                ("debugger.sortValues", "true"),
+                ("debugger.valueTooltipDelay", "300"),
+                ("debugger.inlineValues", "true"),
+            ],
+        );
+        check(active_page_rows(PageId::BuildDebuggerStepping), &[("debugger.skipLibraryCode", "false")]);
+        check(active_page_rows(PageId::BuildPythonDebugger), &[("debugger.python.gevent", "true")]);
+        check(
+            active_page_rows(PageId::BuildRun),
+            &[("run.confirmRerun", "false"), ("run.confirmTerminate", "true"), ("run.terminationTimeoutMs", "5000")],
+        );
+        // The struct the host persists round-trips the same nested keys.
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["build"]["openToolWindow"], "onError");
+        assert_eq!(saved["debugger"]["cpp"]["gdbExecutable"], "/usr/bin/gdb");
+        assert_eq!(saved["console"]["bufferKb"], 2048);
+    }
+
+    #[test]
+    fn build_enum_rows_take_only_documented_values() {
+        let rows = active_page_rows(PageId::BuildCompiler);
+        let open = rows.iter().find(|r| r.key == "build.openToolWindow").unwrap();
+        assert_eq!(open.raw("onError").as_deref(), Some("\"onError\""));
+        assert_eq!(open.raw("sometimes"), None);
+
+        let rows = active_page_rows(PageId::BuildConsole);
+        let encoding = rows.iter().find(|r| r.key == "console.encoding").unwrap();
+        assert_eq!(encoding.raw("KOI8-R").as_deref(), Some("\"KOI8-R\""));
+        assert_eq!(encoding.raw("utf-8"), None, "the console list is case-sensitive labels");
+        let buffer = rows.iter().find(|r| r.key == "console.bufferKb").unwrap();
+        assert_eq!(buffer.raw("8").as_deref(), None, "below the TS bound");
+        assert_eq!(buffer.raw("2097152").as_deref(), None, "above the TS bound");
+
+        let rows = active_page_rows(PageId::BuildDebugger);
+        let port = rows.iter().find(|r| r.key == "debugger.builtInServerPort").unwrap();
+        assert_eq!(port.raw("80").as_deref(), None, "below the TS bound");
+        assert_eq!(port.raw("65536").as_deref(), None, "above u16");
+        let hot_swap = rows.iter().find(|r| r.key == "debugger.hotSwapAfterCompile").unwrap();
+        assert_eq!(hot_swap.raw("ask").as_deref(), Some("\"ask\""));
+        assert_eq!(hot_swap.raw("maybe"), None);
+    }
+
+    #[test]
+    fn shelf_and_file_encodings_round_trip_the_struct_values() {
+        let mut settings = Settings::default();
+        settings.vcs.shelf.remove_applied = true;
+        settings.editor.encodings.global = "iso-8859-1".into();
+        settings.editor.encodings.project = "gbk".into();
+        settings.editor.encodings.native_to_ascii = true;
+        settings.editor.encodings.utf8_bom = "windows".into();
+
+        let rows = active_page_rows(PageId::VcsShelf);
+        let row = rows.iter().find(|r| r.key == "vcs.shelf.removeApplied").unwrap();
+        assert_eq!(row.label, "Remove successfully applied files from the shelf");
+        assert_eq!(row.kind, RowKind::Boolean);
+        assert_eq!(row.scope, SettingsScope::Project);
+        assert_eq!(row.display_value(&settings), "true");
+
+        let rows = active_page_rows(PageId::EditorFileEncodings);
+        let check = |key: &str, wanted: &str| {
+            let row = rows.iter().find(|r| r.key == key).unwrap();
+            assert_eq!(row.display_value(&settings), wanted, "{}", key);
+        };
+        check("editor.encodings.global", "iso-8859-1");
+        check("editor.encodings.project", "gbk");
+        check("editor.encodings.nativeToAscii", "true");
+        check("editor.encodings.utf8Bom", "windows");
+        let bom = rows.iter().find(|r| r.key == "editor.encodings.utf8Bom").unwrap();
+        assert_eq!(bom.raw("never").as_deref(), Some("\"never\""));
+        assert_eq!(bom.raw("always").as_deref(), Some("\"always\""));
+        assert_eq!(bom.raw("mac"), None, "only the three documented modes");
+        let global = rows.iter().find(|r| r.key == "editor.encodings.global").unwrap();
+        assert_eq!(global.raw("utf-8").as_deref(), Some("\"utf-8\""));
+        assert_eq!(global.raw("UTF-32"), None, "only the listed labels");
+        // The struct the host persists round-trips the same nested keys.
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["vcs"]["shelf"]["removeApplied"], true);
+        assert_eq!(saved["editor"]["encodings"]["utf8Bom"], "windows");
     }
 }
