@@ -13697,5 +13697,14 @@
   "This Computer": "本机",
   "{label} · {free} of {parallel} free": "{label} · {parallel} 个位置中空闲 {free} 个",
   "{count} posts over {duration}": "{count} 条消息，历时 {duration}",
-  "Where a swarm's members run and which agents they can be. How many members a task needs and who reviews is up to the coordinator: say it in your request.": "Swarm 成员在哪里运行、可以用哪些 Agent。一个任务需要几个成员、由谁审查由协调者决定：在请求里说明即可。"
+  "Where a swarm's members run and which agents they can be. How many members a task needs and who reviews is up to the coordinator: say it in your request.": "Swarm 成员在哪里运行、可以用哪些 Agent。一个任务需要几个成员、由谁审查由协调者决定：在请求里说明即可。",
+  "Decompile": "反编译",
+  "Decompiling {label}": "正在反编译 {label}",
+  "Disassembling {label}": "正在反汇编 {label}",
+  "Cannot decompile {label}": "无法反编译 {label}",
+  "Cannot show the IL of {label}": "无法显示 {label} 的 IL",
+  "{target} is not next to {name}": "{name} 旁边没有 {target}",
+  "ILSpy is not installed": "未安装 ILSpy",
+  "Install ILSpy": "安装 ILSpy",
+  "Browsing assemblies uses ilspycmd, installed as a .NET tool (needs the .NET 10 SDK).": "浏览程序集使用 ilspycmd，以 .NET 工具方式安装（需要 .NET 10 SDK）。"
 }
