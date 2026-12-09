@@ -1889,9 +1889,8 @@ impl Shell {
                 shell.open_editor_at(path.clone(), *line, *col, window, cx);
             }
             TodoToolWindowEvent::EditFilters => {
-                let title = i18n::text_catalogs(cx).tx("Edit Filters…", &[]).clone();
-                ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, None);
-                shell.refresh_notifications(cx);
+                // editTodoFiltersItem: open Settings on the TODO page.
+                shell.open_settings_page(ide_gpui_shell::settings::model::PageId::EditorTodo, window, cx);
             }
         })
         .detach();

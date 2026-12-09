@@ -1425,6 +1425,474 @@ impl Render for InspectionsPage {
     }
 }
 
+// ---------------------------------------------------------------------------
+// TODO (TodoSettingsPage.tsx).
+
+/// Settings › Editor › TODO (TodoSettingsPage.tsx): matching options,
+/// the pattern rows, the filter rows. Pattern and filter edits write
+/// through the todo store (todo.ts updateTodoSettings), the same value the
+/// tool window reads, so the page needs no Commit round trip.
+pub struct TodoSettingsPage {
+    theme: IslandsTheme,
+    settings: crate::todo::settings::TodoSettings,
+    /// The filter dialog's name field and the filter being edited
+    /// (TodoFilterDialog); None = no dialog.
+    dialog: Option<(String, Entity<InputState>)>,
+    /// The pattern ids picked in the open dialog.
+    dialog_patterns: std::collections::BTreeSet<String>,
+    focus_handle: FocusHandle,
+}
+
+/// The pattern colours, TodoSettingsPage.tsx COLORS: the label stays the
+/// catalog colour name, the value is the var(--*) storage form.
+const TODO_COLORS: [(&str, &str); 6] = [
+    ("Blue", "var(--info)"),
+    ("Red", "var(--danger)"),
+    ("Yellow", "var(--warning)"),
+    ("Green", "var(--success)"),
+    ("Violet", "var(--syn-annotation)"),
+    ("Grey", "var(--fg-muted)"),
+];
+
+impl TodoSettingsPage {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
+        Self {
+            theme,
+            settings: crate::todo::settings::store().get(),
+            dialog: None,
+            dialog_patterns: Default::default(),
+            focus_handle: cx.focus_handle(),
+        }
+    }
+
+    /// Persists a settings patch (updateTodoSettings) and re-reads it.
+    fn patch(&mut self, patch: impl FnOnce(&mut crate::todo::settings::TodoSettings), cx: &mut Context<Self>) {
+        let next = crate::todo::settings::store().update(patch);
+        self.settings = next;
+        cx.notify();
+    }
+
+    /// Replaces the patterns, dropping deleted ids from every filter
+    /// (TodoSettingsPage.tsx replacePatterns).
+    fn replace_patterns(&mut self, patterns: Vec<crate::todo::settings::TodoPattern>, cx: &mut Context<Self>) {
+        let valid: std::collections::BTreeSet<String> = patterns.iter().map(|p| p.id.clone()).collect();
+        let filters = self
+            .settings
+            .filters
+            .iter()
+            .map(|filter| {
+                let pattern_ids: Vec<String> =
+                    filter.pattern_ids.iter().filter(|id| valid.contains(*id)).cloned().collect();
+                if pattern_ids.len() == filter.pattern_ids.len() {
+                    filter.clone()
+                } else {
+                    let mut next = filter.clone();
+                    next.pattern_ids = pattern_ids;
+                    next
+                }
+            })
+            .collect();
+        self.patch(
+            |s| {
+                s.patterns = patterns;
+                s.filters = filters;
+            },
+            cx,
+        );
+    }
+
+    /// Patches one pattern (TodoSettingsPage.tsx patch).
+    fn patch_pattern(
+        &mut self,
+        id: &str,
+        pattern_patch: impl FnMut(&mut crate::todo::settings::TodoPattern),
+        cx: &mut Context<Self>,
+    ) {
+        let mut patterns = self.settings.patterns.clone();
+        let mut pattern_patch = pattern_patch;
+        for pattern in &mut patterns {
+            if pattern.id == id {
+                pattern_patch(pattern);
+            }
+        }
+        self.patch(|s| s.patterns = patterns, cx);
+    }
+
+    /// Opens the Add / Edit TODO Filter dialog (TodoFilterDialog).
+    fn open_filter_dialog(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let existing = self.settings.filters.iter().find(|f| Some(&f.id) == id.as_ref());
+        let name = existing.map(|f| f.name.clone()).unwrap_or_default();
+        let picked: std::collections::BTreeSet<String> =
+            existing.map(|f| f.pattern_ids.iter().cloned().collect()).unwrap_or_default();
+        let input = value_input(&name, window, cx);
+        self.dialog = Some((id.unwrap_or_default(), input));
+        self.dialog_patterns = picked;
+        cx.notify();
+    }
+
+    /// The dialog's OK: a new filter inserts, an edit replaces
+    /// (TodoFilterDialog onSave).
+    fn confirm_filter_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, input)) = self.dialog.clone() else { return };
+        let name = input.read(cx).value().trim().to_string();
+        if name.is_empty() || self.dialog_patterns.is_empty() {
+            return;
+        }
+        let duplicate = self.settings.filters.iter().any(|f| f.id != id && f.name == name);
+        if duplicate {
+            return;
+        }
+        let filter =
+            crate::todo::settings::TodoFilter { id, name, pattern_ids: self.dialog_patterns.iter().cloned().collect() };
+        self.patch(
+            |s| {
+                if let Some(existing) = s.filters.iter_mut().find(|f| f.id == filter.id) {
+                    *existing = filter.clone();
+                } else {
+                    s.filters.push(filter.clone());
+                }
+            },
+            cx,
+        );
+        self.dialog = None;
+        self.dialog_patterns.clear();
+        window.prevent_default();
+        cx.notify();
+    }
+
+    fn cancel_filter_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.dialog_patterns.clear();
+        cx.notify();
+    }
+}
+
+impl Render for TodoSettingsPage {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tx = i18n::text_catalogs(cx);
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let mut page = div().id("todo-settings-page").flex().flex_col().gap(px(spacing.one));
+        // The matching options (TodoSettingsPage.tsx options block).
+        page = page.child(
+            div()
+                .id("todo-options")
+                .flex()
+                .flex_col()
+                .gap(px(spacing.half))
+                .child(
+                    Checkbox::new(SharedString::from("todo-case-sensitive"))
+                        .label(tx.tx("Case sensitive", &[]))
+                        .checked(self.settings.case_sensitive)
+                        .on_click(cx.listener(|this, on: &bool, _, cx| this.patch(|s| s.case_sensitive = *on, cx))),
+                )
+                .child(
+                    Checkbox::new(SharedString::from("todo-comments-only"))
+                        .label(tx.tx("Only in comments", &[]))
+                        .checked(self.settings.comments_only)
+                        .on_click(cx.listener(|this, on: &bool, _, cx| this.patch(|s| s.comments_only = *on, cx))),
+                ),
+        );
+        // The Patterns header with its Add button (styles.header).
+        page = page.child(
+            div()
+                .id("todo-patterns-header")
+                .flex()
+                .items_center()
+                .gap(px(spacing.two))
+                .child(
+                    Label::new(tx.tx("Patterns", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .font_weight(gpui_kit::gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.ink()),
+                )
+                .child(div().flex_1().child(page_button(
+                    cx,
+                    "todo-add-pattern".into(),
+                    "Add Pattern",
+                    false,
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        // The TS id is a timestamp; a count works too.
+                        let id = format!("p{}", this.settings.patterns.len() + 1);
+                        let patterns = this
+                            .settings
+                            .patterns
+                            .iter()
+                            .cloned()
+                            .chain([crate::todo::settings::TodoPattern {
+                                id,
+                                keyword: "NOTE".into(),
+                                color: "var(--success)".into(),
+                                enabled: true,
+                            }])
+                            .collect();
+                        this.replace_patterns(patterns, cx);
+                    }),
+                ))),
+        );
+        // The pattern rows: enable, keyword, colour swatch, colour name,
+        // remove. The keyword input and colour select of the TS row stay
+        // static labels here: the port's row inputs ride the settings Commit
+        // round trip, which the todo store does not use.
+        let mut rows = Vec::new();
+        for pattern in &self.settings.patterns {
+            let id = pattern.id.clone();
+            let enabled_id = id.clone();
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("todo-pattern-{}", pattern.id)))
+                    .role(Role::ListItem)
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.two))
+                    .h(px(FIELD_HEIGHT))
+                    .child(
+                        Checkbox::new(SharedString::from(format!("todo-pattern-enabled-{}", pattern.id)))
+                            .label(pattern.keyword.clone())
+                            .checked(pattern.enabled)
+                            .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                this.patch_pattern(&enabled_id, |p| p.enabled = *on, cx);
+                            })),
+                    )
+                    .child(
+                        Label::new(pattern.keyword.clone())
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("todo-swatch-{}", pattern.id)))
+                            .size(px(12.))
+                            .rounded(px(2.))
+                            .bg(theme.accent()),
+                    )
+                    .child(div().flex_1().flex().justify_end().child(page_button(
+                        cx,
+                        SharedString::from(format!("todo-remove-pattern-{}", pattern.id)),
+                        "Remove Pattern",
+                        false,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let remaining: Vec<_> =
+                                this.settings.patterns.iter().filter(|p| p.id != id).cloned().collect();
+                            this.replace_patterns(remaining, cx);
+                        }),
+                    ))),
+            );
+        }
+        page = page
+            .child(
+                div()
+                    .id("todo-pattern-list")
+                    .role(Role::List)
+                    .aria_label(tx.tx("TODO patterns", &[]))
+                    .flex()
+                    .flex_col()
+                    .gap(px(spacing.half))
+                    .children(rows),
+            )
+            // Restore Defaults (TodoSettingsPage.tsx).
+            .child(page_button(
+                cx,
+                "todo-restore-defaults".into(),
+                "Restore Defaults",
+                false,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let defaults = crate::todo::settings::default_patterns();
+                    this.replace_patterns(defaults, cx);
+                }),
+            ));
+        // The Filters header with its Add button.
+        page = page.child(
+            div()
+                .id("todo-filters-header")
+                .flex()
+                .items_center()
+                .gap(px(spacing.two))
+                .child(
+                    Label::new(tx.tx("Filters", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .font_weight(gpui_kit::gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.ink()),
+                )
+                .child(div().flex_1().child(page_button(
+                    cx,
+                    "todo-add-filter".into(),
+                    "Add TODO Filter",
+                    false,
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.open_filter_dialog(None, window, cx)),
+                ))),
+        );
+        let mut filter_rows = Vec::new();
+        if self.settings.filters.is_empty() {
+            filter_rows.push(
+                div().id("todo-filters-empty").child(
+                    Label::new(tx.tx("No TODO filters", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink_faint()),
+                ),
+            );
+        }
+        for filter in &self.settings.filters {
+            let id = filter.id.clone();
+            let edit_id = filter.id.clone();
+            filter_rows.push(
+                div()
+                    .id(SharedString::from(format!("todo-filter-{}", filter.id)))
+                    .role(Role::ListItem)
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.two))
+                    .h(px(FIELD_HEIGHT))
+                    .child(
+                        Label::new(filter.name.clone())
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .justify_end()
+                            .gap(px(spacing.one))
+                            .child(page_button(
+                                cx,
+                                SharedString::from(format!("todo-edit-filter-{}", filter.id)),
+                                "Edit TODO Filter",
+                                false,
+                                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.open_filter_dialog(Some(edit_id.clone()), window, cx)
+                                }),
+                            ))
+                            .child(page_button(
+                                cx,
+                                SharedString::from(format!("todo-remove-filter-{}", filter.id)),
+                                "Remove TODO Filter",
+                                false,
+                                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    let id = id.clone();
+                                    this.patch(|s| s.filters.retain(|f| f.id != id), cx);
+                                }),
+                            )),
+                    ),
+            );
+        }
+        page = page.child(
+            div()
+                .id("todo-filter-list")
+                .role(Role::List)
+                .aria_label(tx.tx("TODO filters", &[]))
+                .flex()
+                .flex_col()
+                .gap(px(spacing.half))
+                .children(filter_rows),
+        );
+        // The Add / Edit TODO Filter dialog (TodoFilterDialog).
+        if let Some((id, input)) = &self.dialog {
+            let editing = self.settings.filters.iter().any(|f| f.id == *id);
+            let mut dialog = div()
+                .id("todo-filter-dialog")
+                .flex()
+                .flex_col()
+                .gap(px(spacing.one))
+                .p(px(spacing.three))
+                .rounded(px(IslandsTheme::RADIUS.island))
+                .bg(theme.island())
+                .border_1()
+                .border_color(theme.hairline())
+                .child(
+                    Label::new(if editing { tx.tx("Edit TODO Filter", &[]) } else { tx.tx("Add TODO Filter", &[]) })
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .font_weight(gpui_kit::gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.ink()),
+                )
+                .child(
+                    div()
+                        .id("todo-filter-name-row")
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing.two))
+                        .child(
+                            Label::new(tx.tx("Filter name", &[]))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_ui))
+                                .text_color(theme.ink()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .max_w(px(260.0))
+                                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                                    if event.keystroke.key == "enter" {
+                                        this.confirm_filter_dialog(window, cx);
+                                    }
+                                }))
+                                .child(
+                                    Input::new(input)
+                                        .h(px(FIELD_HEIGHT))
+                                        .bordered(true)
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_ui)),
+                                ),
+                        ),
+                )
+                // The pattern checklist (TodoFilterDialog's Patterns fieldset).
+                .child(div().id("todo-filter-patterns").flex().flex_col().gap(px(spacing.half)).children(
+                    self.settings.patterns.iter().map(|pattern| {
+                        let id = pattern.id.clone();
+                        let checked = self.dialog_patterns.contains(&pattern.id);
+                        Checkbox::new(SharedString::from(format!("todo-dialog-pattern-{}", pattern.id)))
+                            .label(pattern.keyword.clone())
+                            .checked(checked)
+                            .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                                if !this.dialog_patterns.remove(&id) {
+                                    this.dialog_patterns.insert(id.clone());
+                                }
+                                cx.notify();
+                            }))
+                    }),
+                ));
+            if self.dialog_patterns.is_empty() {
+                dialog = dialog.child(
+                    Label::new(tx.tx("Select at least one TODO pattern.", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint()),
+                );
+            }
+            dialog = dialog.child(
+                div()
+                    .id("todo-filter-dialog-buttons")
+                    .flex()
+                    .gap(px(spacing.one))
+                    .child(page_button(
+                        cx,
+                        "todo-filter-ok".into(),
+                        "OK",
+                        false,
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.confirm_filter_dialog(window, cx)),
+                    ))
+                    .child(page_button(
+                        cx,
+                        "todo-filter-cancel".into(),
+                        "Cancel",
+                        false,
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_filter_dialog(cx)),
+                    )),
+            );
+            page = page.child(dialog);
+        }
+        page.track_focus(&self.focus_handle)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

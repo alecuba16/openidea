@@ -8604,5 +8604,12 @@
   "Synchronize": "Synchronize",
   "No documentation": "No documentation",
   "Filter TODO Items": "Filter TODO Items",
-  "Show Preview": "Show Preview"
+  "Show Preview": "Show Preview",
+  "Patterns": "Patterns",
+  "Remove Pattern": "Remove Pattern",
+  "Case sensitive": "Case sensitive",
+  "Only in comments": "Only in comments",
+  "TODO patterns": "TODO patterns",
+  "TODO filters": "TODO filters",
+  "Grey": "Grey"
 }
