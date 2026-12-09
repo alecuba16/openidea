@@ -523,6 +523,8 @@ struct Shell {
     /// The "askpass" / "askpassDone" drains (W4-3); same Drop rule.
     _askpass_events: Option<ipc::Subscription>,
     _askpass_done_events: Option<ipc::Subscription>,
+    /// The "plotAdded" subscription (W11-E); same Drop rule.
+    _plots_events: Option<ipc::Subscription>,
     /// The "lspMessageRequest" / "lspMessageRequestDone" drains (W10-E);
     /// same Drop rule.
     _lsp_question_events: Option<ipc::Subscription>,
@@ -733,6 +735,9 @@ pub(crate) enum ShellState {
         /// The HTTP Client tool window (W10-E): http-client/index.ts:192's
         /// "httpClient" service view, the response history pane.
         http: Entity<ide_gpui_shell::http::HttpClientPane>,
+        /// The Plots tool window (W11-E): plots/index.ts:4-11's "plots"
+        /// registration, the matplotlib figures pane.
+        plots: Entity<ide_gpui_shell::plots_pane::PlotsPane>,
         status: Box<StatusData>,
     },
     Failed(String),
@@ -748,6 +753,9 @@ enum RightWindow {
     Maven,
     Gradle,
     Endpoints,
+    /// The Plots tool window (plots/index.ts:4-11, anchor right,
+    /// id "plots"): matplotlib figures of Python runs.
+    Plots,
 }
 
 impl RightWindow {
@@ -761,6 +769,7 @@ impl RightWindow {
             Self::Maven => "maven",
             Self::Gradle => "gradle",
             Self::Endpoints => "endpoints",
+            Self::Plots => "plots",
         }
         .to_string()
     }
@@ -880,6 +889,7 @@ impl DockKind {
             Self::Right(RightWindow::Notifications) => "right-notifications",
             Self::Right(RightWindow::Maven) => "right-maven",
             Self::Right(RightWindow::Gradle) => "right-gradle",
+            Self::Right(RightWindow::Plots) => "right-plots",
             Self::Bottom(_) => "bottom",
         }
     }
@@ -1740,6 +1750,57 @@ impl Shell {
             cx.new(|cx| ide_gpui_shell::graphql::GraphQLPane::new(ide_gpui::platform::ipc::host(cx), cx));
         let http: Entity<ide_gpui_shell::http::HttpClientPane> =
             cx.new(|cx| ide_gpui_shell::http::HttpClientPane::new(ide_gpui::platform::ipc::host(cx), cx));
+        let plots: Entity<ide_gpui_shell::plots_pane::PlotsPane> =
+            cx.new(|cx| ide_gpui_shell::plots_pane::PlotsPane::new(ide_gpui::platform::ipc::host(cx), window, cx));
+        // plots/index.ts:11's onIdeEvent("plotAdded"): a figure lands in
+        // the pane and the window comes up without focus (show(ID, false)),
+        // the same queue/notify drain as the "task" subscription. The
+        // handler thread queues the paths (no gpui handle crosses the
+        // Send+Sync boundary); the drain folds them into the pane.
+        if self._plots_events.is_none() {
+            let pending: Arc<Mutex<Vec<String>>> = Arc::default();
+            let pending_handler = pending.clone();
+            let wake = Arc::new(tokio::sync::Notify::new());
+            let handler_wake = wake.clone();
+            let _plots_events = cx.global::<ipc::EventBus>().subscribe(
+                WindowRegistry::MAIN,
+                "plotAdded",
+                Arc::new(move |event: &IdeEvent| {
+                    if let IdeEvent::PlotAdded { path } = event {
+                        pending_handler.lock().unwrap().push(path.clone());
+                        handler_wake.notify_one();
+                    }
+                }),
+            );
+            self._plots_events = Some(_plots_events);
+            let drain_pending = pending.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    wake.notified().await;
+                    let paths: Vec<PathBuf> =
+                        std::mem::take(&mut *drain_pending.lock().unwrap()).into_iter().map(PathBuf::from).collect();
+                    if paths.is_empty() {
+                        continue;
+                    }
+                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                        if let ShellState::Ready { plots, .. } = &shell.state {
+                            plots.update(cx, |pane, cx| {
+                                for path in paths {
+                                    pane.add(path, cx);
+                                }
+                            });
+                        }
+                        // A figure brings the window up without stealing
+                        // focus (show(ID, false)).
+                        if shell.right_window != Some(RightWindow::Plots) {
+                            shell.right_window = Some(RightWindow::Plots);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
         let run_host = ide_gpui::platform::ipc::host(cx);
         let run_pane = run.clone();
         cx.spawn(async move |this, cx| {
@@ -2043,6 +2104,7 @@ impl Shell {
             ports,
             graphql,
             http,
+            plots,
             terminal,
             debug,
             agents,
@@ -2671,6 +2733,7 @@ impl Shell {
         let focus = match (target, &self.state) {
             (RightWindow::Agents, ShellState::Ready { agents, .. }) => agents.read(cx).focus_handle(),
             (RightWindow::Endpoints, ShellState::Ready { endpoints, .. }) => endpoints.read(cx).focus_handle(),
+            (RightWindow::Plots, ShellState::Ready { plots, .. }) => plots.read(cx).focus_handle(),
             (RightWindow::Notifications, _) => match self.notifications.as_ref() {
                 Some(pane) => pane.read(cx).focus_handle(),
                 None => return,
@@ -2684,6 +2747,7 @@ impl Shell {
                 None => return,
             },
             (RightWindow::Endpoints, _) => return,
+            (RightWindow::Plots, _) => return,
             (RightWindow::Agents, _) => return,
         };
         let focused = focus.contains_focused(window, cx);
@@ -18891,6 +18955,7 @@ impl Shell {
             // opens and the honest notices for rows with no shell surface.
             A::BuildToolAction { id } => self.run_build_tool_action(&id, window, cx),
             A::ActivateEndpoints => self.activate_right_window_on(RightWindow::Endpoints, window, cx),
+            A::ActivatePlots => self.activate_right_window_on(RightWindow::Plots, window, cx),
             A::RefreshEndpoints => {
                 if let ShellState::Ready { endpoints, .. } = &self.state {
                     endpoints.update(cx, |pane, cx| pane.refresh(cx));
@@ -21636,6 +21701,10 @@ impl Render for Shell {
                             let ShellState::Ready { endpoints, .. } = &self.state else { unreachable!() };
                             endpoints.clone().into_any_element()
                         }
+                        RightWindow::Plots => {
+                            let ShellState::Ready { plots, .. } = &self.state else { unreachable!() };
+                            plots.clone().into_any_element()
+                        }
                     };
                     self.island_docked(
                         Some(
@@ -21645,6 +21714,7 @@ impl Render for Shell {
                                 RightWindow::Maven => "Maven",
                                 RightWindow::Gradle => "Gradle",
                                 RightWindow::Endpoints => "Endpoints",
+                                RightWindow::Plots => "Plots",
                             }
                             .into(),
                         ),
@@ -21674,7 +21744,7 @@ impl Render for Shell {
                     }))
                     .child(editor_island)
                     .children(right_island)
-                    .child(stripes::right_stripe_with_build_tools(
+                    .child(stripes::right_stripe_with_plots(
                         theme.clone(),
                         &stripe_focus,
                         self.right_window == Some(RightWindow::Agents),
@@ -21721,6 +21791,15 @@ impl Render for Shell {
                             move |window, cx| {
                                 shell.update(cx, |shell, cx| {
                                     shell.activate_right_window_on(RightWindow::Gradle, window, cx)
+                                });
+                            }
+                        },
+                        self.right_window == Some(RightWindow::Plots),
+                        {
+                            let shell = cx.entity();
+                            move |window, cx| {
+                                shell.update(cx, |shell, cx| {
+                                    shell.activate_right_window_on(RightWindow::Plots, window, cx)
                                 });
                             }
                         },
@@ -23167,6 +23246,7 @@ fn main() {
                         goto_dialog: None,
                         _askpass_events: None,
                         _askpass_done_events: None,
+                        _plots_events: None,
                         _lsp_question_events: None,
                         _lsp_question_done_events: None,
                         refactor_dialog: None,
@@ -24271,6 +24351,7 @@ mod tests {
             _interp_events: None,
             _askpass_events: None,
             _askpass_done_events: None,
+            _plots_events: None,
         }
     }
 
