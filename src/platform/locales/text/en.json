@@ -8904,5 +8904,14 @@
   "Text appears at a steady pace instead of in bursts.": "Text appears at a steady pace instead of in bursts.",
   "5-hour and weekly limits, when the agent reports them (Claude Code).": "5-hour and weekly limits, when the agent reports them (Claude Code).",
   "As the agent reports it, at API pricing.": "As the agent reports it, at API pricing.",
-  "In the task you're looking at.": "In the task you're looking at."
+  "In the task you're looking at.": "In the task you're looking at.",
+  "Element": "Element",
+  "Line, %": "Line, %",
+  "Branch, %": "Branch, %",
+  "The report covers no files": "The report covers no files",
+  "Coverage is hidden in editors and the project view.": "Coverage is hidden in editors and the project view.",
+  "Coverage of '{name}': {totals} lines": "Coverage of '{name}': {totals} lines",
+  "No coverage data for '{name}'": "No coverage data for '{name}'",
+  "Imported coverage '{name}': {total} lines": "Imported coverage '{name}': {total} lines",
+  "Cannot import {file}": "Cannot import {file}"
 }

@@ -6828,6 +6828,7 @@ dependencies = [
  "ide-build",
  "ide-cli",
  "ide-core",
+ "ide-coverage",
  "ide-dap",
  "ide-db",
  "ide-docker",

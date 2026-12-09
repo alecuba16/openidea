@@ -13615,5 +13615,14 @@
   "Faster (1.5×)": "更快 (1.5×)",
   "Fastest (2×)": "最快 (2×)",
   "Read replies aloud when they finish": "回复完成后朗读",
-  "In the task you're looking at.": "仅限当前查看的任务。"
+  "In the task you're looking at.": "仅限当前查看的任务。",
+  "Element": "元素",
+  "Line, %": "行，%",
+  "Branch, %": "分支，%",
+  "The report covers no files": "报告未覆盖任何文件",
+  "Coverage is hidden in editors and the project view.": "覆盖率已在编辑器和项目视图中隐藏。",
+  "Coverage of '{name}': {totals} lines": "'{name}' 的覆盖率：{totals} 行",
+  "No coverage data for '{name}'": "没有 '{name}' 的覆盖率数据",
+  "Imported coverage '{name}': {total} lines": "已导入覆盖率 '{name}'：{total} 行",
+  "Cannot import {file}": "无法导入 {file}"
 }

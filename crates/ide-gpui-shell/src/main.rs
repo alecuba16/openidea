@@ -697,6 +697,10 @@ struct Shell {
     unit_tests_window: Option<Entity<ide_gpui_shell::unit_tests::UnitTestsPane>>,
     /// The Coverage tool window shell (z6-30), built on first show.
     coverage_window: Option<Entity<ide_gpui_shell::coverage::CoveragePane>>,
+    /// run.coverage's pending exit slot: the run pane's Exited event fills
+    /// it (first wins) and wakes the waiting collect task.
+    coverage_exit_code: Arc<Mutex<Option<Option<i32>>>>,
+    coverage_exit_wake: Option<Arc<tokio::sync::Notify>>,
     /// The Profiler tool window shell (z6-31), built on first show.
     profiler_window: Option<Entity<ide_gpui_shell::profiler::ProfilerPane>>,
     /// The Jupyter Variables tool window shell (z6-36), built on first
@@ -2285,6 +2289,23 @@ impl Shell {
         })
         .detach();
         let run: Entity<RunPane> = cx.new(|cx| RunPane::new(window, cx));
+        // The Coverage run's collect (executor.ts finished): run.coverage's
+        // spawned task parks on this Notify until the pane reports the
+        // coverage run's exit (stopped runs never collect).
+        cx.subscribe_in(&run, window, |shell, _, event: &ide_gpui_shell::run::pane::RunPaneEvent, _window, cx| {
+            if let ide_gpui_shell::run::pane::RunPaneEvent::Exited { code, .. } = event {
+                if let Some(wake) = shell.coverage_exit_wake.clone() {
+                    let code = *code;
+                    if let Ok(mut slot) = shell.coverage_exit_code.lock() {
+                        if slot.is_none() {
+                            *slot = Some(code);
+                            wake.notify_one();
+                        }
+                    }
+                }
+            }
+        })
+        .detach();
         let services: Entity<ide_gpui_shell::run::ServicesPane> =
             cx.new(|cx| ide_gpui_shell::run::ServicesPane::new(run.clone(), window, cx));
         let ports: Entity<ide_gpui_shell::ports::PortsPane> =
@@ -3160,7 +3181,16 @@ impl Shell {
                 self.load_unit_tests(Some(pane), cx);
             }
             BottomWindow::Coverage => {
-                self.coverage_window = Some(ide_gpui_shell::coverage::coverage_pane(window, cx));
+                let pane = ide_gpui_shell::coverage::coverage_pane(window, cx);
+                self.coverage_window = Some(pane.clone());
+                cx.subscribe_in(
+                    &pane,
+                    window,
+                    |shell, _, event: &ide_gpui_shell::coverage::CoverageEvent, window, cx| {
+                        shell.run_coverage_event(event, window, cx);
+                    },
+                )
+                .detach();
             }
             BottomWindow::Profiler => {
                 self.profiler_window = Some(ide_gpui_shell::profiler::profiler_pane(window, cx));
@@ -3288,6 +3318,154 @@ impl Shell {
                 self.load_unit_tests(Some(pane), cx);
             }
         }
+    }
+
+    /// Runs a Coverage pane decision (CoverageEvent): the empty state's
+    /// rows and the tree's file activation (coverage/index.ts flows).
+    fn run_coverage_event(
+        &mut self,
+        event: &ide_gpui_shell::coverage::CoverageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ide_gpui_shell::coverage::CoverageEvent::RunRequested => self.coverage_run_selected(window, cx),
+            ide_gpui_shell::coverage::CoverageEvent::ImportRequested => {
+                self.coverage_import_report(None, window, cx);
+            }
+            ide_gpui_shell::coverage::CoverageEvent::OpenFile(path) => self.open_editor(path.clone(), window, cx),
+        }
+    }
+
+    /// run.coverage (coverage/index.ts:35, executor.ts prepare): the
+    /// selected run configuration goes through `coverage_prepare`, the
+    /// launch plan runs in the Run pane, and when the run exits without
+    /// stopping `coverage_collect` reads the report into the suite. The
+    /// run's exit is watched off the pane's runExited events, so a stop
+    /// discards the pending collect (executor.ts `stopped` arm).
+    fn coverage_run_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = (if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None }) else {
+            return;
+        };
+        let Some(config) = run.read(cx).selected_config() else {
+            return;
+        };
+        let host = ide_gpui::platform::ipc::host(cx);
+        let config_name = config.name.clone();
+        self.show_bottom_window(BottomWindow::Run, window, cx);
+        // The exit slot the Run pane's Exited event fills (the subscription
+        // installed at pane creation): first exit wins, the task parks on
+        // the Notify.
+        let exit_code = Arc::new(std::sync::Mutex::new(None::<Option<i32>>));
+        let exit_wake = Arc::new(tokio::sync::Notify::new());
+        self.coverage_exit_code = exit_code.clone();
+        self.coverage_exit_wake = Some(exit_wake.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(prepared) = ide_gpui_shell::coverage::coverage_prepare(&host, config).await else {
+                return;
+            };
+            let report = prepared.report.clone();
+            let launch = prepared.launch;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                let Some(run) =
+                    (if let ShellState::Ready { run, .. } = &shell.state { Some(run.clone()) } else { None })
+                else {
+                    return;
+                };
+                shell.show_bottom_window(BottomWindow::Run, window, cx);
+                // The launch runs like run_temporary: a coverage-instrumented
+                // one-off, never added to the picker's config list.
+                run.update(cx, |run, cx| run.run_temporary(launch, window, cx));
+            });
+            // executor.ts finished: the pane's Exited event fills the slot
+            // and wakes this task (only the coverage run is live while this
+            // task parks; a stop reports code None and never collects).
+            exit_wake.notified().await;
+            let code = { *exit_code.lock().unwrap() };
+            // executor.ts finished: a stopped run (code None) keeps its
+            // report unread.
+            if code.is_none() {
+                return;
+            }
+            let suite = ide_gpui_shell::coverage::coverage_collect(&host, &report).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                shell.show_bottom_window(BottomWindow::Coverage, window, cx);
+                let Some(pane) = shell.coverage_window.clone() else { return };
+                match suite {
+                    Ok(data) => {
+                        let (covered, total) =
+                            data.files.iter().fold((0, 0), |a, f| (a.0 + f.lines_covered, a.1 + f.lines_total));
+                        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                        let percent = ide_gpui_shell::coverage::format_percent(covered, total);
+                        let title = tx.tx(
+                            "Coverage of '{name}': {totals} lines",
+                            &[("name", config_name.as_str()), ("totals", percent.as_str())],
+                        );
+                        pane.update(cx, |pane, cx| pane.add_suite(config_name.clone(), data, None, cx));
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, None);
+                    }
+                    Err(e) => {
+                        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                        let title = tx.tx("No coverage data for '{name}'", &[("name", config_name.as_str())]);
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e));
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// coverage.importReport (coverage/index.ts:56, reports.tsx:59): the
+    /// OS report picker, then `coverage_import` maps the report into the
+    /// project and it becomes the shown suite. `path` overrides the picker
+    /// (the action's file argument).
+    fn coverage_import_report(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        self.show_bottom_window(BottomWindow::Coverage, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let file = match path {
+                Some(path) => Some(path),
+                None => match receiver.await {
+                    Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                    _ => None,
+                },
+            };
+            let Some(file) = file else { return };
+            let name = file
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| file.to_string_lossy().to_string());
+            let suite = ide_gpui_shell::coverage::coverage_import(&host, &file).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                shell.show_bottom_window(BottomWindow::Coverage, window, cx);
+                let Some(pane) = shell.coverage_window.clone() else { return };
+                let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                match suite {
+                    Ok(data) => {
+                        let (covered, total) =
+                            data.files.iter().fold((0, 0), |a, f| (a.0 + f.lines_covered, a.1 + f.lines_total));
+                        let percent = ide_gpui_shell::coverage::format_percent(covered, total);
+                        let title = tx.tx(
+                            "Imported coverage '{name}': {total} lines",
+                            &[("name", name.as_str()), ("total", percent.as_str())],
+                        );
+                        pane.update(cx, |pane, cx| pane.add_suite(name.clone(), data, Some(file.clone()), cx));
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, None);
+                    }
+                    Err(e) => {
+                        let title = tx.tx("Cannot import {file}", &[("file", name.as_str())]);
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e));
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// Loads the test projects (discover, unitTests.ts:87): the
@@ -23866,6 +24044,28 @@ impl Shell {
             A::ActivateLogcat => self.activate_bottom_window(BottomWindow::Logcat, window, cx),
             A::ActivateNuGet => self.activate_bottom_window(BottomWindow::NuGet, window, cx),
             A::ActivateUnitTests => self.activate_bottom_window(BottomWindow::UnitTests, window, cx),
+            // toolwindow.coverage (coverage/index.ts:19): the Coverage
+            // tool window.
+            A::ActivateCoverage => self.activate_bottom_window(BottomWindow::Coverage, window, cx),
+            // run.coverage / run.coverageContext (coverage/index.ts:35/:44,
+            // executor.ts): the selected configuration runs with coverage.
+            A::CoverageRun | A::CoverageRunContext => self.coverage_run_selected(window, cx),
+            // coverage.importReport (coverage/index.ts:56, reports.tsx:59).
+            A::CoverageImportReport => self.coverage_import_report(None, window, cx),
+            // coverage.show (coverage/index.ts:86): show the suite and open
+            // the tool window; coverage.hide (:77) clears the flag.
+            A::CoverageShow => {
+                self.ensure_bottom_pane(BottomWindow::Coverage, window, cx);
+                if let Some(pane) = self.coverage_window.clone() {
+                    pane.update(cx, |pane, cx| pane.set_visible(true, cx));
+                }
+                self.activate_bottom_window(BottomWindow::Coverage, window, cx);
+            }
+            A::CoverageHide => {
+                if let Some(pane) = self.coverage_window.clone() {
+                    pane.update(cx, |pane, cx| pane.set_visible(false, cx));
+                }
+            }
             // unitTests.run/debug (unitTests.ts:241's no-selection
             // branch): every test project's config starts, one pane
             // decision per row.
@@ -30608,6 +30808,8 @@ fn main() {
                         nuget_window: None,
                         unit_tests_window: None,
                         coverage_window: None,
+                        coverage_exit_code: Arc::default(),
+                        coverage_exit_wake: None,
                         profiler_window: None,
                         jupyter_window: None,
                         closed_tabs: ide_gpui_shell::tabs::ClosedTabs::default(),
@@ -31645,6 +31847,8 @@ mod tests {
             nuget_window: None,
             unit_tests_window: None,
             coverage_window: None,
+            coverage_exit_code: Arc::default(),
+            coverage_exit_wake: None,
             profiler_window: None,
             jupyter_window: None,
             closed_tabs: ide_gpui_shell::tabs::ClosedTabs::default(),
