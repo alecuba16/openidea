@@ -7875,5 +7875,12 @@
   "Actions": "Actions",
   "Edit…": "Edit…",
   "Pin": "Pin",
-  "Unpin": "Unpin"
+  "Unpin": "Unpin",
+  "Analyze Stack Trace": "Analyze Stack Trace",
+  "Put a stack trace or a complete thread dump here:": "Put a stack trace or a complete thread dump here:",
+  "Analyze": "Analyze",
+  "Address": "Address",
+  "Previous Page": "Previous Page",
+  "Next Page": "Next Page",
+  "Stack trace {title}": "Stack trace {title}"
 }

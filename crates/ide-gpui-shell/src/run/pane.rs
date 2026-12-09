@@ -18,11 +18,17 @@
 //! `run_stdin`; Ctrl+D closes stdin, `run_close_stdin`, ConsoleView.tsx:701
 //! `onEof`). Pause Output (ConsoleView.tsx:310) and close-tab
 //! (store.ts:1994, a tab owns the session) ride the session tab strip
-//! (RunView.tsx's RunTabs) landed this round; stack trace tabs and the
-//! archived agent folder stay deferred (no shell model for them).
+//! (RunView.tsx's RunTabs). Per-tab console buffers
+//! (SessionRuntime.console, store.ts:153, keyed per run and never reset
+//! on select) ride along: each tab owns its console, state, pause
+//! snapshot and live session, output always folds into the tab that
+//! started the run. Stack trace tabs (stackTrace.tsx, the Analyze Stack
+//! Trace action's tabs next to the run sessions) ride along as
+//! `TraceTab`s; the archived agent folder stays deferred (no shell
+//! model).
 //!
-//! Deferred, honestly: before-launch tasks, per-tab console buffers,
-//! `\r` overwrite rendering beyond the model.
+//! Deferred, honestly: before-launch tasks, `\r` overwrite rendering
+//! beyond the model.
 
 use super::console::{ConsoleLine, ConsoleModel, LineKind, SpanStyle};
 use super::session::{RunSession, RunState, close_stdin, send_stdin, start_run, stop_run};
@@ -84,17 +90,22 @@ impl EventEmitter<RunPaneEvent> for RunPane {}
 /// the focus root: clicking it focuses.
 pub struct RunPane {
     theme: IslandsTheme,
-    state: RunState,
-    session: Option<RunSession>,
-    console: ConsoleModel,
+    /// The live sessions per tab (store.ts sessions keyed by run id): a
+    /// run keeps draining into its own tab even while another tab is
+    /// active.
+    sessions: std::collections::BTreeMap<u64, RunSession>,
     /// The session tabs (RunView.tsx's RunTabs, :565-582): one per run
-    /// started, newest last; the console/state/stdin fields always belong
-    /// to the active tab. Exited tabs stay until closed (IDEA keeps them).
+    /// started, newest last; each tab owns its console, run state, pause
+    /// snapshot and stdin-closed flag (SessionRuntime, store.ts:149).
+    /// Exited tabs stay until closed (IDEA keeps them).
     tabs: Vec<RunTab>,
     /// The active tab's id (the TS `activeSession`); None = no tab yet.
     active_tab: Option<u64>,
     /// Per-tab tab-stop focus handles (strip cells + close buttons).
     tab_focus: std::collections::BTreeMap<u64, (FocusHandle, FocusHandle)>,
+    /// The analyzed stack traces (useStackTraces.tabs, stackTrace.tsx):
+    /// one tab per pasted trace, next to the run sessions.
+    traces: Vec<TraceTab>,
     /// The config name the last start used, shown while the host's
     /// RunInfo is not back yet.
     config_name: String,
@@ -109,25 +120,19 @@ pub struct RunPane {
     /// Follow the console tail as output arrives (reference `follow`,
     /// RunView.tsx:111); Scroll to End toggles it.
     follow: bool,
-    /// Pause Output: a snapshot of the lines at pause time, the view renders
-    /// it instead of the live model while set (ConsoleView.tsx:310-315:
-    /// `paused` is a frozen copy, `lines = paused ?? model.lines`). The
-    /// model keeps appending, nothing is dropped; unpausing shows
-    /// everything that arrived meanwhile.
-    paused: Option<Vec<ConsoleLine>>,
     /// The stdin input row (find pane's query input pattern); Enter sends
     /// the line, Ctrl+D closes stdin (ConsoleView.tsx:703).
     stdin_input: Entity<InputState>,
-    /// Stdin is closed (EOF sent, or the config redirects input from a
-    /// file, store.ts:357): the input row hides.
-    stdin_closed: bool,
-    /// Drains the output queue periodically while a session runs.
-    _drain: Option<Task<()>>,
-    /// The `RunExited` EventBus subscription; dropped with the pane, the
-    /// problems pane's RAII pattern.
-    _exit_watch: ipc::Subscription,
-    /// Folds queued `RunExited` events into the pane on the main thread.
-    _exit_watch_task: Option<Task<()>>,
+    /// Stdin closed state lives per tab now.
+    /// Drains the output queues periodically while sessions run (one
+    /// per tab, stored per id).
+    _drains: std::collections::BTreeMap<u64, Task<()>>,
+    /// The `RunExited` EventBus subscriptions; dropped with the pane, the
+    /// problems pane's RAII pattern (one per tab).
+    _exit_watches: std::collections::BTreeMap<u64, ipc::Subscription>,
+    /// Folds queued `RunExited` events into the pane on the main thread
+    /// (one per tab).
+    _exit_watch_tasks: std::collections::BTreeMap<u64, Task<()>>,
     /// Loads the config list off-thread once the project is open.
     _config_load: Option<Task<()>>,
     focus_handle: FocusHandle,
@@ -149,12 +154,73 @@ pub struct RunPane {
 }
 
 /// One run session tab (RunView.tsx's sessionItems: :530-548): the
-/// config's name for the label, the live state for the running dot.
-#[derive(Clone)]
+/// config's name for the label, the live state for the running dot;
+/// the console buffer is owned, never cloned (per-tab buffers are the
+/// point, store.ts:153).
 struct RunTab {
     id: u64,
     name: String,
     state: RunState,
+    /// The tab's own console buffer (SessionRuntime.console, store.ts:153):
+    /// filled only by this tab's run, never reset on select.
+    console: ConsoleModel,
+    /// Pause Output snapshot (ConsoleView.tsx:310-315): the frozen lines
+    /// the view renders instead of the live console while set. The model
+    /// keeps appending, nothing is dropped; unpausing shows everything
+    /// that arrived meanwhile.
+    paused: Option<Vec<ConsoleLine>>,
+    /// Stdin is closed (EOF sent, or the config redirects input from a
+    /// file, store.ts:357): the input row hides for this tab.
+    stdin_closed: bool,
+}
+
+/// One analyzed stack trace tab (stackTrace.tsx `TraceTab`): the title
+/// the tab strip shows and the pasted text as console lines; `kind:
+/// "trace"` only in this port, the thread-dump viewer stays TS-side.
+struct TraceTab {
+    id: u64,
+    title: String,
+    lines: Vec<ConsoleLine>,
+}
+
+/// Normalizes pasted text (stackTrace.tsx `normalizeTrace`): line
+/// endings, trailing blanks, surrounding empty lines.
+fn normalize_trace(text: &str) -> String {
+    let mapped = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<String> = mapped.split('\n').map(|l| l.trim_end().to_string()).collect();
+    let joined = lines.join("\n");
+    joined.trim_matches('\n').to_string()
+}
+
+/// Tab title (stackTrace.tsx `traceTitle`): the exception (or first)
+/// line, shortened; `java.lang.IllegalStateException: boom` keeps just
+/// the class's simple name.
+fn trace_title(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect();
+    let head = lines
+        .iter()
+        .find(|l| {
+            (l.contains("Exception")
+                || l.contains("Error")
+                || l.contains("panicked")
+                || l.contains("Traceback")
+                || l.starts_with("Full thread dump"))
+                && !l.starts_with("at ")
+        })
+        .copied()
+        .or_else(|| lines.first().copied())
+        .unwrap_or("Stack trace");
+    // The TS regex keeps a trailing Exception/Error class name; a plain
+    // prefix scan over dotted segments does the same without a regex.
+    let name = head.split(|c: char| c.is_whitespace() || c == ':' || c == '(').next().unwrap_or(head);
+    let name = name.rsplit('.').next().unwrap_or(name);
+    let title = if name.is_empty() { head } else { name };
+    if title.chars().count() > 40 {
+        let cut: String = title.chars().take(39).collect();
+        format!("{cut}\u{2026}")
+    } else {
+        title.to_string()
+    }
 }
 
 /// Convenience constructor mirroring the terminal's `terminal_pane`.
@@ -180,27 +246,20 @@ impl RunPane {
         .detach();
         Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
-            state: RunState::Failed(NOT_STARTED.into()),
-            session: None,
-            console: ConsoleModel::default(),
+            sessions: std::collections::BTreeMap::new(),
             tabs: Vec::new(),
             active_tab: None,
             tab_focus: std::collections::BTreeMap::new(),
+            traces: Vec::new(),
             config_name: String::new(),
             configs: Vec::new(),
             selected: 0,
             picker_open: false,
             follow: true,
-            paused: None,
             stdin_input,
-            stdin_closed: false,
-            _drain: None,
-            _exit_watch: cx.global::<ipc::EventBus>().subscribe(
-                WindowRegistry::MAIN,
-                "runExited",
-                Arc::new(|_: &IdeEvent| {}),
-            ),
-            _exit_watch_task: None,
+            _drains: std::collections::BTreeMap::new(),
+            _exit_watches: std::collections::BTreeMap::new(),
+            _exit_watch_tasks: std::collections::BTreeMap::new(),
             _config_load: None,
             focus_handle: cx.focus_handle(),
             // Toolbar controls are DOM-button tab stops (RunWidget.tsx's
@@ -217,6 +276,22 @@ impl RunPane {
             picker_scroll: ScrollHandle::new(),
             picker_last_closed: None,
         }
+    }
+
+    /// The active tab, if any (the TS `activeSession`).
+    fn active_tab_ref(&self) -> Option<&RunTab> {
+        self.active_tab.and_then(|id| self.tabs.iter().find(|t| t.id == id))
+    }
+
+    /// Mutable view of the active tab for state folds.
+    fn active_tab_mut(&mut self, id: Option<u64>) -> Option<&mut RunTab> {
+        let id = id?;
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    /// The active tab's run state; the not-started marker without a tab.
+    fn state(&self) -> RunState {
+        self.active_tab_ref().map(|t| t.state.clone()).unwrap_or(RunState::Failed(NOT_STARTED.into()))
     }
 
     /// Whether a reopen of the config picker is suppressed: the picker closed
@@ -368,18 +443,20 @@ impl RunPane {
         // switches to it; live runs keep running (the TS closeRunTab only
         // stops on close, not on switching). The old "one pane one run"
         // stop-first is the tab strip's honest replacement.
-        self.console = ConsoleModel::default();
-        self.state = RunState::Starting;
         self.config_name = name.to_string();
-        self.stdin_closed = false;
-        self.paused = None;
         let tab_id = self.next_tab_id();
         let tab_name = name.to_string();
         let tab_focus = (tabbable(cx), tabbable(cx));
-        self.tabs.push(RunTab { id: tab_id, name: tab_name, state: RunState::Starting });
+        self.tabs.push(RunTab {
+            id: tab_id,
+            name: tab_name,
+            state: RunState::Starting,
+            console: ConsoleModel::default(),
+            paused: None,
+            stdin_closed: false,
+        });
         self.tab_focus.insert(tab_id, tab_focus);
         self.active_tab = Some(tab_id);
-        self.session = None;
         cx.notify();
 
         // start_run needs `&App` (host global); the spawn happens on the UI
@@ -389,7 +466,7 @@ impl RunPane {
             let outcome = start_handle.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update_in(cx, |pane, window, cx| pane.started(outcome, window, cx));
         });
-        self._drain = Some(start);
+        self._drains.insert(tab_id, start);
     }
 
     fn started(&mut self, outcome: super::session::StartOutcome, window: &mut Window, cx: &mut Context<Self>) {
@@ -397,22 +474,24 @@ impl RunPane {
         match outcome {
             Ok(session) => {
                 // Fold in whatever printed before the task landed.
-                for chunk in session.queue.take() {
-                    self.console.feed(chunk);
+                let queued = session.queue.take();
+                let info_name = session.info.name.clone();
+                self.sessions.insert(tab_id.expect("start always opens a tab"), session);
+                if let Some(tab) = self.active_tab_mut(tab_id) {
+                    for chunk in queued {
+                        tab.console.feed(chunk);
+                    }
                 }
-                self.config_name = session.info.name.clone();
-                self.state = RunState::Running;
+                self.config_name = info_name;
                 if let Some(tab) = tab_id.and_then(|id| self.tabs.iter_mut().find(|t| t.id == id)) {
                     tab.state = RunState::Running;
                 }
-                self.start_drain(window, cx);
-                self.watch_exit(window, cx);
+                self.start_drain(tab_id, window, cx);
+                self.watch_exit(tab_id, window, cx);
             }
             Err(message) => {
-                self.session = None;
-                self.state = self.state.on_start_failure(message);
                 if let Some(tab) = tab_id.and_then(|id| self.tabs.iter_mut().find(|t| t.id == id)) {
-                    tab.state = self.state.clone();
+                    tab.state = tab.state.on_start_failure(message);
                 }
             }
         }
@@ -424,8 +503,9 @@ impl RunPane {
     /// the queue. A wake parks until the first push, then a DRAIN_INTERVAL
     /// coalesce window batches a burst into one fold (the old fixed tick
     /// cost a wakeup every 16ms even when the run was idle).
-    fn start_drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = &self.session else { return };
+    fn start_drain(&mut self, tab_id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab_id) = tab_id else { return };
+        let Some(session) = self.sessions.get(&tab_id) else { return };
         let queue = session.queue.clone();
         let drain = cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -433,14 +513,17 @@ impl RunPane {
                 cx.background_executor().timer(DRAIN_INTERVAL).await;
                 let chunks = queue.take();
                 let stopped = this.update_in(cx, |pane, _window, cx| {
-                    if !pane.state.is_live() {
+                    let Some(tab) = pane.tabs.iter_mut().find(|t| t.id == tab_id) else {
+                        return true;
+                    };
+                    if !tab.state.is_live() {
                         return true;
                     }
                     if !chunks.is_empty() {
                         for chunk in &chunks {
-                            pane.console.feed(chunk.clone());
+                            tab.console.feed(chunk.clone());
                         }
-                        if pane.follow {
+                        if pane.follow && pane.active_tab == Some(tab_id) {
                             pane.scroll.scroll_to_bottom();
                         }
                         cx.notify();
@@ -452,15 +535,16 @@ impl RunPane {
                 }
             }
         });
-        self._drain = Some(drain);
+        self._drains.insert(tab_id, drain);
     }
 
     /// Awaits `RunExited` for this run: the EventBus subscription (the
     /// `runExited` tag, event_tag) queues the exit and a drain task folds it
     /// into the pane on the main thread, the polling-free replacement of
     /// the broadcast recv() loop (problems pane's pattern).
-    fn watch_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = &self.session else { return };
+    fn watch_exit(&mut self, tab_id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab_id) = tab_id else { return };
+        let Some(session) = self.sessions.get(&tab_id) else { return };
         let id = session.id();
         let exit_code: Arc<Mutex<Option<Option<i32>>>> = Arc::new(Mutex::new(None));
         let notify = Arc::new(tokio::sync::Notify::new());
@@ -482,29 +566,28 @@ impl RunPane {
                 notify.notified().await;
                 let Some(code) = exit_code.lock().unwrap().take() else { continue };
                 let _ = this.update_in(cx, |pane, _window, cx| {
-                    if pane.state.is_live() {
-                        pane.console.flush_open();
-                        pane.state = pane.state.on_exit(code);
-                        if let Some(id) = pane.active_tab
-                            && let Some(tab) = pane.tabs.iter_mut().find(|t| t.id == id)
-                        {
-                            tab.state = pane.state.clone();
-                        }
+                    if let Some(tab) = pane.tabs.iter_mut().find(|t| t.id == tab_id)
+                        && tab.state.is_live()
+                    {
+                        tab.console.flush_open();
+                        tab.state = tab.state.on_exit(code);
                         cx.emit(RunPaneEvent::Exited { run: id, code });
                     }
                     cx.notify();
                 });
             }
         });
-        self._exit_watch = exit_watch;
-        self._exit_watch_task = Some(drain);
+        self._exit_watches.insert(tab_id, exit_watch);
+        self._exit_watch_tasks.insert(tab_id, drain);
     }
 
     /// Stops the running session; the exit lands through the event watch.
     /// Also `run.stop`'s drain target (the action's stopAction,
     /// index.ts:749).
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(session) = &self.session {
+        if let Some(id) = self.active_tab
+            && let Some(session) = self.sessions.get(&id)
+        {
             stop_run(&self.host_host(cx), &self.runtime(cx), session.id());
         }
         cx.notify();
@@ -512,27 +595,22 @@ impl RunPane {
 
     /// Monotonic tab id (the TS keys tabs by the run's id; the pane mints
     /// its own before the run id exists, the RunExited watch maps it back
-    /// via `active_tab`).
+    /// via `active_tab`). Trace tabs share the space so strip ids never
+    /// collide.
     fn next_tab_id(&self) -> u64 {
-        self.tabs.last().map(|t| t.id + 1).unwrap_or(1)
+        self.tabs.last().map(|t| t.id + 1).or_else(|| self.traces.last().map(|t| t.id + 1)).unwrap_or(1)
     }
 
     /// Switch the active tab (RunView.tsx's onSelect: `activeSession`).
-    /// Honest limit: the console output and stdin echo are per active tab
-    /// only in this round; switching back to a still-live tab resumes
-    /// draining its queue, but output that printed while another tab was
-    /// active is folded into whatever tab was active then.
+    /// The console buffer lives on the tab (SessionRuntime.console,
+    /// store.ts:153): selecting never resets it, and a background run
+    /// keeps folding its output into its own tab's model.
     pub fn select_tab(&mut self, id: u64, cx: &mut Context<Self>) {
-        if !self.tabs.iter().any(|t| t.id == id) {
+        if !self.tabs.iter().any(|t| t.id == id) && !self.traces.iter().any(|t| t.id == id) {
             return;
         }
         self.active_tab = Some(id);
-        self.state = self
-            .tabs
-            .iter()
-            .find(|t| t.id == id)
-            .map(|t| t.state.clone())
-            .unwrap_or(RunState::Failed(NOT_STARTED.into()));
+        self.config_name = self.active_tab_ref().map(|t| t.name.clone()).unwrap_or_default();
         cx.notify();
     }
 
@@ -541,15 +619,26 @@ impl RunPane {
     /// the left becomes active (IDEA's neighbour rule), or the remaining
     /// rightmost tab.
     pub fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.tabs.iter().any(|t| t.id == id) {
+            self.close_run_tab(id, cx);
+        } else if self.traces.iter().any(|t| t.id == id) {
+            self.close_trace_tab(id, cx);
+        }
+    }
+
+    fn close_run_tab(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else { return };
         if self.tabs[index].state.is_live()
-            && self.active_tab == Some(id)
-            && let Some(session) = &self.session
+            && let Some(session) = self.sessions.get(&id)
         {
             stop_run(&self.host_host(cx), &self.runtime(cx), session.id());
         }
         self.tabs.remove(index);
+        self.sessions.remove(&id);
         self.tab_focus.remove(&id);
+        self._drains.remove(&id);
+        self._exit_watches.remove(&id);
+        self._exit_watch_tasks.remove(&id);
         self.active_tab = match self.active_tab {
             Some(active) if active == id => {
                 self.tabs.get(index.saturating_sub(1)).or_else(|| self.tabs.last()).map(|t| t.id)
@@ -558,20 +647,49 @@ impl RunPane {
         };
         if self.active_tab.is_none() {
             // No tabs left: the pane is idle, the not-started note returns.
-            self.session = None;
-            self.state = RunState::Failed(NOT_STARTED.into());
-            self.console = ConsoleModel::default();
-            self.stdin_closed = false;
-            self.paused = None;
-        } else if let Some(id) = self.active_tab {
-            self.state = self
-                .tabs
-                .iter()
-                .find(|t| t.id == id)
-                .map(|t| t.state.clone())
-                .unwrap_or(RunState::Failed(NOT_STARTED.into()));
+            self.config_name = String::new();
         }
         cx.notify();
+    }
+
+    /// closeStackTrace (stackTrace.tsx:124): the trace tab goes, the
+    /// neighbour rule keeps the strip's walk sensible (the TS store
+    /// simply drops it; the shell keeps the shared neighbour rule).
+    fn close_trace_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.traces.iter().position(|t| t.id == id) else { return };
+        self.traces.remove(index);
+        self.tab_focus.remove(&id);
+        if self.active_tab == Some(id) {
+            if let Some(tab) = self.tabs.last() {
+                self.active_tab = Some(tab.id);
+            } else if let Some(trace) = self.traces.last() {
+                self.active_tab = Some(trace.id);
+            } else {
+                self.active_tab = None;
+            }
+        }
+        cx.notify();
+    }
+
+    /// addStackTrace (stackTrace.tsx:100): normalize the pasted text,
+    /// open it as a trace tab next to the run sessions and switch to
+    /// it (openTab sets `activeSession`). Returns false for text with
+    /// no content, the caller keeps the dialog open (the TS `ok`).
+    pub fn add_stack_trace(&mut self, raw: &str, cx: &mut Context<Self>) -> bool {
+        let text = normalize_trace(raw);
+        if text.is_empty() {
+            return false;
+        }
+        let id = self.next_tab_id();
+        let title = trace_title(&text);
+        let mut console = ConsoleModel::default();
+        console.feed(ide_run::OutputChunk::Stdout { text: format!("{text}\n") });
+        let lines = console.tail(usize::MAX).to_vec();
+        self.traces.push(TraceTab { id, title, lines });
+        self.tab_focus.insert(id, (tabbable(cx), tabbable(cx)));
+        self.active_tab = Some(id);
+        cx.notify();
+        true
     }
 
     /// Rerun (RunView.tsx:293, `rerunSession` store.ts:1771): restart the
@@ -587,7 +705,8 @@ impl RunPane {
     /// echo it green first, IDEA colors user input, then `run_stdin` with
     /// the newline appended by the bridge.
     fn submit_stdin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.session.as_ref().map(RunSession::id) else { return };
+        let Some(tab_id) = self.active_tab else { return };
+        let Some(id) = self.sessions.get(&tab_id).map(RunSession::id) else { return };
         let text = self
             .stdin_input
             .update(cx, |state, cx| {
@@ -601,7 +720,9 @@ impl RunPane {
             return;
         }
         // The reference's green echo: store.ts:1943 wraps the line in SGR 32.
-        self.console.feed(OutputChunk::Stdout { text: format!("\u{1b}[32m{text}\u{1b}[39m\n") });
+        if let Some(tab) = self.active_tab_mut(Some(tab_id)) {
+            tab.console.feed(OutputChunk::Stdout { text: format!("\u{1b}[32m{text}\u{1b}[39m\n") });
+        }
         send_stdin(&self.host_host(cx), &self.runtime(cx), id, format!("{text}\n"));
         if self.follow {
             self.scroll.scroll_to_bottom();
@@ -612,9 +733,12 @@ impl RunPane {
     /// Ctrl+D on the input row (ConsoleView.tsx:701 `onEof`): close stdin,
     /// the row goes away until the next run.
     fn eof_stdin(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.session.as_ref().map(RunSession::id) else { return };
+        let Some(tab_id) = self.active_tab else { return };
+        let Some(id) = self.sessions.get(&tab_id).map(RunSession::id) else { return };
         close_stdin(&self.host_host(cx), &self.runtime(cx), id);
-        self.stdin_closed = true;
+        if let Some(tab) = self.active_tab_mut(Some(tab_id)) {
+            tab.stdin_closed = true;
+        }
         cx.notify();
     }
 
@@ -624,13 +748,12 @@ impl RunPane {
     /// the snapshot to resume, which shows everything that arrived in
     /// between (the model never stopped appending).
     fn toggle_pause(&mut self, cx: &mut Context<Self>) {
-        self.paused = match self.paused.take() {
-            Some(_) => None,
-            None => {
-                let lines = self.console.tail(usize::MAX).to_vec();
-                Some(lines)
-            }
-        };
+        if let Some(tab) = self.active_tab_mut(self.active_tab) {
+            tab.paused = match tab.paused.take() {
+                Some(_) => None,
+                None => Some(tab.console.tail(usize::MAX).to_vec()),
+            };
+        }
         cx.notify();
     }
 
@@ -660,11 +783,12 @@ impl RunPane {
     /// session runs (nothing to say).
     fn note(&self, cx: &App) -> Option<(String, gpui_kit::Hsla)> {
         let theme = self.theme.clone();
-        let (key, params) = Self::note_parts(&self.state, self.configs.len());
+        let state = self.state();
+        let (key, params) = Self::note_parts(&state, self.configs.len());
         if key.is_empty() {
             return None;
         }
-        let color = match &self.state {
+        let color = match &state {
             RunState::Starting => theme.ink_muted(),
             RunState::Failed(message) if message == NOT_STARTED => theme.ink_faint(),
             RunState::Failed(_) => theme.danger(),
@@ -728,7 +852,7 @@ impl RunPane {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let radius = IslandsTheme::RADIUS;
-        let live = self.state.is_live();
+        let live = self.state().is_live();
         // The session tab strip (RunView.tsx's RunTabs, :565-582) rides
         // above the toolbar row while more than zero tabs exist; the
         // shared tab_strip shape, close buttons per tab.
@@ -936,14 +1060,18 @@ impl RunPane {
                             .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
                                 // Clear All drops the frozen view too (ConsoleView.tsx:675
                                 // setPaused(null) before onClear).
-                                pane.paused = None;
-                                pane.console.clear();
+                                if let Some(tab) = pane.active_tab_mut(pane.active_tab) {
+                                    tab.paused = None;
+                                    tab.console.clear();
+                                }
                                 cx.notify();
                             }))
                             .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| {
                                 if key_activates(event) {
-                                    pane.paused = None;
-                                    pane.console.clear();
+                                    if let Some(tab) = pane.active_tab_mut(pane.active_tab) {
+                                        tab.paused = None;
+                                        tab.console.clear();
+                                    }
                                     cx.notify();
                                 }
                             }))
@@ -1007,8 +1135,12 @@ impl RunPane {
                             .h(px(H_CONTROL))
                             .px(px(IslandsTheme::SPACING.two))
                             .rounded(px(radius.control))
-                            .when(self.paused.is_some(), |b| b.text_color(theme.ink()))
-                            .when(self.paused.is_none(), |b| b.text_color(theme.ink_muted()))
+                            .when(self.active_tab_ref().is_some_and(|t| t.paused.is_some()), |b| {
+                                b.text_color(theme.ink())
+                            })
+                            .when(self.active_tab_ref().is_none_or(|t| t.paused.is_none()), |b| {
+                                b.text_color(theme.ink_muted())
+                            })
                             .hover(|s| s.bg(theme.palette.bg_tree_hover))
                             .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
                             .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, _window, cx| {
@@ -1020,7 +1152,7 @@ impl RunPane {
                                 }
                             }))
                             .child(
-                                Label::new(if self.paused.is_some() {
+                                Label::new(if self.active_tab_ref().is_some_and(|t| t.paused.is_some()) {
                                     i18n::text_catalogs(cx).tx("Paused", &[])
                                 } else {
                                     i18n::text_catalogs(cx).tx("Pause", &[])
@@ -1035,27 +1167,25 @@ impl RunPane {
     /// The session tab strip (RunView.tsx's RunTabs, :565-582): one tab
     /// cell per run on the shared tab_strip shape, the active tab
     /// selected, a running dot on live sessions, a close button per tab
-    /// (closeRunTab). Stack traces and the archived agent folder stay
-    /// TS-side surfaces with no shell model this round.
+    /// (closeRunTab). The analyzed stack traces (RunView.tsx:568) ride
+    /// the same strip after the sessions. The archived agent folder
+    /// stays a TS-side surface with no shell model this round.
     fn session_tabs(&mut self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
         let theme = self.theme.clone();
         let active = self.active_tab;
         let mut row = crate::tab_strip::strip_row(&theme, "run-session-strip");
-        for tab in self.tabs.clone() {
-            let tab_focus = self.tab_focus.get(&tab.id).map(|(t, _)| t.clone());
-            let close_focus = self.tab_focus.get(&tab.id).map(|(_, c)| c.clone());
-            let strip_tab = crate::tab_strip::TabStripTab {
-                id: tab.id,
-                label: tab.name.clone().into(),
-                running: tab.state.is_live(),
-            };
-            let id = tab.id;
+        let tabs: Vec<(u64, String, bool)> =
+            self.tabs.iter().map(|t| (t.id, t.name.clone(), t.state.is_live())).collect();
+        for (id, name, running) in tabs {
+            let tab_focus = self.tab_focus.get(&id).map(|(t, _)| t.clone());
+            let close_focus = self.tab_focus.get(&id).map(|(_, c)| c.clone());
+            let strip_tab = crate::tab_strip::TabStripTab { id, label: name.into(), running };
             let close_aria: gpui_kit::SharedString = i18n::text_catalogs(cx).tx("Close Tab", &[]).into();
             let cell = crate::tab_strip::tab_cell(
                 &theme,
                 "run-session",
                 &strip_tab,
-                active == Some(tab.id),
+                active == Some(id),
                 tab_focus,
                 None,
                 "".into(),
@@ -1073,6 +1203,65 @@ impl RunPane {
             // a real button beside the cell, its own tab stop, so its click
             // closes without selecting first (the shell's tab_strip close
             // slot has no pane listener hook).
+            if let Some(close_focus) = close_focus {
+                let close = div()
+                    .id(gpui_kit::SharedString::from(format!("run-session-close-{id}")))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .track_focus(&close_focus)
+                    .aria_label(close_aria)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .text_color(theme.ink_secondary())
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(move |pane, _: &gpui_kit::ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        pane.close_tab(id, cx);
+                    }))
+                    .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, _, cx| {
+                        if crate::tab_strip::key_activates(event) {
+                            cx.stop_propagation();
+                            pane.close_tab(id, cx);
+                        }
+                    }))
+                    .child(
+                        Label::new("\u{d7}")
+                            .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
+                            .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                            .text_color(theme.ink_secondary()),
+                    );
+                row = row.child(close);
+            }
+        }
+        // The analyzed stack traces (RunView.tsx:568's traces ride the
+        // same strip, after the sessions; runTabIds merges both lists).
+        for (id, title) in self.traces.iter().map(|t| (t.id, t.title.clone())).collect::<Vec<_>>() {
+            let tab_focus = self.tab_focus.get(&id).map(|(t, _)| t.clone());
+            let close_focus = self.tab_focus.get(&id).map(|(_, c)| c.clone());
+            let strip_tab = crate::tab_strip::TabStripTab { id, label: title.into(), running: false };
+            let close_aria: gpui_kit::SharedString = i18n::text_catalogs(cx).tx("Close Tab", &[]).into();
+            let cell = crate::tab_strip::tab_cell(
+                &theme,
+                "run-session",
+                &strip_tab,
+                active == Some(id),
+                tab_focus,
+                None,
+                "".into(),
+            )
+            .on_click(cx.listener(move |pane, _: &gpui_kit::ClickEvent, _, cx| {
+                pane.select_tab(id, cx);
+            }))
+            .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, _, cx| {
+                if crate::tab_strip::key_activates(event) {
+                    pane.select_tab(id, cx);
+                }
+            }));
+            row = row.child(cell);
             if let Some(close_focus) = close_focus {
                 let close = div()
                     .id(gpui_kit::SharedString::from(format!("run-session-close-{id}")))
@@ -1325,6 +1514,30 @@ impl RunPane {
     fn body(&mut self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
+        // A trace tab's console (StackTracePanel, stackTrace.tsx:194):
+        // the pasted lines as the console view, no follow.
+        if let Some(trace) = self.active_tab.and_then(|id| self.traces.iter().find(|t| t.id == id)) {
+            let lines = trace.lines.clone();
+            let mut list = div()
+                .id("run-trace-console")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .bg(theme.island());
+            for line in &lines {
+                list = list.child(self.render_line(line));
+            }
+            return div()
+                .id("run-trace-wrap")
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(list)
+                .into_any_element();
+        }
         if let Some((text, color)) = self.note(cx) {
             return div()
                 .flex_1()
@@ -1335,6 +1548,13 @@ impl RunPane {
                 .into_any_element();
         }
         // Reference: --bg-console resolves to --bg-island (tokens.css).
+        let (frozen, tail): (Option<Vec<ConsoleLine>>, Vec<ConsoleLine>) = match self.active_tab_ref() {
+            Some(tab) => match &tab.paused {
+                Some(frozen) => (Some(frozen.clone()), Vec::new()),
+                None => (None, tab.console.tail(RENDER_TAIL).to_vec()),
+            },
+            None => (None, Vec::new()),
+        };
         let mut list = div()
             .id("run-console")
             .flex_1()
@@ -1342,14 +1562,8 @@ impl RunPane {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .bg(theme.island());
-        if let Some(frozen) = &self.paused {
-            for line in frozen {
-                list = list.child(self.render_line(line));
-            }
-        } else {
-            for line in self.console.tail(RENDER_TAIL) {
-                list = list.child(self.render_line(line));
-            }
+        for line in frozen.as_deref().unwrap_or(&tail) {
+            list = list.child(self.render_line(line));
         }
         // Relative wrapper so the overlay scrollbar hangs off the console's
         // box, not the pane: the overlay's layout bounds must equal the
@@ -1436,8 +1650,10 @@ fn key_activates(event: &KeyDownEvent) -> bool {
 impl Render for RunPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
-        let takes_input =
-            self.state.is_live() && !self.stdin_closed && self.session.as_ref().is_some_and(|s| s.accepts_input());
+        let takes_input = self
+            .active_tab
+            .is_some_and(|id| self.tabs.iter().any(|t| t.id == id && t.state.is_live() && !t.stdin_closed))
+            && self.active_tab.and_then(|id| self.sessions.get(&id)).is_some_and(|s| s.accepts_input());
         let mut pane = div()
             .id("run-tool-window")
             .track_focus(&self.focus_handle)
@@ -1567,9 +1783,30 @@ mod tests {
         // neighbour active (IDEA's rule), or the remaining rightmost.
         let ids = |tabs: &[super::RunTab]| tabs.iter().map(|t| t.id).collect::<Vec<_>>();
         let mut tabs = vec![
-            super::RunTab { id: 1, name: "a".into(), state: RunState::Running },
-            super::RunTab { id: 2, name: "b".into(), state: RunState::Running },
-            super::RunTab { id: 3, name: "c".into(), state: RunState::Running },
+            super::RunTab {
+                id: 1,
+                name: "a".into(),
+                state: RunState::Running,
+                console: Default::default(),
+                paused: None,
+                stdin_closed: false,
+            },
+            super::RunTab {
+                id: 2,
+                name: "b".into(),
+                state: RunState::Running,
+                console: Default::default(),
+                paused: None,
+                stdin_closed: false,
+            },
+            super::RunTab {
+                id: 3,
+                name: "c".into(),
+                state: RunState::Running,
+                console: Default::default(),
+                paused: None,
+                stdin_closed: false,
+            },
         ];
         assert_eq!(ids(&tabs), vec![1, 2, 3]);
         let next = tabs.last().map(|t| t.id + 1).unwrap_or(1);

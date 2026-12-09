@@ -113,6 +113,9 @@ pub struct FrameRow {
     pub column: u32,
     /// `subtle` frames (library/generated) are collapsed in the UI.
     pub subtle: bool,
+    /// The frame's program counter (DAP `instructionPointerReference`),
+    /// the Disassembly view's read anchor (`debug_disassemble`).
+    pub instruction_pointer: Option<String>,
 }
 
 /// A frame's source position to open, the `revealFrame` argument shape
@@ -144,6 +147,7 @@ pub fn frame_row(frame: &StackFrame) -> FrameRow {
         line: frame.line,
         column: frame.column,
         subtle: frame.presentation_hint.as_deref() == Some("subtle"),
+        instruction_pointer: frame.instruction_pointer_reference.clone(),
     }
 }
 
@@ -245,6 +249,9 @@ pub struct DebugSession {
     /// feeds its own console model from these; kept here so the drain can
     /// batch them, state.ts's `console` map).
     pub output: String,
+    /// The adapter's capabilities, false until the fetch lands (the TS
+    /// `caps`, state.ts:1283 fetch; `sessionSupports` reads them).
+    pub caps: DebugCapabilities,
 }
 
 /// The frame a stop selects: the first with a file and not a `label`
@@ -364,6 +371,7 @@ impl DebugSession {
             execution_point: None,
             scopes: Vec::new(),
             output: String::new(),
+            caps: DebugCapabilities::default(),
         }
     }
 
@@ -1037,7 +1045,15 @@ mod tests {
     }
 
     fn frame_row_with(id: i64, path: Option<&str>, line: u32) -> FrameRow {
-        FrameRow { id, name: format!("f{id}"), path: path.map(PathBuf::from), line, column: 0, subtle: false }
+        FrameRow {
+            id,
+            name: format!("f{id}"),
+            path: path.map(PathBuf::from),
+            line,
+            column: 0,
+            subtle: false,
+            instruction_pointer: None,
+        }
     }
 
     #[test]

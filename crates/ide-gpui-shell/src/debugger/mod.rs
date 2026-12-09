@@ -22,6 +22,7 @@ pub mod pane;
 pub mod session;
 pub mod special;
 pub mod variables;
+pub mod view;
 pub mod watches;
 
 use std::path::{Path, PathBuf};

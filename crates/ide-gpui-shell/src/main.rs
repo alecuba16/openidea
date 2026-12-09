@@ -2707,6 +2707,33 @@ impl Shell {
         cx.notify();
     }
 
+    /// analyze.stackTrace (stackTrace.tsx:150-207): the Analyze Stack
+    /// Trace dialog. The TS overlay's textarea is a declared gap here:
+    /// the shell's PromptDialog has a single-line input, newlines can
+    /// only arrive prefill or paste-free; the OK button reads Analyze
+    /// (:165), an empty value keeps the dialog (openTab's trim check).
+    fn open_stack_trace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let run = if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None };
+        let Some(run) = run else { return };
+        let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::text(
+            "Analyze Stack Trace",
+            Some("Put a stack trace or a complete thread dump here:".into()),
+            "",
+        );
+        spec.ok_label = "Analyze".into();
+        self.show_bottom_window(BottomWindow::Run, window, cx);
+        self.open_prompt(
+            spec,
+            move |shell, result, window, cx| {
+                shell.show_bottom_window(BottomWindow::Run, window, cx);
+                run.update(cx, |run, cx| run.add_stack_trace(result.value.trim(), cx));
+            },
+            |_, _, _| {},
+            window,
+            cx,
+        );
+    }
+
     /// project.move / project.copyElement's shared entry: the tree's
     /// selected file into the refactor dialog. No selection: nothing
     /// opens (the action's projectViewFocus gate usually guarantees one).
@@ -15085,6 +15112,10 @@ impl Shell {
             // the standalone run.serviceImport-style overlay is a
             // declared gap at the registration.
             A::RunOpenEditConfigs => self.open_edit_configs(window, cx),
+            // analyze.stackTrace (stackTrace.tsx:214): the Analyze Stack
+            // Trace dialog; OK adds the pasted text as a run-pane trace
+            // tab (openTab) and shows the Run pane.
+            A::AnalyzeStackTrace => self.open_stack_trace_dialog(window, cx),
             A::RequestShowDiff => {
                 let source = if let ShellState::Ready { vcs, .. } = &self.state {
                     vcs.read(cx).selected_diff_source()
