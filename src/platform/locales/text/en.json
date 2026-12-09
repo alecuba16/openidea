@@ -8963,5 +8963,12 @@
   "Could not extract embedded images": "Could not extract embedded images",
   "Extract {length} embedded images to {name}/ and replace their links in this document?": "Extract {length} embedded images to {name}/ and replace their links in this document?",
   "{invalid} invalid, unsupported, or oversized images will be left unchanged.": "{invalid} invalid, unsupported, or oversized images will be left unchanged.",
-  "Extracted {written} embedded images": "Extracted {written} embedded images"
+  "Extracted {written} embedded images": "Extracted {written} embedded images",
+  "Add EF Core Migration…": "Add EF Core Migration…",
+  "Remove Last EF Core Migration…": "Remove Last EF Core Migration…",
+  "List EF Core Migrations": "List EF Core Migrations",
+  "Update Database (EF Core)…": "Update Database (EF Core)…",
+  "Manage User Secrets": "Manage User Secrets",
+  "Show IL": "Show IL",
+  "Detecting installations": "Detecting installations"
 }

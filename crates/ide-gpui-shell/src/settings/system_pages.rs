@@ -298,6 +298,10 @@ pub enum SystemPageEvent {
     /// Browse for the selected server's executable (chooseExecutable): the
     /// window owns the platform file prompt and commits the picked path.
     BrowseServerExecutable(String),
+    /// Refresh the .NET page's SDK status (sdk_dotnet_status).
+    DotnetStatus,
+    /// Pin the SDK version in the project's global.json (sdk_dotnet_pin).
+    DotnetPin(String),
 }
 
 /// One language row of the Language Servers page: the tools that serve it
@@ -4337,6 +4341,264 @@ fn executable_row(
                     .text_color(if tool.custom_error.is_some() { theme.danger() } else { theme.ink_faint() }),
             ),
         )
+}
+/// Settings › Languages & Frameworks › .NET (DotnetPage.tsx): the SDK
+/// `dotnet` uses for the project and the `sdk.version` pin in its
+/// `global.json`. Nothing is kept in the IDE's settings; the page only
+/// reads `sdk_dotnet_status` and writes through `sdk_dotnet_pin`.
+pub struct DotnetPage {
+    theme: IslandsTheme,
+    /// The last status answer (status and the load's error, if any).
+    answer: Option<Result<ide_sdk::dotnet::DotnetStatus, String>>,
+    /// The SDK version Select (installed SDKs plus the pinned version
+    /// when it is missing).
+    version_select: Option<Entity<SelectState<Vec<String>>>>,
+    loading: bool,
+}
+
+impl DotnetPage {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
+        cx.emit(SystemPageEvent::DotnetStatus);
+        Self { theme, answer: None, version_select: None, loading: true }
+    }
+
+    /// sdk_dotnet_status resolved (the page's load): the rows and the
+    /// version Select rebuild from the answer; a pin refreshes it.
+    pub fn status_updated(
+        &mut self,
+        status: Result<ide_sdk::dotnet::DotnetStatus, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut select = None;
+        if let Ok(status) = &status {
+            let options: Vec<String> = status
+                .sdks
+                .iter()
+                .filter_map(|sdk| sdk.version.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let pinned = status.global_json.as_ref().and_then(|file| file.version.clone());
+            let options = match pinned.as_ref() {
+                // global.json asks for a version that is not installed
+                // (DotnetPage.tsx's " (not installed)" option): pin keeps
+                // the value selectable.
+                Some(version) if !options.contains(version) => {
+                    let mut all = options;
+                    all.push(version.clone());
+                    all
+                }
+                _ => options,
+            };
+            let selected =
+                pinned.as_ref().and_then(|version| options.iter().position(|option| option == version)).unwrap_or(0);
+            let state = cx.new(|cx| {
+                SelectState::new(options, Some(gpui_kit::base::IndexPath::default().row(selected)), window, cx)
+            });
+            cx.subscribe(&state, |_, _, event: &SelectEvent<Vec<String>>, cx| {
+                if let SelectEvent::Confirm(Some(text)) = event {
+                    cx.emit(SystemPageEvent::DotnetPin(text.clone()));
+                }
+            })
+            .detach();
+            select = Some(state);
+        }
+        self.answer = Some(status);
+        self.version_select = select;
+        self.loading = false;
+        cx.notify();
+    }
+
+    /// A pin (or its error) landed: the whole status reloads, like
+    /// DotnetPage.tsx's `load(change)`.
+    pub fn pin_finished(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        cx.emit(SystemPageEvent::DotnetStatus);
+    }
+}
+
+impl EventEmitter<SystemPageEvent> for DotnetPage {}
+
+impl Render for DotnetPage {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tx = i18n::text_catalogs(cx);
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let mut page = div().id("dotnet-page").flex().flex_col().gap(px(spacing.one));
+        let answer = match &self.answer {
+            Some(answer) => answer.clone(),
+            // The first `dotnet` run can take a while (first-run setup):
+            // the page keeps Detecting until the answer lands.
+            None => {
+                return page
+                    .child(
+                        Label::new(tx.tx("Detecting installations", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_muted()),
+                    )
+                    .into_any_element();
+            }
+        };
+        let status = match answer {
+            Ok(status) => status,
+            Err(error) => {
+                return page
+                    .child(
+                        Label::new(error)
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.danger()),
+                    )
+                    .into_any_element();
+            }
+        };
+        // DotnetPage.tsx's problems row: what is wrong with the SDK setup.
+        let pinned = status.global_json.as_ref().and_then(|file| file.version.clone());
+        let missing = pinned.as_ref().is_some_and(|pinned| {
+            !status.sdks.is_empty() && !status.sdks.iter().any(|sdk| sdk.version.as_deref() == Some(pinned.as_str()))
+        });
+        if !status.found {
+            page = page.child(
+                Label::new(tx.tx("dotnet was not found on PATH.", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.danger()),
+            );
+        }
+        if let Some(file) = &status.global_json
+            && let Some(error) = &file.error
+        {
+            page = page.child(
+                Label::new(tx.tx(
+                    "global.json is not valid JSON, so dotnet ignores it or fails to start: {error}",
+                    &[("error", error.as_str())],
+                ))
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_small))
+                .text_color(theme.danger()),
+            );
+        }
+        if missing {
+            let pinned = pinned.unwrap_or_default();
+            page = page.child(
+                Label::new(
+                    tx.tx("global.json asks for {pinned}, which is not installed.", &[("pinned", pinned.as_str())]),
+                )
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_small))
+                .text_color(theme.danger()),
+            );
+        }
+        // SDK in use / global.json file (the two read-only rows).
+        let effective = status.effective.clone().unwrap_or_else(|| "—".into());
+        page = page.child(
+            div()
+                .id("dotnet-effective-row")
+                .flex()
+                .items_center()
+                .gap(px(spacing.two))
+                .child(
+                    div().w(px(220.0)).child(
+                        Label::new(tx.tx("SDK in use", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink()),
+                    ),
+                )
+                .child(
+                    Label::new(effective)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                ),
+        );
+        let file_text =
+            status.global_json.as_ref().map(|file| file.path.display().to_string()).unwrap_or_else(|| "—".into());
+        page = page.child(
+            div()
+                .id("dotnet-global-json-row")
+                .flex()
+                .items_center()
+                .gap(px(spacing.two))
+                .child(
+                    div().w(px(220.0)).child(
+                        Label::new(tx.tx("global.json file", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink()),
+                    ),
+                )
+                .child(
+                    Label::new(file_text)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                ),
+        );
+        // SDK version: the Select plus Detect again (DotnetPage.tsx's
+        // refresh IconButton).
+        let select = self.version_select.clone();
+        let version_row = div().id("dotnet-version-row").flex().items_center().gap(px(spacing.two)).child(
+            div().w(px(220.0)).child(
+                Label::new(tx.tx("SDK version", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink()),
+            ),
+        );
+        let version_row = match select {
+            Some(select) => version_row.child(Select::new(&select).h(px(FIELD_HEIGHT))),
+            None => version_row.child(
+                Label::new(tx.tx("Not pinned", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_muted()),
+            ),
+        };
+        page = page.child(version_row);
+        if self.loading {
+            page = page.child(
+                Label::new(tx.tx("Detecting installations", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_muted()),
+            );
+        }
+        // Installed SDKs (the list row).
+        page = page.child(
+            div()
+                .id("dotnet-installed-row")
+                .flex()
+                .items_center()
+                .gap(px(spacing.two))
+                .child(
+                    div().w(px(220.0)).child(
+                        Label::new(tx.tx("Installed SDKs", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink()),
+                    ),
+                )
+                .child(
+                    Label::new(
+                        status
+                            .sdks
+                            .iter()
+                            .map(|sdk| format!("{} · {}", sdk.version.clone().unwrap_or_default(), sdk.path.display()))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    )
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_muted()),
+                ),
+        );
+        page.into_any_element()
+    }
 }
 #[cfg(test)]
 mod tests {
