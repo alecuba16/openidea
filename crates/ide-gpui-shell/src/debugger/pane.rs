@@ -1042,10 +1042,10 @@ impl DebugPane {
                     .ok()
                     .and_then(|caps| caps.ok());
                 let _ = this.update_in(cx, |pane, _window, cx| {
-                    if let Some(caps) = caps {
-                        if let Some(entry) = pane.model.sessions.iter_mut().find(|s| s.id == id) {
-                            entry.caps = caps;
-                        }
+                    if let Some(caps) = caps
+                        && let Some(entry) = pane.model.sessions.iter_mut().find(|s| s.id == id)
+                    {
+                        entry.caps = caps;
                     }
                     pane.refresh_views(id, cx);
                     cx.notify();
@@ -2086,12 +2086,20 @@ impl DebugPane {
     /// hasMemoryView/hasDisassembly gates, :289-291).
     fn view_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
-        let tabs = [
+        let mut tabs = vec![
             (DebugView::Console, "Console", self.view_console_focus.clone()),
             (DebugView::Variables, "Variables", self.view_variables_focus.clone()),
             (DebugView::Watches, "Watches", self.view_watches_focus.clone()),
             (DebugView::Frames, "Frames", self.view_frames_focus.clone()),
         ];
+        // DebugToolWindow.tsx:289-291: the Memory and Disassembly tabs only
+        // exist while the paused adapter supports them.
+        if self.has_memory_view() {
+            tabs.push((DebugView::Memory, "Memory", self.view_memory_focus.clone()));
+        }
+        if self.has_disassembly() {
+            tabs.push((DebugView::Disassembly, "Disassembly", self.view_disassembly_focus.clone()));
+        }
         let mut row = crate::tab_strip::strip_row(&theme, "debug-view-strip");
         for (view, label, focus) in tabs {
             let tab = crate::tab_strip::TabStripTab {
