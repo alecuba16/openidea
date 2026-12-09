@@ -7,7 +7,14 @@
 //! scans the backend already ships (ops/routes.rs).
 
 mod aspnet;
+// Feign shape readers ported from TS, not yet consumed: the editor
+// navigation-provider seam that wires them (feignNavigation.ts) does not
+// exist in the shell yet (see feign.rs).
+#[allow(dead_code)]
+mod feign;
 pub mod model;
+#[allow(dead_code)]
+mod spring_source;
 
 mod window;
 

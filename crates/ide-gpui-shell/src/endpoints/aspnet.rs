@@ -159,11 +159,6 @@ fn position(text: &str, at: usize) -> (u32, u32) {
     (line, col)
 }
 
-/// The offset of the end of the line holding `from`.
-fn eol(text: &str, from: usize) -> usize {
-    text[from..].find('\n').map(|at| from + at).unwrap_or(text.len())
-}
-
 /// `text` with comments, preprocessor lines and the contents of string and
 /// character literals as spaces (newlines and offsets kept), and each
 /// string literal's value (maskCSharp, routes.ts:106). Operates on chars;
@@ -175,9 +170,9 @@ fn mask_csharp(text: &str) -> (String, HashMap<usize, StringLit>) {
     let mut out: Vec<char> = src.clone();
     let mut strings = HashMap::new();
     let blank = |out: &mut Vec<char>, from: usize, to: usize| {
-        for k in from..to {
-            if out[k] != '\n' {
-                out[k] = ' ';
+        for c in &mut out[from..to] {
+            if *c != '\n' {
+                *c = ' ';
             }
         }
     };
@@ -223,33 +218,33 @@ fn mask_csharp(text: &str) -> (String, HashMap<usize, StringLit>) {
             i = (k + 1).min(src.len());
             continue;
         }
-        if c == '"' {
-            if let Some((dollar_a, verbatim, dollar_b, lit_len)) = string_literal_prefix(&src, i) {
-                let interpolated = dollar_a || dollar_b;
-                let quote = i + lit_len - 1;
-                let fence = fence_len(&src, quote);
-                let end = string_end(&src, quote, fence, verbatim, interpolated);
-                let raw = fence >= 3;
-                let mut value: Option<String> = None;
-                if !interpolated {
-                    let body = if raw { fence_len(&src, quote) } else { 1 };
-                    let inner: String = src[quote + body..end.saturating_sub(body)].iter().collect();
-                    value = Some(if raw {
-                        if inner.contains('\n') { None } else { Some(inner.clone()) }.unwrap_or_default().into()
-                    } else if verbatim {
-                        inner.replace("\"\"", "\"")
-                    } else {
-                        unescape(&inner)
-                    });
-                    if raw && inner.contains('\n') {
-                        value = None;
-                    }
+        if c == '"'
+            && let Some((dollar_a, verbatim, dollar_b, lit_len)) = string_literal_prefix(&src, i)
+        {
+            let interpolated = dollar_a || dollar_b;
+            let quote = i + lit_len - 1;
+            let fence = fence_len(&src, quote);
+            let end = string_end(&src, quote, fence, verbatim, interpolated);
+            let raw = fence >= 3;
+            let mut value: Option<String> = None;
+            if !interpolated {
+                let body = if raw { fence_len(&src, quote) } else { 1 };
+                let inner: String = src[quote + body..end.saturating_sub(body)].iter().collect();
+                value = Some(if raw {
+                    if inner.contains('\n') { String::new() } else { inner.clone() }
+                } else if verbatim {
+                    inner.replace("\"\"", "\"")
+                } else {
+                    unescape(&inner)
+                });
+                if raw && inner.contains('\n') {
+                    value = None;
                 }
-                strings.insert(chars_byte_at(text, i), StringLit { end: chars_byte_at(text, end), value });
-                blank(&mut out, quote + 1, end.saturating_sub(1));
-                i = end;
-                continue;
             }
+            strings.insert(chars_byte_at(text, i), StringLit { end: chars_byte_at(text, end), value });
+            blank(&mut out, quote + 1, end.saturating_sub(1));
+            i = end;
+            continue;
         }
         i += 1;
     }
@@ -270,11 +265,6 @@ fn find_chars(src: &[char], needle: &str, from: usize) -> Option<usize> {
         return None;
     }
     (from..=src.len().saturating_sub(needle.len())).find(|&i| (0..needle.len()).all(|k| src[i + k] == needle[k]))
-}
-
-fn starts_with_chars(src: &[char], at: usize, prefix: &str) -> bool {
-    let prefix: Vec<char> = prefix.chars().collect();
-    src.len() >= at + prefix.len() && (0..prefix.len()).all(|k| src[at + k] == prefix[k])
 }
 
 /// The `^(\$*)(@?)(\$*)"` literal prefix at `i`: whether it is interpolated,
@@ -927,15 +917,13 @@ fn find_constant(code: &str, from: usize) -> Option<FoundConstant> {
 /// The `@page` directive of a Razor Page: its template ("" without one) and
 /// the offset of the `@` (parseAspnet's regex).
 fn page_directive(text: &str) -> Option<(String, usize)> {
-    for line in text.split('\n') {
-        let trimmed = line.trim_start_matches([' ', '\t']);
-        let rest = trimmed.strip_prefix("@page")?;
-        let rest = rest.trim_start_matches([' ', '\t']);
-        let template = rest.strip_prefix('"').and_then(|r| r.split('"').next()).map(str::to_string).unwrap_or_default();
-        let offset = text.find(line)? + (line.len() - trimmed.len());
-        return Some((template, offset));
-    }
-    None
+    let line = text.split('\n').find(|l| l.trim_start_matches([' ', '\t']).starts_with("@page"))?;
+    let trimmed = line.trim_start_matches([' ', '\t']);
+    let rest = trimmed.strip_prefix("@page")?;
+    let rest = rest.trim_start_matches([' ', '\t']);
+    let template = rest.strip_prefix('"').and_then(|r| r.split('"').next()).map(str::to_string).unwrap_or_default();
+    let offset = text.find(line)? + (line.len() - trimmed.len());
+    Some((template, offset))
 }
 
 /// The `@model` directive's type, its last dotted part.
@@ -962,10 +950,6 @@ struct AspnetProject<'a> {
     classes: HashMap<String, usize>,
     /// Every class once (a partial class merged), with its project scope.
     declared: Vec<(String, ClassDecl)>,
-    /// The file index each attribute and method was read from, by its
-    /// owning class's path: attributes and methods are cloned into merged
-    /// decls, so identity is (class index, member index, is_method).
-    file_of: HashMap<(usize, usize, bool), usize>,
     scopes: Vec<String>,
 }
 
@@ -975,16 +959,10 @@ impl<'a> AspnetProject<'a> {
         scopes.sort_by_key(|s| std::cmp::Reverse(s.len()));
         let mut classes: HashMap<String, usize> = HashMap::new();
         let mut declared: Vec<(String, ClassDecl)> = Vec::new();
-        let mut file_of: HashMap<(usize, usize, bool), usize> = HashMap::new();
         let mut partials: HashMap<String, usize> = HashMap::new();
-        for (file_index, file) in files.iter().enumerate() {
+        for file in files.iter() {
             let scope = scope_of(&scopes, &file.rel);
-            for (decl_at, decl) in file.classes.iter().enumerate() {
-                for (m_at, method) in decl.methods.iter().enumerate() {
-                    file_of.insert((decl_at, m_at, true), file_index);
-                    for _ in &method.attributes {}
-                }
-                for _ in &decl.attributes {}
+            for decl in file.classes.iter() {
                 let key = format!("{scope}\0{}", decl.name);
                 if decl.modifiers.contains("partial") {
                     if let Some(at) = partials.get(&key).copied() {
@@ -1005,28 +983,11 @@ impl<'a> AspnetProject<'a> {
                 if decl.modifiers.contains("partial") {
                     partials.insert(key, declared.len());
                 }
-                // The members keep their file: their source indices were
-                // recorded above; the copy re-uses the same indices.
-                let _ = &mut copy;
                 declared.push((scope.clone(), copy));
                 classes.insert(decl.name.clone(), declared.len() - 1);
             }
         }
-        // The file index of a merged decl's own members: the class's index
-        // maps every original member of the first part; later parts' members
-        // were appended, and their (decl_at, m_at) refers to the source file
-        // the clone came from, so the map holds them per source decl index.
-        // A later part's members were pushed with their source indices; the
-        // map above only covers each file's own decls, which is exactly the
-        // lookup the route reader makes (the attribute's file, in the
-        // cloned member).
-        Self { files, classes, declared, file_of, scopes }
-    }
-
-    /// The file a cloned attribute of decl `class_at`, member `member_at`
-    /// was read from.
-    fn file_of_member(&self, class_at: usize, member_at: usize) -> usize {
-        self.file_of.get(&(class_at, member_at, true)).copied().unwrap_or(0)
+        Self { files, classes, declared, scopes }
     }
 
     /// The string an expression is: a literal, a constant, or a `+` of
