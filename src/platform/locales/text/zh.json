@@ -13529,6 +13529,5 @@
   "scale covers the window, plain keeps the size, tile repeats": "scale 铺满窗口，plain 保持原尺寸，tile 平铺重复",
   "where the image sits when it does not fill the window": "图像未铺满窗口时停靠的位置",
   "text smoothing of the interface; subpixel is ClearType on Windows": "界面文本平滑度；subpixel 即 Windows 的 ClearType",
-  "text smoothing of editor text; subpixel is ClearType on Windows": "编辑器文本平滑度；subpixel 即 Windows 的 ClearType",
-  "Nothing to preview": "无可预览的内容"
+  "text smoothing of editor text; subpixel is ClearType on Windows": "编辑器文本平滑度；subpixel 即 Windows 的 ClearType"
 }

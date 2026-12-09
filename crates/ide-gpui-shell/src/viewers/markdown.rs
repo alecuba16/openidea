@@ -9,13 +9,11 @@
 //! Mermaid, math SVG and the guest iframe stay out (the static
 //! CommonMark-ish subset only).
 
-use gpui_kit::component::label::Label;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, ParentElement, Render, Styled, Window, div, px,
 };
-use ide_gpui::platform::i18n;
 use std::path::Path;
 
 /// The layout a markdown tab shows (layoutModes.ts:6 `LayoutMode`,
@@ -137,20 +135,10 @@ impl Focusable for MarkdownPane {
 }
 
 impl Render for MarkdownPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = ide_gpui::platform::theme::theme(cx).clone();
-        let tx = i18n::text_catalogs(cx);
-        let body: AnyElement = if self.text.trim().is_empty() {
-            // The empty document's honest placeholder.
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Label::new(tx.tx("Nothing to preview", &[])).text_color(theme.ink_muted()))
-                .into_any_element()
-        } else {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // The TS preview renders an empty document blank (Text.empty, no
+        // placeholder), so the pane does the same.
+        let body: AnyElement = {
             // The native markdown render: headings, lists, fenced code
             // (the kit highlights it), tables, links and inline spans.
             let size = self.font_size();
