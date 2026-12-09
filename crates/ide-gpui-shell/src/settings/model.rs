@@ -126,6 +126,20 @@ pub enum PageId {
     VcsMappings,
     /// Settings › Editor › File Encodings (codeStyle.tsx:632).
     EditorFileEncodings,
+    /// Settings › Appearance › Presentation Assistant (behavior.tsx:1092).
+    PresentationAssistant,
+    /// Settings › System Settings › HTTP Proxy (httpProxy.tsx:248).
+    HttpProxy,
+    /// Settings › System Settings › Settings Sync (settingsSync.tsx:36).
+    SettingsSync,
+    /// Settings › Appearance and Behavior › Notifications (behavior.tsx:1272).
+    Notifications,
+    /// Settings › Python › Dependencies (languages.tsx:68, PythonInterpreterPage).
+    PythonInterpreter,
+    /// Settings › Python › All Interpreters (languages.tsx:96, PythonInterpretersPage).
+    PythonInterpreters,
+    /// Settings › Editor › Inspections profile rows (InspectionsBody.tsx:114).
+    EditorInspections,
     /// Settings › Languages & Frameworks › TypeScript (languages.tsx:408).
     TypeScript,
     /// Settings › Languages & Frameworks › Rust (languages.tsx:389).
@@ -233,6 +247,13 @@ impl PageId {
             Self::VcsIssueNavigation => "Issue Navigation",
             Self::VcsMappings => "Directory Mappings",
             Self::EditorFileEncodings => "File Encodings",
+            Self::PresentationAssistant => "Presentation Assistant",
+            Self::HttpProxy => "HTTP Proxy",
+            Self::SettingsSync => "Settings Sync",
+            Self::Notifications => "Notifications",
+            Self::PythonInterpreter => "Dependencies",
+            Self::PythonInterpreters => "All Interpreters",
+            Self::EditorInspections => "Inspections",
             Self::TypeScript => "TypeScript",
             Self::Rust => "Rust",
             Self::Zig => "Zig",
@@ -280,6 +301,9 @@ impl PageId {
                 | Self::ToolsSshConfigurations
                 | Self::VcsIssueNavigation
                 | Self::VcsMappings
+                | Self::HttpProxy
+                | Self::PythonInterpreters
+                | Self::EditorInspections
         )
     }
 }
@@ -289,7 +313,9 @@ impl PageId {
 pub fn page_list() -> Vec<(PageId, &'static str)> {
     let mut pages = vec![
         (PageId::Appearance, "Appearance"),
+        (PageId::PresentationAssistant, "Presentation Assistant"),
         (PageId::Behavior, "Behavior"),
+        (PageId::Notifications, "Notifications"),
         (PageId::Keymap, "Keymap"),
         (PageId::Editor, "Editor"),
         // The TS Editor group's General tree, subpages in general.tsx order
@@ -315,6 +341,8 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::Database, "Database"),
         (PageId::McpServer, "MCP Server"),
         (PageId::Python, "Python"),
+        (PageId::PythonInterpreter, "Dependencies"),
+        (PageId::PythonInterpreters, "All Interpreters"),
         (PageId::Java, "Java"),
         (PageId::JavaScriptRuntime, "JavaScript Runtime"),
         (PageId::Go, "Go"),
@@ -323,17 +351,15 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::AgentsAutomations, "Automations"),
         (PageId::AgentRegistry, "Agent Registry"),
         (PageId::AgentPlugins, "Agent Plugins"),
+        (PageId::HttpProxy, "HTTP Proxy"),
+        (PageId::SettingsSync, "Settings Sync"),
         (PageId::FileColors, "File Colors"),
         (PageId::ScopesPage, "Scopes"),
-        // execution.tsx orders the Build group: Compiler 355,
-        // Toolchains 356.5, CMake 357, Gradle 358, Maven 359, Console 360,
-        // Debugger 361, its Data Views 362-1 and Stepping 362-2,
-        // Python Debugger 362, Run/Debug 363, Run Targets 364.
+        // The Build group (execution.tsx:194 orders Compiler before CMake,
+        // Toolchains between them) and its sub-pages.
         (PageId::BuildCompiler, "Compiler"),
-        (PageId::BuildToolchains, "Toolchains"),
         (PageId::BuildCmake, "CMake"),
-        (PageId::BuildGradle, "Gradle"),
-        (PageId::BuildMaven, "Maven"),
+        (PageId::BuildToolchains, "Toolchains"),
         (PageId::BuildConsole, "Console"),
         (PageId::BuildDebugger, "Debugger"),
         (PageId::BuildDebuggerDataViews, "Data Views"),
@@ -341,7 +367,10 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::BuildPythonDebugger, "Python Debugger"),
         (PageId::BuildRun, "Run/Debug"),
         (PageId::BuildRunTargets, "Run Targets"),
-        // Deployment (order 365) with its Options subpage (deployment.ts).
+        // The TS Build group's Gradle / Maven (order 356.5 / 358, after
+        // Toolchains) and Deployment (order 365) with its Options subpage.
+        (PageId::BuildGradle, "Gradle"),
+        (PageId::BuildMaven, "Maven"),
         (PageId::BuildDeployment, "Deployment"),
         (PageId::BuildDeploymentOptions, "Options"),
         // The Tools group's pages (tools.tsx orders 590-605).
@@ -355,6 +384,7 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::VcsIssueNavigation, "Issue Navigation"),
         (PageId::VcsMappings, "Directory Mappings"),
         (PageId::EditorFileEncodings, "File Encodings"),
+        (PageId::EditorInspections, "Inspections"),
         (PageId::Git, "Git"),
         (PageId::VcsCommit, "Commit"),
         (PageId::VcsConfirmation, "Confirmation"),
@@ -610,6 +640,31 @@ impl SettingsRow {
             "appearance.preferredLightTheme" => settings.appearance.preferred_light_theme.clone(),
             "appearance.preferredDarkTheme" => settings.appearance.preferred_dark_theme.clone(),
             "appearance.locale" => settings.appearance.locale.clone(),
+            "appearance.fileIconTheme" => settings.appearance.file_icon_theme.clone(),
+            "appearance.presentationAssistant.enabled" => bool_text(settings.appearance.presentation_assistant.enabled),
+            "appearance.presentationAssistant.size" => settings.appearance.presentation_assistant.size.clone(),
+            "appearance.presentationAssistant.durationSeconds" => {
+                settings.appearance.presentation_assistant.duration_seconds.to_string()
+            }
+            "appearance.presentationAssistant.position" => settings.appearance.presentation_assistant.position.clone(),
+            "appearance.presentationAssistant.alternateKeymap" => {
+                bool_text(settings.appearance.presentation_assistant.alternate_keymap)
+            }
+            "settingsSync.repository" => settings.settings_sync.repository.clone(),
+            "settingsSync.auto" => bool_text(settings.settings_sync.auto),
+            "settingsSync.appearance" => bool_text(settings.settings_sync.appearance),
+            "settingsSync.editor" => bool_text(settings.settings_sync.editor),
+            "settingsSync.keymaps" => bool_text(settings.settings_sync.keymaps),
+            "settingsSync.templates" => bool_text(settings.settings_sync.templates),
+            "settingsSync.macros" => bool_text(settings.settings_sync.macros),
+            "settingsSync.ui" => bool_text(settings.settings_sync.ui),
+            "settingsSync.plugins" => bool_text(settings.settings_sync.plugins),
+            "settingsSync.other" => bool_text(settings.settings_sync.other),
+            "notifications.balloons" => bool_text(settings.notifications.balloons),
+            "notifications.sound" => bool_text(settings.notifications.sound),
+            "notifications.systemNotifications" => bool_text(settings.notifications.system_notifications),
+            "notifications.terminalCompletion" => settings.notifications.terminal_completion.clone(),
+            "notifications.terminalThresholdSeconds" => settings.notifications.terminal_threshold_seconds.to_string(),
             "editor.fontFamily" => settings.editor.font_family.clone(),
             "editor.fallbackFont" => settings.editor.fallback_font.clone(),
             "editor.fontWeight" => settings.editor.font_weight.to_string(),
@@ -1207,6 +1262,229 @@ pub fn appearance_rows() -> Vec<SettingsRow> {
             hint: "size in px",
             kind: RowKind::Number(8.0, 28.0),
             scope: SettingsScope::Global,
+        },
+        // behavior.tsx:192 FileIconThemeRow: the built-in icons when empty.
+        SettingsRow {
+            key: "appearance.fileIconTheme",
+            label: "File icon theme",
+            hint: "plugin icon theme id; empty = the built-in icons",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+    ]
+}
+
+/// The sizes `appearance.presentationAssistant.size` holds (behavior.tsx:451
+/// PRESENTATION_SIZE_OPTIONS).
+pub const PRESENTATION_SIZES: &[&str] = &["small", "medium", "large"];
+
+/// The positions `appearance.presentationAssistant.position` holds
+/// (behavior.tsx:457 PRESENTATION_POSITION_OPTIONS).
+pub const PRESENTATION_POSITIONS: &[&str] = &["top-left", "top", "top-right", "bottom-left", "bottom", "bottom-right"];
+
+/// The Presentation Assistant page rows (behavior.tsx:1092's
+/// `appearance.presentationAssistant` page). The backend reads them back in
+/// the Settings struct; the popup renderer consumes them next.
+pub fn presentation_assistant_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "appearance.presentationAssistant.enabled",
+            label: "Show action names and shortcuts",
+            hint: "each action you run shows its name and shortcut in a popup, for screencasts and demos",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "appearance.presentationAssistant.size",
+            label: "Popup size",
+            hint: "small, medium or large",
+            kind: RowKind::Enum(PRESENTATION_SIZES),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "appearance.presentationAssistant.durationSeconds",
+            label: "Duration",
+            hint: "how long each popup stays, in seconds",
+            kind: RowKind::Number(1.0, 30.0),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "appearance.presentationAssistant.position",
+            label: "Popup position",
+            hint: "where in the window the popup shows",
+            kind: RowKind::Enum(PRESENTATION_POSITIONS),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "appearance.presentationAssistant.alternateKeymap",
+            label: "Also show the other platform's shortcut",
+            hint: "macOS shortcuts on Windows and Linux, Windows/Linux shortcuts on macOS",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+    ]
+}
+
+/// The modes `proxy.mode` holds (httpProxy.tsx:22 MODES).
+pub const PROXY_MODES: &[&str] = &["none", "auto", "manual"];
+/// The kinds `proxy.kind` holds (httpProxy.tsx:32 KINDS).
+pub const PROXY_KINDS: &[&str] = &["http", "socks"];
+
+/// The Settings Sync page rows (settingsSync.tsx:36 SETTINGS_SYNC_PAGE's
+/// row-shaped options; the Sync Now row and the local-changes indicator
+/// are the page entity's).
+pub fn settings_sync_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "settingsSync.repository",
+            label: "Repository URL",
+            hint: "a Git repository only you can read and write; empty = sync off",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "settingsSync.auto",
+            label: "Sync automatically",
+            hint: "on startup and 30 seconds after the settings change",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "settingsSync.appearance",
+            label: "Appearance and themes",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "settingsSync.editor",
+            label: "Editor",
+            hint: "fonts, color schemes, code style, inspections and spelling",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "settingsSync.keymaps",
+            label: "Keymaps",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "settingsSync.templates",
+            label: "Live, file and postfix templates",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "settingsSync.macros",
+            label: "Macros",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "settingsSync.ui",
+            label: "Tool window layouts and view options",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "settingsSync.plugins",
+            label: "Plugins",
+            hint: "plugins installed on your other computers are offered here; nothing is installed without asking",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "settingsSync.other",
+            label: "Other settings",
+            hint: "never synced: passwords and tokens, environment variables, arguments, paths, proxy, SSH, deployment, run targets",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+    ]
+}
+
+/// The modes `notifications.terminalCompletion` holds (behavior.tsx:1311).
+pub const NOTIFICATION_TERMINAL_COMPLETIONS: &[&str] = &["off", "longRunning", "all"];
+
+/// The Notifications page's row-shaped options (behavior.tsx:1272's
+/// `notifications` page). The per-group popup/log section is the page
+/// entity's, the settings surface's first dynamic section.
+pub fn notifications_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "notifications.balloons",
+            label: "Display balloon notifications",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "notifications.sound",
+            label: "Play sound",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "notifications.systemNotifications",
+            label: "Enable system notifications",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "notifications.terminalCompletion",
+            label: "Notify when a terminal command finishes",
+            hint: "only while the tab cannot be seen; a non-zero exit always reports its code",
+            kind: RowKind::Enum(NOTIFICATION_TERMINAL_COMPLETIONS),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "notifications.terminalThresholdSeconds",
+            label: "Minimum run time of a long-running command",
+            hint: "seconds a command must run before its completion notifies",
+            kind: RowKind::Number(1.0, 86_400.0),
+            scope: SettingsScope::Global,
+        },
+    ]
+}
+
+/// The Python › Dependencies page rows (languages.tsx:68's
+/// `python.interpreter`, the row-shaped slice of PythonInterpreterPage).
+pub fn python_dependencies_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "languages.python.interpreter",
+            label: "Project interpreter",
+            hint: "executable or virtualenv folder; empty = auto-detect",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.python.activateVirtualenv",
+            label: "Activate virtualenv in terminals",
+            hint: "new terminal sessions get the interpreter's environment",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.python.testRunner",
+            label: "Default test runner",
+            hint: "auto, pytest or unittest",
+            kind: RowKind::Enum(PYTHON_TEST_RUNNERS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.python.profiler",
+            label: "Profiler",
+            hint: "what Profile runs Python under",
+            kind: RowKind::Enum(PYTHON_PROFILERS),
+            scope: SettingsScope::Project,
         },
     ]
 }
@@ -3110,6 +3388,12 @@ pub fn editor_file_encodings_rows() -> Vec<SettingsRow> {
 pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
     match page {
         PageId::Appearance => appearance_rows(),
+        PageId::PresentationAssistant => presentation_assistant_rows(),
+        PageId::HttpProxy => vec![],
+        PageId::SettingsSync => settings_sync_rows(),
+        PageId::Notifications => notifications_rows(),
+        PageId::PythonInterpreter => python_dependencies_rows(),
+        PageId::EditorInspections => vec![],
         PageId::Behavior => behavior_rows(),
         PageId::Keymap => vec![],
         PageId::FileTypes => vec![],
@@ -3163,6 +3447,7 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
         | PageId::ToolsExternalTools
         | PageId::ToolsSshConfigurations => vec![],
         PageId::VcsIssueNavigation | PageId::VcsMappings => vec![],
+        PageId::PythonInterpreters => vec![],
         PageId::TypeScript => typescript_rows(),
         PageId::Rust => rust_rows(),
         PageId::Zig => zig_rows(),
@@ -3841,43 +4126,11 @@ pub fn tools_remote_development_rows() -> Vec<SettingsRow> {
     ]
 }
 
-/// The Python page rows (languages.tsx:68-94's `python.interpreter`, the
-/// row-shaped slice of PythonInterpreterPage). Every key is consumed by
-/// the host: the interpreter by ops/sdk.rs and run, testRunner by run,
-/// profiler by the profiler ops, activateVirtualenv by ide-sdk apply
-/// (terminal env). The interpreter-list UI (interpreters, hidden lists,
-/// sys.path folders) stays out: lists this row model cannot edit.
+/// The Python root page (languages.tsx:61's `python` folder page, no rows
+/// of its own; the rows live on Dependencies and All Interpreters). The
+/// interpreter list UI stays out: lists this row model cannot edit.
 pub fn python_rows() -> Vec<SettingsRow> {
-    vec![
-        SettingsRow {
-            key: "languages.python.interpreter",
-            label: "Project interpreter",
-            hint: "executable or virtualenv folder; empty = auto-detect",
-            kind: RowKind::Text,
-            scope: SettingsScope::Project,
-        },
-        SettingsRow {
-            key: "languages.python.activateVirtualenv",
-            label: "Activate virtualenv in terminals",
-            hint: "new terminal sessions get the interpreter's environment",
-            kind: RowKind::Boolean,
-            scope: SettingsScope::Project,
-        },
-        SettingsRow {
-            key: "languages.python.testRunner",
-            label: "Default test runner",
-            hint: "auto, pytest or unittest",
-            kind: RowKind::Enum(PYTHON_TEST_RUNNERS),
-            scope: SettingsScope::Project,
-        },
-        SettingsRow {
-            key: "languages.python.profiler",
-            label: "Profiler",
-            hint: "what Profile runs Python under",
-            kind: RowKind::Enum(PYTHON_PROFILERS),
-            scope: SettingsScope::Project,
-        },
-    ]
+    vec![]
 }
 
 /// The Java page rows (languages.tsx:170-193's `languages.java`). The JDK
@@ -4596,92 +4849,85 @@ mod tests {
         let all = page_list();
         assert_eq!(
             all.len(),
-            175,
-            "Appearance, Behavior, Keymap, Editor with its 14 depth pages, File Types, Version Control, Terminal, Database, MCP Server, the four language pages, the five agents pages, File Colors, Scopes, the four VCS subpages, the nine build pages, Gradle, Maven, Deployment with Options, the six Tools pages, File Encodings, the sixteen W10-B language/formatter/code style pages, the Python subpages and the 94 Code Style language pages"
+            182,
+            "Appearance, Presentation Assistant, Behavior, Notifications, Keymap, Editor with its depth pages, File Types, Version Control, Terminal, Database, MCP Server, the Python pages, the four language pages, the five agents pages, HTTP Proxy, Settings Sync, File Colors, Scopes, the build pages with Gradle, Maven and Deployment, the six Tools pages, the VCS subpages, File Encodings, Inspections, the sixteen language/formatter pages, Code Style, Other File Types and the 94 Code Style language pages"
         );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
-        assert_eq!(all[1], (PageId::Behavior, "Behavior"));
-        assert_eq!(all[2], (PageId::Keymap, "Keymap"));
-        assert_eq!(all[3], (PageId::Editor, "Editor"));
+        assert_eq!(all[1], (PageId::PresentationAssistant, "Presentation Assistant"));
+        assert_eq!(all[2], (PageId::Behavior, "Behavior"));
+        assert_eq!(all[3], (PageId::Notifications, "Notifications"));
+        assert_eq!(all[4], (PageId::Keymap, "Keymap"));
+        assert_eq!(all[5], (PageId::Editor, "Editor"));
         // general.tsx's GENERAL_PAGES order: General, then its subpages by
         // order 0-10, then Code Editing (order 21) and Inlay Hints (33).
-        assert_eq!(all[4], (PageId::EditorGeneral, "General"));
-        assert_eq!(all[5], (PageId::EditorGeneralAutoImport, "Auto Import"));
-        assert_eq!(all[6], (PageId::EditorGeneralAppearance, "Appearance"));
-        assert_eq!(all[7], (PageId::EditorGeneralBreadcrumbs, "Breadcrumbs"));
-        assert_eq!(all[8], (PageId::EditorGeneralCodeCompletion, "Code Completion"));
-        assert_eq!(all[9], (PageId::EditorGeneralCodeFolding, "Code Folding"));
-        assert_eq!(all[10], (PageId::EditorGeneralEditorTabs, "Editor Tabs"));
-        assert_eq!(all[11], (PageId::EditorGeneralGutterIcons, "Gutter Icons"));
-        assert_eq!(all[12], (PageId::EditorGeneralInlineCompletion, "Inline Completion"));
-        assert_eq!(all[13], (PageId::EditorGeneralRichTextCopy, "Rich-Text Copy"));
-        assert_eq!(all[14], (PageId::EditorGeneralSmartKeys, "Smart Keys"));
-        assert_eq!(all[15], (PageId::EditorGeneralStickyLines, "Sticky Lines"));
-        assert_eq!(all[16], (PageId::EditorCodeEditing, "Code Editing"));
-        assert_eq!(all[17], (PageId::EditorInlayHints, "Inlay Hints"));
-        assert_eq!(all[18], (PageId::FileTypes, "File Types"));
-        assert_eq!(all[23], (PageId::Python, "Python"));
-        assert_eq!(all[24], (PageId::Java, "Java"));
-        assert_eq!(all[25], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
-        assert_eq!(all[26], (PageId::Go, "Go"));
-        assert_eq!(all[27], (PageId::AgentsMemory, "Agent Memory"));
-        assert_eq!(all[28], (PageId::AgentsSkills, "Agent Skills"));
-        assert_eq!(all[29], (PageId::AgentsAutomations, "Automations"));
-        assert_eq!(all[30], (PageId::AgentRegistry, "Agent Registry"));
-        assert_eq!(all[31], (PageId::AgentPlugins, "Agent Plugins"));
-        assert_eq!(all[32], (PageId::FileColors, "File Colors"));
-        assert_eq!(all[33], (PageId::ScopesPage, "Scopes"));
-        // The Build group in execution.tsx order: Compiler 355,
-        // Toolchains 356.5, CMake 357, Gradle 358, Maven 359, Console 360,
-        // Debugger 361 with its subpages, Python Debugger 362, Run/Debug
-        // 363, Run Targets 364, then Deployment 365 (deployment.ts).
-        assert_eq!(all[34], (PageId::BuildCompiler, "Compiler"));
-        assert_eq!(all[35], (PageId::BuildToolchains, "Toolchains"));
-        assert_eq!(all[36], (PageId::BuildCmake, "CMake"));
-        assert_eq!(all[37], (PageId::BuildGradle, "Gradle"));
-        assert_eq!(all[38], (PageId::BuildMaven, "Maven"));
-        assert_eq!(all[39], (PageId::BuildConsole, "Console"));
-        assert_eq!(all[40], (PageId::BuildDebugger, "Debugger"));
-        assert_eq!(all[41], (PageId::BuildDebuggerDataViews, "Data Views"));
-        assert_eq!(all[42], (PageId::BuildDebuggerStepping, "Stepping"));
-        assert_eq!(all[43], (PageId::BuildPythonDebugger, "Python Debugger"));
-        assert_eq!(all[44], (PageId::BuildRun, "Run/Debug"));
-        assert_eq!(all[45], (PageId::BuildRunTargets, "Run Targets"));
-        assert_eq!(all[46], (PageId::BuildDeployment, "Deployment"));
-        assert_eq!(all[47], (PageId::BuildDeploymentOptions, "Options"));
-        // The Tools group (tools.tsx orders 590-605) and the VCS tail.
-        assert_eq!(all[48], (PageId::ToolsActionsOnSave, "Actions on Save"));
-        assert_eq!(all[49], (PageId::ToolsDownloadSources, "Download Mirrors"));
-        assert_eq!(all[50], (PageId::ToolsExternalTools, "External Tools"));
-        assert_eq!(all[51], (PageId::ToolsExternalDiff, "External Diff Tools"));
-        assert_eq!(all[52], (PageId::ToolsRemoteDevelopment, "Remote Development"));
-        assert_eq!(all[53], (PageId::ToolsSshConfigurations, "SSH Configurations"));
-        assert_eq!(all[54], (PageId::VcsShelf, "Shelf"));
-        assert_eq!(all[55], (PageId::VcsIssueNavigation, "Issue Navigation"));
-        assert_eq!(all[56], (PageId::VcsMappings, "Directory Mappings"));
-        assert_eq!(all[57], (PageId::EditorFileEncodings, "File Encodings"));
-        assert_eq!(all[58], (PageId::Git, "Git"));
-        assert_eq!(all[62], (PageId::VcsSvn, "Subversion"));
+        assert_eq!(all[6], (PageId::EditorGeneral, "General"));
+        assert_eq!(all[7], (PageId::EditorGeneralAutoImport, "Auto Import"));
+        assert_eq!(all[8], (PageId::EditorGeneralAppearance, "Appearance"));
+        assert_eq!(all[9], (PageId::EditorGeneralBreadcrumbs, "Breadcrumbs"));
+        assert_eq!(all[10], (PageId::EditorGeneralCodeCompletion, "Code Completion"));
+        assert_eq!(all[11], (PageId::EditorGeneralCodeFolding, "Code Folding"));
+        assert_eq!(all[12], (PageId::EditorGeneralEditorTabs, "Editor Tabs"));
+        assert_eq!(all[13], (PageId::EditorGeneralGutterIcons, "Gutter Icons"));
+        assert_eq!(all[14], (PageId::EditorGeneralInlineCompletion, "Inline Completion"));
+        assert_eq!(all[15], (PageId::EditorGeneralRichTextCopy, "Rich-Text Copy"));
+        assert_eq!(all[16], (PageId::EditorGeneralSmartKeys, "Smart Keys"));
+        assert_eq!(all[17], (PageId::EditorGeneralStickyLines, "Sticky Lines"));
+        assert_eq!(all[18], (PageId::EditorCodeEditing, "Code Editing"));
+        assert_eq!(all[19], (PageId::EditorInlayHints, "Inlay Hints"));
+        assert_eq!(all[20], (PageId::FileTypes, "File Types"));
+        assert_eq!(all[25], (PageId::Python, "Python"));
+        assert_eq!(all[26], (PageId::PythonInterpreter, "Dependencies"));
+        assert_eq!(all[27], (PageId::PythonInterpreters, "All Interpreters"));
+        assert_eq!(all[28], (PageId::Java, "Java"));
+        assert_eq!(all[29], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
+        assert_eq!(all[30], (PageId::Go, "Go"));
+        assert_eq!(all[31], (PageId::AgentsMemory, "Agent Memory"));
+        assert_eq!(all[32], (PageId::AgentsSkills, "Agent Skills"));
+        assert_eq!(all[33], (PageId::AgentsAutomations, "Automations"));
+        assert_eq!(all[34], (PageId::AgentRegistry, "Agent Registry"));
+        assert_eq!(all[35], (PageId::AgentPlugins, "Agent Plugins"));
+        assert_eq!(all[36], (PageId::HttpProxy, "HTTP Proxy"));
+        assert_eq!(all[37], (PageId::SettingsSync, "Settings Sync"));
+        assert_eq!(all[38], (PageId::FileColors, "File Colors"));
+        assert_eq!(all[39], (PageId::ScopesPage, "Scopes"));
+        assert_eq!(all[40], (PageId::BuildCompiler, "Compiler"));
+        assert_eq!(all[42], (PageId::BuildToolchains, "Toolchains"));
+        assert_eq!(all[49], (PageId::BuildRunTargets, "Run Targets"));
+        assert_eq!(all[50], (PageId::BuildGradle, "Gradle"));
+        assert_eq!(all[51], (PageId::BuildMaven, "Maven"));
+        assert_eq!(all[52], (PageId::BuildDeployment, "Deployment"));
+        assert_eq!(all[53], (PageId::BuildDeploymentOptions, "Options"));
+        assert_eq!(all[54], (PageId::ToolsActionsOnSave, "Actions on Save"));
+        assert_eq!(all[55], (PageId::ToolsDownloadSources, "Download Mirrors"));
+        assert_eq!(all[56], (PageId::ToolsExternalTools, "External Tools"));
+        assert_eq!(all[57], (PageId::ToolsExternalDiff, "External Diff Tools"));
+        assert_eq!(all[58], (PageId::ToolsRemoteDevelopment, "Remote Development"));
+        assert_eq!(all[59], (PageId::ToolsSshConfigurations, "SSH Configurations"));
+        assert_eq!(all[60], (PageId::VcsShelf, "Shelf"));
+        assert_eq!(all[63], (PageId::EditorFileEncodings, "File Encodings"));
+        assert_eq!(all[64], (PageId::EditorInspections, "Inspections"));
+        assert_eq!(all[69], (PageId::VcsSvn, "Subversion"));
         // The W10-B pages: language/formatter pages in languages.tsx order,
         // then Code Style, Other File Types and the 94 language pages.
-        assert_eq!(all[63], (PageId::Flutter, "Flutter"));
-        assert_eq!(all[77], (PageId::TypeScript, "TypeScript"));
-        assert_eq!(all[78], (PageId::Zig, "Zig"));
-        assert_eq!(all[79], (PageId::EditorCodeStyle, "Code Style"));
-        assert_eq!(all[80], (PageId::EditorCodeStyleOther, "Other File Types"));
-        assert_eq!(all[81], (PageId::CodeStyleLanguage(0), "Arduino"));
-        assert_eq!(all[174], (PageId::CodeStyleLanguage(93), "Zig"));
+        assert_eq!(all[70], (PageId::Flutter, "Flutter"));
+        assert_eq!(all[84], (PageId::TypeScript, "TypeScript"));
+        assert_eq!(all[85], (PageId::Zig, "Zig"));
+        assert_eq!(all[86], (PageId::EditorCodeStyle, "Code Style"));
+        assert_eq!(all[87], (PageId::EditorCodeStyleOther, "Other File Types"));
+        assert_eq!(all[88], (PageId::CodeStyleLanguage(0), "Arduino"));
+        assert_eq!(all[181], (PageId::CodeStyleLanguage(93), "Zig"));
 
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
         // Title match plus row-label matches (spec.ts:77 the label filter):
         // the Editor and Editor Tabs titles, General's "Enable drag-and-drop
         // functionality in editor", Database's and VcsConfirmation's
-        // "Open diff as editor tab", File Colors' "Use in editor tabs" and
-        // Code Style's "Enable EditorConfig support".
+        // "Open diff as editor tab", File Colors' "Use in editor tabs",
+        // Code Style's "Enable EditorConfig support" and Settings Sync's
+        // "Editor" sync row.
         assert_eq!(
             hits.len(),
-            7,
+            8,
             "editor finds the editor-titled pages, the pages with an editor-label row and File Colors"
         );
         assert!(hits.contains(&(PageId::Editor, "Editor")));
@@ -4690,6 +4936,7 @@ mod tests {
         assert!(hits.contains(&(PageId::Database, "Database")));
         assert!(hits.contains(&(PageId::VcsConfirmation, "Confirmation")));
         assert!(hits.contains(&(PageId::FileColors, "File Colors")));
+        assert!(hits.contains(&(PageId::SettingsSync, "Settings Sync")));
         assert_eq!(search_pages("version control"), vec![(PageId::VersionControl, "Version Control")]);
         // scopes.ts:29: the Scopes page's inner labels index it.
         assert!(search_pages("pattern").contains(&(PageId::ScopesPage, "Scopes")));
@@ -4706,8 +4953,12 @@ mod tests {
         assert_eq!(search_pages("zzz"), Vec::<(PageId, &str)>::new(), "no fake pages on no match");
         assert_eq!(
             search_pages("  appearance "),
-            vec![(PageId::Appearance, "Appearance"), (PageId::EditorGeneralAppearance, "Appearance")],
-            "trimmed, case-insensitive, both appearance-titled pages"
+            vec![
+                (PageId::Appearance, "Appearance"),
+                (PageId::EditorGeneralAppearance, "Appearance"),
+                (PageId::SettingsSync, "Settings Sync"),
+            ],
+            "trimmed, case-insensitive, both appearance-titled pages plus Settings Sync's appearance row"
         );
         // A per-option search hit (spec.ts:77): a tab-limit query finds the
         // Editor Tabs page (tab limit row) and MCP Server (agent tab limit row)
@@ -4736,6 +4987,12 @@ mod tests {
             // not rows.
             if page.is_self_rendered() {
                 assert!(active_page_rows(page).is_empty(), "{} has no settings rows", page.title());
+                continue;
+            }
+            // languages.tsx's "python" id is a pure container page: it only
+            // nests python.interpreter and python.interpreters, no rows of its own.
+            if page == PageId::Python {
+                assert!(active_page_rows(page).is_empty(), "the Python folder only nests");
                 continue;
             }
             assert!(!active_page_rows(page).is_empty(), "{} has rows", page.title());
@@ -5054,7 +5311,7 @@ mod tests {
             }
         };
         check(
-            active_page_rows(PageId::Python),
+            active_page_rows(PageId::PythonInterpreter),
             &[
                 ("languages.python.interpreter", ".venv/bin/python"),
                 ("languages.python.activateVirtualenv", "false"),
@@ -5302,7 +5559,7 @@ mod tests {
 
     #[test]
     fn language_enum_rows_take_only_documented_values_and_scopes_match() {
-        let rows = active_page_rows(PageId::Python);
+        let rows = active_page_rows(PageId::PythonInterpreter);
         let runner = rows.iter().find(|r| r.key == "languages.python.testRunner").unwrap();
         assert_eq!(runner.raw("pytest").as_deref(), Some("\"pytest\""));
         assert_eq!(runner.raw("nose"), None);
@@ -5318,7 +5575,8 @@ mod tests {
         // rows (jdk, languageLevel) Project.
         assert!(java_rows().iter().all(|row| matches!(row.key, "languages.java.jdk" | "languages.java.languageLevel")
             == (row.scope == SettingsScope::Project)));
-        assert!(python_rows().iter().all(|row| row.scope == SettingsScope::Project));
+        assert!(python_rows().is_empty());
+        assert!(python_dependencies_rows().iter().all(|row| row.scope == SettingsScope::Project));
         assert!(node_rows().iter().all(|row| row.scope == SettingsScope::Project));
         assert!(go_rows().iter().all(|row| row.scope == SettingsScope::Project));
     }

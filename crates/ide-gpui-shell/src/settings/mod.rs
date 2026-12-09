@@ -16,6 +16,7 @@ pub mod file_types_page;
 pub mod keymap_page;
 pub mod model;
 pub mod scopes_page;
+pub mod system_pages;
 pub mod tools_pages;
 pub mod vcs_pages;
 
@@ -37,8 +38,10 @@ use ide_gpui::platform::key_adapter;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::project::{settings_get, settings_set};
 use ide_host::ops::{deploy, ssh};
+use ide_sdk::SdkKind;
 use ide_workspace::settings::SettingsScope;
 use model::{PageId, active_page_rows, encode_value, page_list, theme_mode_of};
+use std::collections::BTreeMap;
 
 use crate::welcome::set_global_setting;
 use gpui_kit::App;
@@ -106,6 +109,16 @@ pub struct SettingsWindow {
     vcs_issue_navigation_page: Option<gpui_kit::Entity<vcs_pages::IssueNavigationPage>>,
     /// The Directory Mappings page entity (vcs.tsx MappingsTable).
     vcs_mappings_page: Option<gpui_kit::Entity<vcs_pages::MappingsPage>>,
+    /// The HTTP Proxy page entity (httpProxy.tsx).
+    http_proxy_page: Option<gpui_kit::Entity<system_pages::HttpProxyPage>>,
+    /// The Settings Sync page entity (settingsSync.tsx SyncNowRow).
+    settings_sync_page: Option<gpui_kit::Entity<system_pages::SettingsSyncPage>>,
+    /// The Notifications per-group section entity (behavior.tsx:894).
+    notifications_page: Option<gpui_kit::Entity<system_pages::NotificationsPage>>,
+    /// The All Interpreters page entity (PythonInterpretersPage.tsx).
+    interpreters_page: Option<gpui_kit::Entity<system_pages::InterpretersPage>>,
+    /// The Inspections profile page entity (InspectionsBody.tsx:114).
+    inspections_page: Option<gpui_kit::Entity<system_pages::InspectionsPage>>,
     /// The External Tools page entity (tools.tsx ExternalToolsEditor).
     tools_external_tools_page: Option<gpui_kit::Entity<tools_pages::ExternalToolsPage>>,
     /// The SSH Configurations page entity (SshBody.tsx SshConfigsEditor).
@@ -173,6 +186,11 @@ impl SettingsWindow {
             build_run_targets_page: None,
             vcs_issue_navigation_page: None,
             vcs_mappings_page: None,
+            http_proxy_page: None,
+            settings_sync_page: None,
+            notifications_page: None,
+            interpreters_page: None,
+            inspections_page: None,
             tools_external_tools_page: None,
             tools_ssh_configs_page: None,
             build_deployment_page: None,
@@ -430,6 +448,64 @@ impl SettingsWindow {
             let page = cx.new(|cx| tools_pages::DeploymentOptionsPage::new(&settings, window, cx));
             cx.subscribe_in(&page, window, |this, _, event: &tools_pages::ToolsPageEvent, window, cx| {
                 this.commit_tools_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        // The system pages mount their entities the same way; their events
+        // ride the window's settings connection and host ops.
+        self.http_proxy_page = if self.page == PageId::HttpProxy {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| system_pages::HttpProxyPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &system_pages::SystemPageEvent, window, cx| {
+                this.commit_system_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.settings_sync_page = if self.page == PageId::SettingsSync {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| system_pages::SettingsSyncPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &system_pages::SystemPageEvent, window, cx| {
+                this.commit_system_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.notifications_page = if self.page == PageId::Notifications {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| system_pages::NotificationsPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &system_pages::SystemPageEvent, window, cx| {
+                this.commit_system_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.interpreters_page = if self.page == PageId::PythonInterpreters {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| system_pages::InterpretersPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &system_pages::SystemPageEvent, window, cx| {
+                this.commit_system_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.inspections_page = if self.page == PageId::EditorInspections {
+            let settings = self.settings.clone();
+            let has_project = self.project_root(cx).is_some();
+            let page = cx.new(|cx| system_pages::InspectionsPage::new(&settings, has_project, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &system_pages::SystemPageEvent, window, cx| {
+                this.commit_system_page(event, window, cx);
             })
             .detach();
             Some(page)
@@ -885,6 +961,182 @@ impl SettingsWindow {
         }
     }
 
+    /// Persists a system page commit (SystemPageEvent::Commit at its own
+    /// scope), runs the host calls Sync Now / Check Connection / sdk_detect
+    /// ask for, and refreshes the mounted system pages with the effective
+    /// settings that come back.
+    fn commit_system_page(
+        &mut self,
+        event: &system_pages::SystemPageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            system_pages::SystemPageEvent::Commit(scope, key, raw) => {
+                let scope = *scope;
+                let key = key.clone();
+                let raw = raw.clone();
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result = runtime.spawn_blocking(move || settings_set(&host, WindowRegistry::MAIN, scope, key, raw));
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                        match outcome {
+                            Ok(settings) => {
+                                this.settings = settings;
+                                this.error = None;
+                                this.footer_error = None;
+                            }
+                            Err(message) => this.error = Some(("system", message)),
+                        }
+                        this.refresh_system_pages(window, cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+            }
+            system_pages::SystemPageEvent::QueryLocalChanges => {
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result = runtime
+                    .spawn_blocking(move || ide_host::ops::settings_sync::has_local_changes(&host, &BTreeMap::new()));
+                cx.spawn_in(window, async move |this, cx| {
+                    let changed = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _, cx| {
+                        if let Some(page) = this.settings_sync_page.clone() {
+                            page.update(cx, |page, cx| page.local_changes_updated(changed.ok(), cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            system_pages::SystemPageEvent::SyncNow => {
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                if let Some(page) = self.settings_sync_page.clone() {
+                    page.update(cx, |page, cx| page.sync_updated(system_pages::SyncState::Running, cx));
+                }
+                let result = runtime.spawn_blocking(move || {
+                    ide_host::ops::settings_sync::sync_now(&host, &BTreeMap::new(), None, true)
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _, cx| {
+                        let text = match outcome {
+                            Ok(result) => {
+                                if result.needs_choice {
+                                    "The repository already holds settings. Sync Now to choose what happens to this computer's.".into()
+                                } else {
+                                    "Settings synced".into()
+                                }
+                            }
+                            Err(message) => message,
+                        };
+                        if let Some(page) = this.settings_sync_page.clone() {
+                            page.update(cx, |page, cx| {
+                                page.sync_updated(system_pages::SyncState::Done(text), cx)
+                            });
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            system_pages::SystemPageEvent::CheckConnection(proxy, url) => {
+                let proxy = proxy.clone();
+                let url = url.clone();
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                if let Some(page) = self.http_proxy_page.clone() {
+                    page.update(cx, |page, cx| page.check_updated(system_pages::CheckState::Running, cx));
+                }
+                let result = runtime.spawn_blocking(move || {
+                    let cancel = tokio_util::sync::CancellationToken::new();
+                    host.runtime.block_on(ide_http::client::check_connection(&proxy, &url, &cancel))
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _, cx| {
+                        let state = match outcome {
+                            Ok(status) => system_pages::CheckState::Ok(status),
+                            Err(message) => system_pages::CheckState::Failed(message),
+                        };
+                        if let Some(page) = this.http_proxy_page.clone() {
+                            page.update(cx, |page, cx| page.check_updated(state, cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            system_pages::SystemPageEvent::DetectInterpreters => {
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result = runtime.spawn_blocking(move || {
+                    host.runtime.block_on(ide_host::ops::sdk::sdk_detect(&host, WindowRegistry::MAIN, SdkKind::Python))
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let found = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _, cx| {
+                        if let Some(page) = this.interpreters_page.clone()
+                            && let Ok(found) = found
+                        {
+                            let rows: Vec<system_pages::InterpreterRow> = found
+                                .into_iter()
+                                .map(|sdk| system_pages::InterpreterRow {
+                                    path: sdk.path.to_string_lossy().into_owned(),
+                                    name: sdk.name,
+                                    source: sdk.source,
+                                    added: false,
+                                })
+                                .collect();
+                            page.update(cx, |page, cx| page.detection_updated(rows, cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            system_pages::SystemPageEvent::AddInterpreter => {
+                crate::actions::push(crate::actions::ShellAction::OpenAddInterpreterDialog);
+            }
+            system_pages::SystemPageEvent::ProfileNameDialog(mode, level) => {
+                if let Some(page) = self.inspections_page.clone() {
+                    page.update(cx, |page, cx| page.name_dialog_requested(*mode, *level, window, cx));
+                }
+            }
+            system_pages::SystemPageEvent::RemoveInterpreter
+            | system_pages::SystemPageEvent::ProfileNameCancel
+            | system_pages::SystemPageEvent::ProfileNameConfirm => {
+                // Handled inside the page entities; nothing to do here.
+            }
+        }
+    }
+
+    /// Refreshes the mounted system pages after the effective settings come
+    /// back from a commit.
+    fn refresh_system_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        if let Some(page) = self.http_proxy_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(settings.clone(), window, cx));
+        }
+        if let Some(page) = self.settings_sync_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(settings.clone(), cx));
+        }
+        if let Some(page) = self.notifications_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(settings.clone(), cx));
+        }
+        if let Some(page) = self.interpreters_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(settings.clone(), cx));
+        }
+        if let Some(page) = self.inspections_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(settings, cx));
+        }
+    }
+
     /// The open project's root path, if one is.
     fn project_root(&self, cx: &App) -> Option<String> {
         let host = ide_gpui::platform::ipc::host(cx);
@@ -980,6 +1232,10 @@ impl SettingsWindow {
                     }
                 }
                 this.build_rows(window, cx);
+                // System page entities share the settings the row pages
+                // commit (the sync page's applied repository, the
+                // notifications groups).
+                this.refresh_system_pages(window, cx);
                 // build_rows drops the InputState the user was typing into;
                 // without a refocus every later key dies (GPUI delivers keys
                 // only along a live focused path).
@@ -1481,6 +1737,11 @@ impl Render for SettingsWindow {
                                     .children(self.build_run_targets_page.iter().cloned())
                                     .children(self.vcs_issue_navigation_page.iter().cloned())
                                     .children(self.vcs_mappings_page.iter().cloned())
+                                    .children(self.http_proxy_page.iter().cloned())
+                                    .children(self.settings_sync_page.iter().cloned())
+                                    .children(self.notifications_page.iter().cloned())
+                                    .children(self.interpreters_page.iter().cloned())
+                                    .children(self.inspections_page.iter().cloned())
                                     .children(self.tools_external_tools_page.iter().cloned())
                                     .children(self.tools_ssh_configs_page.iter().cloned())
                                     .children(self.build_deployment_page.iter().cloned())
