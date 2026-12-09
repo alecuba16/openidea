@@ -259,6 +259,34 @@ impl TerminalPane {
         self.spawn_session(window, cx);
     }
 
+    /// moveTerminalToEditor (index.ts:192, store.ts's moveTerminalToEditor):
+    /// hands the active tab's session to the editor area and removes the
+    /// tab without killing the PTY (the session's stream subscription moves
+    /// with the TerminalSession, so output keeps flowing into the editor's
+    /// grid). None when no live tab is active.
+    pub fn take_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<TerminalSession> {
+        let idx = self.active_idx()?;
+        if !self.tabs[idx].running() {
+            return None;
+        }
+        let mut tab = self.tabs.remove(idx);
+        self.tab_focus.remove(idx);
+        self.tab_close_focus.remove(idx);
+        self.active_tab = match self.active_tab {
+            Some(active) if active == idx => (idx < self.tabs.len()).then_some(idx).or((idx > 0).then_some(idx - 1)),
+            Some(active) => Some(active.min(self.tabs.len().saturating_sub(1))),
+            None => None,
+        };
+        self.selection = None;
+        self.sel_mode = SelMode::Normal;
+        self.hovered_link = None;
+        self.preedit = None;
+        self.scroll = self.active().map(|tab| tab.scroll).unwrap_or(0.0);
+        cx.notify();
+        let _ = window;
+        tab.session.take()
+    }
+
     /// Whether the pane subtree holds focus: the root or the toolbar's
     /// stripe buttons (isFocusWithinToolWindow, store.ts:607-612).
     pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
