@@ -794,6 +794,7 @@
   "Not enough disk space for the heap dump: {needed} needed, {available} free.": "磁盘空间不足，无法保存堆转储：需要 {needed}，可用 {available}。",
   "Cannot open the heap dump": "无法打开堆转储",
   "Cannot save the heap dump": "无法保存堆转储",
+  "Heap dump saved": "已保存堆转储",
   "Heap: {label}": "堆：{label}",
   "Writing the heap dump…": "正在写入堆转储…",
   "Linking objects…": "正在关联对象…",
