@@ -7928,15 +7928,18 @@ fn install_f1_registry(cx: &App) {
     // port's single TerminalEditor slot only adopts a live pane session
     // (TerminalMoveToEditor), there is no new-session-in-editor spawn
     // seam (openNewTerminalInEditor, terminal/index.ts:234), so the row
-    // registers with its TS gate pair and stays inert.
+    // stays inert while keeping its TS gate pair visible.
     register(
         cx,
-        hidden_spec_gated(
-            "terminal.newInEditor",
-            "New Terminal Tab in Editor",
-            "projectOpen",
-            "!terminalFocus && activeToolWindow != 'terminal' && !popupOpen",
-        ),
+        ActionSpec {
+            id: "terminal.newInEditor".into(),
+            title: "New Terminal Tab in Editor".into(),
+            when: Some("projectOpen".into()),
+            key_when: Some("!terminalFocus && activeToolWindow != 'terminal' && !popupOpen".into()),
+            keymap: true,
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
     );
     // terminal.newPredefinedSession (terminal/index.ts:236, hidden): the
     // arg shell path needs a spawn seam carrying `program`/`args` (newTab's
