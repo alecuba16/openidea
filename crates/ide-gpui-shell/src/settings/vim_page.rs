@@ -1004,7 +1004,7 @@ impl Render for VimSettingsPage {
                 let file = if ignored.file.is_empty() { String::new() } else { format!("{}:", ignored.file) };
                 let row = div()
                     .id(SharedString::from(format!("vim-rc-ignored-{index}")))
-                    .child(mono(format!("{}{}: {} - {}", file, ignored.line, ignored.text, ignored.reason)));
+                    .child(mono(format!("{}{}: {} — {}", file, ignored.line, ignored.text, ignored.reason)));
                 list = list.child(row);
             }
             rc_section = rc_section.child(list);
@@ -1065,7 +1065,7 @@ impl Render for VimSettingsPage {
             let stroke_display =
                 parse_binding(&row.stroke).map(|b| format_binding(&b, true)).unwrap_or_else(|_| row.stroke.clone());
             let actions_text = if row.actions.is_empty() {
-                "-".to_string()
+                "—".to_string()
             } else {
                 row.actions
                     .iter()
