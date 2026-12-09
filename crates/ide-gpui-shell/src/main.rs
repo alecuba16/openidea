@@ -75,7 +75,7 @@ use ide_gpui_shell::settings::dialogs::{
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
 use ide_gpui_shell::splits::{GroupId, GroupLayout, GroupLayoutNode, SplitDir};
 use ide_gpui_shell::structure::{StructureToolWindow, StructureToolWindowEvent};
-use ide_gpui_shell::tabs::{TabKind, TabsList, close_x_visible, tab_label};
+use ide_gpui_shell::tabs::{TabEntry, TabKind, TabsList, close_x_visible, tab_label};
 use ide_gpui_shell::terminal::{TerminalEditor, TerminalEditorEvent, TerminalPane, TerminalPaneEvent};
 use ide_gpui_shell::theme::{IslandsTheme, ThemeMode};
 use ide_gpui_shell::todo::{TodoToolWindow, TodoToolWindowEvent};
@@ -515,7 +515,10 @@ struct Shell {
 /// stripClass).
 #[derive(Clone)]
 struct TabDrag {
+    /// The drag's slot in the source strip's slice (flat indices ride the
+    /// drop, the group rides along, EditorArea.tsx:444-475).
     from: usize,
+    group: u64,
     label: SharedString,
     ink: Hsla,
     bg: Hsla,
@@ -654,6 +657,13 @@ pub(crate) enum ShellState {
         /// The editor area's tab-group layout (splits.rs): groups in
         /// row/column splits, one active group, TS model/tabs.ts's shape.
         splits: GroupLayout,
+        /// The editor slot per group (TabsState.panes' mounted pane,
+        /// tabs.ts:41-47): while the layout holds one group this is the
+        /// single slot (group 0's flat list); a split mounts one entity per
+        /// group and each group's strip renders its own. Empty groups fall
+        /// back to the shell's shared slot (find bars and surfaces without
+        /// a path ride there).
+        group_editors: BTreeMap<GroupId, Entity<EditorPane>>,
         /// The mounted terminal editor tab (terminal.moveToEditor,
         /// index.ts:192): one adopted session at a time, keyed by its
         /// synthetic path in the tab list.
@@ -1526,9 +1536,12 @@ impl Shell {
         })
         .detach();
         let terminal: Entity<TerminalPane> = cx.new(|cx| TerminalPane::new(window, cx));
-        cx.subscribe_in(&terminal, window, |shell, _, event, _window, cx| match event {
+        cx.subscribe_in(&terminal, window, |shell, _, event, window, cx| match event {
             TerminalPaneEvent::Exited(_) => {}
             TerminalPaneEvent::OpenUrl(url) => shell.open_external_url(url, cx),
+            // The strip's Move to Editor row (index.ts:192): the same adopt
+            // the registered terminal.moveToEditor action takes.
+            TerminalPaneEvent::MoveToEditor => shell.terminal_move_to_editor(window, cx),
         })
         .detach();
         let run: Entity<RunPane> = cx.new(|cx| RunPane::new(window, cx));
@@ -1830,6 +1843,7 @@ impl Shell {
             database,
             editor: None,
             splits: GroupLayout::single(),
+            group_editors: BTreeMap::new(),
             terminal_editor: None,
             tabs: TabsList::new(),
             sessions: BTreeMap::new(),
@@ -11857,8 +11871,9 @@ impl Shell {
                         entity
                     }
                 };
+                let group = self.active_tab_group();
                 if let ShellState::Ready { tabs, .. } = &mut self.state {
-                    tabs.open(path);
+                    tabs.open_in(group, path);
                 }
                 self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
             }
@@ -11879,8 +11894,9 @@ impl Shell {
                         entity
                     }
                 };
+                let group = self.active_tab_group();
                 if let ShellState::Ready { tabs, .. } = &mut self.state {
-                    tabs.open(path);
+                    tabs.open_in(group, path);
                 }
                 self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
             }
@@ -11906,8 +11922,9 @@ impl Shell {
                 let tab_path = TabKind::LocalHistory { path: path.clone() }
                     .to_path()
                     .expect("LocalHistory kind carries a tab path");
+                let group = self.active_tab_group();
                 if let ShellState::Ready { tabs, .. } = &mut self.state {
-                    tabs.open(tab_path);
+                    tabs.open_in(group, tab_path);
                 }
                 self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
             }
@@ -11960,8 +11977,9 @@ impl Shell {
                         entity
                     }
                 };
+                let group = self.active_tab_group();
                 if let ShellState::Ready { tabs, .. } = &mut self.state {
-                    tabs.open(path);
+                    tabs.open_in(group, path);
                 }
                 self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
             }
@@ -11970,8 +11988,9 @@ impl Shell {
                 // is shell-owned and mounted by construct_ready (the agents
                 // store's counterpart), so the tab only activates it.
                 let Some(entity) = self.agent_home.clone() else { return };
+                let group = self.active_tab_group();
                 if let ShellState::Ready { tabs, .. } = &mut self.state {
-                    tabs.open(path);
+                    tabs.open_in(group, path);
                 }
                 self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
             }
@@ -11979,8 +11998,9 @@ impl Shell {
             TabKind::Terminal { .. } => {
                 // moveToEditor mounts the entity; opening its tab again
                 // only activates it (the surface follows the strip).
+                let group = self.active_tab_group();
                 if let ShellState::Ready { tabs, .. } = &mut self.state {
-                    tabs.open(path);
+                    tabs.open_in(group, path);
                 }
                 self.focus_editor_after_dock_hide(window, cx);
             }
@@ -12034,8 +12054,9 @@ impl Shell {
                         entity
                     }
                 };
+                let group = self.active_tab_group();
                 if let ShellState::Ready { tabs, .. } = &mut self.state {
-                    tabs.open(path);
+                    tabs.open_in(group, path);
                 }
                 self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
             }
@@ -12130,8 +12151,11 @@ impl Shell {
         if let Some(kind) = TabKind::from_path(&path) {
             return self.open_kind_tab(kind, window, cx);
         }
+        let group = self.active_tab_group();
         let reuse = if let ShellState::Ready { editor, tabs, .. } = &mut self.state {
-            tabs.open(path.clone());
+            // openTab routes to the active pane (controller.ts:1677); the
+            // per-group dedupe is tabs.open_in (tabs.ts:180-188 per pane).
+            tabs.open_in(group, path.clone());
             // tabs.ts activateTab: the visible pane is reused only when it
             // already shows this path; otherwise a fresh pane is swapped in.
             editor.as_ref().is_some_and(|p| p.read(cx).path() == path)
@@ -12161,6 +12185,16 @@ impl Shell {
         // the tree focused.
         self.focus_editor_after_dock_hide(window, cx);
         cx.notify();
+    }
+
+    /// The group a plain (active-group) open routes to (TabsState.activePane,
+    /// tabs.ts:45): the split's active group when one exists, else the flat
+    /// list's group 0.
+    fn active_tab_group(&self) -> u64 {
+        match &self.state {
+            ShellState::Ready { splits, .. } if splits.is_split() => splits.active().as_u64(),
+            _ => 0,
+        }
     }
 
     /// The tab-strip close X's path, the same close semantics cmd+w already
@@ -12619,28 +12653,90 @@ impl Shell {
     fn editor_split(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (active_path, splits) = match &mut self.state {
             ShellState::Ready { splits, tabs, .. } => {
-                let active = tabs.entries().iter().find(|entry| entry.active).map(|entry| entry.path.clone());
+                let group = splits.active();
+                let active = tabs
+                    .entries()
+                    .iter()
+                    .find(|entry| entry.group == group.as_u64() && entry.active)
+                    .map(|entry| entry.path.clone());
                 (active, splits)
             }
             _ => return,
         };
         let dir = if down { SplitDir::Column } else { SplitDir::Row };
         let group = splits.split(splits.active(), dir);
-        let _ = group;
         if let Some(path) = active_path {
-            // splitPane copies the active tab into the new pane; the
-            // shell's open is idempotent, so the same open lands the
-            // copy (tabs.ts openTab's dedupe keeps one entry).
-            self.open_editor(path, window, cx);
+            // splitPane copies the active tab into the new pane (tabs.ts:469-
+            // 480); the copy is the per-group open, so the same file can sit
+            // in both groups.
+            self.open_editor_in(group, path, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// `open_editor` scoped to one group (openTab's pane argument): the
+    /// tab lands in `group`'s list, the pane mounts into the group's slot,
+    /// and `group` activates (a split's new group takes focus, splitPane's
+    /// active flip). Kind tabs stay shared (their surfaces are shell-owned,
+    /// singleton mounts).
+    fn open_editor_in(&mut self, group: GroupId, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.diff_view = None;
+        if TabKind::from_path(&path).is_some() {
+            // Singleton kind surfaces ride the shared slot; only their strip
+            // entry is per-group (the reference's editorKinds singleton arm,
+            // controller.ts:2398).
+            let g = group.as_u64();
+            if let ShellState::Ready { tabs, .. } = &mut self.state {
+                tabs.open_in(g, path.clone());
+            }
+            self.focus_editor_after_dock_hide(window, cx);
+            cx.notify();
+            return;
+        }
+        let reuse = if let ShellState::Ready { tabs, group_editors, .. } = &mut self.state {
+            tabs.open_in(group.as_u64(), path.clone());
+            group_editors.get(&group).is_some_and(|p| p.read(cx).path() == path)
+        } else {
+            false
+        };
+        if !reuse {
+            let pane = editor_pane(path, self.debugger.clone(), self.bookmarks.clone(), window, cx);
+            self.subscribe_pane(&pane, window, cx);
+            if let ShellState::Ready { group_editors, .. } = &mut self.state {
+                group_editors.insert(group, pane);
+            }
+        }
+        if let ShellState::Ready { splits, .. } = &mut self.state {
+            splits.set_active(group);
         }
         cx.notify();
     }
 
     /// editor.splitAndMoveRight / Down (actions.ts:1040): split, then the
     /// active tab moves to the new group (moveTabToSplit, controller.ts:2221).
-    /// With one tab in the group the move is the split itself.
+    /// With one tab in the group the move is the split itself (the copy the
+    /// split leaves behind closes).
     fn editor_split_and_move(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let source = match &self.state {
+            ShellState::Ready { splits, .. } if splits.is_split() => splits.active(),
+            _ => return self.editor_split(down, window, cx),
+        };
+        let path = self.active_tab_path(cx);
         self.editor_split(down, window, cx);
+        // moveTab closes the source entry when the group keeps other tabs
+        // (tabs.ts:423 same-pane's cross-pane arm); a sole tab moves with
+        // the pane, nothing to close.
+        let more_in_source = match &self.state {
+            ShellState::Ready { tabs, .. } => tabs.entries().iter().filter(|e| e.group == source.as_u64()).count() > 1,
+            _ => false,
+        };
+        if more_in_source
+            && let Some(path) = path
+            && let ShellState::Ready { tabs, .. } = &mut self.state
+        {
+            let _ = tabs.close_tab(&path);
+        }
+        cx.notify();
     }
 
     /// editor.nextSplitter / prevSplitter (actions.ts:2036-2047,
@@ -12668,10 +12764,28 @@ impl Shell {
             _ => None,
         };
         match neighbour {
-            Some(_) => {
-                // With a neighbour the tab moves (moveTab, tabs.ts:423); the
-                // shell's per-group open is idempotent so the move is the open.
-                self.editor_split_and_move(false, window, cx);
+            Some(target) => {
+                // moveToOpposite's moveTab (controller.ts:2243-2247): the
+                // entry moves, the source's close never reaches the reopen
+                // ring.
+                let source = match &self.state {
+                    ShellState::Ready { splits, .. } => splits.active(),
+                    _ => return,
+                };
+                let path = self.active_tab_path(cx);
+                let more_in_source = match &self.state {
+                    ShellState::Ready { tabs, .. } => {
+                        tabs.entries().iter().filter(|e| e.group == source.as_u64()).count() > 1
+                    }
+                    _ => false,
+                };
+                if let Some(path) = path.clone() {
+                    self.open_editor_in(target, path.clone(), window, cx);
+                    if more_in_source && let ShellState::Ready { tabs, .. } = &mut self.state {
+                        let _ = tabs.close_tab(&path);
+                    }
+                }
+                cx.notify();
             }
             None => self.editor_split_and_move(false, window, cx),
         }
@@ -12687,9 +12801,10 @@ impl Shell {
         };
         match neighbour {
             Some(group) => {
+                // openInOpposite's copy (openTab into the target pane,
+                // controller.ts:2398): the source keeps its entry.
                 if let Some(path) = self.active_tab_path(cx) {
-                    let _ = group;
-                    self.open_editor(path, window, cx);
+                    self.open_editor_in(group, path, window, cx);
                 }
             }
             None => self.editor_split(false, window, cx),
@@ -12701,14 +12816,24 @@ impl Shell {
     /// neighbour.
     fn editor_unsplit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (focus, removed_paths) = match &mut self.state {
-            ShellState::Ready { splits, tabs, .. } => {
+            ShellState::Ready { splits, tabs, group_editors, .. } => {
                 let active = splits.active();
+                let removed_paths: Vec<PathBuf> = tabs
+                    .entries()
+                    .iter()
+                    .filter(|entry| entry.group == active.as_u64())
+                    .map(|entry| entry.path.clone())
+                    .collect();
+                group_editors.remove(&active);
                 let focus = splits.remove_group(active);
-                (focus, tabs.entries().iter().map(|entry| entry.path.clone()).collect::<Vec<_>>())
+                (focus, removed_paths)
             }
             _ => return,
         };
-        let _ = removed_paths;
+        // removePane's tabs go with the pane (tabs.ts:483-496); the ring
+        // keeps them like any close (reopenClosed restores into the active
+        // pane, tabs.ts:350).
+        self.closed_tabs.record(removed_paths);
         if let Some(group) = focus {
             self.focus_editor_group(group, window, cx);
         }
@@ -12718,8 +12843,18 @@ impl Shell {
     /// editor.unsplitAll (actions.ts:2070): collapse to the active group.
     fn editor_unsplit_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let active = match &mut self.state {
-            ShellState::Ready { splits, .. } => {
+            ShellState::Ready { splits, tabs, group_editors, .. } => {
                 let active = splits.active();
+                // unsplitAll removes every other pane, their tabs and slots go
+                // with them (tabs.ts:527-535).
+                let removed: Vec<PathBuf> = tabs
+                    .entries()
+                    .iter()
+                    .filter(|entry| entry.group != active.as_u64())
+                    .map(|entry| entry.path.clone())
+                    .collect();
+                self.closed_tabs.record(removed);
+                group_editors.retain(|id, _| *id == active);
                 splits.unsplit_all(active);
                 active
             }
@@ -12740,11 +12875,18 @@ impl Shell {
         cx.notify();
     }
 
-    /// editor.maximizeInSplit (actions.ts:2081): the reference toggles a
-    /// per-pane maximized flag; with no stored flag the honest port is
-    /// unsplit-all on the active group (normalize).
+    /// editor.maximizeInSplit (actions.ts:2081, toggleMaximizedInSplit
+    /// splitSizes.ts:52-57): the active group grows over its siblings
+    /// (they pin at their minimum size), a second press restores the equal
+    /// shares. Size-only: the siblings keep their tabs and panes.
     fn editor_maximize_in_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor_unsplit_all(window, cx);
+        let toggled = match &mut self.state {
+            ShellState::Ready { splits, .. } => splits.toggle_maximize(splits.active()),
+            _ => false,
+        };
+        let _ = toggled;
+        let _ = window;
+        cx.notify();
     }
 
     /// Sets the split model's active group and focuses its visible editor
@@ -12757,11 +12899,14 @@ impl Shell {
     }
 
     /// The active tab's path, the payload the opposite-group moves copy.
+    /// The active group's own active tab (TabsState.activePane's tab,
+    /// controller.ts:2243).
     fn active_tab_path(&self, cx: &Context<Self>) -> Option<PathBuf> {
+        let group = self.active_tab_group();
         match &self.state {
             ShellState::Ready { tabs, .. } => {
                 let _ = cx;
-                tabs.entries().iter().find(|entry| entry.active).map(|entry| entry.path.clone())
+                tabs.entries().iter().find(|entry| entry.group == group && entry.active).map(|entry| entry.path.clone())
             }
             _ => None,
         }
@@ -12793,8 +12938,9 @@ impl Shell {
             }
         })
         .detach();
+        let group = self.active_tab_group();
         if let ShellState::Ready { tabs, terminal_editor, .. } = &mut self.state {
-            tabs.open(path);
+            tabs.open_in(group, path);
             *terminal_editor = Some(editor);
         }
         self.focus_editor_after_dock_hide(window, cx);
@@ -14919,6 +15065,19 @@ impl Shell {
         if let ShellState::Ready { editor, .. } = &self.state { editor.clone() } else { None }
     }
 
+    /// The editor surface a tab render shows (render_split_editor_area's
+    /// per-group pane, tabs.ts:41-47): the group's own mounted entity when
+    /// the split gave it one, else the shell's shared slot. `path` is the
+    /// group's active file tab (kind tabs have no pane; the caller renders
+    /// the kind surface instead).
+    fn editor_slot_of(&self, cx: &App, group: GroupId, path: Option<&Path>) -> Option<Entity<EditorPane>> {
+        let ShellState::Ready { editor, group_editors, .. } = &self.state else { return None };
+        let slot = group_editors
+            .get(&group)
+            .filter(|pane| path.is_none_or(|p| pane.read_with(cx, |pane, _| pane.path() == p)));
+        slot.cloned().or_else(|| editor.clone())
+    }
+
     /// The settings page scroll for the `scroll` verb: `scroll_to_top_of_item`
     /// on the live overlay's page_scroll, the kit's public scroll-into-view.
     /// Children of the scrolled div are [title, row 0, row 1, ...], so a
@@ -15150,11 +15309,21 @@ impl Shell {
     /// fixed-height child still shrinks unless it opts out (island() sets
     /// flex_1, so the strip must not go through it).
     fn tab_strip(&self, tabs: &TabsList, cx: &Context<Self>) -> impl IntoElement {
+        let group = self.active_tab_group();
+        self.tab_strip_for(tabs, group, cx)
+    }
+
+    /// `tab_strip` over one group's entries (EditorArea renders each pane's
+    /// own strip, tabs.ts:41-47): the rows, the drag/hover strip state and
+    /// the clipped-index math all read only `group`'s slice.
+    fn tab_strip_for(&self, tabs: &TabsList, group: u64, cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
+        let strip_id =
+            SharedString::from(if group == 0 { "editor-tabs".to_string() } else { format!("editor-tabs-{group}") });
         let mut strip = div()
-            .id("editor-tabs")
+            .id(strip_id)
             .flex_none()
             .h(px(Self::TAB_HEIGHT))
             .flex()
@@ -15177,7 +15346,18 @@ impl Shell {
                 if let Some(to) = shell.drop_target_tab
                     && let ShellState::Ready { tabs, .. } = &mut shell.state
                 {
-                    tabs.move_entry(drag.from, to);
+                    // moveTab's same-pane branch: both indices count this
+                    // group's slice (tabs.ts:433-436).
+                    let own: Vec<usize> = tabs
+                        .entries()
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| e.group == drag.group)
+                        .map(|(ix, _)| ix)
+                        .collect();
+                    if let (Some(&from), Some(&to)) = (own.get(drag.from), own.get(to)) {
+                        tabs.move_entry(from, to);
+                    }
                     shell.drop_target_tab = None;
                     cx.notify();
                 }
@@ -15196,7 +15376,9 @@ impl Shell {
                     .ok();
                 }
             });
-        for (idx, entry) in tabs.entries().iter().enumerate() {
+        let group_entries: Vec<(usize, &TabEntry)> =
+            tabs.entries().iter().enumerate().filter(|(_, e)| e.group == group).collect();
+        for (idx, entry) in group_entries {
             let path = entry.path.clone();
             let close_path = entry.path.clone();
             let close_key_path = entry.path.clone();
@@ -15205,8 +15387,9 @@ impl Shell {
             // tab the list can ask about honestly - a background tab keeps
             // no pane, so it shows no dot until it becomes visible.
             let dirty = match &self.state {
-                ShellState::Ready { editor: Some(pane), .. } => {
-                    pane.read(cx).path() == path.as_path() && pane.read(cx).is_dirty()
+                ShellState::Ready { editor, group_editors, .. } => {
+                    let pane = group_editors.get(&GroupId::new(entry.group)).or(editor.as_ref());
+                    pane.is_some_and(|pane| pane.read(cx).path() == path.as_path() && pane.read(cx).is_dirty())
                 }
                 _ => false,
             };
@@ -15270,6 +15453,7 @@ impl Shell {
                 .on_drag(
                     TabDrag {
                         from: idx,
+                        group,
                         label: label.clone().into(),
                         ink: ink_color,
                         bg: if entry.active { theme.palette.bg_tab_selected } else { theme.island() },
@@ -15285,7 +15469,7 @@ impl Shell {
                 // (a moved bounds is the only change that notifies).
                 .on_prepaint({
                     let weak = cx.entity().downgrade();
-                    let count = tabs.entries().len();
+                    let count = tabs.entries().iter().filter(|e| e.group == group).count();
                     move |bounds, _window, cx| {
                         weak.update(cx, |shell, cx| {
                             if shell.tab_edges.get(idx).copied().flatten() != Some(bounds.right()) {
@@ -15416,7 +15600,7 @@ impl Shell {
             let menu_weak = cx.entity().downgrade();
             let menu_path = entry.path.clone();
             let menu_pinned = entry.pinned;
-            let menu_many = tabs.entries().len() > 1;
+            let menu_many = tabs.entries().iter().filter(|e| e.group == group).count() > 1;
             strip = strip.child(tab.context_menu({
                 let menu_path = menu_path.clone();
                 move |menu, _window, cx| {
@@ -15520,12 +15704,18 @@ impl Shell {
         // (an edge past the strip's right), opens the HiddenTabsPopup listing
         // the clipped tabs, a click activates. Editor strips list only the
         // hidden ones (hiddenTabsOnly, Tabs.tsx:163).
+        // The overflow math reads this group's edges: tab_edges is indexed by
+        // the group slice (tab_strip_for only writes its own slots).
         let clipped: Vec<usize> = match self.strip_bounds {
             Some(strip_bounds) => self
                 .tab_edges
                 .iter()
                 .enumerate()
-                .filter(|(_, edge)| edge.is_some_and(|right| right > strip_bounds.right()))
+                .filter(|(idx, edge)| {
+                    edge.is_some_and(|right| {
+                        right > strip_bounds.right() && tabs.entries().get(*idx).is_some_and(|e| e.group == group)
+                    })
+                })
                 .map(|(idx, _)| idx)
                 .collect(),
             None => Vec::new(),
@@ -15534,7 +15724,7 @@ impl Shell {
         // Split Right button (IconButton "split"), then the ⋯ (more)
         // button whose popup is controller.ts tabMenu's full row set on
         // the active tab.
-        if tabs.entries().iter().any(|e| e.active) {
+        if tabs.entries().iter().any(|e| e.group == group && e.active) {
             let split_aria = i18n::text_catalogs(cx).tx("Split Right", &[]);
             let more_aria = i18n::text_catalogs(cx).tx("Tab Actions", &[]);
             strip = strip
@@ -15622,6 +15812,7 @@ impl Shell {
                 for idx in clipped {
                     let Some(entry) = tabs.entries().get(idx) else { continue };
                     let path = entry.path.clone();
+                    let entry_group = entry.group;
                     let label = tab_label(entry);
                     list = list.child(
                         div()
@@ -15637,6 +15828,7 @@ impl Shell {
                             .hover(|s| s.bg(theme.palette.bg_tree_hover))
                             .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
                                 shell.overflow_open = false;
+                                shell.focus_editor_group(GroupId::new(entry_group), window, cx);
                                 shell.open_editor(path.clone(), window, cx);
                             }))
                             .child(
@@ -15659,12 +15851,14 @@ impl Shell {
     }
 
     /// The split editor area (model/tabs.ts LayoutNode render,
-    /// EditorArea.tsx's pane tree): the active group holds the strip and
-    /// the editor surface, siblings show their own strip with the same
-    /// shared tab list (v1's approximation: no per-group tab identity
-    /// yet, the strip repeats). Row splits stack horizontally
-    /// (h_resizable), column splits vertically (v_resizable); the active
-    /// group's panel grows, the dividers drag.
+    /// EditorArea.tsx's pane tree): every group renders its own strip
+    /// (its TabsList slice, tabs.ts:41-47 per-pane tabs) and its own
+    /// surface - the group's active tab decides: a kind tab shows the
+    /// shared kind surface, a file tab shows the group's mounted pane,
+    /// no tab shows the placeholder. Row splits stack horizontally
+    /// (h_resizable), column splits vertically (v_resizable); a
+    /// maximized group (splits.maximized, splitSizes.ts:52-57) grows
+    /// while its siblings pin at the split's minimum.
     fn render_split_editor_area(
         &self,
         node: &GroupLayoutNode,
@@ -15687,25 +15881,31 @@ impl Shell {
                                 shell.focus_editor_group(id, window, cx);
                             })
                         });
-                    div().size_full().child(island)
-                } else if let Some(pane) = editor {
-                    div().size_full().child(island.child(self.tab_strip(tabs, cx)).child(pane.clone()))
-                } else {
-                    div().size_full().child(island.child(self.tab_strip(tabs, cx)).child(editor_placeholder(cx)))
+                    // Sibling groups render their own strip (their slice of
+                    // the shared TabsList) and their own surface, not a copy
+                    // of the active group's.
+                    return div().size_full().child(island.child(self.group_island_content(*id, tabs, editor, cx)));
                 }
+                div().size_full().child(island.child(self.group_island_content(*id, tabs, editor, cx)))
             }
             GroupLayoutNode::Split { dir, children } => {
                 let axis = match dir {
                     SplitDir::Row => gpui_kit::Axis::Horizontal,
                     SplitDir::Column => gpui_kit::Axis::Vertical,
                 };
+                // A maximized group grows; its siblings pin at the split's
+                // minimum (toggleMaximizedInSplit's 100/0 sizes,
+                // splitSizes.ts:52-57).
+                let maximized = splits.maximized();
                 let panels = children.iter().map(|child| {
                     let content = self.render_split_editor_area(child, splits, tabs, editor, cx);
-                    let panel = gpui_kit::base::resizable_panel().size_range(px(120.0)..px(10000.0));
-                    if let GroupLayoutNode::Group { id } = child
-                        && splits.active() == *id
-                    {
-                        return panel.child(content);
+                    let mut panel = gpui_kit::base::resizable_panel().size_range(px(120.0)..px(10000.0));
+                    if let GroupLayoutNode::Group { id } = child {
+                        if maximized == Some(*id) {
+                            panel = panel.flex_grow(100.0);
+                        } else if maximized.is_some() {
+                            panel = panel.size_range(px(120.0)..px(120.0));
+                        }
                     }
                     panel.child(content)
                 });
@@ -15714,6 +15914,86 @@ impl Shell {
                     .children(panels);
                 div().size_full().child(group)
             }
+        }
+    }
+
+    /// One group's island body (EditorArea's pane, tabs.ts:41-47): the
+    /// group's strip over its active tab's surface - a kind tab shows the
+    /// shared kind surface (singleton mounts), a file tab shows the
+    /// group's own editor slot, no tab shows the placeholder. The strip's
+    /// activation handlers route through the shell's active group, so the
+    /// click that adopts the group lands first (`focus_editor_group`).
+    fn group_island_content(
+        &self,
+        group: GroupId,
+        tabs: &TabsList,
+        editor: Option<&Entity<EditorPane>>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let strip = self.tab_strip_for(tabs, group.as_u64(), cx);
+        let entry = tabs.entries().iter().find(|entry| entry.group == group.as_u64() && entry.active).cloned();
+        let surface: Div = match entry.as_ref().map(|entry| TabKind::from_path(&entry.path)) {
+            Some(Some(kind)) => {
+                // Singleton kind surfaces render in the group that owns the
+                // tab; the surface itself is the shared mount (agent home,
+                // timelines, comparisons - one entity per input).
+                let _ = kind;
+                let surface = self.kind_surface_for(entry.as_ref());
+                if let Some(surface) = surface {
+                    div().size_full().child(surface)
+                } else {
+                    div().size_full().child(editor_placeholder(cx))
+                }
+            }
+            // A file tab or no tab: the group's slot, else the shared editor
+            // (a split's empty group falls back to it so the find bar and
+            // surfaced panes keep a home).
+            _ => {
+                let path = entry.as_ref().map(|entry| entry.path.as_path());
+                let pane = self.editor_slot_of(cx, group, path).or_else(|| editor.cloned());
+                match pane {
+                    Some(pane) => div().size_full().child(pane),
+                    None => div().size_full().child(editor_placeholder(cx)),
+                }
+            }
+        };
+        let mut content = div().flex().flex_col().size_full();
+        content = content.child(strip).child(surface);
+        content
+    }
+
+    /// `active_kind_surface` narrowed to one entry: the shared kind mount a
+    /// group's active tab shows (sessions/timelines/comparisons ride their
+    /// own maps; the singleton surface renders in whichever group opened it).
+    fn kind_surface_for(&self, entry: Option<&TabEntry>) -> Option<AnyElement> {
+        let ShellState::Ready {
+            sessions,
+            timelines,
+            local_histories,
+            branch_comparisons,
+            changes,
+            terminal_editor,
+            ..
+        } = &self.state
+        else {
+            return None;
+        };
+        let entry = entry?;
+        match TabKind::from_path(&entry.path) {
+            Some(TabKind::AgentSession { task }) => sessions.get(&task).map(|stream| stream.clone().into_any_element()),
+            Some(TabKind::PrTimeline { number }) => {
+                timelines.get(&number).map(|editor| editor.clone().into_any_element())
+            }
+            Some(TabKind::LocalHistory { path }) => {
+                local_histories.get(&path).map(|editor| editor.clone().into_any_element())
+            }
+            Some(TabKind::BranchComparison { .. }) => {
+                branch_comparisons.get(&entry.path).map(|editor| editor.clone().into_any_element())
+            }
+            Some(TabKind::AgentChanges { .. }) => changes.get(&entry.path).map(|pane| pane.clone().into_any_element()),
+            Some(TabKind::AgentHome) => self.agent_home.clone().map(|pane| pane.into_any_element()),
+            Some(TabKind::Terminal { .. }) => terminal_editor.clone().map(|pane| pane.into_any_element()),
+            _ => None,
         }
     }
 

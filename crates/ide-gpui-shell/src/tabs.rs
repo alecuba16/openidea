@@ -212,7 +212,9 @@ pub fn tab_label(entry: &TabEntry) -> String {
 /// One open file in the tab strip. Plain data, the Rust mirror of the
 /// reference's Tab (src/editor/core/model/tabs.ts:18) minus split: one flat
 /// ordered list with a single active entry, one optional preview tab and
-/// per-tab pin state.
+/// per-tab pin state. The per-group split form (tabs.ts:15-32 Pane.tabs)
+/// keeps each pane's list separate; the shell flattens the same model by
+/// tagging every entry with its group (tabs.ts:41-47 TabsState.panes).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabEntry {
     pub path: PathBuf,
@@ -223,13 +225,18 @@ pub struct TabEntry {
     /// ui/Tabs.tsx pin toggle: pinned tabs sit at the front of the list, are
     /// excluded from preview replacement and Close Others/All (tabs.ts:6,19).
     pub pinned: bool,
+    /// The entry's editor group (tabs.ts Pane.id). 0 is the pre-split flat
+    /// list's marker, never a real GroupId.
+    pub group: u64,
 }
 
 /// The open-files list. tabs.ts openTab dedupes by input key and activates in
 /// place; closeTab's removeTabs picks the left neighbour when the active tab
 /// closes (tabOptions.activateOnClose "left", left ?? right fallback,
 /// tabs.ts:269-276). Modelled as plain data (like DoubleShift) so the
-/// transitions are unit-testable without a window.
+/// transitions are unit-testable without a window. The per-group split form
+/// (tabs.ts:41-60 TabsState.panes) dedupes and activates per group: one file
+/// can sit in two groups at once.
 #[derive(Debug, Default, Clone)]
 pub struct TabsList {
     entries: Vec<TabEntry>,
@@ -257,7 +264,9 @@ impl TabsList {
     }
 
     /// The number of pinned tabs at the front (pinnedCount, tabs.ts:155-158:
-    /// a prefix run; a hole in the middle stops the count).
+    /// a prefix run; a hole in the middle stops the count). Group 0 form,
+    /// kept for the flat-list callers.
+    #[allow(dead_code)]
     fn pinned_count(&self) -> usize {
         self.entries.iter().take_while(|e| e.pinned).count()
     }
@@ -267,8 +276,61 @@ impl TabsList {
     /// tabs.ts:180-188); a new path lands after the active tab, past the
     /// pinned prefix (openTab index math, tabs.ts:197-204), and any leftover
     /// preview tab is closed first (openTab's preview trim, tabs.ts:209-215).
+    /// Single-group callers keep this flat form (group 0, the pre-split list).
     pub fn open(&mut self, path: PathBuf) -> bool {
         self.open_with(OpenOptions { path, activate: true, ..Default::default() })
+    }
+
+    /// The same open scoped to one group (openTab's pane argument,
+    /// controller.ts:1677 routes the active pane): the dedupe, preview trim
+    /// and activation only look at `group`'s entries, so a path open in one
+    /// group opens fresh in another (tabs.ts:180-188 per-pane).
+    pub fn open_in(&mut self, group: u64, path: PathBuf) -> bool {
+        self.open_in_with(group, OpenOptions { path, activate: true, ..Default::default() })
+    }
+
+    /// openWith into `group` (openTab's pane, tabs.ts:160-216).
+    pub fn open_in_with(&mut self, group: u64, opts: OpenOptions) -> bool {
+        let OpenOptions { path, preview, pinned, activate } = opts;
+        if let Some(at) = self.entries.iter().position(|e| e.group == group && e.path == path) {
+            // Existing in this group: activate in place; a regular open
+            // commits a preview (preview: false, tabs.ts:183).
+            if !preview && self.entries[at].preview {
+                self.entries[at].preview = false;
+            }
+            if activate {
+                self.clear_active_in(group);
+                self.entries[at].active = true;
+            }
+            return false;
+        }
+        // openTab: a preview is never pinned (tabs.ts:189).
+        let preview = preview && !pinned;
+        let entry = TabEntry { path: path.clone(), active: false, preview, pinned, group };
+        if preview {
+            // The preview slot is reused in place (tabs.ts:191-196).
+            if let Some(at) = self.entries.iter().position(|e| e.group == group && e.preview) {
+                self.entries[at] = entry;
+            } else {
+                let at = self.insert_index_in(group, pinned, None);
+                self.entries.insert(at, entry);
+            }
+        } else {
+            let at = self.insert_index_in(group, pinned, None);
+            self.entries.insert(at, entry);
+            // A new regular tab closes the group's leftover previews
+            // (tabs.ts:209-215); other groups keep theirs.
+            self.entries.retain(|e| !(e.group == group && e.preview));
+        }
+        if activate {
+            self.clear_active_in(group);
+            // The just-opened path activates (openTab existing/new both end
+            // selected), never an entry that happens to share its flags.
+            if let Some(e) = self.entries.iter_mut().find(|e| e.group == group && e.path == path) {
+                e.active = true;
+            }
+        }
+        true
     }
 
     /// The full openTab: preview and pin carry the reference's options
@@ -290,7 +352,7 @@ impl TabsList {
         }
         // openTab: a preview is never pinned (tabs.ts:189).
         let preview = preview && !pinned;
-        let entry = TabEntry { path: path.clone(), active: false, preview, pinned };
+        let entry = TabEntry { path: path.clone(), active: false, preview, pinned, group: 0 };
         if preview {
             // The preview slot is reused in place (tabs.ts:191-196).
             if let Some(at) = self.entries.iter().position(|e| e.preview) {
@@ -320,26 +382,48 @@ impl TabsList {
     }
 
     fn insert_index(&self, pinned: bool, requested: Option<usize>) -> usize {
-        let pins = self.pinned_count();
+        self.insert_index_in(0, pinned, requested)
+    }
+
+    /// `insert_index` over one group's slice (openTab's index math runs over
+    /// the pane's own tabs, tabs.ts:197-204); the result is an index into the
+    /// flat list.
+    fn insert_index_in(&self, group: u64, pinned: bool, requested: Option<usize>) -> usize {
+        // The group's entries, as indices into the flat list, in strip order.
+        let own: Vec<usize> =
+            self.entries.iter().enumerate().filter(|(_, e)| e.group == group).map(|(ix, _)| ix).collect();
+        let pins = own.iter().take_while(|&&ix| self.entries[ix].pinned).count();
         match (pinned, requested) {
             // A pinned tab lands at the end of the pinned group (tabs.ts:199).
             (true, Some(at)) => at.min(pins),
             (true, None) => pins,
             // A regular tab lands past the pins, after the active tab when no
             // index was asked (tabs.ts:200-204).
-            (false, Some(at)) => at.clamp(pins, self.entries.len()),
+            (false, Some(at)) => at.clamp(pins, own.len()),
             (false, None) => {
                 // After the active tab when one is open, else the list end
                 // (openTab pushes to the end with no selection, tabs.ts:200-204).
-                let active = self.entries.iter().position(|e| e.active).map(|at| at + 1).unwrap_or(self.entries.len());
-                active.max(pins).min(self.entries.len())
+                let active = own.iter().position(|&ix| self.entries[ix].active).map(|at| at + 1).unwrap_or(own.len());
+                let at = active.max(pins).min(own.len());
+                // Past the slice's end lands right after the group's last
+                // entry, not the flat list's end (other groups sit between);
+                // a group with no entries appends (no adjacency to keep).
+                own.get(at).copied().or_else(|| own.last().map(|last| last + 1)).unwrap_or(self.entries.len())
             }
         }
     }
 
     fn clear_active(&mut self) {
+        self.clear_active_in(0)
+    }
+
+    /// `clear_active` over one group's entries (TabsState keeps one active
+    /// per pane, tabs.ts:41-47).
+    fn clear_active_in(&mut self, group: u64) {
         for e in &mut self.entries {
-            e.active = false;
+            if e.group == group {
+                e.active = false;
+            }
         }
     }
 
@@ -365,7 +449,13 @@ impl TabsList {
         entry.preview = false;
         // Pinning lands at the end of the pinned group, unpinning right
         // after it — the same index either way over the rest (tabs.ts:245-247).
-        self.entries.insert(self.pinned_count(), entry);
+        let group = entry.group;
+        let at = {
+            let own: Vec<usize> =
+                self.entries.iter().enumerate().filter(|(_, e)| e.group == group).map(|(ix, _)| ix).collect();
+            own.iter().take_while(|&&ix| self.entries[ix].pinned).count()
+        };
+        self.entries.insert(at, entry);
         true
     }
 
@@ -720,11 +810,17 @@ mod tests {
         assert!(close_x_visible(false, true), "hover reveals the X");
         assert!(close_x_visible(true, false), "active tab always shows the X");
         assert!(
-            !close_x_for_entry(&TabEntry { path: p("a.rs"), active: true, preview: false, pinned: true }, true),
+            !close_x_for_entry(
+                &TabEntry { path: p("a.rs"), active: true, preview: false, pinned: true, group: 0 },
+                true
+            ),
             "pinned tab hides the X"
         );
         assert!(
-            close_x_for_entry(&TabEntry { path: p("a.rs"), active: false, preview: false, pinned: false }, true),
+            close_x_for_entry(
+                &TabEntry { path: p("a.rs"), active: false, preview: false, pinned: false, group: 0 },
+                true
+            ),
             "unpinned hovered shows the X"
         );
     }
@@ -758,6 +854,48 @@ mod tests {
         assert_eq!(tabs.close_tab(&p("only.rs")), Some(None));
         assert!(tabs.is_empty());
         assert_eq!(tabs.close_tab(&p("gone.rs")), None, "unknown path is a no-op");
+    }
+
+    #[test]
+    fn per_group_open_dedupes_and_activates_independently() {
+        // TabsState.panes (tabs.ts:41-47): each group owns its dedupe and its
+        // active marker; one path can sit in two groups at once.
+        let mut tabs = TabsList::new();
+        assert!(tabs.open_in(1, p("a.rs")));
+        assert!(tabs.open_in(2, p("a.rs")), "the same path opens fresh in another group");
+        assert!(!tabs.open_in(1, p("a.rs")), "the group's own dedupe holds");
+        assert_eq!(tabs.entries().len(), 2);
+        assert!(tabs.entries().iter().all(|e| e.active), "one active per group, both groups have theirs");
+        // Closing in one group leaves the other group's copy alone: it is a
+        // separate entry (tabs.ts per-pane tabs), so the list still holds it.
+        assert_eq!(tabs.close_tab(&p("a.rs")), Some(Some(p("a.rs"))));
+        assert_eq!(tabs.entries().len(), 1);
+        assert_eq!(tabs.entries()[0].group, 2);
+        assert!(tabs.entries()[0].active);
+    }
+
+    #[test]
+    fn per_group_open_keeps_insertion_within_the_group_slice() {
+        let mut tabs = TabsList::new();
+        assert!(tabs.open_in(1, p("a.rs")));
+        assert!(tabs.open_in(1, p("b.rs")));
+        assert!(tabs.open_in(2, p("c.rs")));
+        assert!(tabs.open_in(1, p("d.rs")), "after the active tab inside group 1");
+        let order: Vec<(u64, PathBuf)> = tabs.entries().iter().map(|e| (e.group, e.path.clone())).collect();
+        assert_eq!(order, vec![(1, p("a.rs")), (1, p("b.rs")), (1, p("d.rs")), (2, p("c.rs"))]);
+        assert!(tabs.entries()[2].active);
+        assert!(tabs.entries()[3].active);
+    }
+
+    #[test]
+    fn per_group_preview_trim_stays_scoped() {
+        // openTab's preview trim (tabs.ts:209-215) only touches the pane's own
+        // previews.
+        let mut tabs = TabsList::new();
+        tabs.open_with(OpenOptions::new(p("x.rs")).preview());
+        assert!(tabs.open_in(2, p("b.rs")));
+        assert!(tabs.entries().iter().any(|e| e.preview && e.group == 0), "group 0 keeps its preview");
+        assert!(tabs.entries().iter().any(|e| e.group == 2));
     }
 
     #[test]
@@ -1019,7 +1157,7 @@ mod tests {
         let home = TabKind::AgentHome;
         let path = home.to_path().unwrap();
         assert_eq!(TabKind::from_path(&path), Some(home));
-        assert_eq!(tab_label(&TabEntry { path, active: true, preview: false, pinned: false }), "New Task");
+        assert_eq!(tab_label(&TabEntry { path, active: true, preview: false, pinned: false, group: 0 }), "New Task");
         // Only the fixed key matches; anything else is not the home tab.
         assert_eq!(TabKind::from_path(&p("agenthome://other")), None);
     }
@@ -1116,18 +1254,20 @@ mod tests {
     #[test]
     fn tab_label_matches_the_reference_titles() {
         // File: the file name (EditorArea's tab label).
-        let file = TabEntry { path: p("src/main.rs"), active: true, preview: false, pinned: false };
+        let file = TabEntry { path: p("src/main.rs"), active: true, preview: false, pinned: false, group: 0 };
         assert_eq!(tab_label(&file), "main.rs");
         // Session: the live task title via the shell's input resolution —
         // here the synthetic path carries the task id; the store-backed
         // title chain (index.ts:195-196) resolves at the strip, plain data
         // here shows the fallbacks.
-        let session = TabEntry { path: p("agents://session/task-7"), active: true, preview: false, pinned: false };
+        let session =
+            TabEntry { path: p("agents://session/task-7"), active: true, preview: false, pinned: false, group: 0 };
         assert_eq!(tab_label(&session), "task-7");
-        let unnamed = TabEntry { path: p("agents://session/"), active: true, preview: false, pinned: false };
+        let unnamed = TabEntry { path: p("agents://session/"), active: true, preview: false, pinned: false, group: 0 };
         assert_eq!(tab_label(&unnamed), "Agent Task");
         // Timeline: `#N` (github/index.ts:351).
-        let timeline = TabEntry { path: p("github://timeline/42"), active: true, preview: false, pinned: false };
+        let timeline =
+            TabEntry { path: p("github://timeline/42"), active: true, preview: false, pinned: false, group: 0 };
         assert_eq!(tab_label(&timeline), "#42");
     }
 }

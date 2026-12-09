@@ -50,17 +50,21 @@ pub enum GroupLayoutNode {
 
 /// The layout plus the active group (TabsState minus the per-pane tab
 /// lists, model/tabs.ts:41-47). Pure data, unit-testable without an App.
+/// The maximized-in-split flag is the reference's per-pane size state
+/// (splitSizes.ts:52-57): one group grows to take the space, a second
+/// press restores the equal shares.
 #[derive(Clone, Debug)]
 pub struct GroupLayout {
     layout: GroupLayoutNode,
     active: GroupId,
+    maximized: Option<GroupId>,
 }
 
 impl GroupLayout {
     /// One group, active (initialTabsState's single-pane layout).
     pub fn single() -> Self {
         let id = next_group_id();
-        Self { layout: GroupLayoutNode::Group { id }, active: id }
+        Self { layout: GroupLayoutNode::Group { id }, active: id, maximized: None }
     }
 
     pub fn layout(&self) -> &GroupLayoutNode {
@@ -134,16 +138,45 @@ impl GroupLayout {
         let focus =
             order.get(ix.checked_sub(1).unwrap_or(usize::MAX)).copied().or_else(|| order.get(ix + 1).copied())?;
         self.active = focus;
+        // A removed maximized group has nothing to hold (splitSizes clears
+        // with the pane).
+        if self.maximized == Some(group) {
+            self.maximized = None;
+        }
         Some(focus)
     }
 
     /// Unsplit: collapse to just `keep`, active (unsplitAll, tabs.ts:527-535).
+    /// The maximized flag goes too (no split = nothing to maximize).
     pub fn unsplit_all(&mut self, keep: GroupId) {
         if !self.contains(keep) {
             return;
         }
         self.layout = GroupLayoutNode::Group { id: keep };
         self.active = keep;
+        self.maximized = None;
+    }
+
+    /// The maximized group, when one is (splitSizes.ts:52-57's maximized
+    /// state; the siblings pin at their minimum while it holds).
+    pub fn maximized(&self) -> Option<GroupId> {
+        self.maximized.filter(|id| self.contains(*id))
+    }
+
+    /// editor.maximizeInSplit (actions.ts:2081, toggleMaximizedInSplit
+    /// splitSizes.ts:52-57): the active group grows over every split around
+    /// it, or, when it already is maximized, the state clears and the layout
+    /// shares space equally again. No split: nothing to do.
+    pub fn toggle_maximize(&mut self, group: GroupId) -> bool {
+        if !self.contains(group) || !self.is_split() {
+            return false;
+        }
+        if self.maximized == Some(group) {
+            self.maximized = None;
+        } else {
+            self.maximized = Some(group);
+        }
+        true
     }
 
     /// Flips the innermost split directly holding `group` between row and
@@ -442,5 +475,48 @@ mod tests {
         let b = GroupId::new(next_group_id().as_u64());
         assert!(b.as_u64() > a.as_u64());
         assert_eq!(a.to_string(), format!("group{}", a.as_u64()));
+    }
+
+    #[test]
+    fn maximize_toggles_per_group_and_restores() {
+        // toggleMaximizedInSplit (splitSizes.ts:52-57): the active group
+        // maximizes, a second press clears it; the siblings keep their tabs
+        // and the layout tree never changes (size-only state).
+        let mut layout = layout_with(3);
+        let order = layout.group_ids();
+        assert_eq!(layout.maximized(), None);
+        assert!(layout.toggle_maximize(order[1]));
+        assert_eq!(layout.maximized(), Some(order[1]));
+        assert_eq!(layout.group_ids(), order, "sizes only, the tree is untouched");
+        // A different group switches the flag.
+        assert!(layout.toggle_maximize(order[2]));
+        assert_eq!(layout.maximized(), Some(order[2]));
+        assert!(layout.toggle_maximize(order[2]));
+        assert_eq!(layout.maximized(), None, "second press restores");
+    }
+
+    #[test]
+    fn maximize_without_a_split_is_a_no_op() {
+        let mut layout = GroupLayout::single();
+        let only = layout.active();
+        assert!(!layout.toggle_maximize(only));
+        assert_eq!(layout.maximized(), None);
+        let mut layout = layout_with(2);
+        assert!(!layout.toggle_maximize(GroupId::new(999)), "unknown group rejected");
+    }
+
+    #[test]
+    fn unsplit_and_remove_clear_the_maximized_flag() {
+        let mut layout = layout_with(3);
+        let order = layout.group_ids();
+        assert!(layout.toggle_maximize(order[1]));
+        layout.unsplit_all(order[1]);
+        assert_eq!(layout.maximized(), None, "no split = nothing to maximize");
+
+        let mut layout = layout_with(3);
+        let order = layout.group_ids();
+        assert!(layout.toggle_maximize(order[0]));
+        layout.remove_group(order[0]);
+        assert_eq!(layout.maximized(), None, "the removed group's flag goes with it");
     }
 }
