@@ -1478,6 +1478,7 @@ impl ProjectTree {
                 "Upload to Default Server",
                 "Download from Default Server",
                 "Sync with Deployed…",
+                "Sync with Deployed to Default Server",
                 "Compare with Deployed Version",
                 "Delete from Server",
                 "Browse Remote Host",
@@ -1778,6 +1779,10 @@ impl ProjectTree {
             )
             .item(PopupMenuItem::new(tx("Sync with Deployed…")).on_click(run_id("deployment.syncWith")))
             .item(
+                PopupMenuItem::new(tx("Sync with Deployed to Default Server"))
+                    .on_click(run_id("deployment.syncWithDefault")),
+            )
+            .item(
                 PopupMenuItem::new(tx("Compare with Deployed Version"))
                     .on_click(run_id("deployment.compareWithDefault")),
             )
@@ -1887,6 +1892,7 @@ impl ProjectTree {
             "Upload to Default Server",
             "Download from Default Server",
             "Sync with Deployed…",
+            "Sync with Deployed to Default Server",
             "Compare with Deployed Version",
             "Delete from Server",
             "Browse Remote Host",

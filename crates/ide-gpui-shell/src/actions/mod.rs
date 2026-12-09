@@ -1435,6 +1435,9 @@ pub enum ShellAction {
     /// deployment.syncWith (actions.tsx:636): pick a covering server,
     /// open the Sync dialog on the selection.
     DeploymentSyncWith,
+    /// deployment.syncWithDefault (actions.tsx:649): open the Sync dialog
+    /// on the selection against the default server.
+    DeploymentSyncWithDefault,
     /// deployment.compareWithDefault (actions.tsx:618): the single
     /// selection's deployed counterpart check.
     DeploymentCompareWithDefault,
@@ -6354,10 +6357,26 @@ fn install_database(cx: &App) {
         ("db.openConsole", "Query Console"),
         ("db.queryWorkspace", "Query Workspace"),
         ("db.queryHistory", "Browse Query History"),
-        ("db.newDataSource", "New Data Source…"),
     ] {
         register(cx, hidden_spec_when(id, title, "projectOpen"));
     }
+    // db.newDataSource (index.ts:407, not hidden in TS, when
+    // projectOpen): the port's New menu opens the source dialog directly
+    // on the Database pane (open_new_menu, tree.rs), but the action drain
+    // cannot reach the pane's dialog surface, so the row registers visible
+    // yet inert — the id resolves and the palette shows it, the
+    // datasource-creation surface (openSourceDialog, store.ts) has no
+    // shell action path yet.
+    register(
+        cx,
+        ActionSpec {
+            id: "db.newDataSource".into(),
+            title: "New Data Source…".into(),
+            when: Some("projectOpen".into()),
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
+    );
     for (id, title) in
         [("db.disconnect", "Deactivate"), ("db.new", "New…"), ("db.pluginConnect", "Connect Plugin Data Source")]
     {
@@ -7122,10 +7141,12 @@ fn install_app_chrome(cx: &App) {
     // host (ide_host::ops::deploy); the shell drains the variants in
     // main.rs (coverage check, transfer, sync dialog, settings). The
     // menubar also carries the raw deployment.browseRemoteHost id, whose
-    // drain (run_build_tool_action) opens the Remote Host tool window;
-    // the hidden Remote-Host-only rows (uploadLocalInto, uploadFiles,
-    // uploadFolder, downloadRemoteInto) have no caller surface in the
-    // port.
+    // drain (run_build_tool_action) opens the Remote Host tool window.
+    // The hidden Remote-Host-only rows (uploadLocalInto, uploadFiles,
+    // uploadFolder, downloadRemoteInto, syncWithLocal) take arg payloads
+    // from RemoteHostView's menu; the shell surfaces them through the
+    // pane's RemoteHostEvent drain instead, so the ids below register
+    // inert — no arg-caller surface exists in the port.
     for (id, title, action) in [
         (
             "deployment.browseRemoteHost",
@@ -7137,6 +7158,7 @@ fn install_app_chrome(cx: &App) {
         ("deployment.downloadFromDefault", "Download from Default Server", ShellAction::DeploymentDownloadFromDefault),
         ("deployment.downloadFrom", "Download from…", ShellAction::DeploymentDownloadFrom),
         ("deployment.syncWith", "Sync with Deployed…", ShellAction::DeploymentSyncWith),
+        ("deployment.syncWithDefault", "Sync with Deployed to Default Server", ShellAction::DeploymentSyncWithDefault),
         ("deployment.compareWithDefault", "Compare with Deployed Version", ShellAction::DeploymentCompareWithDefault),
         ("deployment.compareWith", "Compare with Deployed Version on…", ShellAction::DeploymentCompareWith),
         ("deployment.deleteFromServer", "Delete from Server", ShellAction::DeploymentDeleteFromServer),
@@ -7146,6 +7168,32 @@ fn install_app_chrome(cx: &App) {
     ] {
         register(cx, hidden_spec_gated_action(id, title, "projectOpen", "projectOpen", action));
     }
+    // The hidden Remote-Host-rows (actions.tsx:527-567, 594-601) carry
+    // {server, path(s), target} args only RemoteHostView's menu supplies;
+    // the shell's pane emits RemoteHostEvent for each instead (drained in
+    // main.rs), so the ids register inert — the port has no arg-caller
+    // surface for them.
+    register(cx, hidden_spec("deployment.uploadLocalInto", "Upload Local Files Into Remote Folder"));
+    register(cx, hidden_spec("deployment.uploadFiles", "Upload Files…"));
+    register(cx, hidden_spec("deployment.syncWithLocal", "Sync with Local…"));
+    register(cx, hidden_spec("deployment.uploadFolder", "Upload Folder…"));
+    register(cx, hidden_spec("deployment.downloadRemoteInto", "Download Remote Files Into Folder"));
+    // deployment.dialogs (index.ts:86, overlay): the TS mounts its
+    // SecretDialog + SyncDialog host component. The shell mounts each
+    // dialog itself (deploy_open_sync_dialog, the deployment secret
+    // prompt), no host component exists to toggle — registered inert,
+    // the gap stated here.
+    register(
+        cx,
+        ActionSpec {
+            id: "deployment.dialogs".into(),
+            title: "Deployment Dialogs".into(),
+            category: Some("Deployment".into()),
+            hidden: true,
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
+    );
 
     // github.* (github/index.ts:147-177): the port's GitHub surface is
     // the Pull Requests pane; no gist/share/actions surfaces.
@@ -7879,8 +7927,25 @@ fn install_f1_registry(cx: &App) {
     // action's target is the active editor's path and the port does not
     // route editor paths through the ActionContext yet, so the run stays
     // inert; the shell's own browser surfaces (Open In menu) call
-    // `open_in_browser` directly. No preview surface: web.togglePreview
-    // stays unregistered for now (a later slice).
+    // `open_in_browser` directly. No preview surface yet: the port's
+    // web.rs has no built-in preview pane beside the editor (the TS
+    // previewTab/togglePreview split, WebEditor.tsx), so web.togglePreview
+    // registers visible yet inert until that slice — the id and the
+    // palette row exist, nothing runs.
+    register(
+        cx,
+        ActionSpec {
+            id: "web.togglePreview".into(),
+            title: "Built-in Preview".into(),
+            description: Some("Show the HTML file rendered beside the editor".into()),
+            category: Some("View".into()),
+            icon: Some("eye".into()),
+            when: Some("textEditorActive && editorLangId == html".into()),
+            keywords: vec!["browser".into(), "html".into(), "preview".into(), "live".into()],
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
+    );
     register(
         cx,
         hidden_spec_gated(

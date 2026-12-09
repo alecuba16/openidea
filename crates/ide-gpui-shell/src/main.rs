@@ -1940,26 +1940,8 @@ impl Shell {
         cx.subscribe_in(
             &remote_host_pane,
             window,
-            |_shell, _, event: &ide_gpui_shell::deployment::RemoteHostEvent, window, cx| match event {
-                ide_gpui_shell::deployment::RemoteHostEvent::OpenRemote { connection, path } => {
-                    let host = ipc::host(cx).clone();
-                    let runtime = host.runtime.clone();
-                    let connection = connection.clone();
-                    let path = path.clone();
-                    let fetch = cx.spawn_in(window, async move |this, cx| {
-                        let host = host;
-                        let local = runtime
-                            .spawn(async move { ide_host::ops::deploy::remote_open(&host, connection, path).await })
-                            .await
-                            .unwrap_or_else(|_| Err(ide_core::IdeError::internal("remote open join failed")));
-                        if let Ok(local) = local {
-                            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
-                                shell.open_editor(local.0, window, cx);
-                            });
-                        }
-                    });
-                    fetch.detach();
-                }
+            |shell, _, event: &ide_gpui_shell::deployment::RemoteHostEvent, window, cx| {
+                shell.drain_remote_host_event(event, window, cx);
             },
         )
         .detach();
@@ -8103,6 +8085,393 @@ impl Shell {
                 cx.notify();
             }
         }
+    }
+
+    /// The Remote Host pane's events: the open, upload, download and
+    /// sync-with-local rows (RemoteHostView.tsx menuFor + toolbar).
+    fn drain_remote_host_event(
+        &mut self,
+        event: &ide_gpui_shell::deployment::RemoteHostEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::deployment::RemoteHostEvent;
+        match event {
+            RemoteHostEvent::OpenRemote { connection, path } => {
+                let host = ipc::host(cx).clone();
+                let runtime = host.runtime.clone();
+                let connection = connection.clone();
+                let path = path.clone();
+                let fetch = cx.spawn_in(window, async move |this, cx| {
+                    let local = runtime
+                        .spawn(async move { ide_host::ops::deploy::remote_open(&host, connection, path).await })
+                        .await
+                        .unwrap_or_else(|_| Err(ide_core::IdeError::internal("remote open join failed")));
+                    if let Ok(local) = local {
+                        let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                            shell.open_editor(local.0, window, cx);
+                        });
+                    }
+                });
+                fetch.detach();
+            }
+            // syncWithLocal (remoteHost.ts:230): the local path the
+            // mapping gives, then the same Sync dialog openSync runs.
+            RemoteHostEvent::SyncWithLocal { server, path } => {
+                self.deploy_sync_with_local(server.clone(), path.clone(), window, cx);
+            }
+            // uploadFiles (remoteHost.ts:329 chooseUploadFiles): pick
+            // local files, then the uploadLocalInto flow.
+            RemoteHostEvent::UploadFiles { server, target } => {
+                let (server, target) = (server.clone(), target.clone());
+                let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: true,
+                    prompt: None,
+                });
+                let run = cx.spawn_in(window, async move |this, cx| {
+                    let Ok(Ok(Some(picked))) = receiver.await else { return };
+                    let paths: Vec<std::path::PathBuf> = picked.into_iter().map(|p| p.to_path_buf()).collect();
+                    if paths.is_empty() {
+                        return;
+                    }
+                    let _ = this.update_in(cx, move |shell: &mut Shell, window, cx| {
+                        shell.deploy_upload_into(server, target, paths, window, cx);
+                    });
+                });
+                run.detach();
+            }
+            // uploadFolder (remoteHost.ts:334 chooseUploadFolder): one
+            // picked folder through the same flow.
+            RemoteHostEvent::UploadFolder { server, target } => {
+                let (server, target) = (server.clone(), target.clone());
+                let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: None,
+                });
+                let run = cx.spawn_in(window, async move |this, cx| {
+                    let Ok(Ok(Some(picked))) = receiver.await else { return };
+                    let Some(path) = picked.into_iter().next() else { return };
+                    let path = path.to_path_buf();
+                    let _ = this.update_in(cx, move |shell: &mut Shell, window, cx| {
+                        shell.deploy_upload_into(server, target, vec![path], window, cx);
+                    });
+                });
+                run.detach();
+            }
+            // downloadTo (remoteHost.ts:240): the entries into a picked
+            // local folder, each under its own name, over the host's
+            // remote_download_into.
+            RemoteHostEvent::DownloadInto { server, paths } => {
+                let (server, paths) = (server.clone(), paths.clone());
+                let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: None,
+                });
+                let run = cx.spawn_in(window, async move |this, cx| {
+                    let Ok(Ok(Some(picked))) = receiver.await else { return };
+                    let Some(picked) = picked.into_iter().next() else { return };
+                    let target = ide_core::IpcPath::from(picked.to_path_buf());
+                    let _ = this.update_in(cx, move |shell: &mut Shell, window, cx| {
+                        shell.deploy_download_into(server, paths, target, window, cx);
+                    });
+                });
+                run.detach();
+            }
+        }
+    }
+
+    /// syncWithLocal (remoteHost.ts:230-244): resolve the remote path's
+    /// local mapping (the server root's resolved mappings, longest
+    /// deployment prefix), then open the Sync dialog on the local path.
+    /// Unmapped warns, like the TS.
+    fn deploy_sync_with_local(&mut self, server: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let probe = cx.spawn_in(window, async move |this, cx| {
+            let inner = host.clone();
+            let server_id = server.clone();
+            let root = runtime
+                .spawn(async move {
+                    ide_host::ops::deploy::deploy_server_root(WindowRegistry::MAIN, &inner, server_id).await
+                })
+                .await;
+            let root: Result<ide_remote::service::DeploymentRoot, String> =
+                root.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let local = root.ok().and_then(|root| local_for_remote(&root.mappings, &path));
+            let _ = this.update_in(cx, move |shell: &mut Shell, window, cx| match local {
+                Some(local) => {
+                    let local = std::path::PathBuf::from(local);
+                    shell.deploy_open_sync_dialog(vec![server], vec![local], window, cx)
+                }
+                None => {
+                    let title = i18n::text_catalogs(cx).tx("Not mapped to a project path", &[]).to_string();
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Warning, &title, Some(path));
+                    shell.refresh_notifications(cx);
+                }
+            });
+        });
+        self._deploy_task = Some(probe);
+    }
+
+    /// uploadLocalInto (remoteHost.ts:278-326): count same-named entries
+    /// in the target folder, confirm the replace, then the host's
+    /// remote_upload_into and the pane's folder refresh.
+    fn deploy_upload_into(
+        &mut self,
+        server: String,
+        target: String,
+        paths: Vec<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let connection = {
+            let Some(pane) = self.remote_host.clone() else { return };
+            let Some(connection) = pane.read(cx).connections().get(&server).cloned() else { return };
+            connection
+        };
+        let probe = cx.spawn_in(window, async move |this, cx| {
+            let inner = host.clone();
+            let list_target = target.clone();
+            let entries = runtime
+                .spawn(async move {
+                    ide_host::ops::deploy::remote_list(&inner, connection.clone(), list_target.clone()).await
+                })
+                .await;
+            let entries: Result<Vec<ide_ssh::RemoteEntry>, String> =
+                entries.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = this.update_in(cx, move |shell: &mut Shell, window, cx| match entries {
+                Ok(entries) => {
+                    let names: Vec<String> = paths
+                        .iter()
+                        .map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                        .collect();
+                    let count = entries.iter().filter(|e| names.iter().any(|n| n == &e.name)).count();
+                    shell.deploy_upload_into_confirmed(server, target, paths, count, window, cx);
+                }
+                Err(e) => {
+                    let title = i18n::text_catalogs(cx).tx("Cannot upload files", &[]).to_string();
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e));
+                    shell.refresh_notifications(cx);
+                }
+            });
+        });
+        self._deploy_task = Some(probe);
+    }
+
+    /// The confirm half of uploadLocalInto (remoteHost.ts:297-303):
+    /// the Replace prompt on collisions, else straight to the transfer.
+    fn deploy_upload_into_confirmed(
+        &mut self,
+        server: String,
+        target: String,
+        paths: Vec<std::path::PathBuf>,
+        existing: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if existing == 0 {
+            self.deploy_upload_into_run(server, target, paths, false, window, cx);
+            return;
+        }
+        let tx = i18n::text_catalogs(cx);
+        let message = if existing == 1 {
+            tx.tx(
+                "An item with the same name already exists in {path}. Replace files and merge folders?",
+                &[("path", &target)],
+            )
+            .to_string()
+        } else {
+            tx.tx(
+                "{count} items already exist in {path}. Replace files and merge folders?",
+                &[("count", &existing.to_string()), ("path", &target)],
+            )
+            .to_string()
+        };
+        let spec = ide_gpui_shell::overlays::prompt::PromptSpec::confirm(
+            tx.tx("Replace Existing Files?", &[]).to_string(),
+            message,
+        )
+        .with_ok_label(tx.tx("Replace", &[]).to_string());
+        self.open_prompt(
+            spec,
+            move |shell, _result, window, cx| {
+                shell.deploy_upload_into_run(server, target, paths, true, window, cx);
+            },
+            move |shell, window, cx| {
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The transfer half of uploadLocalInto (remoteHost.ts:304-326):
+    /// remote_upload_into on the host, then the pane's folder refresh.
+    fn deploy_upload_into_run(
+        &mut self,
+        server: String,
+        target: String,
+        paths: Vec<std::path::PathBuf>,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let connection = {
+            let Some(pane) = self.remote_host.clone() else { return };
+            let Some(connection) = pane.read(cx).connections().get(&server).cloned() else { return };
+            connection
+        };
+        let request = ide_core::RequestId::next();
+        let label = target.clone();
+        let run = cx.spawn_in(window, async move |this, cx| {
+            let inner = host.clone();
+            let for_transfer = paths.clone();
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::deploy::remote_upload_into(
+                        WindowRegistry::MAIN,
+                        &inner,
+                        connection,
+                        for_transfer.into_iter().map(ide_core::IpcPath::from).collect(),
+                        target,
+                        replace,
+                        request,
+                    )
+                    .await
+                })
+                .await;
+            let result: Result<ide_remote::deploy::TransferReport, String> =
+                result.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = this.update_in(cx, move |shell: &mut Shell, _window, cx| {
+                let tx = i18n::text_catalogs(cx);
+                match result {
+                    Ok(report) => {
+                        let failed = !report.errors.is_empty();
+                        let level = if failed {
+                            if report.files > 0 { NotificationLevel::Warning } else { NotificationLevel::Error }
+                        } else {
+                            NotificationLevel::Info
+                        };
+                        let key = if failed {
+                            "Upload to {server} finished with errors"
+                        } else {
+                            "Uploaded {n} files to {server}"
+                        };
+                        let title = tx.tx(key, &[("n", &report.files.to_string()), ("server", &label)]).to_string();
+                        let body = if report.errors.is_empty() && report.skipped == 0 {
+                            None
+                        } else {
+                            Some(
+                                report
+                                    .errors
+                                    .iter()
+                                    .map(|e| format!("{}: {}", e.path, e.message))
+                                    .collect::<Vec<_>>()
+                                    .join("\n"),
+                            )
+                        };
+                        ide_gpui_shell::notifications::notify(level, &title, body);
+                        if let Some(pane) = shell.remote_host.clone() {
+                            pane.update(cx, |pane, cx| pane.reload(cx));
+                        }
+                    }
+                    Err(e) => {
+                        let title = tx.tx("Cannot upload files", &[]).to_string();
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e));
+                    }
+                }
+                shell.refresh_notifications(cx);
+            });
+        });
+        run.detach();
+    }
+
+    /// downloadTo's transfer half (remoteHost.ts:258): the entries into
+    /// the local folder over the host's remote_download_into.
+    fn deploy_download_into(
+        &mut self,
+        server: String,
+        paths: Vec<String>,
+        target: ide_core::IpcPath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let connection = {
+            let Some(pane) = self.remote_host.clone() else { return };
+            let Some(connection) = pane.read(cx).connections().get(&server).cloned() else { return };
+            connection
+        };
+        let request = ide_core::RequestId::next();
+        let label = server.clone();
+        let run = cx.spawn_in(window, async move |this, cx| {
+            let inner = host.clone();
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::deploy::remote_download_into(
+                        WindowRegistry::MAIN,
+                        &inner,
+                        connection,
+                        paths,
+                        target,
+                        request,
+                    )
+                    .await
+                })
+                .await;
+            let result: Result<ide_remote::deploy::TransferReport, String> =
+                result.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = this.update_in(cx, move |shell: &mut Shell, _window, cx| {
+                let tx = i18n::text_catalogs(cx);
+                match result {
+                    Ok(report) => {
+                        let failed = !report.errors.is_empty();
+                        let level = if failed {
+                            if report.files > 0 { NotificationLevel::Warning } else { NotificationLevel::Error }
+                        } else {
+                            NotificationLevel::Info
+                        };
+                        let key = if failed {
+                            "Download from {server} finished with errors"
+                        } else {
+                            "Downloaded {n} files from {server}"
+                        };
+                        let title = tx.tx(key, &[("n", &report.files.to_string()), ("server", &label)]).to_string();
+                        let body = if report.errors.is_empty() && report.skipped == 0 {
+                            None
+                        } else {
+                            Some(
+                                report
+                                    .errors
+                                    .iter()
+                                    .map(|e| format!("{}: {}", e.path, e.message))
+                                    .collect::<Vec<_>>()
+                                    .join("\n"),
+                            )
+                        };
+                        ide_gpui_shell::notifications::notify(level, &title, body);
+                    }
+                    Err(e) => {
+                        let title = tx.tx("Cannot download from {server}", &[("server", &label)]).to_string();
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e));
+                    }
+                }
+                shell.refresh_notifications(cx);
+            });
+        });
+        run.detach();
     }
 
     /// compareFile (actions.tsx:282-322): the single selection's
@@ -22739,6 +23108,36 @@ fn java_reference_of(cx: &App, path: &Path) -> Option<String> {
     java_reference(&package_root, path, is_dir)
 }
 
+/// localPathForRemote (model.ts:270-282): the local path of a remote
+/// one over the resolved mappings, longest deployment prefix, `.`/`..`
+/// segments rejected, `/` deployments matching everything under root.
+fn local_for_remote(mappings: &[ide_remote::mapping::ResolvedMapping], remote: &str) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    for m in mappings {
+        let deployed = m.deployment.trim_end_matches('/');
+        let within = if remote == m.deployment || (m.deployment == "/" && remote.starts_with('/')) {
+            m.deployment.clone()
+        } else if remote.starts_with(&format!("{}/", deployed)) {
+            format!("{}/", deployed)
+        } else {
+            continue;
+        };
+        if let Some((len, _)) = &best {
+            if *len >= m.deployment.len() {
+                continue;
+            }
+        }
+        let rest = remote[within.len()..].trim_start_matches('/');
+        if rest.split('/').any(|part| part == "." || part == "..") {
+            return None;
+        }
+        let local =
+            if rest.is_empty() { m.local.display().to_string() } else { format!("{}/{}", m.local.display(), rest) };
+        best = Some((m.deployment.len(), local));
+    }
+    best.map(|(_, local)| local)
+}
+
 /// `user@host:port` with what is known (the name when the host is empty)
 /// (`sshLabel`, remoteSettings.ts:275).
 fn ssh_config_label(c: &ide_core::remote_settings::SshConfiguration) -> String {
@@ -25982,6 +26381,7 @@ impl Shell {
                 self.deploy_transfer(DeployDirection::Download, DeployServerChoice::Ask, window, cx)
             }
             A::DeploymentSyncWith => self.deploy_open_sync(DeployServerChoice::Ask, window, cx),
+            A::DeploymentSyncWithDefault => self.deploy_open_sync(DeployServerChoice::Default, window, cx),
             A::DeploymentCompareWithDefault | A::DeploymentCompareWith => {
                 self.deploy_compare(window, cx);
             }
