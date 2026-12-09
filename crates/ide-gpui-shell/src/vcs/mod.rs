@@ -14,6 +14,7 @@ pub mod changelists;
 pub mod clone;
 pub mod commit;
 pub mod compare;
+pub mod file_revision_chooser;
 pub mod git_extras;
 pub mod merge;
 pub mod operations;
