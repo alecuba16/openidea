@@ -120,6 +120,7 @@ use ide_workspace::settings::SettingsScope;
 /// impls.
 #[path = "history/logdepth_shell.rs"]
 mod logdepth_shell;
+use ide_gpui_shell::dotnet_ef;
 use ide_host::plugins::{FileSecretStore, HostWorkspace, OFFICIAL_MARKET_INDEX, PluginEvent, PluginHostConfig};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -6070,6 +6071,17 @@ impl Shell {
                 }
                 self.dotnet_manage_user_secrets(file, window, cx);
             }
+            // The EF Core rows (dotnet/index.ts:195-201, EF_ACTIONS at
+            // :54-59, ef.ts runEf -> flow): one EF flow at a time; the
+            // chain (name prompt, tool check, project model, DbContext
+            // pick, the Build window run) lives in dotnet_ef_flow.
+            "ef.add" | "ef.remove" | "ef.list" | "ef.update" => {
+                let command = arm.trim_start_matches("ef.").to_owned();
+                if let Some(host) = ide_gpui::platform::ipc::try_host(cx) {
+                    ide_gpui_shell::editor::save_all::sweep_dirty_docs(&host);
+                }
+                self.dotnet_ef_flow(command, dotnet_target, window, cx);
+            }
             "audit" => self.build_tool_notice("dotnet.audit", window, cx),
             "packages" => self.build_tool_notice("dotnet.packages", window, cx),
             "checkUpdates" => self.build_tool_notice("dotnet.checkUpdates", window, cx),
@@ -6233,6 +6245,519 @@ impl Shell {
             Some(error.trim().to_owned()),
         );
         self.refresh_notifications(cx);
+    }
+
+    /// The EF Core flows (ef.ts runEf -> flow, dotnet/index.ts:195-201):
+    /// one flow at a time, on the focused .NET project. The chain: the
+    /// migration-name prompt of Add, `dotnet ef --version` (the
+    /// dotnet-ef restore/install offer when it fails), the .NET projects
+    /// the solution or folder lists, the startup-project pick, the
+    /// DbContext query, then the command in the Build window over the
+    /// host's build_dotnet_ef.
+    fn dotnet_ef_flow(
+        &mut self,
+        command: String,
+        dotnet_target: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::overlays::prompt::PromptSpec;
+        let Some(project) = dotnet_target.filter(|p| {
+            let lower = p.to_string_lossy().to_ascii_lowercase();
+            lower.ends_with(".csproj") || lower.ends_with(".fsproj") || lower.ends_with(".vbproj")
+        }) else {
+            self.build_tool_notice("dotnet: no .NET project or solution in focus", window, cx);
+            return;
+        };
+        let tx = i18n::text_catalogs(cx);
+        // ef.ts:154-165: Add asks for the migration name first; the
+        // prompt dialog's non-empty guard stands in for TS's validate
+        // (the identifier check runs on the picked value too).
+        if command == "add" {
+            let spec = PromptSpec::text(
+                tx.tx("Add Migration", &[]).to_string(),
+                Some(tx.tx("Migration name:", &[]).to_string()),
+                String::new(),
+            )
+            .with_ok_label(tx.tx("Add Migration", &[]).to_string());
+            let command_for_prompt = command.clone();
+            let project_for_prompt = project.clone();
+            self.open_prompt(
+                spec,
+                move |shell, result, window, cx| {
+                    let name = result.value.trim().to_string();
+                    // migrationNameError (ef.ts:54): EF names the class
+                    // after the migration, so it has to be an identifier.
+                    if !dotnet_ef::migration_name_valid(&name) {
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Error,
+                            &i18n::text_catalogs(cx).tx("Use letters, digits and underscores", &[]),
+                            None,
+                        );
+                        shell.refresh_notifications(cx);
+                        return;
+                    }
+                    shell.dotnet_ef_chain(
+                        dotnet_ef::EfInput {
+                            command: command_for_prompt,
+                            project: project_for_prompt,
+                            value: name,
+                            startup: String::new(),
+                            framework: String::new(),
+                            context: String::new(),
+                            args: Vec::new(),
+                        },
+                        window,
+                        cx,
+                    );
+                },
+                |_, _, _| {},
+                window,
+                cx,
+            );
+            return;
+        }
+        self.dotnet_ef_chain(
+            dotnet_ef::EfInput {
+                command,
+                project,
+                value: String::new(),
+                startup: String::new(),
+                framework: String::new(),
+                context: String::new(),
+                args: Vec::new(),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The EF chain past the prompts (ef.ts flow from the name on): the
+    /// tool check and the project read run off the UI thread, then the
+    /// picks and the Build window run continue on the shell.
+    fn dotnet_ef_chain(&mut self, input: dotnet_ef::EfInput, window: &mut Window, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let cwd = input.project.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| input.project.clone());
+        let has_tool = runtime.spawn_blocking({
+            let cwd = cwd.clone();
+            move || dotnet_run(&["ef", "--version"], &cwd)
+        });
+        let read_projects = runtime.spawn_blocking({
+            let cwd = cwd.clone();
+            move || dotnet_ef::read_dotnet_projects(&cwd)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            // hasTool (ef.ts:131-139): the version check classifies a
+            // restore or install problem and offers it.
+            let tool = match has_tool.await {
+                Ok(Ok(_)) => true,
+                Ok(Err(error)) => {
+                    let problem = dotnet_ef::ef_tool_problem(&error).unwrap_or("");
+                    let _ = this.update_in(cx, |shell, _window, cx| {
+                        let t = i18n::text_catalogs(cx);
+                        match problem {
+                            "restore" | "install" => shell.dotnet_ef_offer_tool(problem, &cwd, cx),
+                            _ => {
+                                ide_gpui_shell::notifications::notify(
+                                    NotificationLevel::Error,
+                                    &t.tx("Could not run dotnet ef", &[]),
+                                    Some(error.trim().to_owned()),
+                                );
+                                shell.refresh_notifications(cx);
+                            }
+                        }
+                    });
+                    return;
+                }
+                Err(e) => {
+                    let _ = this.update_in(cx, |shell, _window, cx| {
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Error,
+                            &i18n::text_catalogs(cx).tx("Could not run dotnet ef", &[]),
+                            Some(e.to_string()),
+                        );
+                        shell.refresh_notifications(cx);
+                    });
+                    return;
+                }
+            };
+            if !tool {
+                return;
+            }
+            // ensureDotnetModel (store.ts): the projects the flow picks
+            // from. A read failure leaves the flow on the focused
+            // project, the model's own fallback.
+            let projects = read_projects.await.map(|p| p.unwrap_or_default()).unwrap_or_default();
+            let _ = this.update_in(cx, |shell, window, cx| {
+                shell.dotnet_ef_startup(input, projects, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// offerTool (ef.ts:113-128): the restore/install notification with
+    /// the command's action, run through the pending-actions drain.
+    fn dotnet_ef_offer_tool(&mut self, problem: &'static str, cwd: &Path, cx: &mut Context<Self>) {
+        let t = i18n::text_catalogs(cx);
+        let (args, title): (&[&str], _) = if problem == "restore" {
+            (&["tool", "restore"], t.tx("dotnet-ef is not restored", &[]))
+        } else {
+            (&["tool", "install", "--global", "dotnet-ef"], t.tx("dotnet-ef is not installed", &[]))
+        };
+        let command = format!("dotnet {}", args.join(" "));
+        let body = t.tx("Run {command} to use EF Core migrations.", &[("command", &command)]).to_string();
+        let label = if problem == "restore" { t.tx("Restore Tools", &[]) } else { t.tx("Install", &[]) };
+        let cwd = cwd.to_path_buf();
+        let install = dotnet_ef::EfInstall { args: args.iter().map(|s| (*s).to_owned()).collect(), cwd };
+        let install = std::sync::Arc::new(install);
+        let action = std::sync::Arc::new(ide_gpui_shell::notifications::NotificationAction {
+            label: label.to_string(),
+            run: std::sync::Arc::new(move || {
+                ide_gpui_shell::actions::push(ide_gpui_shell::actions::ShellAction::EfInstall((*install).clone()))
+            }),
+        });
+        ide_gpui_shell::notifications::notify_grouped(
+            NotificationLevel::Warning,
+            &title.to_string(),
+            Some(body),
+            vec![action],
+            "tools",
+            true,
+        );
+        self.refresh_notifications(cx);
+    }
+
+    /// The startup-project pick (ef.ts:167-186): the candidates the model
+    /// reaches (the focused project when there are none), the framework
+    /// pick when one targets several, then the DbContext query.
+    fn dotnet_ef_startup(
+        &mut self,
+        mut input: dotnet_ef::EfInput,
+        projects: Vec<dotnet_ef::EfProject>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::overlays::prompt::PromptSpec;
+        let t = i18n::text_catalogs(cx);
+        let candidates = dotnet_ef::startup_projects(&input.project.to_string_lossy(), &projects);
+        // Without an application referencing it, the project runs its
+        // own migrations (ef.ts:169).
+        let startup = if candidates.len() > 1 {
+            let options = candidates.iter().map(|p| dotnet_ef::ef_file_name(p)).collect::<Vec<_>>();
+            let candidates = candidates.clone();
+            let input = input.clone();
+            let projects_for_pick = projects.clone();
+            let spec =
+                PromptSpec::choose_many(t.tx("Select Startup Project", &[]).to_string(), options, Vec::new(), None);
+            self.open_prompt(
+                spec,
+                move |shell, result, window, cx| {
+                    let Some(picked) = dotnet_ef::split_pick(&result.value).first().cloned() else {
+                        return;
+                    };
+                    let Some(path) = candidates.iter().find(|p| dotnet_ef::ef_file_name(p) == picked) else {
+                        return;
+                    };
+                    let mut input = input.clone();
+                    input.startup = path.clone();
+                    shell.dotnet_ef_framework(input, projects_for_pick, window, cx);
+                },
+                |_, _, _| {},
+                window,
+                cx,
+            );
+            return;
+        } else {
+            candidates.first().cloned().unwrap_or_else(|| input.project.to_string_lossy().into_owned())
+        };
+        input.startup = startup;
+        self.dotnet_ef_framework(input, projects, window, cx);
+    }
+
+    /// The framework pick (ef.ts:176-186): `dotnet ef` needs one named
+    /// when either project targets several; then the DbContext query.
+    fn dotnet_ef_framework(
+        &mut self,
+        mut input: dotnet_ef::EfInput,
+        projects: Vec<dotnet_ef::EfProject>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::overlays::prompt::PromptSpec;
+        let t = i18n::text_catalogs(cx);
+        let frameworks_of = |path: &str| -> Vec<String> {
+            projects.iter().find(|p| p.path == path).map(|p| p.frameworks.clone()).unwrap_or_default()
+        };
+        let startup_frameworks = frameworks_of(&input.startup);
+        let project_frameworks = frameworks_of(&input.project.to_string_lossy());
+        // `dotnet ef` needs one named when either project targets several.
+        if startup_frameworks.len() > 1 {
+            let options = startup_frameworks.clone();
+            let input = input.clone();
+            let spec =
+                PromptSpec::choose_many(t.tx("Select Target Framework", &[]).to_string(), options, Vec::new(), None);
+            self.open_prompt(
+                spec,
+                move |shell, result, window, cx| {
+                    let Some(framework) = dotnet_ef::split_pick(&result.value).first().cloned() else {
+                        return;
+                    };
+                    let mut input = input.clone();
+                    input.framework = framework;
+                    shell.dotnet_ef_contexts(input, window, cx);
+                },
+                |_, _, _| {},
+                window,
+                cx,
+            );
+            return;
+        } else if project_frameworks.len() > 1 {
+            input.framework = startup_frameworks.first().cloned().unwrap_or_default();
+        }
+        self.dotnet_ef_contexts(input, window, cx);
+    }
+
+    /// The DbContext query and pick (ef.ts:192-231): `dotnet ef
+    /// dbcontext list --json` after a restore, then the pick, then the
+    /// command's own tail (Update's migration pick, Remove's confirm).
+    fn dotnet_ef_contexts(&mut self, input: dotnet_ef::EfInput, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::prompt::PromptSpec;
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let cwd = input.project.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| input.project.clone());
+        let query = dotnet_ef::ef_query_args(&input);
+        let query_input = input.clone();
+        let keep_input = input.clone();
+        let contexts = runtime.spawn_blocking(move || {
+            // `dotnet ef` cannot even read a project that was never
+            // restored (ef.ts:203-208).
+            let _ = dotnet_run(&["restore", &query_input.startup], &cwd)?;
+            let output = dotnet_run(
+                &[
+                    "ef",
+                    "dbcontext",
+                    "list",
+                    "--project",
+                    &query_input.project.to_string_lossy(),
+                    "--startup-project",
+                    &query_input.startup,
+                    "--json",
+                    "--prefix-output",
+                ],
+                &cwd,
+            )?;
+            let data = dotnet_ef::ef_data(&output);
+            Ok::<_, String>(data)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let query_input = keep_input;
+            let contexts = match contexts.await {
+                Ok(Ok(Some(payload))) => dotnet_ef::ef_contexts(&payload),
+                // The same command in the Build window shows the compile
+                // errors, or EF's own message (ef.ts:210-213).
+                Ok(Ok(None)) => Vec::new(),
+                Ok(Err(_)) => {
+                    let _ = this.update_in(cx, |shell, window, cx| {
+                        let input = query_input.clone();
+                        let mut input = input;
+                        input.args = vec!["dbcontext".into(), "list".into()];
+                        shell.dotnet_ef_run(input, window, cx);
+                    });
+                    return;
+                }
+                Err(e) => {
+                    let _ = this.update_in(cx, |shell, _window, cx| {
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Error,
+                            &i18n::text_catalogs(cx).tx("Could not run dotnet ef", &[]),
+                            Some(e.to_string()),
+                        );
+                        shell.refresh_notifications(cx);
+                    });
+                    return;
+                }
+            };
+            if contexts.is_empty() {
+                let name = dotnet_ef::ef_file_name(&query_input.project.to_string_lossy());
+                let _ = this.update_in(cx, |shell, _window, cx| {
+                    let t = i18n::text_catalogs(cx);
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Error,
+                        &t.tx("No DbContext found", &[]),
+                        Some(
+                            t.tx("{name} has no DbContext that dotnet ef can create.", &[("name", &name)]).to_string(),
+                        ),
+                    );
+                    shell.refresh_notifications(cx);
+                });
+                return;
+            }
+            let mut input = query_input.clone();
+            if contexts.len() > 1 {
+                let options = contexts.iter().map(|c| c.safe_name.clone()).collect::<Vec<_>>();
+                let contexts = contexts.clone();
+                let _ = this.update_in(cx, |shell, window, cx| {
+                    let t = i18n::text_catalogs(cx);
+                    let spec =
+                        PromptSpec::choose_many(t.tx("Select DbContext", &[]).to_string(), options, Vec::new(), None);
+                    shell.open_prompt(
+                        spec,
+                        move |shell, result, window, cx| {
+                            let Some(picked) = dotnet_ef::split_pick(&result.value).first().cloned() else {
+                                return;
+                            };
+                            let Some(context) = contexts.iter().find(|c| c.safe_name == picked) else {
+                                return;
+                            };
+                            input.context = context.full_name.clone();
+                            shell.dotnet_ef_tail(input.clone(), window, cx);
+                        },
+                        |_, _, _| {},
+                        window,
+                        cx,
+                    );
+                });
+            } else {
+                input.context = contexts[0].full_name.clone();
+                let _ = this.update_in(cx, |shell, window, cx| shell.dotnet_ef_tail(input, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The command's own tail: Update's migration pick (ef.ts:233-253),
+    /// Remove's confirm (ef.ts:255-263), then the Build window run.
+    fn dotnet_ef_tail(&mut self, mut input: dotnet_ef::EfInput, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::prompt::PromptSpec;
+        let t = i18n::text_catalogs(cx);
+        if input.command == "update" {
+            let host = ide_gpui::platform::ipc::host(cx);
+            let runtime = host.runtime.clone();
+            let query_input = input.clone();
+            let cwd = input.project.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| input.project.clone());
+            let query = dotnet_ef::ef_query_args(&query_input);
+            let migrations = runtime.spawn_blocking(move || {
+                let mut args = vec!["ef".to_owned()];
+                args.extend(dotnet_ef::ef_args("list", "", &query_input.context));
+                args.push("--project".into());
+                args.push(query_input.project.to_string_lossy().into_owned());
+                args.push("--startup-project".into());
+                args.push(query_input.startup.clone());
+                args.extend(query);
+                args.push("--no-connect".into());
+                args.push("--no-build".into());
+                let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+                dotnet_run(&arg_refs, &cwd)
+            });
+            let input_for_tail = input.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let ids = match migrations.await {
+                    Ok(Ok(output)) => {
+                        dotnet_ef::ef_data(&output).map(|p| dotnet_ef::ef_migration_ids(&p)).unwrap_or_default()
+                    }
+                    Ok(Err(e)) => {
+                        let _ = this.update_in(cx, |shell, _window, cx| {
+                            ide_gpui_shell::notifications::notify(
+                                NotificationLevel::Error,
+                                &i18n::text_catalogs(cx).tx("Could not list the migrations", &[]),
+                                Some(e.trim().to_owned()),
+                            );
+                            shell.refresh_notifications(cx);
+                        });
+                        return;
+                    }
+                    Err(e) => {
+                        let _ = this.update_in(cx, |shell, _window, cx| {
+                            ide_gpui_shell::notifications::notify(
+                                NotificationLevel::Error,
+                                &i18n::text_catalogs(cx).tx("Could not list the migrations", &[]),
+                                Some(e.to_string()),
+                            );
+                            shell.refresh_notifications(cx);
+                        });
+                        return;
+                    }
+                };
+                let _ = this.update_in(cx, |shell, window, cx| {
+                    let t = i18n::text_catalogs(cx);
+                    let mut options = vec![t.tx("Latest migration", &[]).to_string()];
+                    options.extend(ids.iter().rev().cloned());
+                    options.push(t.tx("0 (revert all migrations)", &[]).to_string());
+                    let spec =
+                        PromptSpec::choose_many(t.tx("Update Database", &[]).to_string(), options, Vec::new(), None);
+                    let mut input = input_for_tail.clone();
+                    shell.open_prompt(
+                        spec,
+                        move |shell, result, window, cx| {
+                            let t = i18n::text_catalogs(cx);
+                            let picked = dotnet_ef::split_pick(&result.value).first().cloned().unwrap_or_default();
+                            // latest is the empty value; `0` reverts all.
+                            if picked == t.tx("Latest migration", &[]) {
+                                input.value = String::new();
+                            } else {
+                                input.value = picked;
+                            }
+                            shell.dotnet_ef_remove_confirm(input.clone(), window, cx);
+                        },
+                        |_, _, _| {},
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .detach();
+            return;
+        }
+        self.dotnet_ef_remove_confirm(input, window, cx);
+    }
+
+    /// Remove's confirm (ef.ts:255-263): OK deletes the files of the
+    /// last migration; then the Build window run.
+    fn dotnet_ef_remove_confirm(&mut self, input: dotnet_ef::EfInput, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::prompt::PromptSpec;
+        let t = i18n::text_catalogs(cx);
+        if input.command == "remove" {
+            let name = dotnet_ef::ef_file_name(&input.project.to_string_lossy());
+            let spec = PromptSpec::confirm(
+                t.tx("Remove Last Migration", &[]).to_string(),
+                t.tx("Delete the files of the last migration in {name}?", &[("name", &name)]).to_string(),
+            )
+            .with_ok_label(t.tx("Remove", &[]).to_string());
+            let input = input.clone();
+            self.open_prompt(
+                spec,
+                move |shell, _result, window, cx| shell.dotnet_ef_run(input.clone(), window, cx),
+                |_, _, _| {},
+                window,
+                cx,
+            );
+            return;
+        }
+        self.dotnet_ef_run(input, window, cx);
+    }
+
+    /// The Build window run (ef.ts:266-278): `dotnet ef <args> --project
+    /// ` --startup-project --no-build` over the host's build_dotnet_ef,
+    /// after building the startup project.
+    fn dotnet_ef_run(&mut self, mut input: dotnet_ef::EfInput, _window: &mut Window, cx: &mut Context<Self>) {
+        if input.args.is_empty() {
+            input.args = dotnet_ef::ef_args(&input.command, &input.value, &input.context);
+        }
+        if let ShellState::Ready { build, .. } = &self.state {
+            self.bottom_window = Some(BottomWindow::Build);
+            cx.notify();
+            let build = build.clone();
+            build.update(cx, |pane, cx| {
+                pane.start_dotnet_ef(
+                    input.project.to_string_lossy().into_owned(),
+                    input.startup.clone(),
+                    input.framework.clone(),
+                    input.args.clone(),
+                    cx,
+                )
+            });
+        }
     }
 
     /// The maven.* family's arms (build-tools/index.ts:349-481): the pane
@@ -25900,6 +26425,43 @@ impl Shell {
             // and the toggles, the shell owns activation, launches, file
             // opens and the honest notices for rows with no shell surface.
             A::BuildToolAction { id } => self.run_build_tool_action(&id, window, cx),
+            // offerTool's Install action (ef.ts:117-127): `dotnet tool
+            // restore` or `dotnet tool install --global dotnet-ef` in the
+            // flow's folder, then the ready or failed notification.
+            A::EfInstall(install) => {
+                let host = ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let t = i18n::text_catalogs(cx);
+                let ready = t.tx("dotnet-ef is ready", &[]).to_string();
+                let could_not = t.tx("Could not install dotnet-ef", &[]).to_string();
+                cx.spawn_in(window, async move |this, cx| {
+                    let args = install.args.clone();
+                    let cwd = install.cwd.clone();
+                    let result = runtime
+                        .spawn_blocking(move || {
+                            let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+                            dotnet_run(&args, &cwd)
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                    let _ = this.update_in(cx, |shell, _window, cx| {
+                        match result {
+                            Ok(_) => {
+                                ide_gpui_shell::notifications::notify(NotificationLevel::Info, &ready, None);
+                            }
+                            Err(e) => {
+                                ide_gpui_shell::notifications::notify(
+                                    NotificationLevel::Error,
+                                    &could_not,
+                                    Some(e.trim().to_owned()),
+                                );
+                            }
+                        }
+                        shell.refresh_notifications(cx);
+                    });
+                })
+                .detach();
+            }
             A::PackageAction { id } => self.run_package_action(&id, window, cx),
             A::ActivateEndpoints => self.activate_right_window_on(RightWindow::Endpoints, window, cx),
             A::ActivatePlots => self.activate_right_window_on(RightWindow::Plots, window, cx),

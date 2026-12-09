@@ -11,6 +11,7 @@ pub mod database;
 pub mod debugger;
 pub mod deployment;
 pub mod diff;
+pub mod dotnet_ef;
 pub mod editor;
 pub mod endpoints;
 pub mod find;
