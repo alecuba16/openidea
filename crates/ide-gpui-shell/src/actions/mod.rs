@@ -392,6 +392,13 @@ pub enum ShellAction {
     /// unitTests.refresh (run/index.ts:664): the test projects build
     /// and their tests list again.
     UnitTestsRefresh,
+    /// The package-manager dependency rows (BL35): every id routes the
+    /// shell's live arm that resolves the manifest and starts the run
+    /// (npm.install, go.mod.*, swift.package.*, cocoapods.*,
+    /// dart.pub*, flutter.*, xcode.*, php.composerInstall).
+    PackageAction {
+        id: String,
+    },
     RefreshEndpoints,
     ChooseRunConfig,
     RunEditConfigs,
@@ -6393,6 +6400,63 @@ fn install_services_remote_data(cx: &App) {
     );
     register(cx, hidden_spec_when("unitTests.runWithCoverage", "Run Unit Tests with Coverage", "projectOpen"));
     register(cx, hidden_spec_when("unitTests.stopDiscovery", "Stop Test Discovery", "projectOpen"));
+    // The package-manager dependency rows (BL35, the run feature's
+    // npmInstall.ts / installDependencies.ts / goActions.ts /
+    // swiftpmActions.ts / cocoapodsActions.ts / pubspec.ts /
+    // flutterBuild.ts / xcodeClean.ts / xcodeFiles.ts / composerInstall.ts):
+    // every action starts a transient RunConfig whose command is the
+    // package manager CLI — the shell's PackageAction drain resolves
+    // the manifest near the active file (or the project root) through
+    // the host's fs ops and starts the run, so the arms are live.
+    // dart.pubGet/pubUpgrade/pubOutdated (pubspec.ts:168-169) ride the
+    // same drain: the bug's census id `dart.pubspec` is the editor
+    // banner's id (pubspec.ts:170), not an action — the port has no
+    // editor-banner surface, the id lands hidden below.
+    for (id, title, when) in [
+        ("npm.install", "Install Node.js Dependencies", Some("projectOpen")),
+        ("python.installDependencies", "Install Python Dependencies", Some("projectOpen")),
+        ("go.mod.tidy", "Go Mod Tidy", Some("projectOpen")),
+        ("go.mod.download", "Download Go Modules", Some("projectOpen")),
+        ("go.work.sync", "Sync Go Workspace", Some("projectOpen")),
+        ("go.work.use", "Add Directory to Go Workspace…", Some("projectOpen")),
+        ("swift.package.resolve", "Resolve Swift Packages", Some("projectOpen")),
+        ("swift.package.update", "Update Swift Packages", Some("projectOpen")),
+        ("cocoapods.install", "Pod Install", Some("projectOpen")),
+        ("cocoapods.update", "Pod Update", Some("projectOpen")),
+        ("dart.pubGet", "Pub Get", Some("projectOpen")),
+        ("dart.pubUpgrade", "Pub Upgrade", Some("projectOpen")),
+        ("dart.pubOutdated", "Pub Outdated", Some("projectOpen")),
+        ("flutter.doctor", "Flutter Doctor", Some("projectOpen")),
+        ("flutter.build.apk", "Build APK", Some("flutterProject")),
+        ("flutter.build.aab", "Build App Bundle", Some("flutterProject")),
+        ("flutter.build.ios", "Build iOS", Some("flutterProject")),
+        ("flutter.build.web", "Build Web", Some("flutterProject")),
+        // macOS only (flutterBuild.ts:140,152's isMacHost).
+        ("flutter.xcode.open", "Open iOS/macOS Module in Xcode", Some("flutterProject")),
+        ("flutter.androidstudio.open", "Open Android Module in Android Studio", Some("flutterProject")),
+        ("xcode.cleanBuildFolder", "Clean Build Folder", Some("projectOpen")),
+        ("xcode.deleteDerivedData", "Delete DerivedData", Some("projectOpen")),
+        ("xcode.regenerateProject", "Regenerate Xcode Project", Some("projectOpen")),
+        ("php.composerInstall", "Composer Install", Some("projectOpen")),
+    ] {
+        register(cx, spec(id, title, when, None, ShellAction::PackageAction { id: id.into() }));
+    }
+    // The TS menu groups that carry the rows above (`go.modules`,
+    // `swift.packages`, `cocoapods`, `xcode.clean`, goActions.ts:112,
+    // swiftpmActions.ts:93, cocoapodsActions.ts:253, xcodeClean.ts:142)
+    // and the `dart.pubspec` editor banner (pubspec.ts:170) are not
+    // action ids: the port has no menu-group registry or editor-banner
+    // surface for them, their ids land inert so preset references
+    // resolve, the actions themselves run through their own ids above.
+    for (id, title) in [
+        ("go.modules", "Go Modules"),
+        ("swift.packages", "Swift Packages"),
+        ("cocoapods", "CocoaPods"),
+        ("xcode.clean", "Xcode Clean"),
+        ("dart.pubspec", "Dart Pubspec"),
+    ] {
+        register(cx, hidden_spec(id, title));
+    }
     // plots (plots/index.ts:4-11): the Plots tool window over
     // IdeEvent::PlotAdded (ops/plots.rs backend; the pane consumes the
     // event, W11-E). Chains to the existing ActivatePlots arm.
