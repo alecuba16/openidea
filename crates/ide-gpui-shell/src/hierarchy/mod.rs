@@ -22,6 +22,9 @@ use ide_lsp::types::{CallHierarchy, HierarchyDirection, HierarchyItem};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+/// The docked Hierarchy tool window pane (window.rs).
+pub mod window;
+
 /// The tree's root id, hierarchy.ts ROOT_ID.
 pub const ROOT_ID: &str = "root";
 
@@ -239,6 +242,26 @@ impl HierarchyDialog {
 
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    /// Whether a hierarchy tree is loaded (HierarchyView's `root` check,
+    /// HierarchyView.tsx:181). The tool window pane reads this to pick its
+    /// hint empty state.
+    pub fn has_root(&self) -> bool {
+        self.root.is_some()
+    }
+
+    /// The header without the dialog's Close button, for the docked tool
+    /// window mirror (HierarchyTabs carries the direction switches there).
+    /// Same switches as [`Self::header`], no modal chrome.
+    pub fn docked_header(&self, cx: &Context<Self>) -> AnyElement {
+        self.header(cx).into_any_element()
+    }
+
+    /// The tree body as the docked pane's content: the same rows the
+    /// modal shows (HierarchyView renders the shared state's tree).
+    pub fn docked_body(&self, cx: &Context<Self>) -> AnyElement {
+        self.body(cx).into_any_element()
     }
 
     /// navigate.typeHierarchy / navigate.callHierarchy: opens the hierarchy

@@ -131,6 +131,10 @@ struct Shell {
     usages: Option<Entity<ide_gpui_shell::usages::UsagesToolWindow>>,
     /// The Type Hierarchy dialog overlay (navigate.typeHierarchy).
     hierarchy_dialog: Option<Entity<ide_gpui_shell::hierarchy::HierarchyDialog>>,
+    /// The mounted Hierarchy tool window pane (right slot,
+    /// code-insight/index.ts:127), built once in construct_ready; it
+    /// mirrors the shared dialog's tree once a hierarchy opens.
+    hierarchy_window: Option<Entity<ide_gpui_shell::hierarchy::window::HierarchyToolWindow>>,
     /// The definitions chooser, cmd+b with several targets (navigation.ts's
     /// chooser popup); overlay like goto_dialog so it renders above all.
     definition_chooser: Option<Entity<DefinitionChooser>>,
@@ -808,6 +812,10 @@ enum RightWindow {
     /// The Plots tool window (plots/index.ts:4-11, anchor right,
     /// id "plots"): matplotlib figures of Python runs.
     Plots,
+    /// The Hierarchy tool window (code-insight/index.ts:127-135, anchor
+    /// right, id "hierarchy"): the docked mirror of the shared hierarchy
+    /// dialog tree.
+    Hierarchy,
 }
 
 impl RightWindow {
@@ -824,6 +832,7 @@ impl RightWindow {
             Self::RemoteHost => "remotehost",
             Self::Endpoints => "endpoints",
             Self::Plots => "plots",
+            Self::Hierarchy => "hierarchy",
         }
         .to_string()
     }
@@ -944,6 +953,7 @@ impl DockKind {
             Self::Right(RightWindow::Maven) => "right-maven",
             Self::Right(RightWindow::Gradle) => "right-gradle",
             Self::Right(RightWindow::Plots) => "right-plots",
+            Self::Right(RightWindow::Hierarchy) => "right-hierarchy",
             Self::Right(RightWindow::Sbt) => "right-sbt",
             Self::Right(RightWindow::RemoteHost) => "right-remotehost",
             Self::Bottom(_) => "bottom",
@@ -1726,6 +1736,11 @@ impl Shell {
         })
         .detach();
         self.bookmarks_window = Some(bookmarks_window);
+        // The Hierarchy tool window pane (right slot, code-insight/index.ts:127):
+        // mounted once, it mirrors the shared dialog's tree when one opens.
+        let hierarchy_window: Entity<ide_gpui_shell::hierarchy::window::HierarchyToolWindow> =
+            cx.new(|cx| ide_gpui_shell::hierarchy::window::HierarchyToolWindow::new(window, cx));
+        self.hierarchy_window = Some(hierarchy_window);
         let find: Entity<FindToolWindow> = cx.new(|cx| FindToolWindow::new(window, cx));
         let vcs: Entity<VcsToolWindow> = cx.new(|cx| VcsToolWindow::new(window, cx));
         cx.subscribe_in(&vcs, window, move |shell, vcs, event, window, cx| match event {
@@ -2943,6 +2958,10 @@ impl Shell {
             (RightWindow::Agents, ShellState::Ready { agents, .. }) => agents.read(cx).focus_handle(),
             (RightWindow::Endpoints, ShellState::Ready { endpoints, .. }) => endpoints.read(cx).focus_handle(),
             (RightWindow::Plots, ShellState::Ready { plots, .. }) => plots.read(cx).focus_handle(),
+            (RightWindow::Hierarchy, _) => match self.hierarchy_window.as_ref() {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
             (RightWindow::Notifications, _) => match self.notifications.as_ref() {
                 Some(pane) => pane.read(cx).focus_handle(),
                 None => return,
@@ -2965,6 +2984,7 @@ impl Shell {
             },
             (RightWindow::Endpoints, _) => return,
             (RightWindow::Plots, _) => return,
+            (RightWindow::Hierarchy, _) => return,
             (RightWindow::Agents, _) => return,
         };
         let focused = focus.contains_focused(window, cx);
@@ -21033,6 +21053,11 @@ impl Shell {
                     .detach();
                 }
                 self.hierarchy_dialog = Some(dialog.clone());
+                // The tool window pane mirrors the shared tree once a
+                // hierarchy opens (HierarchyView over the shared state).
+                if let Some(pane) = self.hierarchy_window.clone() {
+                    pane.update(cx, |pane, cx| pane.attach(dialog.clone(), cx));
+                }
                 dialog.update(cx, |dialog, cx| {
                     dialog.open(mode, query, symbol, path, ide_core::Pos::new(line, col), window, cx)
                 });
@@ -22646,6 +22671,11 @@ impl Render for Shell {
                             let ShellState::Ready { plots, .. } = &self.state else { unreachable!() };
                             plots.clone().into_any_element()
                         }
+                        RightWindow::Hierarchy => self
+                            .hierarchy_window
+                            .as_ref()
+                            .map(|pane| pane.clone().into_any_element())
+                            .unwrap_or_else(|| div().into_any_element()),
                     };
                     self.island_docked(
                         Some(
@@ -22658,6 +22688,7 @@ impl Render for Shell {
                                 RightWindow::RemoteHost => "Remote Host",
                                 RightWindow::Endpoints => "Endpoints",
                                 RightWindow::Plots => "Plots",
+                                RightWindow::Hierarchy => "Hierarchy",
                             }
                             .into(),
                         ),
@@ -22761,6 +22792,15 @@ impl Render for Shell {
                             move |window, cx| {
                                 shell.update(cx, |shell, cx| {
                                     shell.activate_right_window_on(RightWindow::Plots, window, cx)
+                                });
+                            }
+                        },
+                        self.right_window == Some(RightWindow::Hierarchy),
+                        {
+                            let shell = cx.entity();
+                            move |window, cx| {
+                                shell.update(cx, |shell, cx| {
+                                    shell.activate_right_window_on(RightWindow::Hierarchy, window, cx)
                                 });
                             }
                         },
@@ -24304,6 +24344,7 @@ fn main() {
                         refactor_dialog: None,
             usages: None,
             hierarchy_dialog: None,
+            hierarchy_window: None,
                         definition_chooser: None,
                         highlighting_level_menu: None,
                         settings_window: None,
@@ -25272,6 +25313,7 @@ mod tests {
             refactor_dialog: None,
             usages: None,
             hierarchy_dialog: None,
+            hierarchy_window: None,
             definition_chooser: None,
             highlighting_level_menu: None,
             settings_window: None,

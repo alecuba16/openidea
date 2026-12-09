@@ -153,6 +153,12 @@ pub fn plots_slot() -> StripeSlot {
     StripeSlot { id: "plots", label: "Plots" }
 }
 
+/// The right stripe's Hierarchy slot (code-insight/index.ts:127-135's
+/// "hierarchy" tool window, anchor right, order 40).
+pub fn hierarchy_slot() -> StripeSlot {
+    StripeSlot { id: "hierarchy", label: "Hierarchy" }
+}
+
 /// Whether `slot` is the active tool window. The Project island is docked
 /// permanently in the spike, so it is active by construction; the Agents
 /// window reports the shell's right-slot state instead.
@@ -187,6 +193,7 @@ pub fn slot_by_id(id: &str) -> Option<StripeSlot> {
         "remote.ports" => Some(ports_slot()),
         "graphql" => Some(graphql_slot()),
         "httpClient" => Some(http_client_slot()),
+        "hierarchy" => Some(hierarchy_slot()),
         _ => None,
     }
 }
@@ -643,6 +650,8 @@ pub fn right_stripe_with_plots_sbt_remote(
     on_remote_host_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
     plots_active: bool,
     on_plots_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    hierarchy_active: bool,
+    on_hierarchy_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     div()
         .id("right-stripe")
@@ -681,7 +690,8 @@ pub fn right_stripe_with_plots_sbt_remote(
             None,
             on_endpoints_activate,
         ))
-        .child(stripe_slot_button(plots_slot(), theme, focus, plots_active, None, on_plots_activate))
+        .child(stripe_slot_button(plots_slot(), theme.clone(), focus, plots_active, None, on_plots_activate))
+        .child(stripe_slot_button(hierarchy_slot(), theme, focus, hierarchy_active, None, on_hierarchy_activate))
         .into_any_element()
 }
 
