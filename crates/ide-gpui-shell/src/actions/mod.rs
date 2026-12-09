@@ -233,6 +233,8 @@ pub enum ShellAction {
     /// terminal.unsplit (terminal/index.ts:356): inert for the same reason.
     ActivateNotifications,
     ActivateEndpoints,
+    /// toolwindow.plots (plots/index.ts:4-11): the Plots tool window.
+    ActivatePlots,
     RefreshEndpoints,
     ChooseRunConfig,
     RunEditConfigs,
@@ -1387,6 +1389,7 @@ pub fn install(cx: &mut App) {
     install_agents(cx);
     install_agents_parity(cx);
     install_database(cx);
+    install_services_remote_data(cx);
     install_view(cx);
     install_app_chrome(cx);
     install_f1_registry(cx);
@@ -5448,6 +5451,153 @@ pub fn debug_more_items() -> Vec<DebugMoreItem> {
         debug_more_separator(),
         debug_more_item(ShellAction::DebugDumpThreads, "Dump Threads"),
     ]
+}
+
+/// The W11-E census block: services/docker (services/index.ts:117-387),
+/// remote-dev extras (:95-138), ssh (ssh/index.ts:16-45), tools
+/// (tools/index.ts:46/:65/:77), logcat (logcat/index.ts:5-10), plots
+/// (plots/index.ts:4-11), database console extras (database/index.ts:346-581,
+/// the rows install_database leaves hidden stay there), http-client
+/// actions (:237-267) and graphql actions (:50-108). Titles and when
+/// clauses verbatim from the TS registrations. The rows the shell has a
+/// drain arm for chain to it; the rest register inert with the gap
+/// named. No main.rs drain arms in this lane: every chained row below
+/// reuses an existing arm.
+fn install_services_remote_data(cx: &App) {
+    // services.show (services/index.ts:128, hidden in TS): shows the
+    // Services tool window. Chains to the existing ActivateServices arm
+    // (show, not toggle: TS's showServiceView(true) always shows).
+    register(
+        cx,
+        ActionSpec {
+            run: Some(Box::new(|_| push(ShellAction::ActivateServices))),
+            ..hidden_spec_when("services.show", "Services", "projectOpen")
+        },
+    );
+    // services.selectItem / services.addService (index.ts:138/:157):
+    // selectItem drives the Services tree's selection from an arg and
+    // addService opens the add-service chooser; the pane has no arg
+    // intake or chooser menu, and servicesViewFocus never publishes.
+    // addService keeps its F1 row (registered in install_run) unchanged.
+    register(cx, hidden_spec_when("services.selectItem", "Select Service Item", "projectOpen"));
+
+    // The docker.* family (services/index.ts:175-387, when PROJECT
+    // ":69 = projectOpen" on every row): the pane's tree acts on its
+    // own selection (selectionActions), while the palette rows take an
+    // arg the shell has no intake for. Rows whose one-shot behavior the
+    // pane already exposes stay inert-registered; a Services-tree
+    // context-menu route (drain arm keyed to the pane selection) is the
+    // follow-up this lane flags for the coordinator.
+    for (id, title) in [
+        ("docker.setComposeFileOverride", "Set Docker Compose File Detection"),
+        ("docker.refresh", "Refresh Docker"),
+        ("docker.connect", "Connect to Docker"),
+        ("docker.disconnect", "Disconnect from Docker"),
+        ("docker.start", "Start Container"),
+        ("docker.stop", "Stop Container"),
+        ("docker.restart", "Restart Container"),
+        ("docker.remove", "Delete Docker Object…"),
+        ("docker.showDashboard", "Show Docker Dashboard"),
+        ("docker.showLog", "Show Container Log"),
+        ("docker.openLogInEditor", "Open Container Log in Editor"),
+        ("docker.jumpToSource", "Jump to Source"),
+        ("docker.showProcesses", "Show Container Processes"),
+        ("docker.showLayers", "Show Image Layers"),
+        ("docker.inspect", "Inspect Docker Object"),
+        ("docker.toggleStoppedContainers", "Toggle Stopped Containers"),
+        ("docker.toggleUntaggedImages", "Toggle Untagged Images"),
+        ("docker.execShell", "Create Terminal in Container"),
+        ("docker.pullImage", "Pull Docker Image…"),
+        ("docker.prune", "Prune Docker…"),
+        ("docker.composeUp", "Compose Up"),
+    ] {
+        register(cx, hidden_spec_when(id, title, "projectOpen"));
+    }
+
+    // remote.showResources / remote.reconnect (remote-dev/index.ts:105/:126):
+    // remote resources widget and the lost-connection reconnect; the
+    // port's backend is in-process, projectRemote and
+    // remoteConnectionLost never publish.
+    register(
+        cx,
+        hidden_spec_when(
+            "remote.showResources",
+            "Show Remote Host Resources",
+            "projectRemote && !remoteConnectionLost",
+        ),
+    );
+    register(cx, hidden_spec_when("remote.reconnect", "Reconnect to Remote Host", "remoteConnectionLost"));
+
+    // ssh.browseHost (ssh/index.ts:34): the Remote Host file browser;
+    // no SSH browsing surface in the shell (the askpass dialog is the
+    // only ssh surface, overlays/askpass.rs). ssh.startSession keeps
+    // its install_run row; ssh.askpass is a dialog host, not a
+    // user-invokable row (the queue is IdeEvent-driven).
+    register(cx, hidden_spec("ssh.browseHost", "Browse SSH Host…"));
+
+    // tools.promptInstall / tools.install / tools.languageServers
+    // (tools/index.ts:46/:77/:65): the install prompts of buildToolRecovery
+    // (buildToolRecovery.ts:16) need the notification-actions surface the
+    // shell lacks, and the Language Servers settings page has no shell
+    // PageId yet, so all three stay inert; tools_install exists backend-side
+    // (ops/tools.rs:77) and is the follow-up this lane flags.
+    register(cx, hidden_spec("tools.promptInstall", "Install Missing Tool"));
+    register(cx, hidden_spec("tools.install", "Install Language Server / Debugger"));
+    register(cx, hidden_spec("tools.languageServers", "Language Servers…"));
+
+    // logcat (logcat/index.ts:5-10): the Logcat tool window streams
+    // adb logcat (desktop android_logcat command, no ide-host op in
+    // the port, only src-tauri's desktop_domain). NEEDS-BACKEND for the
+    // shell; the row set is one hidden id so the window's eventual
+    // surface resolves.
+    register(cx, hidden_spec("toolwindow.logcat", "Logcat"));
+    // plots (plots/index.ts:4-11): the Plots tool window over
+    // IdeEvent::PlotAdded (ops/plots.rs backend; the pane consumes the
+    // event, W11-E). Chains to the existing ActivatePlots arm.
+    register(
+        cx,
+        ActionSpec {
+            run: Some(Box::new(|_| push(ShellAction::ActivatePlots))),
+            ..hidden_spec("toolwindow.plots", "Plots")
+        },
+    );
+
+    // http.copyAsCurl / http.addPublicEnvironment / http.addPrivateEnvironment
+    // (http-client/index.ts:245/:254/:263, when editorLangId == http):
+    // the request-at-caret curl copy and the env-file openers need the
+    // editor-side slice (a known SKIP) plus file-creation prompts the
+    // shell's http pane has not grown.
+    register(cx, hidden_spec_when("http.copyAsCurl", "Convert to cURL and Copy", "editorLangId == http"));
+    register(
+        cx,
+        hidden_spec_when("http.addPublicEnvironment", "Add Environment to Public File", "editorLangId == http"),
+    );
+    register(
+        cx,
+        hidden_spec_when("http.addPrivateEnvironment", "Add Environment to Private File", "editorLangId == http"),
+    );
+
+    // graphql.showToolWindow (graphql/index.ts:50): chains to the
+    // existing ActivateGraphQL arm (toolWindowService().show, always
+    // shows).
+    register(
+        cx,
+        ActionSpec {
+            run: Some(Box::new(|_| push(ShellAction::ActivateGraphQL))),
+            ..hidden_spec_when("graphql.showToolWindow", "GraphQL", "projectOpen")
+        },
+    );
+    // graphql.addConfiguration / editConfiguration / introspect /
+    // restartDiscovery (:59/:70/:82/:100): the config-file openers and
+    // discovery refresh act on the graphql pane's own state
+    // (graphql.rs discover/rerunIntrospection exist); a pane-method
+    // drain arm is the follow-up this lane flags. The editor
+    // contribution (graphql.toolbar) and the environment dialog host
+    // (graphql.environment) have no shell surface.
+    register(cx, hidden_spec_when("graphql.addConfiguration", "Add Schema Configuration", "projectOpen"));
+    register(cx, hidden_spec_when("graphql.editConfiguration", "Open Configuration File", "projectOpen"));
+    register(cx, hidden_spec_when("graphql.introspect", "Rerun Introspection Query", "editorLangId == graphql"));
+    register(cx, hidden_spec_when("graphql.restartDiscovery", "Restart Schema Discovery", "projectOpen"));
 }
 
 fn install_view(cx: &App) {

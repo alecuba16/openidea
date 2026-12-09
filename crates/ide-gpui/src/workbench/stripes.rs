@@ -135,6 +135,12 @@ pub fn http_client_slot() -> StripeSlot {
     StripeSlot { id: "httpClient", label: "HTTP Client" }
 }
 
+/// The Plots tool window (plots/index.ts:4-11, id "plots", anchor
+/// right, stripe "onUse").
+pub fn plots_slot() -> StripeSlot {
+    StripeSlot { id: "plots", label: "Plots" }
+}
+
 /// Whether `slot` is the active tool window. The Project island is docked
 /// permanently in the spike, so it is active by construction; the Agents
 /// window reports the shell's right-slot state instead.
@@ -449,6 +455,60 @@ fn right_stripe_with_maven(
         .child(stripe_slot_button(maven_slot(), theme.clone(), focus, maven_active, None, on_maven_activate))
         .child(stripe_slot_button(gradle_slot(), theme.clone(), focus, gradle_active, None, on_gradle_activate))
         .child(stripe_slot_button(endpoints_slot(), theme, focus, endpoints_active, None, on_endpoints_activate))
+        .into_any_element()
+}
+
+/// The full right stripe including the Plots tool window's button
+/// (plots/index.ts, stripe "onUse": the shell shows it once a figure
+/// arrived, the entry stays for parity of the stripe map).
+#[allow(clippy::too_many_arguments)]
+pub fn right_stripe_with_plots(
+    theme: Theme,
+    focus: &FocusHandle,
+    active: bool,
+    badge: Option<BadgeValue>,
+    on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    notifications_active: bool,
+    notifications_badge: Option<BadgeValue>,
+    on_notifications_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    endpoints_active: bool,
+    on_endpoints_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    maven_active: bool,
+    on_maven_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    gradle_active: bool,
+    on_gradle_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    plots_active: bool,
+    on_plots_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    div()
+        .id("right-stripe")
+        .w(px(STRIPE_WIDTH))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(Theme::SPACING.one))
+        .pt(px(Theme::SPACING.half))
+        .child(agents_stripe_button(theme.clone(), focus, active, badge, on_activate))
+        .child(stripe_slot_button(
+            notifications_slot(),
+            theme.clone(),
+            focus,
+            notifications_active,
+            notifications_badge,
+            on_notifications_activate,
+        ))
+        .child(stripe_slot_button(maven_slot(), theme.clone(), focus, maven_active, None, on_maven_activate))
+        .child(stripe_slot_button(gradle_slot(), theme.clone(), focus, gradle_active, None, on_gradle_activate))
+        .child(stripe_slot_button(
+            endpoints_slot(),
+            theme.clone(),
+            focus,
+            endpoints_active,
+            None,
+            on_endpoints_activate,
+        ))
+        .child(stripe_slot_button(plots_slot(), theme, focus, plots_active, None, on_plots_activate))
         .into_any_element()
 }
 

@@ -13513,5 +13513,7 @@
   "No response": "无响应",
   "Checkout Pull Request": "签出拉取请求",
   "GitHub Dialogs": "GitHub 对话框",
-  "GitHub Actions tool window is not available yet": "GitHub Actions 工具窗口尚不可用"
+  "GitHub Actions tool window is not available yet": "GitHub Actions 工具窗口尚不可用",
+  "GraphQL": "GraphQL",
+  "Cannot show the image": "无法显示图像"
 }
