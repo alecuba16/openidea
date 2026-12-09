@@ -268,6 +268,302 @@ pub fn render_gutter_marks(theme: &IslandsTheme, marks: &[GutterMark]) -> impl I
     div().id("gutter-marks").flex().flex_col().children(marks.iter().filter_map(|mark| gutter_mark_row(theme, mark)))
 }
 
+/// The npm-script gutter provider: same shape as the breakpoint one, over
+/// the script marks the pane re-parses after each edit (package.json only).
+pub struct NpmScriptLineDecorations {
+    marks: Rc<RefCell<Vec<NpmScriptMark>>>,
+}
+
+impl NpmScriptLineDecorations {
+    pub fn new(marks: Rc<RefCell<Vec<NpmScriptMark>>>) -> Self {
+        Self { marks }
+    }
+}
+
+impl LineDecorationProvider for NpmScriptLineDecorations {
+    fn line_decorations(&self, rows: Range<usize>, cx: &gpui_kit::App) -> Vec<LineDecoration> {
+        let theme = ide_gpui::platform::theme::theme(cx);
+        let marks = self.marks.borrow();
+        marks.iter().filter(|mark| rows.contains(&mark.row)).map(|mark| npm_script_decoration(theme, mark)).collect()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
+    }
+}
+
+/// One `scripts` entry of package.json text: the script name and its 0-based
+/// line (npmGutter.ts ScriptEntry; the parser is the objectEntries port).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NpmScriptMark {
+    pub name: String,
+    /// 0-based buffer row, the line the `"name":` key starts on.
+    pub row: usize,
+}
+
+impl NpmScriptMark {
+    /// The pure half of the decoration: the run glyph on the script's row.
+    pub fn decoration(&self, theme: &IslandsTheme) -> LineDecoration {
+        LineDecoration::new(self.row).with_gutter_icon("icons/circle-play.svg", theme.success())
+    }
+}
+
+/// The top-level `scripts` entries of package.json text, in document order
+/// (npmGutter.ts objectEntries:34-176). A small JSON scanner: values may
+/// contain braces, colons and escapes; entries parsed so far survive
+/// malformed text, so a trailing comma keeps earlier ones visible.
+pub fn npm_script_entries(text: &str) -> Vec<NpmScriptMark> {
+    object_entries(text, "scripts").into_iter().map(|(name, line)| NpmScriptMark { name, row: line }).collect()
+}
+
+/// The keys of the top-level object `section` of JSON text with their 0-based
+/// lines, in document order.
+fn object_entries(text: &str, section: &str) -> Vec<(String, usize)> {
+    let mut entries = Vec::new();
+    let mut lines = Scanner::new(text);
+    let _ = (|| -> Result<(), ()> {
+        lines.ws()?;
+        if !lines.eat('{') {
+            return Ok(());
+        }
+        lines.ws()?;
+        if lines.eat('}') {
+            return Ok(());
+        }
+        loop {
+            lines.ws()?;
+            let key = lines.str()?;
+            lines.ws()?;
+            if !lines.eat(':') {
+                return Ok(());
+            }
+            lines.ws()?;
+            if key == section && lines.peek() == Some('{') {
+                lines.i += 1;
+                lines.ws()?;
+                if !lines.eat('}') {
+                    loop {
+                        lines.ws()?;
+                        let line = lines.line;
+                        let name = lines.str()?;
+                        lines.ws()?;
+                        if !lines.eat(':') {
+                            return Err(());
+                        }
+                        lines.value()?;
+                        entries.push((name, line));
+                        lines.ws()?;
+                        if lines.eat(',') {
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                lines.i += 1; // the closing `}` of the section
+            } else {
+                lines.value()?;
+            }
+            lines.ws()?;
+            if lines.eat(',') {
+                continue;
+            }
+            break;
+        }
+        Ok(())
+    })();
+    entries
+}
+
+/// objectEntries' cursor: `i` is a byte index, `line` counts newlines seen.
+struct Scanner<'a> {
+    text: &'a str,
+    bytes: &'a [u8],
+    i: usize,
+    line: usize,
+}
+
+impl<'a> Scanner<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { text, bytes: text.as_bytes(), i: 0, line: 0 }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.text[self.i..].chars().next()
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        if self.peek() == Some(c) {
+            self.i += c.len_utf8();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Skips whitespace, counting newlines (the `\u{feff}` the TS skips rides
+    /// the char class too).
+    fn ws(&mut self) -> Result<(), ()> {
+        while let Some(c) = self.peek() {
+            if c == '\n' {
+                self.line += 1;
+                self.i += 1;
+            } else if c == ' ' || c == '\t' || c == '\r' || c == '\u{feff}' {
+                self.i += c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// The JSON string at `i`, with escapes; advances past it.
+    fn str(&mut self) -> Result<String, ()> {
+        if !self.eat('"') {
+            return Err(());
+        }
+        let mut out = String::new();
+        loop {
+            let Some(c) = self.peek() else { return Err(()) };
+            if c == '"' {
+                self.i += 1;
+                return Ok(out);
+            }
+            if c == '\\' {
+                let esc = self.text[self.i + 1..].chars().next().ok_or(())?;
+                if esc == '\n' {
+                    self.line += 1;
+                }
+                if esc == 'u' {
+                    let hex = self.text.get(self.i + 2..self.i + 6).ok_or(())?;
+                    let cp = u32::from_str_radix(hex, 16).map_err(|_| ())?;
+                    out.push(char::from_u32(cp).ok_or(())?);
+                    self.i += 6;
+                } else {
+                    out.push(match esc {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        'b' => '\u{8}',
+                        'f' => '\u{c}',
+                        other => other,
+                    });
+                    self.i += 2;
+                }
+                continue;
+            }
+            if c == '\n' {
+                self.line += 1;
+            }
+            out.push(c);
+            self.i += c.len_utf8();
+        }
+    }
+
+    /// Skips one JSON value, objects and arrays recursively.
+    fn value(&mut self) -> Result<(), ()> {
+        self.ws()?;
+        match self.peek() {
+            Some('"') => {
+                self.str()?;
+                Ok(())
+            }
+            Some(c @ ('{' | '[')) => {
+                let close = if c == '{' { '}' } else { ']' };
+                self.i += 1;
+                self.ws()?;
+                if self.eat(close) {
+                    return Ok(());
+                }
+                loop {
+                    if c == '{' {
+                        self.ws()?;
+                        self.str()?;
+                        self.ws()?;
+                        if !self.eat(':') {
+                            return Err(());
+                        }
+                    }
+                    self.value()?;
+                    self.ws()?;
+                    if self.eat(',') {
+                        continue;
+                    }
+                    if self.eat(close) {
+                        return Ok(());
+                    }
+                    return Err(());
+                }
+            }
+            _ => {
+                // A number, true, false or null: -?digits[.digits][eE[+-]digits]
+                let start = self.i;
+                if self.peek() == Some('-') {
+                    self.i += 1;
+                }
+                let number = |s: &mut Self| {
+                    while s.bytes.get(s.i).is_some_and(|b| b.is_ascii_digit()) {
+                        s.i += 1;
+                    }
+                };
+                number(self);
+                if self.bytes.get(self.i) == Some(&b'.') {
+                    self.i += 1;
+                    number(self);
+                }
+                if matches!(self.bytes.get(self.i), Some(b'e' | b'E')) {
+                    self.i += 1;
+                    if matches!(self.bytes.get(self.i), Some(b'+' | b'-')) {
+                        self.i += 1;
+                    }
+                    number(self);
+                }
+                let word = &self.text[start..self.i];
+                if ["true", "false", "null"].contains(&word)
+                    || (start != self.i
+                        && self.bytes[start].is_ascii_digit()
+                        && word.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-')))
+                {
+                    Ok(())
+                } else {
+                    Err(())
+                }
+            }
+        }
+    }
+}
+
+/// The run configuration the gutter click starts: npm run <script>, the
+/// npmGutter.ts temporary-config shape (scriptMenuItems' `config` fallback).
+/// `dir` is the package directory relative to the project root ("" = root).
+pub fn npm_script_run_config(name: &str, dir: &str) -> ide_run::RunConfig {
+    ide_run::RunConfig {
+        id: format!("context:npm:{}:{name}", if dir.is_empty() { "root" } else { dir }),
+        name: format!("npm run {name}"),
+        kind: "npm".into(),
+        command: "npm".into(),
+        args: vec!["run".into(), name.into()],
+        cwd: (!dir.is_empty()).then(|| ide_core::IpcPath::from(dir.to_string())),
+        env: Default::default(),
+        detected: true,
+        is_test: name == "test" || name == "vitest" || name == "jest" || name.starts_with("test:"),
+        debug_adapter: Some("js-debug".into()),
+        allow_parallel: false,
+        extras: Default::default(),
+    }
+}
+
+/// A run mark as a kit line decoration: the play glyph in the success green
+/// the run widget uses, on the script's row, no band.
+pub fn npm_script_decoration(theme: &IslandsTheme, mark: &NpmScriptMark) -> LineDecoration {
+    mark.decoration(theme)
+}
+
+/// The pane's whole-gutter guard for the script marks: package.json only
+/// (npmGutter.ts's `/(^|\/)package\.json$/` path test).
+pub fn is_package_json(path: &std::path::Path) -> bool {
+    path.file_name().is_some_and(|name| name == "package.json")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,5 +695,58 @@ mod tests {
         assert_eq!(decoration.row(), 4, "IPC 0-based line is the row");
         assert!(decoration.background().is_none(), "no row band");
         assert_eq!(decoration.gutter_icon().map(|(icon, _)| icon.to_string()), Some("icons/bookmark.svg".into()));
+    }
+
+    #[test]
+    fn npm_scripts_parse_with_names_and_rows() {
+        let text = "{\n  \"name\": \"x\",\n  \"scripts\": {\n    \"dev\": \"vite\",\n    \"test:unit\": \"vitest\"\n  },\n  \"other\": {\"nested\": \"{\\\"braces\\\": 1}\" }\n}\n";
+        let marks = npm_script_entries(text);
+        assert_eq!(
+            marks,
+            vec![NpmScriptMark { name: "dev".into(), row: 3 }, NpmScriptMark { name: "test:unit".into(), row: 4 },]
+        );
+    }
+
+    #[test]
+    fn npm_script_parse_survives_malformed_text_and_non_scripts_keys() {
+        // A value containing braces and a colon, a missing comma in scripts,
+        // and no scripts at all.
+        assert_eq!(npm_script_entries("not json"), Vec::new());
+        assert_eq!(npm_script_entries("{}"), Vec::new());
+        assert_eq!(npm_script_entries("{\"dependencies\": {\"a\": \"1\"}}"), Vec::new());
+        let broken = "{\"scripts\": {\"dev\": \"vite\" \"build\": \"v\"}}";
+        let marks = npm_script_entries(broken);
+        assert_eq!(marks, vec![NpmScriptMark { name: "dev".into(), row: 0 }]);
+    }
+
+    #[test]
+    fn npm_script_escapes_and_unicode_names_parse() {
+        let text = "{\"scripts\": {\"\\u00e9cho\": \"echo\"}}";
+        let marks = npm_script_entries(text);
+        assert_eq!(marks, vec![NpmScriptMark { name: "\u{e9}cho".into(), row: 0 }]);
+    }
+
+    #[test]
+    fn npm_config_is_a_temporary_run_config() {
+        let config = npm_script_run_config("dev", "");
+        assert_eq!(config.kind, "npm");
+        assert_eq!(config.command, "npm");
+        assert_eq!(config.args, vec!["run".to_string(), "dev".to_string()]);
+        assert_eq!(config.id, "context:npm:root:dev");
+        assert!(config.cwd.is_none());
+        assert_eq!(config.debug_adapter.as_deref(), Some("js-debug"));
+        assert!(!config.is_test);
+        let nested = npm_script_run_config("test", "web");
+        assert_eq!(nested.id, "context:npm:web:test");
+        assert!(nested.is_test);
+        assert!(nested.cwd.is_some());
+    }
+
+    #[test]
+    fn package_json_guard_matches_only_the_file_name() {
+        assert!(is_package_json(std::path::Path::new("/p/package.json")));
+        assert!(is_package_json(std::path::Path::new("package.json")));
+        assert!(!is_package_json(std::path::Path::new("/p/package.json5")));
+        assert!(!is_package_json(std::path::Path::new("/p/Package.json")));
     }
 }

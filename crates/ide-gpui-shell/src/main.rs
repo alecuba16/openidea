@@ -2061,6 +2061,35 @@ impl Shell {
                     bookmarks.update(cx, |_, cx| cx.notify());
                 }
             }
+            // npmGutter.ts's marker click: the pane resolved the script, the
+            // shell starts the temporary npm config through the same run pane
+            // path Run Anything uses (run_temporary), or the debug pane's
+            // start when the click asked for Debug (run.debugConfig's shape:
+            // a config carried debug_adapter "js-debug", the node debugger).
+            EditorPaneEvent::NpmScriptRunRequested { name, debug } => {
+                let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) else { return };
+                let pane_path = pane.read(cx).path().to_path_buf();
+                // npmGutter.ts's dir (npmGutter.ts:237): the package.json's
+                // path relative to the project root, minus the file name
+                // ("" = the root package, "web" = a workspace member).
+                let dir = pane_path
+                    .strip_prefix(&project.root)
+                    .ok()
+                    .and_then(|rel| rel.parent())
+                    .map(|p| p.to_string_lossy().to_string())
+                    .map(|p| if p.is_empty() { p } else { p.trim_end_matches('/').to_string() })
+                    .unwrap_or_default();
+                let config = ide_gpui_shell::gutter::npm_script_run_config(name, &dir);
+                if *debug {
+                    let debug = if let ShellState::Ready { debug, .. } = &shell.state { debug.clone() } else { return };
+                    shell.show_bottom_window(BottomWindow::Debug, window, cx);
+                    debug.update(cx, |pane, cx| pane.start(config, project.root.clone(), BTreeMap::new(), window, cx));
+                } else {
+                    let run = if let ShellState::Ready { run, .. } = &shell.state { run.clone() } else { return };
+                    shell.show_bottom_window(BottomWindow::Run, window, cx);
+                    run.update(cx, |run, cx| run.run_temporary(config, window, cx));
+                }
+            }
             // The console toolbar's Explain Plan (console.tsx:509-512 → store.ts
             // :2424 explainConsole): resolve the caret's statement, run it
             // through the host's explain op with the console's scope, and

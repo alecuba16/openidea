@@ -36,7 +36,9 @@ use crate::debugger;
 use crate::debugger::breakpoints::{GutterClick, GutterClickButton};
 use crate::editor::find_strip::FindStrip;
 use crate::editor::find_strip::{preserve_case, remember_search};
-use crate::gutter::{BookmarkLineDecorations, BreakpointLineDecorations, GutterLineDecorations, GutterMark};
+use crate::gutter::{
+    BookmarkLineDecorations, BreakpointLineDecorations, GutterLineDecorations, GutterMark, NpmScriptLineDecorations,
+};
 use crate::theme::IslandsTheme;
 use gpui_kit::Focusable;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -685,6 +687,15 @@ pub enum EditorPaneEvent {
     /// the shared list; the shell refreshes its surfaces off the same
     /// store, the event only carries the notify.
     BookmarksChanged,
+    /// npmGutter.ts's marker click on a package.json script row: the pane
+    /// resolved the script, the shell starts the run (the pane holds no run
+    /// pane reference; the same seam every gutter gesture that leaves the
+    /// pane uses).
+    NpmScriptRunRequested {
+        name: String,
+        /// True = the Debug row (run.debugConfig), False = Run (run.runConfig).
+        debug: bool,
+    },
 }
 
 impl gpui_kit::gpui::EventEmitter<EditorPaneEvent> for EditorPane {}
@@ -1001,6 +1012,13 @@ pub struct EditorPane {
     /// The execution provider's collection (the breakpoint provider's
     /// own-slot shape).
     execution_collection: Option<LineDecorationCollection>,
+    /// The npm-script marks the run-gutter provider paints
+    /// (npmGutter.ts's ScriptMarker rows), re-parsed after every edit.
+    npm_script_marks: Rc<RefCell<Vec<crate::gutter::NpmScriptMark>>>,
+    /// The npm-script provider's collection (the breakpoint provider's
+    /// own-slot shape); registered for every pane, the marks vector stays
+    /// empty outside package.json.
+    npm_script_collection: Option<LineDecorationCollection>,
     /// The washes and wavy underlines (executionMarks.ts:110-129
     /// `EditorView.decorations`): the executing span's accent-soft
     /// background, the error marks' wavy danger line, the ask's wavy
@@ -1272,6 +1290,8 @@ impl EditorPane {
             execution: None,
             execution_marks: Rc::new(RefCell::new(Vec::new())),
             execution_collection: None,
+            npm_script_marks: Rc::new(RefCell::new(Vec::new())),
+            npm_script_collection: None,
             execution_washes: None,
             execution_frames: None,
             execution_choice: None,
@@ -1407,6 +1427,15 @@ impl EditorPane {
                     editor.update(cx, |state, cx| state.create_decorations_collection(Vec::new(), cx));
                 let execution_frames =
                     editor.update(cx, |state, cx| state.create_range_decorations_collection(Vec::new(), cx));
+                // npmGutter.ts's run icons: their own provider on their own
+                // slot (the breakpoint provider's shape); the marks vector
+                // stays empty for every non-package.json file.
+                let npm_script_collection = editor.update(cx, |state, cx| {
+                    state.create_line_decorations_collection(
+                        Rc::new(NpmScriptLineDecorations::new(self.npm_script_marks.clone())),
+                        cx,
+                    )
+                });
                 // Sticky scroll's pinned rows (C2): the kit asks the overlay
                 // renderer at prepaint with the frame's layout; the pane's
                 // sticky_lines reads decide what pins (the config's enabled
@@ -1479,6 +1508,7 @@ impl EditorPane {
                 self.bookmark_collection = Some(bookmark_collection);
                 self.change_collection = Some(change_collection);
                 self.execution_collection = Some(execution_collection);
+                self.npm_script_collection = Some(npm_script_collection);
                 self.execution_washes = Some(execution_washes);
                 self.execution_frames = Some(execution_frames);
                 self.diagnostics_collection = Some(diagnostics_collection);
@@ -1493,6 +1523,9 @@ impl EditorPane {
                 // (the shared list is global): paint the marks now
                 // (bookmarks/gutter.ts's create-time build).
                 self.refresh_bookmark_marks(cx);
+                // npmGutter.ts's create-time scan: the first entries parse
+                // straight out of the loaded text.
+                self.refresh_npm_script_marks(cx);
                 // The first line-hunks fetch (gutter.ts schedules 30ms after
                 // create; the shell fetches immediately, the async answers
                 // whenever the host returns).
@@ -1574,6 +1607,9 @@ impl EditorPane {
         self.refresh_lenses(cx);
         self.refresh_inlay_hints(cx);
         self.refresh_overview_marks(cx);
+        // npmGutter.ts's detector update: every edit batch re-parses the
+        // script entries (the marks follow the buffer, no host hop).
+        self.refresh_npm_script_marks(cx);
         // gutter.ts HunkFetcher.update: an edit re-asks after the debounce;
         // the shell re-fetches immediately (the fetch is async and the
         // generation guard drops stale answers).
@@ -2074,6 +2110,21 @@ impl EditorPane {
             .map(|list| crate::bookmarks::for_doc(&list, &self.path).into_iter().cloned().collect())
             .unwrap_or_default();
         *self.bookmark_marks.borrow_mut() = marks;
+        cx.notify();
+    }
+
+    /// Re-parses the package.json `scripts` entries from the current text
+    /// and swaps the run-gutter provider's vector (npmGutter.ts's debounced
+    /// detector, without the debounce: the parse is a single pass over the
+    /// buffer, cheaper than the fetches around it). Non-package.json files
+    /// keep the vector empty.
+    fn refresh_npm_script_marks(&mut self, cx: &mut Context<Self>) {
+        let marks = if crate::gutter::is_package_json(&self.path) {
+            self.doc_text().map(|text| crate::gutter::npm_script_entries(&text)).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        *self.npm_script_marks.borrow_mut() = marks;
         cx.notify();
     }
 
@@ -3157,6 +3208,22 @@ impl EditorPane {
         {
             let _ = row;
             self.open_blame_popup(cx);
+            return;
+        }
+        // npmGutter.ts's ScriptMarker click: a plain left click on a
+        // package.json script row emits the run ask (the marker's own
+        // gesture wins over the meanings below, and only when the row
+        // actually carries a script mark, else the click falls through).
+        // ⌥-click keeps the Debug row: the marker's menu's second entry,
+        // without building the menu.
+        if button == GutterClickButton::Left
+            && !event.modifiers.shift
+            && !event.modifiers.platform
+            && crate::gutter::is_package_json(&self.path)
+            && let Some(mark) = self.npm_script_marks.borrow().iter().find(|mark| mark.row == row).cloned()
+        {
+            let debug = event.modifiers.alt;
+            cx.emit(EditorPaneEvent::NpmScriptRunRequested { name: mark.name, debug });
             return;
         }
         // gutter.ts laneMouseDown (VCS slice 1): a plain left click on a
