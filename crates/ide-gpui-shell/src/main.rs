@@ -1888,9 +1888,14 @@ impl Shell {
         })
         .detach();
         let todo: Entity<TodoToolWindow> = cx.new(|cx| TodoToolWindow::new(root.clone(), window, cx));
-        cx.subscribe_in(&todo, window, move |shell, _, event, window, cx| {
-            let TodoToolWindowEvent { path, line, col } = event;
-            shell.open_editor_at(path.clone(), *line, *col, window, cx);
+        cx.subscribe_in(&todo, window, move |shell, _, event, window, cx| match event {
+            TodoToolWindowEvent::OpenFile(path, line, col) => {
+                shell.open_editor_at(path.clone(), *line, *col, window, cx);
+            }
+            TodoToolWindowEvent::EditFilters => {
+                // editTodoFiltersItem: open Settings on the TODO page.
+                shell.open_settings_page(ide_gpui_shell::settings::model::PageId::EditorTodo, window, cx);
+            }
         })
         .detach();
         // The W10-D panes: Python Console, Python Packages, Build,

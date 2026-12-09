@@ -8637,5 +8637,14 @@
   "Unified Viewer": "Unified Viewer",
   "{count} changed pixel": "{count} changed pixel",
   "Definition": "Definition",
-  "Edit Source": "Edit Source"
+  "Edit Source": "Edit Source",
+  "Filter TODO Items": "Filter TODO Items",
+  "Show Preview": "Show Preview",
+  "Patterns": "Patterns",
+  "Remove Pattern": "Remove Pattern",
+  "Case sensitive": "Case sensitive",
+  "Only in comments": "Only in comments",
+  "TODO patterns": "TODO patterns",
+  "TODO filters": "TODO filters",
+  "Grey": "Grey"
 }

@@ -45,6 +45,50 @@ const TREE_INSET: f32 = 12.0;
 /// Icon size, Tree.module.css .icon / .chevron 16px.
 const ICON_SIZE: f32 = 16.0;
 
+/// ProjectView.tsx FILE_SIZE_UNITS: one decimal above B, values that round
+/// to 1024 promoted so the next unit starts cleanly.
+const FILE_SIZE_UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+
+fn format_file_size(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while unit < FILE_SIZE_UNITS.len() - 1 && (value * 10.0).round() / 10.0 >= 1024.0 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let shown = if unit == 0 { format!("{value}") } else { format!("{:.1}", value) };
+    format!("{shown} {}", FILE_SIZE_UNITS[unit])
+}
+
+/// ProjectView.tsx formatFileDetails: "<modified>, <size>" for a file the
+/// listing carries a modification time for, else just the size. The date is
+/// the ISO day of dateFormat.ts's numeric shape (the locale month names are
+/// out of scope here, as in welcome's format_day).
+fn format_file_details(size: u64, mtime_ms: f64) -> String {
+    let text = format_file_size(size);
+    if mtime_ms <= 0.0 {
+        return text;
+    }
+    let days = (mtime_ms / 86_400_000.0) as i64;
+    let date = format_day(days);
+    format!("{date}, {text}")
+}
+
+fn format_day(days: i64) -> String {
+    // Days since epoch to Y-M-D, the civil-from-days algorithm.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y}-{m:02}-{d:02}")
+}
+
 /// Chevrons, Tree.module.css .chevron: lucide chevron-right / chevron-down at
 /// fg-muted. Embedded as SVG data (`Icon::data`), because the app registers no
 /// asset source, so the kit's `IconName` path lookup would render blank.
@@ -85,13 +129,17 @@ pub fn is_dir_entry(entry: &FileEntry) -> bool {
     }
 }
 
-/// One visible row after expansion and sorting.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One visible row after expansion and sorting. `size` / `mtime_ms` come
+/// from the listing (FileEntry); the File Details option only gates their
+/// display, so the data rides along whether the option is on or not.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub path: PathBuf,
     pub name: String,
     pub is_dir: bool,
     pub depth: usize,
+    pub size: u64,
+    pub mtime_ms: f64,
 }
 
 /// Pure tree model: cached listings, expanded set, visible-row math. Window-free
@@ -209,12 +257,20 @@ impl TreeModel {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.root.to_string_lossy().into_owned());
-        let mut rows = vec![Row { path: self.root.clone(), name: root_name, is_dir: true, depth: 0 }];
+        let mut rows =
+            vec![Row { path: self.root.clone(), name: root_name, is_dir: true, depth: 0, size: 0, mtime_ms: 0. }];
         fn walk(model: &TreeModel, dir: &Path, depth: usize, rows: &mut Vec<Row>) {
             let Some(entries) = model.children.get(dir) else { return };
             for entry in entries {
                 let is_dir = is_dir_entry(entry);
-                rows.push(Row { path: entry.path.as_ref().to_path_buf(), name: entry.name.clone(), is_dir, depth });
+                rows.push(Row {
+                    path: entry.path.as_ref().to_path_buf(),
+                    name: entry.name.clone(),
+                    is_dir,
+                    depth,
+                    size: entry.size,
+                    mtime_ms: entry.mtime_ms,
+                });
                 if is_dir && model.expanded.contains(entry.path.as_ref()) {
                     walk(model, entry.path.as_ref(), depth + 1, rows);
                 }
@@ -237,6 +293,8 @@ impl TreeModel {
             name: "External Libraries".to_string(),
             is_dir: true,
             depth: 0,
+            size: 0,
+            mtime_ms: 0.,
         });
         if !self.expanded.contains(Path::new(LIBRARIES_SECTION)) {
             return;
@@ -248,6 +306,8 @@ impl TreeModel {
                 name: crate::libraries::LibraryState::group_label(group),
                 is_dir: true,
                 depth: 1,
+                size: 0,
+                mtime_ms: 0.,
             });
             if !self.expanded.contains(&group_path) {
                 continue;
@@ -258,6 +318,8 @@ impl TreeModel {
                     name: root.name.clone(),
                     is_dir: true,
                     depth: 2,
+                    size: 0,
+                    mtime_ms: 0.,
                 });
                 if self.expanded.contains(root.path.as_ref()) {
                     self.walk_library_children(root.path.as_ref(), 3, rows);
@@ -273,7 +335,14 @@ impl TreeModel {
         let Some(entries) = self.children.get(dir) else { return };
         for entry in entries {
             let is_dir = is_dir_entry(entry);
-            rows.push(Row { path: entry.path.as_ref().to_path_buf(), name: entry.name.clone(), is_dir, depth });
+            rows.push(Row {
+                path: entry.path.as_ref().to_path_buf(),
+                name: entry.name.clone(),
+                is_dir,
+                depth,
+                size: entry.size,
+                mtime_ms: entry.mtime_ms,
+            });
             if is_dir && self.expanded.contains(entry.path.as_ref()) {
                 self.walk_library_children(entry.path.as_ref(), depth + 1, rows);
             }
@@ -424,6 +493,9 @@ impl SpeedSearch {
 pub struct TreeOptions {
     pub show_hidden: bool,
     pub show_excluded: bool,
+    pub show_root_paths: bool,
+    pub show_file_details: bool,
+    pub horizontal_scroll: bool,
     pub folders_first: bool,
     pub autoscroll_from_source: bool,
     pub autoscroll_to_source: bool,
@@ -449,6 +521,9 @@ impl Default for TreeOptions {
         Self {
             show_hidden: false,
             show_excluded: false,
+            show_root_paths: false,
+            show_file_details: false,
+            horizontal_scroll: false,
             folders_first: true,
             autoscroll_from_source: false,
             autoscroll_to_source: true,
@@ -817,6 +892,9 @@ impl ProjectTree {
 
     /// One view option toggle (HeaderActions.tsx flipToggle): the honored
     /// rows flip live state, the rest stay inert and notify instead.
+    /// Show Members / Show Scratches and Consoles / Compact Middle Packages
+    /// have no backend in the port (no symbol outline rows, no scratches
+    /// roots, no package-chain compaction in TreeModel), so they stay inert.
     pub fn toggle_option(&mut self, key: &str, cx: &mut Context<Self>) {
         match key {
             "foldersFirst" => self.options.folders_first = !self.options.folders_first,
@@ -827,6 +905,9 @@ impl ProjectTree {
             "previewTab" => self.options.preview_tab = !self.options.preview_tab,
             "showHidden" => self.options.show_hidden = !self.options.show_hidden,
             "showExcluded" => self.options.show_excluded = !self.options.show_excluded,
+            "showRootPaths" => self.options.show_root_paths = !self.options.show_root_paths,
+            "showFileDetails" => self.options.show_file_details = !self.options.show_file_details,
+            "horizontalScroll" => self.options.horizontal_scroll = !self.options.horizontal_scroll,
             _ => {
                 cx.emit(ProjectTreeEvent::NotImplemented("view option"));
                 return;
@@ -1032,7 +1113,7 @@ impl ProjectTree {
         let reload = tx.tx("Reload from Disk", &[]);
         let reveal = tx.tx("Reveal in Finder", &[]);
         let copy_path = tx.tx("Copy Path", &[]);
-        let copy_relative = tx.tx("Copy Path From Content Root", &[]);
+        let copy_relative = tx.tx("Path From Content Root", &[]);
         let copy_name = tx.tx("Copy File Name", &[]);
         let copy_repo = tx.tx("Path From Repository Root", &[]);
         let open_remote = tx.tx("Open on Git Remote", &[]);
@@ -1686,6 +1767,7 @@ impl ProjectTree {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let selected = Some(&row.path) == self.selected.as_ref();
+        let detail = self.row_detail(&row, idx);
         let menu_row = row.clone();
         let chevron = if row.is_dir {
             let data = if self.model.is_expanded(&row.path) { CHEVRON_DOWN_SVG } else { CHEVRON_RIGHT_SVG };
@@ -1739,6 +1821,32 @@ impl ProjectTree {
             .child(chevron)
             .child(kind_icon)
             .child(self.render_name(&row.name, idx))
+            // The reference's muted right-aligned detail (ProjectView.tsx
+            // :1187-1188): the root row's tildified location under Show
+            // Root Paths, a file's size and modified time under File Details.
+            .when_some(detail, |el, d| el.child(div().flex_1().min_w_0()).child(d))
+    }
+
+    /// The row's detail text, or None when no detail option applies.
+    fn row_detail(&self, row: &Row, idx: usize) -> Option<AnyElement> {
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let detail = if row.depth == 0 && self.options.show_root_paths {
+            let home = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned());
+            crate::welcome::tildify(&row.path.parent().unwrap_or(&row.path).display().to_string(), home.as_deref())
+        } else if self.options.show_file_details && !row.is_dir {
+            format_file_details(row.size, row.mtime_ms)
+        } else {
+            return None;
+        };
+        Some(
+            Label::new(detail)
+                .id(("detail", idx))
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_small))
+                .text_color(self.theme.palette.fg_subtle)
+                .whitespace_nowrap()
+                .into_any_element(),
+        )
     }
 
     /// The row name, with the SpeedSearch match highlighted in the theme's
@@ -2008,6 +2116,9 @@ impl ProjectTree {
                 for (key, label, checked) in [
                     ("showHidden", tx.tx("Show Hidden Files", &[]), options.show_hidden),
                     ("showExcluded", tx.tx("Show Excluded Files", &[]), options.show_excluded),
+                    ("showRootPaths", tx.tx("Show Root Paths", &[]), options.show_root_paths),
+                    ("showFileDetails", tx.tx("File Details", &[]), options.show_file_details),
+                    ("horizontalScroll", tx.tx("Horizontal Scrolling", &[]), options.horizontal_scroll),
                 ] {
                     let weak = weak.clone();
                     m = m.item(PopupMenuItem::new(label).checked(checked).on_click(
@@ -2017,11 +2128,9 @@ impl ProjectTree {
                     ));
                 }
                 for label in [
+                    // Inert: no backend in the port (see toggle_option).
                     tx.tx("Show Members", &[]),
                     tx.tx("Show Scratches and Consoles", &[]),
-                    tx.tx("Show Root Paths", &[]),
-                    tx.tx("File Details", &[]),
-                    tx.tx("Horizontal Scrolling", &[]),
                     tx.tx("Compact Middle Packages", &[]),
                 ] {
                     let weak = weak.clone();
@@ -2154,7 +2263,12 @@ impl Render for ProjectTree {
                     .track_scroll(&self.scroll_handle)
                     .flex_1()
                     .min_h_0()
+                    // Horizontal Scrolling off: rows wrap (Tree.module.css
+                    // hides the scrollbar and rows keep their ellipsis);
+                    // on, wide names scroll sideways instead.
                     .overflow_y_scroll()
+                    .when(self.options.horizontal_scroll, |el| el.overflow_x_scroll())
+                    .when(!self.options.horizontal_scroll, |el| el.min_w_0())
                     .flex()
                     .flex_col()
                     // --tree-inset 6px plus the island gap 6px: rows float
@@ -2496,7 +2610,14 @@ mod tests {
         assert_eq!(second.query(), "");
         assert_eq!(
             second
-                .filter(&[Row { path: PathBuf::from("/any"), name: "gamma.rs".into(), is_dir: false, depth: 0 }])
+                .filter(&[Row {
+                    path: PathBuf::from("/any"),
+                    name: "gamma.rs".into(),
+                    is_dir: false,
+                    depth: 0,
+                    size: 0,
+                    mtime_ms: 0.0,
+                }])
                 .len(),
             1,
             "unfiltered: the typed query of the dead tree cannot leak"

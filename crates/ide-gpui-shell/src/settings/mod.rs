@@ -119,6 +119,8 @@ pub struct SettingsWindow {
     interpreters_page: Option<gpui_kit::Entity<system_pages::InterpretersPage>>,
     /// The Inspections profile page entity (InspectionsBody.tsx:114).
     inspections_page: Option<gpui_kit::Entity<system_pages::InspectionsPage>>,
+    /// The Settings › Editor › TODO page entity (TodoSettingsPage.tsx).
+    todo_page: Option<gpui_kit::Entity<system_pages::TodoSettingsPage>>,
     /// The External Tools page entity (tools.tsx ExternalToolsEditor).
     tools_external_tools_page: Option<gpui_kit::Entity<tools_pages::ExternalToolsPage>>,
     /// The SSH Configurations page entity (SshBody.tsx SshConfigsEditor).
@@ -191,6 +193,7 @@ impl SettingsWindow {
             notifications_page: None,
             interpreters_page: None,
             inspections_page: None,
+            todo_page: None,
             tools_external_tools_page: None,
             tools_ssh_configs_page: None,
             build_deployment_page: None,
@@ -508,6 +511,12 @@ impl SettingsWindow {
                 this.commit_system_page(event, window, cx);
             })
             .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.todo_page = if self.page == PageId::EditorTodo {
+            let page = cx.new(|cx| system_pages::TodoSettingsPage::new(window, cx));
             Some(page)
         } else {
             None
@@ -1742,6 +1751,7 @@ impl Render for SettingsWindow {
                                     .children(self.notifications_page.iter().cloned())
                                     .children(self.interpreters_page.iter().cloned())
                                     .children(self.inspections_page.iter().cloned())
+                                    .children(self.todo_page.iter().cloned())
                                     .children(self.tools_external_tools_page.iter().cloned())
                                     .children(self.tools_ssh_configs_page.iter().cloned())
                                     .children(self.build_deployment_page.iter().cloned())
