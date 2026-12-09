@@ -114,6 +114,31 @@ pub enum ShellAction {
     /// app.quit (appActions.ts:102 quitApp): close the window; GPUI's
     /// quit exits the process through NSApp terminate.
     Quit,
+    /// python.console.show (python-console/index.ts:26): show the
+    /// Python Console window.
+    ActivatePythonConsole,
+    /// python.console.executeSelection (python-console/index.ts:34):
+    /// the editor's selection run in the console.
+    PythonConsoleExecuteSelection,
+    /// python.packages.show (python-packages/index.ts): show the Python
+    /// Packages window.
+    ActivatePythonPackages,
+    /// build.buildProject (build/index.ts:81).
+    BuildProject,
+    /// build.buildModule (build/index.ts:101).
+    BuildModule,
+    /// build.compileFile (build/index.ts:115, title "Recompile").
+    CompileFile,
+    /// build.rebuildProject (build/index.ts:130).
+    RebuildProject,
+    /// build.buildArtifacts (build/index.ts:143).
+    BuildArtifacts,
+    /// analyze.inspectCode (analysis/index.ts:65): the whole project.
+    AnalyzeInspectCode,
+    /// analyze.inspectFile (analysis/index.ts:71): the current file.
+    AnalyzeInspectFile,
+    /// analyze.locateDuplicates (analysis/index.ts:94).
+    AnalyzeLocateDuplicates,
     /// help.showLog (appActions.ts:29-38 showLog): reveal the app log
     /// file in the platform file manager.
     ShowLog,
@@ -1250,6 +1275,17 @@ fn hidden_spec_when_action(id: &str, title: &str, when: &str, action: ShellActio
 /// treeActions.ts:371-375's projectOpen/databaseViewFocus pair).
 fn hidden_spec_gated(id: &str, title: &str, when: &str, key_when: &str) -> ActionSpec {
     ActionSpec { when: Some(when.to_string()), key_when: Some(key_when.to_string()), ..hidden_spec(id, title) }
+}
+
+/// `hidden_spec_gated` routing to a shell action (the chained form of the
+/// gated row).
+fn hidden_spec_gated_action(id: &str, title: &str, when: &str, key_when: &str, action: ShellAction) -> ActionSpec {
+    ActionSpec {
+        when: Some(when.to_string()),
+        key_when: Some(key_when.to_string()),
+        run: Some(Box::new(move |_| push(action.clone()))),
+        ..hidden_spec(id, title)
+    }
 }
 
 /// A hidden spec that still chains (the vcs.toggleStagedRepositories
@@ -5212,9 +5248,18 @@ fn install_app_chrome(cx: &App) {
     }
 
     // analyze.* (analysis/index.ts:61/:105) + find.structural pair
-    // (:113/:122).
-    register(cx, hidden_spec_when("analyze.inspectCode", "Inspect Code…", "projectOpen"));
-    register(cx, hidden_spec_when("analyze.locateDuplicates", "Locate Duplicates…", "projectOpen"));
+    // (:113/:122): inspectCode and locateDuplicates run the panes now;
+    // the structural pair stays inert (no SSR engine).
+    register(cx, hidden_chain("analyze.inspectCode", "Inspect Code…", "projectOpen", ShellAction::AnalyzeInspectCode));
+    register(
+        cx,
+        hidden_chain(
+            "analyze.locateDuplicates",
+            "Locate Duplicates…",
+            "projectOpen",
+            ShellAction::AnalyzeLocateDuplicates,
+        ),
+    );
     register(cx, hidden_spec_when("find.structural", "Search Structurally…", "projectOpen"));
     register(cx, hidden_spec_when("find.replaceStructural", "Replace Structurally…", "projectOpen"));
 
@@ -5376,8 +5421,17 @@ fn install_f1_registry(cx: &App) {
     // agents.taskSwitcher (taskActions.ts:379): the task-switcher overlay;
     // the port has no overlay chooser (only one agent task context).
     register(cx, hidden_spec("agents.taskSwitcher", "Task Switcher"));
-    // analyze.inspectFile (analysis/index.ts:71): the inspections dialog.
-    register(cx, hidden_spec_when("analyze.inspectFile", "Inspect Current File", "projectOpen && textEditorActive"));
+    // analyze.inspectFile (analysis/index.ts:71): the current file's
+    // inspection run.
+    register(
+        cx,
+        hidden_chain(
+            "analyze.inspectFile",
+            "Inspect Current File",
+            "projectOpen && textEditorActive",
+            ShellAction::AnalyzeInspectFile,
+        ),
+    );
     // analyze.stackTrace (stackTrace.tsx:214): open the Analyze Stack
     // Trace dialog over the workbench; OK adds the trace as a run-pane
     // tab next to the sessions.
@@ -5391,18 +5445,28 @@ fn install_f1_registry(cx: &App) {
             ShellAction::AnalyzeStackTrace,
         ),
     );
-    // build.* (build/index.ts:81/:101/:115/:130/:143, WHEN :33): the
-    // shell has no build-run integration (no Build pane), the gap is
-    // declared here.
-    for (id, title) in [
-        ("build.buildProject", "Build Project"),
-        ("build.buildModule", "Build Module"),
-        ("build.compileFile", "Recompile"),
-        ("build.rebuildProject", "Rebuild Project"),
-        ("build.buildArtifacts", "Build Artifacts"),
+    // build.* (build/index.ts:81/:101/:115/:130/:143, WHEN :33): the Build
+    // pane's runs, gated on the store's running key.
+    for (id, title, action) in [
+        ("build.buildProject", "Build Project", ShellAction::BuildProject),
+        ("build.buildModule", "Build Module", ShellAction::BuildModule),
+        ("build.compileFile", "Recompile", ShellAction::CompileFile),
+        ("build.rebuildProject", "Rebuild Project", ShellAction::RebuildProject),
+        ("build.buildArtifacts", "Build Artifacts", ShellAction::BuildArtifacts),
     ] {
-        register(cx, hidden_spec_when(id, title, "projectOpen && !build.running"));
+        register(cx, hidden_chain(id, title, "projectOpen && !build.running", action));
     }
+    // build.dotnet* (build/index.ts:160/:172/:184) and build.stop (:204):
+    // the .NET task variants are deferred in the pane (build_window's
+    // declared gap), and stop is the pane's own toolbar button; the ids
+    // resolve so callers do not toast.
+    register(cx, hidden_spec_when("build.dotnetFormat", "Run dotnet format", "projectOpen && !build.running"));
+    register(cx, hidden_spec_when("build.dotnetPublish", "Run dotnet publish", "projectOpen && !build.running"));
+    register(
+        cx,
+        hidden_spec_when("build.dotnetCommand", "Run dotnet build, clean or restore", "projectOpen && !build.running"),
+    );
+    register(cx, hidden_spec_when("build.stop", "Stop Build", "build.running"));
     // code.insertLiveTemplate / surroundWith / surroundWithLiveTemplate
     // (templates/index.ts:190/:201/:214, EDITOR_WHEN :36): the live-template
     // engine has no shell surface (no template registry).
@@ -5686,15 +5750,28 @@ fn install_f1_registry(cx: &App) {
     // notebook.runCellInsertBelow (notebook/runCell.ts:98): no insert-below
     // behavior on the port's notebook runner.
     register(cx, hidden_spec("notebook.runCellInsertBelow", "Run Cell and Insert Below"));
-    // python.console.executeSelection (python-console/index.ts:34).
+    // python.console.executeSelection (python-console/index.ts:34): the
+    // editor's Python selection runs in the console.
     register(
         cx,
-        hidden_spec_gated(
+        hidden_spec_gated_action(
             "python.console.executeSelection",
             "Execute Selection in Python Console",
             "editorLangId == python",
             "editorTextFocus",
+            ShellAction::PythonConsoleExecuteSelection,
         ),
+    );
+    // python.console.show (python-console/index.ts:26) and
+    // python.packages.show (python-packages/index.ts): the windows' show
+    // rows, projectOpen like TS.
+    register(
+        cx,
+        hidden_chain("python.console.show", "Python Console", "projectOpen", ShellAction::ActivatePythonConsole),
+    );
+    register(
+        cx,
+        hidden_chain("python.packages.show", "Python Packages", "projectOpen", ShellAction::ActivatePythonPackages),
     );
     // python.addInterpreter (PythonStatus.tsx:290): the Add Python
     // Interpreter dialog (AddInterpreterDialog.tsx).
