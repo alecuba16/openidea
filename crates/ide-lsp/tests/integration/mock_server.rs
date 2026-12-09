@@ -163,6 +163,10 @@ impl Handler for MockHandler {
                 }
                 let responder = s.responder.lock().clone();
                 if let Some(v) = responder.and_then(|f| f(s, method, &params)) {
+                    // A responder answers with an error as `{ "$error": [code, message] }`.
+                    if let Some(e) = v.get("$error") {
+                        return Err((e[0].as_i64().unwrap(), e[1].as_str().unwrap().to_owned()));
+                    }
                     return Ok(v);
                 }
                 Ok(s.responses.lock().get(method).cloned().unwrap_or(Value::Null))
