@@ -436,6 +436,9 @@ struct Shell {
     /// The Notifications tool window (right slot, activate.ts:98's
     /// "notifications"); mounted once, shown/hidden by right_window.
     notifications: Option<Entity<NotificationsToolWindow>>,
+    /// The Maven tool window (right slot, build-tools/index.ts:194's
+    /// "maven"); mounted once, shown/hidden by right_window.
+    maven: Option<Entity<ide_gpui_shell::build_tools::BuildToolWindow>>,
     /// The bottom-right balloon layer (Notifications.tsx Balloons, H4):
     /// mounted once, refreshed by the "notify" event drain.
     balloon_stack: Option<Entity<ide_gpui_shell::notifications::BalloonStack>>,
@@ -582,6 +585,7 @@ pub(crate) enum ShellState {
 enum RightWindow {
     Agents,
     Notifications,
+    Maven,
 }
 
 impl RightWindow {
@@ -592,6 +596,7 @@ impl RightWindow {
         match self {
             Self::Agents => "agents",
             Self::Notifications => "notifications",
+            Self::Maven => "maven",
         }
         .to_string()
     }
@@ -680,6 +685,7 @@ impl DockKind {
             Self::Left(LeftWindow::Bookmarks) => "left-bookmarks",
             Self::Right(RightWindow::Agents) => "right-agents",
             Self::Right(RightWindow::Notifications) => "right-notifications",
+            Self::Right(RightWindow::Maven) => "right-maven",
             Self::Bottom(_) => "bottom",
         }
     }
@@ -1138,6 +1144,40 @@ impl Shell {
         })
         .detach();
         self.notifications = Some(notifications);
+        // The Maven tool window (build-tools/index.ts:194): the pane owns
+        // the model, reload stream and settings; its events route to the
+        // shell's run pane, editor and clipboard.
+        let maven_pane: Entity<ide_gpui_shell::build_tools::BuildToolWindow> = cx.new(|cx| {
+            ide_gpui_shell::build_tools::BuildToolWindow::new(
+                ide_gpui_shell::build_tools::BuildToolKind::Maven,
+                window,
+                cx,
+            )
+        });
+        cx.subscribe_in(
+            &maven_pane,
+            window,
+            |shell, _, event: &ide_gpui_shell::build_tools::BuildToolEvent, window, cx| {
+                match event {
+                    ide_gpui_shell::build_tools::BuildToolEvent::Launch { config, debug: _ } => {
+                        // Run/Debug of a node: the same temporary start the run
+                        // pane's gutter rows use (run_temporary starts and shows
+                        // the pane).
+                        if let ShellState::Ready { run, .. } = &shell.state {
+                            run.update(cx, |pane, cx| pane.run_temporary(config.as_ref().clone(), window, cx));
+                        }
+                    }
+                    ide_gpui_shell::build_tools::BuildToolEvent::OpenFile { path } => {
+                        shell.open_editor(path.clone(), window, cx);
+                    }
+                    ide_gpui_shell::build_tools::BuildToolEvent::CopyCoordinates { text } => {
+                        cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(text.clone()));
+                    }
+                }
+            },
+        )
+        .detach();
+        self.maven = Some(maven_pane);
         // The Bookmarks tool window over the same shared list the panes
         // toggle (search/index.ts:260's "bookmarks"; a row jumps).
         let bookmarks_store = self.bookmarks.clone();
@@ -1979,6 +2019,10 @@ impl Shell {
         let focus = match (target, &self.state) {
             (RightWindow::Agents, ShellState::Ready { agents, .. }) => agents.read(cx).focus_handle(),
             (RightWindow::Notifications, _) => match self.notifications.as_ref() {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
+            (RightWindow::Maven, _) => match self.maven.as_ref() {
                 Some(pane) => pane.read(cx).focus_handle(),
                 None => return,
             },
@@ -2888,6 +2932,56 @@ impl Shell {
         .detach();
         self.download_jdk_dialog = Some(dialog);
         cx.notify();
+    }
+
+    /// The maven.* family's arms (build-tools/index.ts:349-481): the pane
+    /// owns reload/cancel/toggles/expand, the shell routes activation,
+    /// goal prompts and settings to their surfaces; the ids with no
+    /// shell surface get the honest notice naming the missing op.
+    fn run_build_tool_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::build_tools::BuildToolKind;
+        let pane = match &self.maven {
+            Some(pane) => pane.clone(),
+            None => return,
+        };
+        match id {
+            "maven.show" => self.activate_right_window_on(RightWindow::Maven, window, cx),
+            "maven.reload" => pane.update(cx, |pane, cx| pane.sync(cx)),
+            "maven.cancelReload" => pane.update(cx, |pane, cx| pane.cancel_sync(cx)),
+            "maven.toggleOffline" => pane.update(cx, |pane, cx| pane.toggle_offline(cx)),
+            "maven.toggleSkipTests" => pane.update(cx, |pane, cx| pane.toggle_skip_tests(cx)),
+            "maven.expandAll" => pane.update(cx, |pane, cx| pane.expand_all(cx)),
+            "maven.collapseAll" => pane.update(cx, |pane, cx| pane.collapse_all(cx)),
+            // The action registry's ids keep their names; the pane's
+            // BuildToolKind arm (W6-2 Gradle) reuses this same route.
+            "maven.generateSources" => self.build_tool_notice("generateSources", window, cx),
+            "maven.addProjects" | "maven.unlinkProjects" => {
+                self.build_tool_notice("build.addProjects/unlinkProjects", window, cx)
+            }
+            "maven.executeGoal" => self.build_tool_notice("build.executeGoal", window, cx),
+            "maven.analyzeDependencies" => self.build_tool_notice("build.analyzeDependencies", window, cx),
+            "maven.settings" => self.build_tool_notice("build.settings", window, cx),
+            // The pane's banner pushes the id family through the same
+            // drain (Download JDK routes to the shell overlay).
+            "java.downloadJdk" => self.open_download_jdk(window, cx),
+            _ => {
+                let _ = BuildToolKind::Maven;
+            }
+        }
+        cx.notify();
+    }
+
+    /// The maven.* rows whose ops have no shell surface yet: the honest
+    /// notice naming the op (model.ts's generate-sources, add/unlink
+    /// projects, executeGoal, analyzeDependencies, the settings page).
+    fn build_tool_notice(&mut self, what: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        let tx = i18n::text_catalogs(cx);
+        ide_gpui_shell::notifications::notify(
+            NotificationLevel::Info,
+            &tx.tx("Not available in this port", &[]),
+            Some(tx.tx("{what} is not available in this port yet", &[("what", what)])),
+        );
+        self.refresh_notifications(cx);
     }
 
     /// NavBarPopup.tsx (navigate.navigationBar): the breadcrumbs popup
@@ -14805,6 +14899,11 @@ impl Shell {
                 }
             }
             A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),
+            // The Maven tool window's family (build-tools/index.ts:349-481
+            // + BuildToolView.tsx toolbar/banner): the pane owns the model
+            // and the toggles, the shell owns activation, launches, file
+            // opens and the honest notices for rows with no shell surface.
+            A::BuildToolAction { id } => self.run_build_tool_action(&id, window, cx),
             A::ChooseRunConfig => {
                 if let ShellState::Ready { .. } = &self.state {
                     self.open_run_chooser(window, cx);
@@ -17078,12 +17177,18 @@ impl Render for Shell {
                             .as_ref()
                             .map(|pane| pane.clone().into_any_element())
                             .unwrap_or_else(|| div().into_any_element()),
+                        RightWindow::Maven => self
+                            .maven
+                            .as_ref()
+                            .map(|pane| pane.clone().into_any_element())
+                            .unwrap_or_else(|| div().into_any_element()),
                     };
                     self.island_docked(
                         Some(
                             match window_id {
                                 RightWindow::Agents => "Agents",
                                 RightWindow::Notifications => "Notifications",
+                                RightWindow::Maven => "Maven",
                             }
                             .into(),
                         ),
@@ -17113,7 +17218,7 @@ impl Render for Shell {
                     }))
                     .child(editor_island)
                     .children(right_island)
-                    .child(stripes::right_stripe_with_notifications(
+                    .child(stripes::right_stripe_with_build_tools(
                         theme.clone(),
                         &stripe_focus,
                         self.right_window == Some(RightWindow::Agents),
@@ -17133,6 +17238,15 @@ impl Render for Shell {
                             move |window, cx| {
                                 shell.update(cx, |shell, cx| {
                                     shell.activate_right_window_on(RightWindow::Notifications, window, cx)
+                                });
+                            }
+                        },
+                        self.right_window == Some(RightWindow::Maven),
+                        {
+                            let shell = cx.entity();
+                            move |window, cx| {
+                                shell.update(cx, |shell, cx| {
+                                    shell.activate_right_window_on(RightWindow::Maven, window, cx)
                                 });
                             }
                         },
@@ -18400,6 +18514,7 @@ fn main() {
                         theme: ide_gpui::platform::theme::theme(cx).clone(),
                         state: ShellState::Opening,
                         right_window: None,
+                        maven: None,
                         maximized_dock: None,
                         chrome_hide_focus: cx.focus_handle(),
                         chrome_maximize_focus: cx.focus_handle(),
@@ -19335,6 +19450,7 @@ mod tests {
         Shell {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: ShellState::Opening,
+            maven: None,
             goto_dialog: None,
             refactor_dialog: None,
             usages: None,

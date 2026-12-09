@@ -982,6 +982,12 @@ pub enum ShellAction {
     /// family keeps the shell's keymap ids untouched, the payload rides
     /// the variant.
     TabMenu(TabMenuAction),
+    /// The Maven tool window's toolbar/banner buttons and the toolwindow.maven
+    /// row: the id says which maven.* arm the drain runs (the window itself
+    /// owns the model, the shell owns the panes the arms open).
+    BuildToolAction {
+        id: String,
+    },
 }
 
 /// The per-tab menu's payload rows (controller.ts tabMenu:2694-2821), the
@@ -1194,6 +1200,140 @@ fn install_toolwindows(cx: &App) {
     // The toolwindow.* family registers from the tool-window table in TS
     // (title "Bookmarks"); no preset binds it.
     register(cx, spec("toolwindow.bookmarks", "Bookmarks", None, None, ShellAction::ActivateBookmarks));
+    // build-tools/index.ts:194-216's "maven" tool window (anchor right).
+    // The row registers from the tool-window table in TS; no preset binds it.
+    register(
+        cx,
+        spec("toolwindow.maven", "Maven", None, None, ShellAction::BuildToolAction { id: "maven.show".into() }),
+    );
+    install_maven(cx);
+}
+
+/// The maven.* family (build-tools/index.ts:349-481): the real chains the
+/// window owns (reload/cancel, toggles, expand/collapse), the rows the
+/// shell routes (executeGoal, settings, download JDK); the ids whose ops
+/// have no shell surface yet register inert with the gap named.
+fn install_maven(cx: &App) {
+    register(
+        cx,
+        spec(
+            "maven.reload",
+            "Reload All Maven Projects",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "maven.reload".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "maven.cancelReload",
+            "Stop Reloading Maven Projects",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "maven.cancelReload".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "maven.generateSources",
+            "Generate Sources and Update Folders For All Projects",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "maven.generateSources".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "maven.addProjects",
+            "Add Maven Projects",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "maven.addProjects".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "maven.unlinkProjects",
+            "Unlink Maven Projects",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "maven.unlinkProjects".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "maven.executeGoal",
+            "Execute Maven Goal…",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "maven.executeGoal".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "maven.analyzeDependencies",
+            "Analyze Dependencies…",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "maven.analyzeDependencies".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "maven.toggleOffline",
+            "Toggle Offline Mode",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "maven.toggleOffline".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "maven.toggleSkipTests",
+            "Toggle 'Skip Tests' Mode",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "maven.toggleSkipTests".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "maven.expandAll",
+            "Expand All",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "maven.expandAll".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "maven.collapseAll",
+            "Collapse All",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "maven.collapseAll".into() },
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "maven.settings",
+            "Maven Settings…",
+            Some("projectOpen"),
+            None,
+            ShellAction::BuildToolAction { id: "maven.settings".into() },
+        ),
+    );
 }
 
 /// The run.* family (run/index.ts:584-1266, runTabs.ts:41-71,

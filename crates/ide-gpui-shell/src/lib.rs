@@ -2,6 +2,7 @@
 pub mod actions;
 pub mod agents;
 pub mod bookmarks;
+pub mod build_tools;
 pub mod database;
 pub mod debugger;
 pub mod diff;

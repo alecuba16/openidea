@@ -26,6 +26,7 @@ ide-agent = { path = "../ide-agent" }
 jiff.workspace = true
 ide-ssh = { path = "../ide-ssh" }
 ide-run = { path = "../ide-run" }
+ide-build = { path = "../ide-build" }
 ide-language = { path = "../ide-language" }
 ide-text = { path = "../ide-text" }
 lsp-types.workspace = true

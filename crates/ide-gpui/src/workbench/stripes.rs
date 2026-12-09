@@ -42,6 +42,12 @@ pub fn notifications_slot() -> StripeSlot {
     StripeSlot { id: "notifications", label: "Notifications" }
 }
 
+/// The right stripe's Maven slot (build-tools/index.ts:194's "maven"
+/// tool window, anchor right).
+pub fn maven_slot() -> StripeSlot {
+    StripeSlot { id: "maven", label: "Maven" }
+}
+
 /// Whether `slot` is the active tool window. The Project island is docked
 /// permanently in the spike, so it is active by construction; the Agents
 /// window reports the shell's right-slot state instead.
@@ -65,6 +71,7 @@ pub fn slot_by_id(id: &str) -> Option<StripeSlot> {
         "project" => Some(project_slot()),
         "agents" => Some(agents_slot()),
         "notifications" => Some(notifications_slot()),
+        "maven" => Some(maven_slot()),
         _ => None,
     }
 }
@@ -240,6 +247,34 @@ pub fn right_stripe_with_notifications(
     notifications_badge: Option<usize>,
     on_notifications_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
+    right_stripe_with_maven(
+        theme,
+        focus,
+        active,
+        badge,
+        on_activate,
+        notifications_active,
+        notifications_badge,
+        on_notifications_activate,
+        false,
+        |_window, _cx| {},
+    )
+}
+
+/// The full right stripe including the Maven tool window's button.
+#[allow(clippy::too_many_arguments)]
+fn right_stripe_with_maven(
+    theme: Theme,
+    focus: &FocusHandle,
+    active: bool,
+    badge: Option<usize>,
+    on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    notifications_active: bool,
+    notifications_badge: Option<usize>,
+    on_notifications_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    maven_active: bool,
+    on_maven_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
     let spacing = Theme::SPACING;
     div()
         .id("right-stripe")
@@ -253,13 +288,43 @@ pub fn right_stripe_with_notifications(
         .child(agents_stripe_button(theme.clone(), focus, active, badge, on_activate))
         .child(stripe_slot_button(
             notifications_slot(),
-            theme,
+            theme.clone(),
             focus,
             notifications_active,
             notifications_badge,
             on_notifications_activate,
         ))
+        .child(stripe_slot_button(maven_slot(), theme, focus, maven_active, None, on_maven_activate))
         .into_any_element()
+}
+
+/// The full right stripe's Maven extension: [`right_stripe_with_notifications`]
+/// plus the Maven button with its own active state and activation handler.
+#[allow(clippy::too_many_arguments)]
+pub fn right_stripe_with_build_tools(
+    theme: Theme,
+    focus: &FocusHandle,
+    active: bool,
+    badge: Option<usize>,
+    on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    notifications_active: bool,
+    notifications_badge: Option<usize>,
+    on_notifications_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    maven_active: bool,
+    on_maven_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    right_stripe_with_maven(
+        theme,
+        focus,
+        active,
+        badge,
+        on_activate,
+        notifications_active,
+        notifications_badge,
+        on_notifications_activate,
+        maven_active,
+        on_maven_activate,
+    )
 }
 
 #[cfg(test)]
