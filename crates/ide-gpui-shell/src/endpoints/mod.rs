@@ -6,6 +6,7 @@
 //! carries the same text-scan approach in Rust, fed by the route-source
 //! scans the backend already ships (ops/routes.rs).
 
+mod aspnet;
 pub mod model;
 
 mod window;
