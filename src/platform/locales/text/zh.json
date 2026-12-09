@@ -13706,5 +13706,13 @@
   "{target} is not next to {name}": "{name} 旁边没有 {target}",
   "ILSpy is not installed": "未安装 ILSpy",
   "Install ILSpy": "安装 ILSpy",
-  "Browsing assemblies uses ilspycmd, installed as a .NET tool (needs the .NET 10 SDK).": "浏览程序集使用 ilspycmd，以 .NET 工具方式安装（需要 .NET 10 SDK）。"
+  "Browsing assemblies uses ilspycmd, installed as a .NET tool (needs the .NET 10 SDK).": "浏览程序集使用 ilspycmd，以 .NET 工具方式安装（需要 .NET 10 SDK）。",
+  "Machines": "机器",
+  "Other machines are the hosts of": "其他机器来自",
+  ". A member there works in a copy of its branch; its commits come back here.": "。在那里的成员在其分支的副本上工作，提交会同步回本机。",
+  "Member Models": "成员模型",
+  "Members at once": "同时运行的成员数",
+  "Check Agents": "检查 Agent",
+  "No agent found": "没有找到 Agent",
+  "Coordinator's or Agent's Default": "跟随协调者或 Agent 的默认值"
 }

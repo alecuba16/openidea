@@ -9021,5 +9021,15 @@
   "{target} is not next to {name}": "{target} is not next to {name}",
   "ILSpy is not installed": "ILSpy is not installed",
   "Install ILSpy": "Install ILSpy",
-  "Browsing assemblies uses ilspycmd, installed as a .NET tool (needs the .NET 10 SDK).": "Browsing assemblies uses ilspycmd, installed as a .NET tool (needs the .NET 10 SDK)."
+  "Browsing assemblies uses ilspycmd, installed as a .NET tool (needs the .NET 10 SDK).": "Browsing assemblies uses ilspycmd, installed as a .NET tool (needs the .NET 10 SDK).",
+  "Machines": "Machines",
+  "Other machines are the hosts of": "Other machines are the hosts of",
+  "SSH Configurations": "SSH Configurations",
+  ". A member there works in a copy of its branch; its commits come back here.": ". A member there works in a copy of its branch; its commits come back here.",
+  "Member Models": "Member Models",
+  "Members at once": "Members at once",
+  "Agents": "Agents",
+  "Check Agents": "Check Agents",
+  "No agent found": "No agent found",
+  "Coordinator's or Agent's Default": "Coordinator's or Agent's Default"
 }

@@ -25,6 +25,7 @@ use super::pickers::{
     next_auto_memory_override, next_mcp_overrides, next_skill_overrides, resolve_session_mcp, resolve_session_memory,
     resolve_session_skills,
 };
+use super::swarm::strip_swarm_command;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
@@ -114,6 +115,15 @@ pub struct HomeModel {
     pub skill_overrides: BTreeMap<String, AgentSkillMode>,
     /// `draft.memoryOverrides`: the per-session auto-memory override.
     pub memory_overrides: Option<AgentMemoryOverrides>,
+    /// `draft.swarm` (HomeEditor.tsx:320 `swarmOn`): the task starts a
+    /// swarm, either through the Swarm chip (SwarmToggle.tsx:9-17) or a
+    /// leading `/swarm` in the prompt (store.ts:1410 `typedSwarm`).
+    pub swarm: bool,
+    /// `useSwarmAvailable` (SwarmToggle.tsx:56-68): `agent_swarm_available`
+    /// holds while the pane loads; the fetch failure keeps the default
+    /// (`useState(true)`'s optimistic start, refetched on focus in TS;
+    /// the pane refetches with `fetch`).
+    pub swarm_available: bool,
 }
 
 /// One Choose Agent menu row (providerOptions.ts): the provider id, its
@@ -215,6 +225,10 @@ impl HomeModel {
     /// The `agent_create` request (store.ts:1343 `startTask`): the prompt,
     /// the picked config values (each must be one the provider offers),
     /// local isolation. A `!` command creates the task idle (store.ts:1382).
+    /// The swarm rides `draft.swarm` or a leading `/swarm` (store.ts:1408-1411:
+    /// only without a shell command, `canStartSwarm = command === null`),
+    /// and the command itself is stripped from the prompt (store.ts:1412
+    /// `sent`).
     pub fn create_request(&self) -> Option<NewAgentTask> {
         if !self.can_start() {
             return None;
@@ -229,9 +243,19 @@ impl HomeModel {
                 config.push(AgentConfigChoice { id: option.id.clone(), value: value.to_owned() });
             }
         }
+        // store.ts:1409-1411: `canStartSwarm` and `typedSwarm` need no `!`
+        // shell command in the composer.
+        let typed = if shell_command(&self.draft).is_some() { None } else { strip_swarm_command(&self.draft.text) };
+        let swarm = self.swarm_available && (self.swarm || typed.is_some());
+        let mut prompt = to_prompt(&self.draft);
+        if let Some(text) = typed
+            && swarm
+        {
+            prompt.text = text.trim().to_owned();
+        }
         Some(NewAgentTask {
             project_root: None,
-            prompt: to_prompt(&self.draft),
+            prompt,
             provider: provider.id.clone(),
             config,
             isolation: Isolation::Local,
@@ -242,7 +266,7 @@ impl HomeModel {
             memory_overrides: self.memory_overrides.clone().filter(|m| !m.is_empty()),
             idle: shell_command(&self.draft).is_some(),
             ephemeral: false,
-            swarm: false,
+            swarm,
         })
     }
 }
@@ -401,7 +425,9 @@ impl HomePane {
 
     /// Loads providers, then refreshes the model catalog, agents/list.rs
     /// fetch()'s shape: the ops run on the host runtime, results fold on
-    /// the main thread.
+    /// the main thread. The swarm availability probe rides along
+    /// (SwarmToggle.tsx:60's first `check()`; the focus refetch stays
+    /// TS-only, `fetch` covers it).
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
         let host = ipc::host(cx);
         let runtime = host.runtime.clone();
@@ -409,7 +435,11 @@ impl HomePane {
         cx.notify();
         self._load = Some(cx.spawn(async move |this, cx| {
             let result = runtime
-                .spawn(load_providers(host))
+                .spawn(load_providers(host.clone()))
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            let available = runtime
+                .spawn(load_swarm_available(host))
                 .await
                 .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
             this.update(cx, |pane, cx| {
@@ -422,6 +452,10 @@ impl HomePane {
                         }
                     }
                     Err(e) => pane.model.error = Some(e.to_string()),
+                }
+                // SwarmToggle.tsx:60: a failed check keeps the default on.
+                if let Ok(available) = available {
+                    pane.model.swarm_available = available;
                 }
                 pane.refresh_models(cx);
                 cx.notify();
@@ -1315,6 +1349,58 @@ impl HomePane {
             .into_any_element()
     }
 
+    /// The Swarm chip, SwarmToggle.tsx:41-52 (the non-phone variant; the
+    /// phone Select variant, SwarmToggle.tsx:23-39, has no shell surface):
+    /// the swarm icon (:50), the "Swarm" label (:51), the availability
+    /// tooltip (:20-22) and the `disabled={!available && !on}` gate (:46).
+    fn render_swarm_chip(&self, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::component::Sizable as _;
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let on = self.model.swarm;
+        let available = self.model.swarm_available;
+        let tip: std::rc::Rc<str> = if available {
+            tx.tx("Swarm: the agent leads a team of agents that work in parallel, each in its own task.", &[]).into()
+        } else {
+            tx.tx("Swarm is unavailable for this project.", &[]).into()
+        };
+        let icon = gpui_kit::component::Icon::default()
+            .data(super::icons::provider_icon("swarm", None).unwrap_or(super::icons::AGENTS_WINDOW_SVG))
+            .with_size(gpui_kit::px(14.0));
+        div()
+            .id("home-swarm-toggle")
+            .role(Role::Button)
+            .tab_index(0)
+            .aria_label(tx.tx("Swarm", &[]))
+            .tooltip(move |_, cx| {
+                let tip = tip.to_string();
+                cx.new(move |_| gpui_kit::component::tooltip::Tooltip::new(tip)).into()
+            })
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.half))
+            .h(px(24.0))
+            .px(px(IslandsTheme::SPACING.two))
+            .rounded(px(IslandsTheme::RADIUS.control))
+            .when(on, |el| el.bg(theme.accent().opacity(0.12)))
+            .text_color(if on { theme.accent() } else { theme.ink_secondary() })
+            .when(available || on, |el| {
+                el.hover(|s| s.bg(theme.palette.bg_tree_hover)).on_click(cx.listener(
+                    move |pane, _e: &ClickEvent, _w, cx| {
+                        // HomeEditor.tsx:322-323's setSwarm: the switch
+                        // flips `draft.swarm` (store.ts:1437 resets it
+                        // after a send).
+                        pane.model.swarm = !pane.model.swarm;
+                        cx.notify();
+                    },
+                ))
+            })
+            .child(icon)
+            .child(Label::new(tx.tx("Swarm", &[])).text_size(px(typography.fs_small)).font_family(typography.font_ui))
+            .into_any_element()
+    }
+
     /// The model / effort chips (ConfigPickers.tsx:430-500): each option's
     /// picked value; clicking cycles (nextValue, composerModel.ts:704 —
     /// registration asks give them action ids later).
@@ -1977,6 +2063,12 @@ async fn create_task(host: Arc<Host>, request: NewAgentTask) -> ide_core::IdeRes
     ide_host::ops::agent::agent_create(&host, WindowRegistry::MAIN, request).await
 }
 
+/// `swarmAvailable`, swarm.ts:198: whether this project may start swarms
+/// (SwarmToggle's `useSwarmAvailable` probe, SwarmToggle.tsx:60).
+async fn load_swarm_available(host: Arc<Host>) -> ide_core::IdeResult<bool> {
+    ide_host::ops::agent::agent_swarm_available(&host, WindowRegistry::MAIN)
+}
+
 impl Render for HomePane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
@@ -1997,7 +2089,10 @@ impl Render for HomePane {
         };
 
         let options = self.model.config_options();
-        let mut chips = vec![self.render_provider(cx)];
+        // SwarmToggle rides in the agent picker ahead of the provider chip
+        // (HomeEditor.tsx:423); the shell has no remote-dev surface yet, so
+        // the `!remote` half of that gate is moot.
+        let mut chips = vec![self.render_swarm_chip(cx), self.render_provider(cx)];
         for (idx, option) in options.iter().enumerate() {
             if option.category.as_deref() == Some("model") {
                 chips.push(self.render_model_chip(cx));
@@ -2209,6 +2304,36 @@ mod tests {
         model.starting = true;
         model.draft.text = "hi".to_owned();
         assert!(model.create_request().is_none());
+    }
+
+    // store.ts:1408-1411: a swarm rides `draft.swarm` (the chip) or a
+    // leading `/swarm`, and availability gates both.
+    #[test]
+    fn swarm_request_requires_availability() {
+        let mut model = model_with(vec![]);
+        model.draft.text = "hi".to_owned();
+        model.swarm = true;
+        assert!(!model.create_request().unwrap().swarm);
+        model.swarm_available = true;
+        assert!(model.create_request().unwrap().swarm);
+    }
+
+    // store.ts:1410 `typedSwarm` + :1412 `sent`: a leading `/swarm` starts
+    // one and is stripped from the sent prompt.
+    #[test]
+    fn typed_swarm_command_strips_from_prompt() {
+        let mut model = model_with(vec![]);
+        model.swarm_available = true;
+        model.draft.text = "/swarm fix it".to_owned();
+        let request = model.create_request().unwrap();
+        assert!(request.swarm);
+        assert!(matches!(request.prompt, AgentPrompt { text, .. } if text == "fix it"));
+        // A `/swarm` inside a `!` shell draft does not count (command takes
+        // precedence, store.ts:1408 `command === null`).
+        model.draft.text = "!/swarm".to_owned();
+        let request = model.create_request().unwrap();
+        assert!(!request.swarm);
+        assert!(request.idle);
     }
 
     #[test]
