@@ -881,6 +881,24 @@ impl SettingsRow {
             "vcs.commit.clearInitialMessage" => bool_text(settings.vcs.commit.clear_initial_message),
             "vcs.commit.blankLineAfterSubject" => bool_text(settings.vcs.commit.blank_line_after_subject),
             "vcs.commit.agentButton" => bool_text(settings.vcs.commit.agent_button),
+            "vcs.commit.commitAllWhenNothingStaged" => bool_text(settings.vcs.commit.commit_all_when_nothing_staged),
+            "vcs.commit.analyzeCode" => bool_text(settings.vcs.commit.analyze_code),
+            "vcs.commit.checkTodo" => bool_text(settings.vcs.commit.check_todo),
+            "vcs.commit.cleanup" => bool_text(settings.vcs.commit.cleanup),
+            "vcs.commit.fixOnCommit" => bool_text(settings.vcs.commit.fix_on_commit),
+            "vcs.commit.reformat" => bool_text(settings.vcs.commit.reformat),
+            "vcs.commit.optimizeImports" => bool_text(settings.vcs.commit.optimize_imports),
+            "vcs.commit.postponeSlowChecks" => bool_text(settings.vcs.commit.postpone_slow_checks),
+            "vcs.commit.limitSubject" => bool_text(settings.vcs.commit.limit_subject),
+            "vcs.commit.subjectLimit" => settings.vcs.commit.subject_limit.to_string(),
+            "vcs.commit.limitBody" => bool_text(settings.vcs.commit.limit_body),
+            "vcs.commit.bodyLimit" => settings.vcs.commit.body_limit.to_string(),
+            "vcs.commit.showRightMargin" => bool_text(settings.vcs.commit.show_right_margin),
+            "vcs.commit.wrapAtMargin" => bool_text(settings.vcs.commit.wrap_at_margin),
+            "vcs.commit.agent" => settings.vcs.commit.agent.clone(),
+            "vcs.commit.agentModel" => settings.vcs.commit.agent_model.clone(),
+            "vcs.commit.agentEffort" => settings.vcs.commit.agent_effort.clone(),
+            "vcs.commit.agentInstructions" => settings.vcs.commit.agent_instructions.clone(),
             "vcs.confirmation.onCreate" => settings.vcs.confirmation.on_create.clone(),
             "vcs.confirmation.onDelete" => settings.vcs.confirmation.on_delete.clone(),
             "vcs.confirmation.showUpdateOptions" => bool_text(settings.vcs.confirmation.show_update_options),
@@ -2834,10 +2852,12 @@ pub fn git_rows() -> Vec<SettingsRow> {
     ]
 }
 
-/// The Version Control › Commit page rows (vcs.tsx:910-986): the plain
-/// keys of `CommitSettings` the row model can edit. The custom rows
-/// (message limits, agent config, commit checks) need their own surfaces
-/// and stay out.
+/// The Version Control › Commit page rows (vcs.tsx:910-986): every plain
+/// key of `CommitSettings` the row model can edit. The custom components of
+/// the reference (MessageLimits, CommitAgentRows, AgentInstructionsRow,
+/// CommitChecks) ride the same keys as plain rows here; the agent model and
+/// effort selects' choice catalogs need the agent registry the port lacks,
+/// so those two stay free text, the honest inert surface.
 pub fn vcs_commit_rows() -> Vec<SettingsRow> {
     vec![
         SettingsRow {
@@ -2862,8 +2882,57 @@ pub fn vcs_commit_rows() -> Vec<SettingsRow> {
             scope: SettingsScope::Project,
         },
         SettingsRow {
+            key: "vcs.commit.commitAllWhenNothingStaged",
+            label: "Commit All when Nothing Is Staged",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
             key: "vcs.commit.blankLineAfterSubject",
             label: "Blank line between subject and body",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.limitSubject",
+            label: "Limit subject line",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.subjectLimit",
+            label: "Limit subject line",
+            hint: "characters",
+            kind: RowKind::Number(20.0, 500.0),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.limitBody",
+            label: "Limit body line",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.bodyLimit",
+            label: "Limit body line",
+            hint: "characters",
+            kind: RowKind::Number(20.0, 500.0),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.showRightMargin",
+            label: "Show right margin",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.wrapAtMargin",
+            label: "Wrap when typing reaches right margin",
             hint: "",
             kind: RowKind::Boolean,
             scope: SettingsScope::Project,
@@ -2872,6 +2941,83 @@ pub fn vcs_commit_rows() -> Vec<SettingsRow> {
             key: "vcs.commit.agentButton",
             label: "Show the Generate Commit Message with Agent button",
             hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.agent",
+            label: "Agent",
+            hint: "Commit messages are short: a fast model with low effort is usually enough.",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.agentModel",
+            label: "Model",
+            hint: "the agent's current model",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.agentEffort",
+            label: "Effort",
+            hint: "the agent's default",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.agentInstructions",
+            label: "Instructions for Generate Commit Message with Agent",
+            hint: "Added to the agent's prompt, e.g. a commit format, issue key prefixes or the language to write in.",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.analyzeCode",
+            label: "Analyze code",
+            hint: "Reports errors and warnings from language servers.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.checkTodo",
+            label: "Check TODO",
+            hint: "Looks for TODO and FIXME in added lines.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.cleanup",
+            label: "Cleanup",
+            hint: "Applies fix-all code actions.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.fixOnCommit",
+            label: "Fix Ruff safe lint issues",
+            hint: "Runs ruff check --fix-only on Python files before composing the commit. This does not format code.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.reformat",
+            label: "Reformat code",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.optimizeImports",
+            label: "Optimize imports",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.postponeSlowChecks",
+            label: "Run advanced checks after commit",
+            hint: "Runs code analysis and TODO checks in the background after a local commit. Commit and Push checks them first.",
             kind: RowKind::Boolean,
             scope: SettingsScope::Project,
         },
@@ -5718,5 +5864,51 @@ mod tests {
         let saved = serde_json::to_value(&settings).unwrap();
         assert_eq!(saved["vcs"]["shelf"]["removeApplied"], true);
         assert_eq!(saved["editor"]["encodings"]["utf8Bom"], "windows");
+    }
+
+    #[test]
+    fn vcs_commit_rows_cover_every_commit_settings_key() {
+        // vcs.tsx:910-986: the Commit page's plain rows and the custom
+        // components' keys (MessageLimits, CommitAgentRows,
+        // AgentInstructionsRow, CommitChecks) ride the same ids.
+        let rows = vcs_commit_rows();
+        let keys: Vec<&str> = rows.iter().map(|r| r.key).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "vcs.commit.nonModal",
+                "vcs.commit.includeChangesByDefault",
+                "vcs.commit.clearInitialMessage",
+                "vcs.commit.commitAllWhenNothingStaged",
+                "vcs.commit.blankLineAfterSubject",
+                "vcs.commit.limitSubject",
+                "vcs.commit.subjectLimit",
+                "vcs.commit.limitBody",
+                "vcs.commit.bodyLimit",
+                "vcs.commit.showRightMargin",
+                "vcs.commit.wrapAtMargin",
+                "vcs.commit.agentButton",
+                "vcs.commit.agent",
+                "vcs.commit.agentModel",
+                "vcs.commit.agentEffort",
+                "vcs.commit.agentInstructions",
+                "vcs.commit.analyzeCode",
+                "vcs.commit.checkTodo",
+                "vcs.commit.cleanup",
+                "vcs.commit.fixOnCommit",
+                "vcs.commit.reformat",
+                "vcs.commit.optimizeImports",
+                "vcs.commit.postponeSlowChecks",
+            ]
+        );
+        // Every row reads a real value, never the "Default" fallback.
+        let settings = Settings::default();
+        for row in &rows {
+            assert_ne!(row.display_value(&settings), "Default", "{}", row.key);
+        }
+        // The message limits carry the reference's bounds
+        // (workflowSettings.ts:299 messageLimit min 20 max 500).
+        let subject_limit = rows.iter().find(|r| r.key == "vcs.commit.subjectLimit").unwrap();
+        assert_eq!(subject_limit.kind, RowKind::Number(20.0, 500.0));
     }
 }

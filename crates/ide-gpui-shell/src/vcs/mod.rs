@@ -576,9 +576,16 @@ pub struct VcsToolWindow {
     unavailable_roots: Vec<std::path::PathBuf>,
     /// Whether the note is an error (danger ink) or a success summary.
     commit_failed: bool,
-    /// The commit panel's options (CommitOptions.tsx / commitStore.ts:44-47):
+    /// The panel's options (CommitOptions.tsx / commitStore.ts:44-47):
     /// Amend, Sign-off and the author fields.
     settings: CommitSettings,
+    /// The Commit Checks section's toggles (CommitOptions.tsx check() over
+    /// `vcs.commit.*`, read through settings_get and flipped through
+    /// settings_set the reference's Global scope, setCheck CommitOptions.tsx
+    /// :34-40). None while the first read is in flight.
+    commit_checks: Option<ide_core::workflow_settings::CommitSettings>,
+    /// The commit-checks settings read/load task, kept so it is not dropped.
+    _commit_checks_load: Option<Task<()>>,
     /// The message typed before Amend replaced it (amendData.before,
     /// commitStore.ts:409-411), restored on uncheck.
     draft_message: String,
@@ -724,6 +731,8 @@ impl VcsToolWindow {
             unavailable_roots: Vec::new(),
             commit_failed: false,
             settings: CommitSettings::default(),
+            commit_checks: None,
+            _commit_checks_load: None,
             draft_message: String::new(),
             amend_head_message: String::new(),
             amend_preview: None,
@@ -832,6 +841,78 @@ impl VcsToolWindow {
             });
         });
         self._load = Some(load);
+        // The Commit Checks section's `vcs.commit.*` toggles load on the
+        // same cycle (the footer renders with &self, so the read is kicked
+        // off here, CommitOptions.tsx:163's settings read).
+        self.load_commit_checks(cx);
+    }
+
+    /// Loads the Commit Checks section's `vcs.commit.*` toggles
+    /// (workflowSettings().vcs.commit, CommitOptions.tsx:163 c = the
+    /// effective settings): one settings_get on the host runtime, folded
+    /// into `commit_checks`. Called lazily by the footer's first render.
+    pub fn load_commit_checks(&mut self, cx: &mut Context<Self>) {
+        if self.commit_checks.is_some() || self._commit_checks_load.is_some() {
+            return;
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let read = runtime
+            .spawn_blocking(move || ide_host::ops::project::settings_get(&host, WindowRegistry::MAIN).vcs.commit);
+        self._commit_checks_load = Some(cx.spawn(async move |this, cx| {
+            if let Ok(commit_checks) = read.await {
+                let _ = this.update(cx, |vcs: &mut VcsToolWindow, cx| {
+                    vcs.commit_checks = Some(commit_checks);
+                    vcs._commit_checks_load = None;
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    /// One Commit Checks / Advanced Commit Checks toggle flip (setCheck,
+    /// CommitOptions.tsx:34-40): settings_set on the reference's Global
+    /// scope with the same `vcs.commit.<key>` id, then the re-read the TS
+    /// loadSettings() does. `key` is one of the CommitCheck union's fields
+    /// (reformat, optimizeImports, cleanup, fixOnCommit, analyzeCode,
+    /// checkTodo, postponeSlowChecks).
+    pub fn set_commit_check(&mut self, key: &str, on: bool, cx: &mut Context<Self>) {
+        let Some(mut checks) = self.commit_checks.clone() else { return };
+        // The same field mapping the settings model display uses; keep the
+        // ids stable (TS-verbatim key names).
+        match key {
+            "vcs.commit.reformat" => checks.reformat = on,
+            "vcs.commit.optimizeImports" => checks.optimize_imports = on,
+            "vcs.commit.cleanup" => checks.cleanup = on,
+            "vcs.commit.fixOnCommit" => checks.fix_on_commit = on,
+            "vcs.commit.analyzeCode" => checks.analyze_code = on,
+            "vcs.commit.checkTodo" => checks.check_todo = on,
+            "vcs.commit.postponeSlowChecks" => checks.postpone_slow_checks = on,
+            _ => return,
+        }
+        self.commit_checks = Some(checks);
+        cx.notify();
+        let host = ipc::host(cx);
+        let key = key.to_string();
+        let raw = on.to_string();
+        let runtime = host.runtime.clone();
+        runtime.spawn_blocking(move || {
+            let _ = ide_host::ops::project::settings_set(
+                &host,
+                WindowRegistry::MAIN,
+                ide_workspace::settings::SettingsScope::Global,
+                key,
+                raw,
+            );
+        });
+    }
+
+    /// The Run Git hooks toggle (CommitOptions.tsx:201, commitStore's
+    /// runHooks): panel-local state the commit options carry, not a
+    /// workflow setting.
+    pub fn set_run_hooks(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.run_hooks = on;
+        cx.notify();
     }
 
     /// Activating a row (click or Enter/space): the reference's openNode
@@ -2515,6 +2596,188 @@ impl VcsToolWindow {
         }
     }
 
+    /// One checks-section toggle row (CommitOptions.tsx check(), the same
+    /// checkbox shape the options row uses). `key` is the TS-verbatim
+    /// `vcs.commit.<field>` id; None `checked` renders the row disabled while
+    /// the first settings read is in flight.
+    fn check_toggle(
+        &self,
+        cx: &Context<Self>,
+        id: &'static str,
+        key: &'static str,
+        label: &str,
+        checked: Option<bool>,
+        disabled: bool,
+    ) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.one_half))
+            .when(disabled, |s| s.opacity(0.5))
+            .child(
+                Checkbox::new(SharedString::from(id))
+                    .checked(checked.unwrap_or(false))
+                    .accessibility_label(tx(cx, label, &[]))
+                    .with_size(px(14.))
+                    .on_click(cx.listener(move |vcs, on: &bool, _, cx| {
+                        if !disabled {
+                            vcs.set_commit_check(key, *on, cx);
+                        }
+                    })),
+            )
+            .child(
+                Label::new(tx(cx, label, &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_secondary()),
+            )
+    }
+
+    /// The Commit Checks section (CommitOptions.tsx:195-203): the section
+    /// title plus reformat / optimize imports / cleanup / Ruff fixes and
+    /// the panel-local Run Git hooks row.
+    fn commit_checks_section(&self, cx: &Context<Self>, busy: bool) -> impl IntoElement {
+        let checks = self.commit_checks.as_ref();
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let run_hooks = self.settings.run_hooks;
+        let spacing = IslandsTheme::SPACING;
+        div()
+            .id("vcs-commit-checks-section")
+            .flex()
+            .flex_col()
+            .gap(px(spacing.one_half))
+            .child(
+                Label::new(tx(cx, "Commit Checks", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_tiny))
+                    .text_color(theme.ink_faint()),
+            )
+            .child(
+                div()
+                    .id("vcs-commit-checks-rows")
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(spacing.two))
+                    .child(self.check_toggle(
+                        cx,
+                        "vcs-check-reformat",
+                        "vcs.commit.reformat",
+                        "Reformat code",
+                        checks.map(|c| c.reformat),
+                        busy,
+                    ))
+                    .child(self.check_toggle(
+                        cx,
+                        "vcs-check-optimize-imports",
+                        "vcs.commit.optimizeImports",
+                        "Optimize imports",
+                        checks.map(|c| c.optimize_imports),
+                        busy,
+                    ))
+                    .child(self.check_toggle(
+                        cx,
+                        "vcs-check-cleanup",
+                        "vcs.commit.cleanup",
+                        "Cleanup",
+                        checks.map(|c| c.cleanup),
+                        busy,
+                    ))
+                    .child(self.check_toggle(
+                        cx,
+                        "vcs-check-fix-on-commit",
+                        "vcs.commit.fixOnCommit",
+                        "Fix Ruff safe lint issues",
+                        checks.map(|c| c.fix_on_commit),
+                        busy,
+                    ))
+                    // Run Git hooks (CommitOptions.tsx:201): commitStore's
+                    // runHooks, panel-local state, not a workflow setting.
+                    .child(
+                        div()
+                            .id("vcs-check-run-hooks")
+                            .flex()
+                            .items_center()
+                            .gap(px(spacing.one_half))
+                            .when(busy, |s| s.opacity(0.5))
+                            .child(
+                                Checkbox::new(SharedString::from("vcs-check-run-hooks"))
+                                    .checked(run_hooks)
+                                    .accessibility_label(tx(cx, "Run Git hooks", &[]))
+                                    .with_size(px(14.))
+                                    .on_click(cx.listener(|vcs, on: &bool, _, cx| {
+                                        vcs.set_run_hooks(*on, cx);
+                                    })),
+                            )
+                            .child(
+                                Label::new(tx(cx, "Run Git hooks", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink_secondary()),
+                            ),
+                    ),
+            )
+    }
+
+    /// The Advanced Commit Checks section (CommitOptions.tsx:204-218):
+    /// analyze code, Check TODO and the postponed slow checks (the
+    /// non-modal-only postpone row disabled while non-modal is off, TS :205
+    /// c.nonModal gate; Run Tests and the TODO filter picker need run and
+    /// todo services the panel has no reach into, honest non-goals).
+    fn advanced_checks_section(&self, cx: &Context<Self>, busy: bool) -> impl IntoElement {
+        let checks = self.commit_checks.as_ref();
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let non_modal = checks.as_ref().map(|c| c.non_modal).unwrap_or(false);
+        let postpone_disabled = busy || !non_modal;
+        div()
+            .id("vcs-advanced-checks-section")
+            .flex()
+            .flex_col()
+            .gap(px(spacing.one_half))
+            .child(
+                Label::new(tx(cx, "Advanced Commit Checks", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_tiny))
+                    .text_color(theme.ink_faint()),
+            )
+            .child(
+                div()
+                    .id("vcs-advanced-checks-rows")
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(spacing.two))
+                    .child(self.check_toggle(
+                        cx,
+                        "vcs-check-postpone-slow",
+                        "vcs.commit.postponeSlowChecks",
+                        "Run advanced checks after commit",
+                        checks.map(|c| c.postpone_slow_checks),
+                        postpone_disabled,
+                    ))
+                    .child(self.check_toggle(
+                        cx,
+                        "vcs-check-analyze-code",
+                        "vcs.commit.analyzeCode",
+                        "Analyze code",
+                        checks.map(|c| c.analyze_code),
+                        busy,
+                    ))
+                    .child(self.check_toggle(
+                        cx,
+                        "vcs-check-check-todo",
+                        "vcs.commit.checkTodo",
+                        "Check TODO",
+                        checks.map(|c| c.check_todo),
+                        busy,
+                    )),
+            )
+    }
+
     /// The commit footer (CommitPanel, CommitView.tsx): the message box, the
     /// Amend/sign-off/author options row (CommitOptions.tsx + CommitAuthorFields),
     /// the checks summary strip (CommitCheckSummary), the honest result note,
@@ -2656,6 +2919,48 @@ impl VcsToolWindow {
                             .aria_label(tx(cx, "Author date", &[]))
                             .h(px(SUMMARY_HEIGHT))
                             .w(px(150.)),
+                    ),
+            )
+            // The Commit Checks section (CommitOptions.tsx:195-203):
+            // reformat / optimize imports / cleanup / Ruff fixes, plus the
+            // panel-local Run Git hooks row (commitStore runHooks). The
+            // toggles ride the `vcs.commit.*` settings keys the reference's
+            // setCheck writes (Global scope); the first render loads them.
+            .child(self.commit_checks_section(cx, busy))
+            // The Advanced Commit Checks section (CommitOptions.tsx:204-218):
+            // analyze / TODO / postponed slow checks (Run Tests and the
+            // contributed plugin rows need run-configuration and plugin
+            // registries the panel has no reach into, honest non-goals).
+            .child(self.advanced_checks_section(cx, busy))
+            // The Run Commit Checks link (CommitOptions.tsx:219-231): the
+            // checks without the commit, the panel's own action.
+            .child(
+                div()
+                    .id("vcs-run-commit-checks")
+                    .role(Role::Button)
+                    .aria_label(tx(cx, "Run Commit Checks", &[]))
+                    .tab_index(0)
+                    .h(px(SUMMARY_HEIGHT))
+                    .px(px(spacing.one))
+                    .flex()
+                    .items_center()
+                    .rounded(px(radius))
+                    .text_color(theme.ink_secondary())
+                    .when(busy, |s| s.opacity(0.5))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
+                    .on_click(cx.listener(|vcs, _: &ClickEvent, window, cx| {
+                        vcs.run_commit_checks_standalone(window, cx);
+                    }))
+                    .on_key_down(cx.listener(|vcs, event: &KeyDownEvent, window, cx| {
+                        if key_activates(event) {
+                            vcs.run_commit_checks_standalone(window, cx);
+                        }
+                    }))
+                    .child(
+                        Label::new(tx(cx, "Run Commit Checks", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small)),
                     ),
             )
             // The checks summary strip (CommitCheckSummary.tsx:11-18): the

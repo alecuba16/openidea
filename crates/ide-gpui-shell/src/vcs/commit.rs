@@ -236,6 +236,12 @@ pub enum CheckTitle {
     FileNames,
     LargeFiles,
     LineSeparators,
+    /// The reference's advanced checks (commitChecks.tsx:599/608/620):
+    /// registered ids whose run needs editor services the panel has no
+    /// reach into; carried so their settings rows and titles exist.
+    Analysis,
+    Todo,
+    Tests,
 }
 
 /// The check's title key (the builtinChecks titles, commitChecks.tsx:526-623);
@@ -247,8 +253,33 @@ pub fn title_key(id: CheckTitle) -> &'static str {
         CheckTitle::FileNames => "File names",
         CheckTitle::LargeFiles => "Large files",
         CheckTitle::LineSeparators => "Line separators",
+        CheckTitle::Analysis => "Code analysis",
+        CheckTitle::Todo => "TODO",
+        CheckTitle::Tests => "Run Tests",
     }
 }
+
+/// The check's stable registry id, exactly the reference's builtinChecks
+/// `id` strings (commitChecks.tsx:523-633): vcs.rebase, vcs.detachedHead,
+/// vcs.fileNames, vcs.largeFiles, vcs.analysis, vcs.todo, vcs.tests,
+/// vcs.crlf.
+pub fn check_id(id: CheckTitle) -> &'static str {
+    match id {
+        CheckTitle::Rebase => "vcs.rebase",
+        CheckTitle::DetachedHead => "vcs.detachedHead",
+        CheckTitle::FileNames => "vcs.fileNames",
+        CheckTitle::LargeFiles => "vcs.largeFiles",
+        CheckTitle::LineSeparators => "vcs.crlf",
+        CheckTitle::Analysis => "vcs.analysis",
+        CheckTitle::Todo => "vcs.todo",
+        CheckTitle::Tests => "vcs.tests",
+    }
+}
+
+/// The post-commit tests notification key (postCommitChecks.tsx:42). The
+/// post-commit runtime itself is a non-goal of this lane; the key is the
+/// stable id the runtime and its settings surface share.
+pub const POST_COMMIT_TESTS_NOTIFICATION_KEY: &str = "vcs.postCommitTests";
 
 /// One before-commit problem the panel shows (CommitProblem,
 /// commitChecks.tsx:458-465): errors hold the commit back, warnings show
@@ -930,5 +961,23 @@ mod tests {
         ));
         assert_eq!(crlf, vec!["win.txt".to_string()], "the answer is the repo-relative path");
         assert!(large.is_empty());
+    }
+
+    #[test]
+    fn check_ids_match_the_reference_registry_exactly() {
+        // The builtinChecks id strings, commitChecks.tsx:523-633.
+        assert_eq!(check_id(CheckTitle::Rebase), "vcs.rebase");
+        assert_eq!(check_id(CheckTitle::DetachedHead), "vcs.detachedHead");
+        assert_eq!(check_id(CheckTitle::FileNames), "vcs.fileNames");
+        assert_eq!(check_id(CheckTitle::LargeFiles), "vcs.largeFiles");
+        assert_eq!(check_id(CheckTitle::Analysis), "vcs.analysis");
+        assert_eq!(check_id(CheckTitle::Todo), "vcs.todo");
+        assert_eq!(check_id(CheckTitle::Tests), "vcs.tests");
+        assert_eq!(check_id(CheckTitle::LineSeparators), "vcs.crlf");
+    }
+
+    #[test]
+    fn post_commit_tests_key_matches_the_reference() {
+        assert_eq!(POST_COMMIT_TESTS_NOTIFICATION_KEY, "vcs.postCommitTests");
     }
 }
