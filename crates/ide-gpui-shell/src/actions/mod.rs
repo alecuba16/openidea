@@ -858,6 +858,12 @@ pub enum ShellAction {
     DebugHeapCapture,
     DebugHeapOpen,
     DebugHeapSaveDump,
+    /// The Memory tab's rows (actions.ts:940-991): each lands as the
+    /// pane's own event, the pane owns the fetches; jumpToSource's
+    /// lookup and open live in the shell.
+    DebugMemoryRefresh,
+    DebugMemoryJumpToSource,
+    DebugMemoryCloseInstances,
     DebugHotReload,
     DebugHotRestart,
     DebugCancelHotSwap,
@@ -5058,12 +5064,38 @@ fn install_debug(cx: &App) {
             ShellAction::DebugHeapSaveDump,
         ),
     );
+    // The JVM memory rows the Memory tab backs (actions.ts:940-991):
+    // the pane owns the class table and the instances tree, so each
+    // action rides a DebugPaneEvent through the shell's drain; the
+    // showInstances/showReferrers rows fire from the tab's own buttons
+    // with their arguments and stay unregistered here.
+    register(
+        cx,
+        spec(
+            "debug.memory.refresh",
+            "Refresh Memory View",
+            Some("debugHasJvmMemory"),
+            None,
+            ShellAction::DebugMemoryRefresh,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "debug.memory.jumpToSource",
+            "Jump to Source",
+            Some("projectOpen"),
+            None,
+            ShellAction::DebugMemoryJumpToSource,
+        ),
+    );
+    register(
+        cx,
+        spec("debug.memory.closeInstances", "Close Instances", None, None, ShellAction::DebugMemoryCloseInstances),
+    );
     for (id, title, when) in [
-        ("debug.memory.refresh", "Refresh Memory View", Some("debugHasJvmMemory")),
         ("debug.memory.showInstances", "Show Instances", Some("debugSessionPaused")),
-        ("debug.memory.jumpToSource", "Jump to Source", Some("projectOpen")),
         ("debug.memory.showReferrers", "Show Referrers", Some("debugSessionPaused")),
-        ("debug.memory.closeInstances", "Close Instances", None),
         ("debug.startPageProfile", "Start CPU Profile", Some("debugHasJsPage && !debugPageProfiled")),
         ("debug.stopPageProfile", "Stop CPU Profile", Some("debugPageProfiled")),
         ("debug.openDevTools", "Open Flutter DevTools in Browser", Some("debugHasVmService")),

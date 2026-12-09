@@ -13860,7 +13860,196 @@ impl Shell {
             debugger::pane::DebugPaneEvent::BreakpointsDialog(event) => {
                 self.drain_breakpoints_dialog_event(pane, (**event).clone(), window, cx);
             }
+            // The Memory tab's class table reload (debug.memory.refresh,
+            // actions.ts:940): the pane refetches through its own fetch.
+            debugger::pane::DebugPaneEvent::RefreshJvmMemory => {
+                pane.update(cx, |pane, cx| pane.refresh_jvm_memory_public(window, cx));
+            }
+            // debug.memory.showInstances (actions.ts:953): a fresh tree
+            // for the class.
+            debugger::pane::DebugPaneEvent::ShowInstances { class_name } => {
+                pane.update(cx, |pane, cx| pane.show_instances_public(class_name.clone(), window, cx));
+            }
+            // debug.memory.closeInstances (actions.ts:961).
+            debugger::pane::DebugPaneEvent::CloseInstances => {
+                pane.update(cx, |pane, cx| pane.close_instances(cx));
+            }
+            // debug.memory.jumpToSource (actions.ts:964): jumpToClass's
+            // workspace-symbol lookup and the editor open, the warning
+            // notification when no source matches (jumpToClass.ts).
+            debugger::pane::DebugPaneEvent::JumpToSource { class_name } => {
+                self.jump_to_jvm_class(class_name.clone(), window, cx);
+            }
+            // The heap capture from the Memory tab (HeapCapture.tsx's
+            // capture button): the shell owns the op (its snapshot list is
+            // the Save row's target), progress folds back into the pane.
+            debugger::pane::DebugPaneEvent::CaptureHeapSnapshot => {
+                self.start_heap_capture_from_pane(pane, window, cx);
+            }
+            debugger::pane::DebugPaneEvent::CancelHeapCapture { request } => {
+                let host = ipc::host(cx);
+                host.cancel_request(request.clone());
+            }
+            // debug.memory.showReferrers (actions.ts:982): the pane loads
+            // the row's referrers.
+            debugger::pane::DebugPaneEvent::ShowReferrers { key, reference } => {
+                pane.update(cx, |pane, cx| pane.show_referrers(key.clone(), reference.clone(), window, cx));
+            }
+            // The tree rows' loads (instancesState.ts's loadNode).
+            debugger::pane::DebugPaneEvent::LoadNodeFields { reference } => {
+                pane.update(cx, |pane, cx| {
+                    pane.load_node_public(reference.clone(), debugger::memory::NodeKind::Fields, window, cx)
+                });
+            }
+            debugger::pane::DebugPaneEvent::LoadNodeReferrers { reference } => {
+                pane.update(cx, |pane, cx| {
+                    pane.load_node_public(reference.clone(), debugger::memory::NodeKind::Referrers, window, cx)
+                });
+            }
         }
+    }
+
+    /// jumpToClass (memory/jumpToClass.ts): the class name strips array
+    /// marks and inner classes, the workspace symbol of the simple name
+    /// whose container matches the package opens at its position; the
+    /// warning fires when nothing matches.
+    fn jump_to_jvm_class(&mut self, class_name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let outer = class_name.trim_end_matches("[]").split('$').next().unwrap_or("").to_string();
+        let dot = outer.rfind('.');
+        let simple = dot.map_or(outer.clone(), |i| outer[i + 1..].to_string());
+        let pkg = dot.map_or(String::new(), |i| outer[..i].to_string());
+        let host = ipc::host(cx).clone();
+        let class_name_for_note = class_name.clone();
+        let runtime = host.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let request = ipc::next_request_id();
+            let query = simple.clone();
+            let symbols = runtime
+                .spawn(async move {
+                    ide_host::ops::lsp::lsp_workspace_symbols(&host, debugger::breakpoints::MAIN_WINDOW, request, query)
+                        .await
+                })
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_default();
+            let type_kinds = [
+                ide_core::SymbolKind::Class,
+                ide_core::SymbolKind::Interface,
+                ide_core::SymbolKind::Enum,
+                ide_core::SymbolKind::Struct,
+            ];
+            let hit = symbols.into_iter().find(|s| {
+                if s.name != simple || !type_kinds.contains(&s.kind) {
+                    return false;
+                }
+                // inPackage (jumpToClass.ts:6-9): the container is the
+                // package, or ends with it after a non-name character
+                // (some servers prefix more).
+                let c = s.container.clone().unwrap_or_default();
+                if c == pkg {
+                    return true;
+                }
+                !pkg.is_empty()
+                    && c.ends_with(&pkg)
+                    && c[..c.len() - pkg.len()]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|ch| !ch.is_alphanumeric() && ch != '_' && ch != '$')
+            });
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match hit {
+                Some(hit) => {
+                    let (line, col) = (hit.location.range.start.line, hit.location.range.start.col);
+                    shell.open_editor_at(hit.location.path.clone().into(), line, col, window, cx);
+                }
+                None => {
+                    let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Warning,
+                        &tx.tx("Could not find the source of {name}.", &[("name", class_name_for_note.as_str())]),
+                        None,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The Memory tab's Capture button (HeapCapture.tsx's onCapture):
+    /// the shell runs debug_heap_capture on the paused session, the
+    /// progress channel folds each phase into the pane's capture row,
+    /// and the outcome lands both in the shell's snapshot list and the
+    /// pane's status row.
+    fn start_heap_capture_from_pane(
+        &mut self,
+        pane: &Entity<debugger::pane::DebugPane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = pane.read_with(cx, |p, _| p.live_session_id()) else { return };
+        let host = ipc::host(cx).clone();
+        let pane = pane.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            enum CaptureMsg {
+                Progress(ide_host::ops::heap::HeapProgress),
+                Done(ide_core::IdeResult<ide_host::ops::heap::HeapCaptureResult>),
+            }
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<CaptureMsg>();
+            let progress_tx = tx.clone();
+            let channel = ide_host::ops::Channel::new(move |progress: ide_host::ops::heap::HeapProgress| {
+                let _ = progress_tx.send(CaptureMsg::Progress(progress));
+            });
+            let request = ipc::next_request_id();
+            let _ = tx.send(CaptureMsg::Progress(ide_host::ops::heap::HeapProgress::Dumping));
+            let host_for_op = host.clone();
+            let window_for_op = debugger::breakpoints::MAIN_WINDOW.to_string();
+            host.runtime.spawn(async move {
+                let result =
+                    ide_host::ops::heap::debug_heap_capture(&host_for_op, &window_for_op, id, request, channel).await;
+                let _ = tx.send(CaptureMsg::Done(result));
+            });
+            while let Some(msg) = rx.recv().await {
+                match msg {
+                    CaptureMsg::Progress(progress) => {
+                        let _ = pane.update(cx, |pane, cx| pane.fold_heap_progress(progress, cx));
+                    }
+                    CaptureMsg::Done(result) => {
+                        let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                            shell.fold_heap_capture_for_pane(pane.clone(), result, cx);
+                        });
+                        return;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// fold_heap_capture's pane-aware twin: the outcome joins the
+    /// snapshot list as before, and the pane's capture row closes or
+    /// names the refusal (HeapCaptureStatus's rows).
+    fn fold_heap_capture_for_pane(
+        &mut self,
+        pane: Entity<debugger::pane::DebugPane>,
+        result: ide_core::IdeResult<ide_host::ops::heap::HeapCaptureResult>,
+        cx: &mut Context<Self>,
+    ) {
+        match &result {
+            Ok(ide_host::ops::heap::HeapCaptureResult::Ready { .. }) => {
+                let _ = pane.update(cx, |pane, cx| pane.fold_heap_finished(cx));
+            }
+            Ok(ide_host::ops::heap::HeapCaptureResult::Cancelled) => {
+                let _ = pane.update(cx, |pane, cx| pane.fold_heap_finished(cx));
+            }
+            Ok(ide_host::ops::heap::HeapCaptureResult::Unavailable { reason }) => {
+                let _ = pane.update(cx, |pane, cx| pane.fold_heap_refusal(reason.clone(), cx));
+            }
+            Err(e) => {
+                let _ = pane.update(cx, |pane, cx| pane.fold_heap_error(e.to_string(), cx));
+            }
+        }
+        self.fold_heap_capture(result, cx);
+        cx.notify();
     }
 
     /// One write through the breakpoints dialog ends with a host sync
@@ -21566,6 +21755,26 @@ impl Shell {
                     let _ = ide_host::ops::debug::debug_redefine_classes(&host, id).await;
                 })
                 .detach();
+            }
+            // debug.memory.refresh (actions.ts:940): the pane's class
+            // table reload through its own fetch.
+            A::DebugMemoryRefresh => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                self.show_bottom_window(BottomWindow::Debug, window, cx);
+                debug.update(cx, |pane, cx| pane.refresh_jvm_memory_public(window, cx));
+            }
+            // debug.memory.jumpToSource (actions.ts:964): the open tree's
+            // class, or the selected row's (jumpToClass).
+            A::DebugMemoryJumpToSource => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let Some(name) = debug.read_with(cx, |pane, _| pane.selected_memory_class()) else { return };
+                self.jump_to_jvm_class(name, window, cx);
+            }
+            // debug.memory.closeInstances (actions.ts:961).
+            A::DebugMemoryCloseInstances => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                self.show_bottom_window(BottomWindow::Debug, window, cx);
+                debug.update(cx, |pane, cx| pane.close_instances(cx));
             }
             // debug.dumpThreads (actions.ts:877): the live session's thread
             // dump lands in the pane's console (debug_jvm_thread_dump,
