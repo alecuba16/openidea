@@ -7256,6 +7256,24 @@ impl Shell {
                         shell.run_chooser = None;
                         shell.open_edit_configs(window, cx);
                     }
+                    ConfigChooserEvent::Debug { id } => {
+                        // The row menu's Debug (ConfigChooser.tsx menuItems
+                        // :372): select the config, then the debug pane's
+                        // pick-or-start path owns the launch (the
+                        // run.debugContext shape).
+                        if let ShellState::Ready { run, debug, .. } = &shell.state {
+                            let picked = run.update(cx, |pane, cx| pane.select_config(id, cx));
+                            if picked {
+                                debug.update(cx, |pane, cx| pane.start_or_pick_config(window, cx));
+                            }
+                        }
+                    }
+                    ConfigChooserEvent::PinToggled { id, pinned } => {
+                        // The row menu's Pin (ConfigChooser.tsx :377): the
+                        // shell keeps no pinned-config store yet, so the
+                        // overlay's marker rides the open chooser only.
+                        let _ = (id, pinned);
+                    }
                     ConfigChooserEvent::Closed => {
                         shell.run_chooser = None;
                         shell.focus_editor_after_overlay(window, cx);

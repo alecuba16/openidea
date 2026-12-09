@@ -16,6 +16,7 @@ use super::session::{
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::gpui::ClipboardItem;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::gpui::{ElementInputHandler, EntityInputHandler, UTF16Selection};
@@ -1083,6 +1084,25 @@ impl TerminalPane {
         cx.notify();
     }
 
+    /// Closes every tab (the tab menu's Close All Tabs): kill every live
+    /// session, keep the pane empty.
+    fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while !self.tabs.is_empty() {
+            self.close_tab(self.tabs.len() - 1, window, cx);
+        }
+    }
+
+    /// Closes every tab but `idx` (the tab menu's Close Other Tabs).
+    fn close_other_tabs(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        while self.tabs.len() > 1 {
+            let other = if idx > 0 { idx - 1 } else { 1 };
+            self.close_tab(other, window, cx);
+        }
+    }
+
     /// The session tab strip (TerminalView.tsx:250): one cell per live tab
     /// on the shared [`crate::tab_strip`] shape, click (and Enter/Space)
     /// selects, the `x` closes. Titles follow the reference's `Terminal`
@@ -1126,6 +1146,63 @@ impl TerminalPane {
                     pane.select_tab(idx, window, cx);
                 }
             }));
+            // The tab's context menu (TerminalView.tsx tabMenu:446-473): Rename
+            // opens the same inline rename a double-click does, Close rows
+            // the strip's close paths, split rows stay disabled until the
+            // shell has a GroupLayout (census #11).
+            let weak = cx.entity().downgrade();
+            let cell = cell.context_menu(move |menu, _window, cx| {
+                let tx = i18n::text_catalogs(cx);
+                let rename = tx.tx("Rename Session…", &[]);
+                let move_to_editor = tx.tx("Move to Editor", &[]);
+                let close = tx.tx("Close Tab", &[]);
+                let close_all = tx.tx("Close All Tabs", &[]);
+                let close_others = tx.tx("Close Other Tabs", &[]);
+                let split_right = tx.tx("Split Right", &[]);
+                let split_move_right = tx.tx("Split and Move Right", &[]);
+                let split_down = tx.tx("Split Down", &[]);
+                let split_move_down = tx.tx("Split and Move Down", &[]);
+                let unsplit = tx.tx("Unsplit", &[]);
+                let many = weak.read_with(cx, |pane: &TerminalPane, _| pane.tabs.len() > 1).ok().unwrap_or(false);
+                menu.item(PopupMenuItem::new(rename).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |pane, cx| pane.begin_rename(idx, cx)).ok();
+                    }
+                }))
+                // terminal.moveToEditor: no shell surface yet.
+                .item(PopupMenuItem::new(move_to_editor).disabled(true))
+                .separator()
+                .item(PopupMenuItem::new(close).on_click({
+                    let weak = weak.clone();
+                    move |_, _window, cx| {
+                        weak.update_in(cx, |pane: &mut TerminalPane, window, cx| pane.close_tab(idx, window, cx)).ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(close_all).on_click({
+                    let weak = weak.clone();
+                    move |_, _window, cx| {
+                        weak.update_in(cx, |pane: &mut TerminalPane, window, cx| pane.close_all_tabs(window, cx)).ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(close_others).disabled(!many).on_click({
+                    let weak = weak.clone();
+                    move |_, _window, cx| {
+                        weak.update_in(cx, |pane: &mut TerminalPane, window, cx| {
+                            pane.close_other_tabs(idx, window, cx)
+                        })
+                        .ok();
+                    }
+                }))
+                .separator()
+                // The split family needs a GroupLayout the shell does not
+                // have yet (census #11 stays-open).
+                .item(PopupMenuItem::new(split_right).disabled(true))
+                .item(PopupMenuItem::new(split_move_right).disabled(true))
+                .item(PopupMenuItem::new(split_down).disabled(true))
+                .item(PopupMenuItem::new(split_move_down).disabled(true))
+                .item(PopupMenuItem::new(unsplit).disabled(true))
+            });
             // The close `x` rides inside the cell; its own listener stops
             // propagation so the select does not fire too.
             let cell = if let Some(close) = self.tab_close_focus.get(idx) {

@@ -8,6 +8,7 @@ use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::ScrollHandle;
 use gpui_kit::gpui::SharedString;
@@ -15,7 +16,7 @@ use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    Render, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div, px,
 };
 use ide_core::{IdeError, RequestId};
 use ide_gpui::platform::i18n;
@@ -39,6 +40,7 @@ pub enum SearchToggle {
     Case,
     Word,
     Regex,
+    NewTab,
 }
 
 impl SearchToggle {
@@ -48,19 +50,22 @@ impl SearchToggle {
             Self::Case => "Aa",
             Self::Word => "ab",
             Self::Regex => ".*",
+            Self::NewTab => "",
         }
     }
 
-    pub const ALL: [Self; 3] = [Self::Case, Self::Word, Self::Regex];
+    pub const ALL: [Self; 4] = [Self::Case, Self::Word, Self::Regex, Self::NewTab];
 
     /// The accessible name, FindInFiles.tsx toggle titles ("Match Case",
-    /// "Words", "Regex"); the render site applies the active catalogs
-    /// (labels "Aa"/"ab"/".*" stay glyphs).
+    /// "Words", "Regex", the footer's "Open results in new tab"); the
+    /// render site applies the active catalogs (labels "Aa"/"ab"/".*"
+    /// stay glyphs).
     pub fn aria_key(self) -> &'static str {
         match self {
             Self::Case => "Match Case",
             Self::Word => "Words",
             Self::Regex => "Regex",
+            Self::NewTab => "Open results in new tab",
         }
     }
 }
@@ -613,6 +618,16 @@ pub fn spawn_replace_preview(
     })
 }
 
+/// Reads pane state from inside a menu-builder context through a weak
+/// handle (the rows' disabled/pin labels read the live tab strip).
+fn cx_weak_update<T: 'static, V>(
+    cx: &gpui_kit::App,
+    weak: &WeakEntity<T>,
+    read: impl FnOnce(&T, &gpui_kit::App) -> V,
+) -> Option<V> {
+    weak.read_with(cx, read).ok()
+}
+
 /// windowStore.ts FindTab: one search's live state, what a rerun replays
 /// and what closing/pinning keeps.
 #[derive(Clone, Default)]
@@ -648,7 +663,7 @@ pub struct FindToolWindow {
     _drain: Option<Task<()>>,
     focus_handle: FocusHandle,
     /// One per SearchToggle, the stripe-button focus pattern.
-    toggle_focus_handles: [FocusHandle; 3],
+    toggle_focus_handles: [FocusHandle; 4],
     cancel_focus_handle: FocusHandle,
     /// Replace mode, FindInFiles.tsx s.replace: the Replace field only shows in it.
     replace_mode: bool,
@@ -674,6 +689,10 @@ pub struct FindToolWindow {
     /// find.inPath's directory scope (the Find in Files popup's scope
     /// field, a SearchScope::Directory); None = project-wide.
     scope: Option<SearchScope>,
+    /// FindInFiles.tsx s.newTab (the footer's "Open results in new tab"):
+    /// on, every search opens its own tab instead of reusing the selected
+    /// unpinned one (windowStore.ts openInFindWindow's `newTab`).
+    open_in_new_tab: bool,
     /// One tab per search (windowStore.ts tabs); index into `tabs`.
     tabs: Vec<FindTab>,
     active: Option<usize>,
@@ -737,7 +756,7 @@ impl FindToolWindow {
             // Toolbar toggles/buttons are DOM controls, tab stops in the
             // reference (FindInFiles.tsx's toolbar Button/Switch rows); the
             // pane root is not.
-            toggle_focus_handles: [tabbable(cx), tabbable(cx), tabbable(cx)],
+            toggle_focus_handles: [tabbable(cx), tabbable(cx), tabbable(cx), tabbable(cx)],
             cancel_focus_handle: tabbable(cx),
             replace_mode: false,
             replace_input,
@@ -753,6 +772,7 @@ impl FindToolWindow {
             confirm_cancel_focus_handle: tabbable(cx),
             scroll_handle: ScrollHandle::new(),
             scope: None,
+            open_in_new_tab: false,
             tabs: Vec::new(),
             active: None,
             tab_focus_handles: Vec::new(),
@@ -818,6 +838,16 @@ impl FindToolWindow {
         }
     }
 
+    /// The tab's pin state, for the menu row's label.
+    pub fn tab_pinned(&self, index: usize) -> bool {
+        self.tabs.get(index).is_some_and(|tab| tab.pinned)
+    }
+
+    /// Whether the strip holds more than the one tab (Close Other Tabs' gate).
+    pub fn tabs_many(&self, index: usize) -> bool {
+        self.tabs.len() > 1 && index < self.tabs.len()
+    }
+
     /// rerunFindTab (windowStore.ts:125): replays the tab's stored query.
     pub fn rerun_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
@@ -850,6 +880,41 @@ impl FindToolWindow {
         } else if let Some(active) = self.active.filter(|&a| a > index) {
             self.active = Some(active - 1);
         }
+        self.sync_tab_focus_handles(cx);
+        cx.notify();
+    }
+
+    /// Close every tab but `index` (the tab menu's Close Other Tabs,
+    /// FindToolWindow.tsx:103). Cancels every other tab's in-flight search.
+    pub fn close_other_tabs_than(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let host = ipc::host(cx);
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if i != index
+                && let Some(request) = tab.running.take()
+            {
+                host.cancel_request(request);
+            }
+        }
+        let keep = self.tabs[index].clone();
+        self.tabs = vec![keep];
+        self.active = Some(0);
+        self.sync_tab_focus_handles(cx);
+        cx.notify();
+    }
+
+    /// Close every tab (the tab menu's Close All Tabs, FindToolWindow.tsx:102).
+    pub fn close_all_tabs(&mut self, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        for tab in self.tabs.iter_mut() {
+            if let Some(request) = tab.running.take() {
+                host.cancel_request(request);
+            }
+        }
+        self.tabs.clear();
+        self.active = None;
         self.sync_tab_focus_handles(cx);
         cx.notify();
     }
@@ -908,7 +973,7 @@ impl FindToolWindow {
     fn push_or_reuse_tab(&mut self, cx: &mut Context<Self>) {
         let title = self.pattern(cx);
         let reused = match self.active.and_then(|i| self.tabs.get(i)) {
-            Some(tab) if !tab.pinned => self.active,
+            Some(tab) if !tab.pinned && !self.open_in_new_tab => self.active,
             _ => None,
         };
         match reused {
@@ -1056,6 +1121,7 @@ impl FindToolWindow {
             SearchToggle::Case => self.case_sensitive = !self.case_sensitive,
             SearchToggle::Word => self.whole_word = !self.whole_word,
             SearchToggle::Regex => self.is_regex = !self.is_regex,
+            SearchToggle::NewTab => self.open_in_new_tab = !self.open_in_new_tab,
         }
         cx.notify();
     }
@@ -1303,15 +1369,27 @@ impl FindToolWindow {
                 SearchToggle::Case => self.case_sensitive,
                 SearchToggle::Word => self.whole_word,
                 SearchToggle::Regex => self.is_regex,
+                SearchToggle::NewTab => self.open_in_new_tab,
             };
             let focus = self.toggle_focus_handles[toggle as usize].clone();
+            // The footer checkbox port (FindInFiles.tsx:920) is a labelled
+            // switch in the toggle row, not a glyph button.
+            let text = match toggle {
+                SearchToggle::NewTab => Some(i18n::text_catalogs(cx).tx("Open results in new tab", &[])),
+                _ => None,
+            };
             let mut button = div()
-                .id(toggle.label())
+                .id(toggle.aria_key())
                 .role(Role::Switch)
                 .aria_label(i18n::text_catalogs(cx).tx(toggle.aria_key(), &[]))
                 .track_focus(&focus)
                 .tab_index(0)
-                .w(px(SUMMARY_HEIGHT))
+                .when(text.is_none(), |el| el.w(px(SUMMARY_HEIGHT)))
+                .when_some(text.clone(), |el, text| {
+                    el.h(px(SUMMARY_HEIGHT))
+                        .px(px(spacing.two))
+                        .child(Label::new(text).font_family(typography.font_ui).text_size(px(typography.fs_small)))
+                })
                 .h(px(SUMMARY_HEIGHT))
                 .flex()
                 .items_center()
@@ -1322,8 +1400,11 @@ impl FindToolWindow {
                     if key_activates(event) {
                         find.toggle(toggle, cx);
                     }
-                }))
-                .child(Label::new(toggle.label()).font_family(typography.font_ui).text_size(px(typography.fs_ui)));
+                }));
+            if text.is_none() {
+                button = button
+                    .child(Label::new(toggle.label()).font_family(typography.font_ui).text_size(px(typography.fs_ui)));
+            }
             button = if on {
                 button
                     .bg(theme.accent())
@@ -1444,6 +1525,7 @@ impl FindToolWindow {
         if self.tab_focus_handles.len() != self.tabs.len() {
             return div().id("find-tabs-placeholder").into_any_element();
         }
+        let weak = cx.entity().downgrade();
         let mut row = div()
             .id("find-tabs")
             .role(Role::TabList)
@@ -1458,6 +1540,7 @@ impl FindToolWindow {
             .border_b_1()
             .border_color(theme.hairline());
         for (index, tab) in self.tabs.iter().enumerate() {
+            let weak = weak.clone();
             let active = self.active_tab_index() == Some(index);
             let focus = self.tab_focus_handles[index].clone();
             let mut el = div()
@@ -1486,6 +1569,43 @@ impl FindToolWindow {
                         find.select_tab(index, window, cx);
                     }
                 }))
+                // The per-tab context menu (FindToolWindow.tsx:94-110),
+                // IDEA's content tab rows on the tab that was right-clicked.
+                .context_menu(move |menu, _window, cx| {
+                    let tx = i18n::text_catalogs(cx);
+                    let close = tx.tx("Close Tab", &[]);
+                    let close_all = tx.tx("Close All Tabs", &[]);
+                    let close_others = tx.tx("Close Other Tabs", &[]);
+                    let pinned = cx_weak_update(cx, &weak, |find, _| find.tab_pinned(index)).unwrap_or(false);
+                    let pin_label = if pinned { tx.tx("Unpin Tab", &[]) } else { tx.tx("Pin Tab", &[]) };
+                    let others = cx_weak_update(cx, &weak, |find, _| find.tabs_many(index)).unwrap_or(false);
+                    let weak = weak.clone();
+                    menu.item(PopupMenuItem::new(close).on_click({
+                        let weak = weak.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |find, cx| find.close_tab(index, cx)).ok();
+                        }
+                    }))
+                    .item(PopupMenuItem::new(close_all).on_click({
+                        let weak = weak.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |find, cx| find.close_all_tabs(cx)).ok();
+                        }
+                    }))
+                    .item(PopupMenuItem::new(close_others).disabled(!others).on_click({
+                        let weak = weak.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |find, cx| find.close_other_tabs_than(index, cx)).ok();
+                        }
+                    }))
+                    .separator()
+                    .item(PopupMenuItem::new(pin_label).on_click({
+                        let weak = weak.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |find, cx| find.toggle_pin_tab(index, cx)).ok();
+                        }
+                    }))
+                })
                 .child(
                     Label::new(tab.title.clone())
                         .font_family(typography.font_ui)
@@ -2566,5 +2686,100 @@ mod tests {
             })
             .expect("Done");
         assert_eq!(done.matches, 0, "an empty pattern matches nothing");
+    }
+
+    // The tab menu's close rows (FindToolWindow.tsx:98-110) over the live
+    // pane entity: seeded tabs, no in-flight search (host installed only
+    // because the close paths cancel through it).
+    #[gpui_kit::test]
+    fn tab_menu_close_rows_shape_the_strip(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+        let host = crate::test_host::TestHost::with_temp_base().0;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.background_executor().allow_parking();
+            ide_gpui::platform::theme::init(
+                cx,
+                ide_gpui::platform::theme::Theme::new(ide_gpui::platform::theme::ThemeMode::Light),
+            );
+            let _ = ide_gpui::platform::i18n::init(
+                cx,
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+                None,
+                "en",
+            );
+            ide_gpui::platform::ipc::set_host(cx, host.host().clone());
+            let bounds = Bounds { origin: Default::default(), size: size(px(900.), px(700.)) };
+            let (_window, find) = gpui_kit::open_window(
+                WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+                cx,
+                |window, cx| cx.new(|cx| super::FindToolWindow::new(window, cx)),
+            )
+            .unwrap();
+            let _ = cx.update_window(_window, |_, _window, cx| {
+                find.update(cx, |find, cx| {
+                    for title in ["a", "b", "c"] {
+                        find.tabs.push(super::FindTab { title: title.to_string(), ..Default::default() });
+                    }
+                    find.active = Some(1);
+                    find.sync_tab_focus_handles(cx);
+                    // Pin the middle tab: the menu label reads it, close
+                    // others keep it.
+                    find.toggle_pin_tab(1, cx);
+                    assert!(find.tab_pinned(1));
+                    assert!(find.tabs_many(0));
+                    find.close_other_tabs_than(1, cx);
+                    assert_eq!(find.tab_count(), 1, "close others keeps the target");
+                    assert_eq!(find.active_tab_index(), Some(0));
+                    find.close_all_tabs(cx);
+                    assert_eq!(find.tab_count(), 0);
+                    assert_eq!(find.active_tab_index(), None);
+                });
+            });
+        });
+    }
+
+    // The NewTab toggle (FindInFiles.tsx s.newTab): on, a search appends
+    // instead of reusing the selected unpinned tab (push_or_reuse_tab).
+    #[gpui_kit::test]
+    fn new_tab_toggle_appends_instead_of_reusing(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+        let host = crate::test_host::TestHost::with_temp_base().0;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.background_executor().allow_parking();
+            ide_gpui::platform::theme::init(
+                cx,
+                ide_gpui::platform::theme::Theme::new(ide_gpui::platform::theme::ThemeMode::Light),
+            );
+            let _ = ide_gpui::platform::i18n::init(
+                cx,
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+                None,
+                "en",
+            );
+            ide_gpui::platform::ipc::set_host(cx, host.host().clone());
+            let bounds = Bounds { origin: Default::default(), size: size(px(900.), px(700.)) };
+            let (_window, find) = gpui_kit::open_window(
+                WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+                cx,
+                |window, cx| cx.new(|cx| super::FindToolWindow::new(window, cx)),
+            )
+            .unwrap();
+            let _ = cx.update_window(_window, |_, _window, cx| {
+                find.update(cx, |find, cx| {
+                    find.tabs.push(super::FindTab { title: "old".to_string(), ..Default::default() });
+                    find.active = Some(0);
+                    find.sync_tab_focus_handles(cx);
+                    find.toggle(super::SearchToggle::NewTab, cx);
+                    assert!(find.open_in_new_tab);
+                    find.push_or_reuse_tab(cx);
+                    assert_eq!(find.tab_count(), 2, "new tab on: the search appends");
+                    find.toggle(super::SearchToggle::NewTab, cx);
+                    find.push_or_reuse_tab(cx);
+                    assert_eq!(find.tab_count(), 2, "off: the selected unpinned tab reuses");
+                });
+            });
+        });
     }
 }

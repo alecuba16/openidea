@@ -6,6 +6,7 @@ use crate::find::ROW_HEIGHT;
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::ScrollHandle;
 use gpui_kit::gpui::SharedString;
@@ -313,6 +314,38 @@ impl UsagesToolWindow {
             tab.pinned = !tab.pinned;
             cx.notify();
         }
+    }
+
+    /// The tab's pin state, for the menu row's label.
+    pub fn tab_pinned(&self, index: usize) -> bool {
+        self.tabs.get(index).is_some_and(|(_, tab)| tab.pinned)
+    }
+
+    /// Whether the strip holds more than the one tab (Close Other Tabs' gate).
+    pub fn tabs_many(&self, index: usize) -> bool {
+        self.tabs.len() > 1 && index < self.tabs.len()
+    }
+
+    /// Close every tab but `index` (the tab menu's Close Other Tabs,
+    /// UsagesView.tsx:121).
+    pub fn close_other_tabs_than(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let keep = self.tabs.remove(index);
+        self.tabs = vec![keep];
+        self.select_tab(0, cx);
+        self.sync_tab_focus_handles(cx);
+        cx.notify();
+    }
+
+    /// Close every tab (the tab menu's Close All Tabs, UsagesView.tsx:120).
+    pub fn close_all_tabs(&mut self, cx: &mut Context<Self>) {
+        self.tabs.clear();
+        self.active = None;
+        self.results = UsagesResults::default();
+        self.sync_tab_focus_handles(cx);
+        cx.notify();
     }
 
     /// closeUsageTab (usages.ts:196): drop the tab, pick the neighbour the
@@ -687,6 +720,7 @@ impl UsagesToolWindow {
         if self.tab_focus_handles.len() != self.tabs.len() {
             return div().id("usages-tabs-placeholder").into_any_element();
         }
+        let weak = cx.entity().downgrade();
         let mut row = div()
             .id("usages-tabs")
             .role(Role::TabList)
@@ -701,6 +735,7 @@ impl UsagesToolWindow {
             .border_b_1()
             .border_color(theme.hairline());
         for (index, (symbol, tab)) in self.tabs.iter().enumerate() {
+            let weak = weak.clone();
             let active = self.active == Some(index);
             let title = tx.tx("Usages of '{symbol}'", &[("symbol", symbol.as_str())]);
             let focus = self.tab_focus_handles[index].clone();
@@ -730,6 +765,48 @@ impl UsagesToolWindow {
                         usages.select_tab(index, cx);
                     }
                 }))
+                // The per-tab context menu (UsagesView.tsx:114-130), IDEA's
+                // content tab rows on the tab that was right-clicked.
+                .context_menu(move |menu, _window, cx| {
+                    let tx = i18n::text_catalogs(cx);
+                    let close = tx.tx("Close Tab", &[]);
+                    let close_all = tx.tx("Close All Tabs", &[]);
+                    let close_others = tx.tx("Close Other Tabs", &[]);
+                    let pinned = weak
+                        .read_with(cx, |usages: &UsagesToolWindow, _| usages.tab_pinned(index))
+                        .ok()
+                        .unwrap_or(false);
+                    let pin_label = if pinned { tx.tx("Unpin Tab", &[]) } else { tx.tx("Pin Tab", &[]) };
+                    let others = weak
+                        .read_with(cx, |usages: &UsagesToolWindow, _| usages.tabs_many(index))
+                        .ok()
+                        .unwrap_or(false);
+                    menu.item(PopupMenuItem::new(close).on_click({
+                        let weak = weak.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |usages, cx| usages.close_tab(index, cx)).ok();
+                        }
+                    }))
+                    .item(PopupMenuItem::new(close_all).on_click({
+                        let weak = weak.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |usages, cx| usages.close_all_tabs(cx)).ok();
+                        }
+                    }))
+                    .item(PopupMenuItem::new(close_others).disabled(!others).on_click({
+                        let weak = weak.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |usages, cx| usages.close_other_tabs_than(index, cx)).ok();
+                        }
+                    }))
+                    .separator()
+                    .item(PopupMenuItem::new(pin_label).on_click({
+                        let weak = weak.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |usages, cx| usages.toggle_pin_tab(index, cx)).ok();
+                        }
+                    }))
+                })
                 .child(
                     Label::new(title)
                         .font_family(typography.font_ui)
@@ -1007,5 +1084,55 @@ mod tests {
             incomplete_note(&ReferencesIncomplete::ServerFailed, "alpha").0,
             "The language server failed; results may be incomplete"
         );
+    }
+
+    // The tab menu's close rows (UsagesView.tsx:114-130) over the live
+    // pane entity: seeded tabs, no in-flight search (host installed only
+    // because the close paths cancel through it).
+    #[gpui_kit::test]
+    fn tab_menu_close_rows_shape_the_strip(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+        let host = crate::test_host::TestHost::with_temp_base().0;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.background_executor().allow_parking();
+            ide_gpui::platform::theme::init(
+                cx,
+                ide_gpui::platform::theme::Theme::new(ide_gpui::platform::theme::ThemeMode::Light),
+            );
+            let _ = ide_gpui::platform::i18n::init(
+                cx,
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+                None,
+                "en",
+            );
+            ide_gpui::platform::ipc::set_host(cx, host.host().clone());
+            let bounds = Bounds { origin: Default::default(), size: size(px(900.), px(700.)) };
+            let (_window, usages) = gpui_kit::open_window(
+                WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+                cx,
+                |window, cx| cx.new(|cx| super::UsagesToolWindow::new(window, cx)),
+            )
+            .unwrap();
+            let _ = cx.update_window(_window, |_, _window, cx| {
+                usages.update(cx, |usages, cx| {
+                    for symbol in ["alpha", "beta", "gamma"] {
+                        usages.tabs.push((symbol.to_string(), super::UsagesTab::default()));
+                    }
+                    usages.active = Some(2);
+                    usages.sync_tab_focus_handles(cx);
+                    usages.toggle_pin_tab(2, cx);
+                    assert!(usages.tab_pinned(2));
+                    assert!(usages.tabs_many(0));
+                    usages.close_other_tabs_than(2, cx);
+                    assert_eq!(usages.tab_count(), 1);
+                    assert_eq!(usages.active_tab_index(), Some(0));
+                    assert_eq!(usages.tabs[0].0, "gamma");
+                    usages.close_all_tabs(cx);
+                    assert_eq!(usages.tab_count(), 0);
+                    assert_eq!(usages.active_tab_index(), None);
+                });
+            });
+        });
     }
 }

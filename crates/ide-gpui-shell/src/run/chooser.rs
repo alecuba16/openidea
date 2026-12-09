@@ -7,6 +7,7 @@
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
@@ -37,6 +38,17 @@ pub enum ConfigChooserEvent {
     },
     /// The Edit Configurations row.
     EditConfigs,
+    /// A config row's Debug (ConfigChooser.tsx menuItems :372): select
+    /// the config, then hand the shell the debug start.
+    Debug {
+        id: String,
+    },
+    /// A config row's Pin/Unpin (ConfigChooser.tsx :377): the toggle asks
+    /// the shell to pin; `pinned` is the row's current state.
+    PinToggled {
+        id: String,
+        pinned: bool,
+    },
     Closed,
 }
 
@@ -54,6 +66,9 @@ pub struct ConfigChooserOverlay {
     scroll: ScrollHandle,
     /// The selected config's id at open time, so the list can mark it.
     selected_id: Option<String>,
+    /// The pinned config ids (ConfigChooser.tsx pins persist in the run
+    /// store; the overlay holds the ids so rows can mark and menu-toggle).
+    pinned: Vec<String>,
 }
 
 /// ConfigChooser.tsx:38-40: fuzzy containment, case-insensitive, every
@@ -96,9 +111,17 @@ impl ConfigChooserOverlay {
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             selected_id,
+            pinned: Vec::new(),
         };
         this.focus_input(window, cx);
         this
+    }
+
+    /// The pinned config ids to mark rows and drive the menu's Pin row
+    /// (ConfigChooser.tsx pins, chooserPinned.test's persisted set).
+    pub fn set_pinned(&mut self, pinned: Vec<String>, cx: &mut Context<Self>) {
+        self.pinned = pinned;
+        cx.notify();
     }
 
     pub fn focus_input(&mut self, window: &mut Window, cx: &mut App) {
@@ -161,6 +184,17 @@ impl ConfigChooserOverlay {
         }
     }
 
+    /// Toggles a config's pin in the overlay's set (the row marker the
+    /// menu's Pin row flips; persistence is the shell's side of the event).
+    fn toggle_pin(&mut self, id: String, cx: &mut Context<Self>) {
+        if let Some(pos) = self.pinned.iter().position(|p| *p == id) {
+            self.pinned.remove(pos);
+        } else {
+            self.pinned.push(id);
+        }
+        cx.notify();
+    }
+
     fn accept(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(row) = self.filtered.get(index).cloned() {
             match row {
@@ -183,10 +217,20 @@ impl ConfigChooserOverlay {
         let (label, detail) = match row {
             ChooserRow::Config(c) => {
                 let marked = self.selected_id.as_deref() == Some(c.id.as_str());
-                (format!("{}{}", if marked { "\u{25cf} " } else { "" }, c.name), Some(c.kind.clone()))
+                let pinned = self.pinned.iter().any(|id| id == &c.id);
+                (
+                    format!(
+                        "{}{}{}",
+                        if pinned { "\u{25cf} " } else { "" },
+                        if marked { "\u{25cf} " } else { "" },
+                        c.name
+                    ),
+                    Some(c.kind.clone()),
+                )
             }
             ChooserRow::EditConfigs => (tx.tx("Edit Configurations…", &[]), None),
         };
+        let weak = cx.entity().downgrade();
         div()
             .id(("run-chooser-row", index))
             .role(Role::ListItem)
@@ -201,6 +245,67 @@ impl ConfigChooserOverlay {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.accept(index, cx);
             }))
+            // The row's More Actions menu (ConfigChooser.tsx menuItems
+            // :369-378): executors first, then Configuration's Edit and
+            // Pin; Delete needs a delete op the shell has not.
+            .context_menu(move |menu, _window, cx| {
+                let Some(ChooserRow::Config(config)) = weak
+                    .read_with(cx, |chooser: &ConfigChooserOverlay, _| chooser.filtered.get(index).cloned())
+                    .ok()
+                    .flatten()
+                else {
+                    return menu;
+                };
+                let tx = i18n::text_catalogs(cx);
+                let run = tx.tx("Run", &[]);
+                let debug = tx.tx("Debug", &[]);
+                let configuration = tx.tx("Configuration", &[]);
+                let edit = tx.tx("Edit…", &[]);
+                let pinned = weak
+                    .read_with(cx, |chooser: &ConfigChooserOverlay, _| chooser.pinned.iter().any(|id| id == &config.id))
+                    .ok()
+                    .unwrap_or(false);
+                let pin_label = if pinned { tx.tx("Unpin", &[]) } else { tx.tx("Pin", &[]) };
+                let id = config.id.clone();
+                let has_debug = config.debug_adapter.is_some();
+                let mut menu = menu.item(PopupMenuItem::new(run).on_click({
+                    let weak = weak.clone();
+                    let id = id.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |_, cx| cx.emit(ConfigChooserEvent::Picked { id: id.clone(), run: true })).ok();
+                    }
+                }));
+                if has_debug {
+                    menu = menu.item(PopupMenuItem::new(debug).on_click({
+                        let weak = weak.clone();
+                        let id = id.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |_, cx| cx.emit(ConfigChooserEvent::Debug { id: id.clone() })).ok();
+                        }
+                    }));
+                }
+                menu.item(PopupMenuItem::label(configuration))
+                    .item(PopupMenuItem::new(edit).on_click({
+                        let weak = weak.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |_, cx| cx.emit(ConfigChooserEvent::EditConfigs)).ok();
+                        }
+                    }))
+                    .item(PopupMenuItem::new(pin_label).on_click({
+                        let weak = weak.clone();
+                        let id = id.clone();
+                        let was_pinned = pinned;
+                        move |_, _, cx| {
+                            weak.update(cx, |chooser, cx| {
+                                chooser.toggle_pin(id.clone(), cx);
+                                cx.emit(ConfigChooserEvent::PinToggled { id: id.clone(), pinned: !was_pinned });
+                            })
+                            .ok();
+                        }
+                    }))
+                    // Delete needs a run.deleteConfig op the shell has not.
+                    .item(PopupMenuItem::new(tx.tx("Delete", &[])).disabled(true))
+            })
             .child(
                 Label::new(label)
                     .font_family(typography.font_ui)
