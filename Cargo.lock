@@ -6682,6 +6682,7 @@ dependencies = [
  "dunce",
  "gpui-kit",
  "ide-agent",
+ "ide-build",
  "ide-core",
  "ide-dap",
  "ide-db",
