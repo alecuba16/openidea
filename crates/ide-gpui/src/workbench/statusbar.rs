@@ -59,6 +59,10 @@ pub struct StatusData {
     /// macros/index.ts:167); the shell localizes the label before it
     /// lands here (the bar paints data strings raw).
     pub macro_recording_label: Option<String>,
+    /// The memory indicator's feed (MemoryStatus.tsx): the "OpenIDEA
+    /// 560M" label the shell assembles from host_metrics; `None` keeps
+    /// the widget hidden until a snapshot lands.
+    pub memory: Option<String>,
     /// The Python interpreter widget's display state
     /// (PythonStatus.tsx's Status); `None` = no Python files and no
     /// configured interpreter, the widget hides like the TS one.
@@ -129,6 +133,7 @@ impl StatusData {
             tasks: Vec::new(),
             interpreter: None,
             macro_recording_label: None,
+            memory: None,
         }
     }
 
@@ -170,6 +175,13 @@ impl StatusData {
     /// the localized label while a recording is open.
     pub fn with_macro_recording(mut self, label: Option<String>) -> Self {
         self.macro_recording_label = label;
+        self
+    }
+
+    /// The memory indicator's feed (MemoryStatus.tsx indicatorLabel):
+    /// the assembled "OpenIDEA 560M" label, localized at the shell.
+    pub fn with_memory(mut self, memory: Option<String>) -> Self {
+        self.memory = memory;
         self
     }
 
@@ -267,6 +279,11 @@ pub fn widget_registry() -> Vec<StatusWidget> {
         // stops the recording (the shell wires the row to
         // macro.stopRecording).
         StatusWidget::new("macros.recording", None, true, WidgetAlign::Left),
+        // perf.memory (MemoryStatus.tsx MEMORY_WIDGET, right priority 100,
+        // title "Memory Indicator", defaultVisible: false): the app's own
+        // footprint; the shell feeds the label from host_metrics, so the
+        // widget stays data-dark until a snapshot lands.
+        StatusWidget::new("perf.memory", Some("Memory Indicator"), false, WidgetAlign::Right),
     ]
 }
 
@@ -310,6 +327,9 @@ pub fn widget_text(widget: &StatusWidget, data: &StatusData) -> Option<String> {
         // "Recording macro…" label while the recorder runs (the shell
         // tx's it into the data).
         "macros.recording" => data.macro_recording_label.clone().filter(|l| !l.is_empty()),
+        // MemoryStatus.tsx indicatorLabel: the shell-assembled footprint
+        // label; data-dark until the first host_metrics snapshot.
+        "perf.memory" => data.memory.clone().filter(|l| !l.is_empty()),
         _ => None,
     }
 }
@@ -722,7 +742,7 @@ pub fn right_widget_measures(
 
 /// The reference's right-side priorities (orderStatusItems sorts by them,
 /// activate.ts / editor/core/index.ts / features/vcs/index.ts).
-const RIGHT_WIDGET_PRIORITIES: [(&str, i32); 9] = [
+const RIGHT_WIDGET_PRIORITIES: [(&str, i32); 10] = [
     ("workbench.tasks", 0),
     ("editor.caret", 20),
     ("editor.lineEnding", 30),
@@ -732,6 +752,7 @@ const RIGHT_WIDGET_PRIORITIES: [(&str, i32); 9] = [
     ("editor.readOnly", 55),
     ("vcs.statusBranch", 60),
     ("python.interpreter", 90),
+    ("perf.memory", 100),
 ];
 
 /// The left column's total width: each visible left widget's label plus
@@ -860,6 +881,7 @@ mod tests {
                 "vim.mode",
                 "python.interpreter",
                 "macros.recording",
+                "perf.memory",
             ]
         );
         // Defaults match the reference declarations.
@@ -884,6 +906,12 @@ mod tests {
         let interp = registry_widget("python.interpreter");
         assert!(interp.default_visible);
         assert_eq!(interp.title, Some("Python Interpreter"));
+        // perf.memory (MemoryStatus.tsx MEMORY_WIDGET) ships titled and
+        // defaultVisible: false, rightmost priority 100.
+        let memory = registry_widget("perf.memory");
+        assert!(!memory.default_visible);
+        assert_eq!(memory.title, Some("Memory Indicator"));
+        assert_eq!(memory.align, WidgetAlign::Right);
     }
 
     #[test]
@@ -914,7 +942,7 @@ mod tests {
         // statusBarMenu: titled widgets in bar order, checked = visible.
         let overrides = [("vcs.statusBranch".to_string(), true)].into();
         let rows = widget_menu_rows(&overrides);
-        assert_eq!(rows.len(), 8, "untitled widgets are not listed");
+        assert_eq!(rows.len(), 9, "untitled widgets are not listed");
         assert_eq!(rows[0], ("editor.caret", "Line:Column Number", true));
         assert_eq!(rows[1], ("vcs.statusBranch", "Git Branch", true));
     }
@@ -963,12 +991,14 @@ mod tests {
     /// Honest skips, reference widgets with no port data source (registry of
     /// the reference: contributions.ts StatusItemContribution, each feature's
     /// registerStatusItem):
-    /// - workbench.info: no transient status bus in the port yet.
-    /// - editor.breadcrumbs: no host op feeds it.
-    /// - editor-lsp.usagesStatus, agents.status, macros.recording,
-    ///   mcp.background, code-insight.servers, remote.*: features absent.
-    /// - perf.memory: no memory HUD in the port.
+    /// - editor-lsp.usagesStatus, agents.status, mcp.background,
+    ///   code-insight.servers, remote.*: features absent.
+    /// - app.lightEdit / workbench.info: the light-edit mode and the
+    ///   transient status bus have no shell surface yet (wave-11 lane F
+    ///   keeps them out rather than faking a feed).
     /// - plugin.*: no plugin runtime in the port.
+    /// - perf.memory: registered (host_metrics feeds it), data-dark
+    ///   until the shell takes its first snapshot.
     ///
     /// Click-to-open popups (branches, line separator, encoding, indent
     /// menus) are interaction gaps on the port's plain labels.
@@ -1004,6 +1034,23 @@ mod tests {
         assert_eq!(indent_label(&tabs).as_deref(), Some("Tab (8)"));
         // No editor: the widget stays hidden.
         assert_eq!(indent_label(&data(None)), None);
+    }
+
+    #[test]
+    fn memory_widget_paints_the_shell_label_only_with_data() {
+        // MemoryStatus.tsx: data-dark without a snapshot, the label as
+        // assembled when one lands.
+        let widget = registry_widget("perf.memory");
+        assert_eq!(widget_text(&widget, &data(None)), None);
+        let fed = StatusData::new("proj", None).with_memory(Some("OpenIDEA 560M".to_string()));
+        assert_eq!(widget_text(&widget, &fed).as_deref(), Some("OpenIDEA 560M"));
+        // Hidden by default (MEMORY_WIDGET defaultVisible: false), so the
+        // painted text stays empty even when fed.
+        let overrides = BTreeMap::new();
+        assert!(!is_widget_visible(&widget, &overrides));
+        assert!(!painted_text(&fed, &overrides).contains("560M"));
+        let shown = [("perf.memory".to_string(), true)].into();
+        assert!(painted_text(&fed, &shown).contains("560M"));
     }
 
     #[test]

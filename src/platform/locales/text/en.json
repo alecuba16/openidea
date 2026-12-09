@@ -8453,5 +8453,20 @@
   "Show Raw": "Show Raw",
   "Binary response": "Binary response",
   "unknown type": "unknown type",
-  "Cannot send the request": "Cannot send the request"
+  "Cannot send the request": "Cannot send the request",
+  "Assign Shortcut…": "Assign Shortcut…",
+  "Stop Background Processes…": "Stop Background Processes…",
+  "Restore Tool Window Layout": "Restore Tool Window Layout",
+  "Rename Tool Window Layout…": "Rename Tool Window Layout…",
+  "Delete Tool Window Layout…": "Delete Tool Window Layout…",
+  "Open Module Settings": "Open Module Settings",
+  "Clear Caches": "Clear Caches",
+  "Show Memory Indicator Details": "Show Memory Indicator Details",
+  "Memory Indicator": "Memory Indicator",
+  "Toggle Performance Overlay (Dev)": "Toggle Performance Overlay (Dev)",
+  "New Workspace…": "New Workspace…",
+  "Keymap…": "Keymap…",
+  "Appearance…": "Appearance…",
+  "Terminating": "Terminating",
+  "Open the Containing Folder as a Project": "Open the Containing Folder as a Project"
 }

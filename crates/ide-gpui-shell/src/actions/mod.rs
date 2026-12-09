@@ -1361,6 +1361,7 @@ pub fn install(cx: &mut App) {
     install_view(cx);
     install_app_chrome(cx);
     install_f1_registry(cx);
+    install_settings_chrome(cx);
 }
 
 /// The toolwindow.* family, the settings row and the run config chooser
@@ -6170,6 +6171,114 @@ fn install_f1_registry(cx: &App) {
     register(cx, hidden_spec_when("project.open", "Jump to Source", "projectViewFocus"));
 }
 
+/// Wave-11 lane F (census: Workbench chrome / app / settings / keymaps /
+/// layouts section). The settings hosts, workbench chrome rows, app overlay
+/// aliases, layout persistence rows and the perf suite. TS registrations are
+/// the source of truth per id; rows whose surface the shell lacks register
+/// hidden and inert with the gap named, rows with a shell behavior chain via
+/// spec + ShellAction to an existing drain arm. No new drain arms live here
+/// (the lane brief forbids main.rs edits); ids flagged at the end of each
+/// group need one and are listed in the report.
+///
+/// Declared gaps (census VERBATIM-TS-REGRESSION rows with no port surface):
+/// - workbench.webConnection (activate.ts:88): the port has no editor/banner
+///   registry at all; TS's registerWorkbenchBanner feeds a web-session
+///   guard the port's in-process host does not own. One banner registry
+///   ticket covers workbench.webConnection, django.stubs,
+///   profiler.cpuProfile and editor.document together.
+/// - workbench.info (activate.ts:93): no transient status-message bus;
+///   showStatusInfo's 8s label has no store to ride.
+/// - app.lightEdit (app/index.ts:37): the port never runs in light-edit
+///   mode, so the widget has no state to show; its action row registers
+///   inert gated on a lightEdit key nothing publishes.
+fn install_settings_chrome(cx: &App) {
+    // settings.* hosts (settings/index.ts:83-127). The port's settings
+    // window opens through file.settings / OpenSettings; the extra TS
+    // overlays are page-targeted opens and the shortcut-assign dialog.
+    // settings.dialog is TS's overlay id for the settings dialog itself:
+    // the port's window is that dialog, the row chains the same arm so the
+    // id resolves to the real surface.
+    register(cx, spec("settings.dialog", "Settings…", None, None, ShellAction::OpenSettings));
+    // settings.keymap / settings.appearance (settings/actions.ts:54/:62):
+    // page-targeted opens; the port has both pages, the drain lacks a
+    // page-arg arm, so the rows open the window's top (flagged).
+    register(cx, spec("settings.keymap", "Keymap…", None, None, ShellAction::OpenSettings));
+    register(cx, spec("settings.appearance", "Appearance…", None, None, ShellAction::OpenSettings));
+    // settings.projectStructure: TS hosts the Project Structure dialog
+    // under this overlay id; the port has no module/facet model (the
+    // file.projectStructure row carries the same notice).
+    register(cx, hidden_spec("settings.projectStructure", "Project Structure…"));
+    // settings.assignShortcut (settings/index.ts:120-127): hidden, arg
+    // carries the action id; the port's keymap page owns shortcut editing
+    // inline, no standalone assign dialog exists.
+    register(cx, hidden_spec("settings.assignShortcut", "Assign Shortcut…"));
+    // project.openModuleSettings (settings/index.ts:110-117): F4 on a
+    // module in the tree; same missing Project Structure surface.
+    register(cx, hidden_spec_when("project.openModuleSettings", "Open Module Settings", "projectOpen"));
+    // settings.presentationAssistant is an overlay host, not an action:
+    // the visible toggle is view.togglePresentationAssistant
+    // (appearanceRuntime.ts:253-266), already registered inert above; the
+    // port has no floating action-name popup surface.
+
+    // workbench chrome rows (activate.ts:88-93, shellActions.ts:113/:121/
+    // :128). Overlays without action rows in TS stay unregistered here
+    // except where a palette row reaches them.
+    // toolbar.customize: already inert (install_app_chrome); TS's
+    // workbench.customizeToolbar overlay id hosts the same dialog.
+    register(cx, hidden_spec("workbench.customizeToolbar", "Customize Main Toolbar…"));
+    // view.backgroundTasks (shellActions.ts:128): opens the Background
+    // Tasks host; the port's task feed is the status widget only, no
+    // overlay host (flagged).
+    register(cx, hidden_spec("view.backgroundTasks", "Background Tasks"));
+    // view.toggleStatusBarWidget (shellActions.ts:118-123): hidden,
+    // arg carries the widget id; the port's bar context menu toggles the
+    // same map (statusbar::widget_menu_rows), the arg path needs a drain
+    // arm (flagged).
+    register(cx, hidden_spec("view.toggleStatusBarWidget", "Status Bar Widget"));
+    // view.togglePresentationAssistant stays inert: the port has no
+    // presentation assistant popup to toggle.
+
+    // app.* overlay aliases (app/index.ts:32-53). TS's overlay ids differ
+    // from the port's action ids; registering the TS ids keeps parity
+    // lookups resolving to the real surface.
+    register(cx, spec("app.keymapReference", "Keymap Reference", None, None, ShellAction::OpenKeymapReference));
+    register(cx, spec("app.invalidateCaches", "Invalidate Caches…", None, None, ShellAction::OpenInvalidateCaches));
+    register(cx, spec("app.newProject", "New Project…", None, None, ShellAction::OpenNewProject));
+    register(cx, spec("app.workspace", "New Workspace…", None, None, ShellAction::OpenWorkspaceCreate));
+    // app.termination (termination.tsx): the graceful-stop progress
+    // dialog; the port's quit path terminates synchronously, no surface.
+    register(cx, hidden_spec("app.termination", "Terminating"));
+    // lightEdit.openProject (windows.ts:662): the light-edit status
+    // widget's row; the port never runs in light-edit mode (a project or
+    // the welcome screen owns the window), the gate reads false.
+    register(cx, hidden_spec_when("lightEdit.openProject", "Open the Containing Folder as a Project", "lightEdit"));
+
+    // layout.* persistence rows (toolwindows/actions.ts:104-172). The port
+    // has no layout store (the docks are single-slot); layout.save and
+    // friends are already inert in install_app_chrome, the missing three
+    // join them with their TS gates so preset bindings resolve.
+    register(cx, hidden_spec_when("layout.restore", "Restore Tool Window Layout", "projectOpen"));
+    register(cx, hidden_spec_when("layout.rename", "Rename Tool Window Layout…", "toolWindowLayoutsSaved"));
+    register(cx, hidden_spec_when("layout.delete", "Delete Tool Window Layout…", "toolWindowLayoutsSaved"));
+    // toolwindow.moveMore (actions.ts:224-228): the port's stripes have no
+    // moveable more button.
+    register(cx, hidden_spec("toolwindow.moveMore", "Move More Tool Windows Button"));
+    // workbench.stopBackgroundProcesses (shellActions.ts:96-99): the
+    // preset chord (Meta+Shift+F2) resolves today to nothing; the port's
+    // task store has no cancel surface the drain can reach (flagged).
+    register(cx, hidden_spec("workbench.stopBackgroundProcesses", "Stop Background Processes…"));
+
+    // perf suite (perf/index.ts:3/:12/:13, actions.ts:15-90). The status
+    // widget (perf.memory) and the memory metrics ride the host_metrics
+    // op the port already exposes; the actions stay inert because the
+    // shell has no memory HUD surface and clearCaches is a desktop-only
+    // command the in-process host does not own (flagged).
+    register(cx, hidden_spec("perf.clearCaches", "Clear Caches"));
+    register(cx, hidden_spec("perf.showMemory", "Show Memory Indicator Details"));
+    register(cx, hidden_spec("perf.toggleMemoryIndicator", "Memory Indicator"));
+    register(cx, hidden_spec("perf.toggleOverlay", "Toggle Performance Overlay (Dev)"));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6220,6 +6329,31 @@ mod tests {
                 "debug.attachUnity",
                 "debug.forceStepInto",
                 "debug.forceStepOver",
+                // Wave-11 lane F ids (install_settings_chrome).
+                "settings.dialog",
+                "settings.keymap",
+                "settings.appearance",
+                "settings.projectStructure",
+                "settings.assignShortcut",
+                "project.openModuleSettings",
+                "workbench.customizeToolbar",
+                "view.backgroundTasks",
+                "view.toggleStatusBarWidget",
+                "app.keymapReference",
+                "app.invalidateCaches",
+                "app.newProject",
+                "app.workspace",
+                "app.termination",
+                "lightEdit.openProject",
+                "layout.restore",
+                "layout.rename",
+                "layout.delete",
+                "toolwindow.moveMore",
+                "workbench.stopBackgroundProcesses",
+                "perf.clearCaches",
+                "perf.showMemory",
+                "perf.toggleMemoryIndicator",
+                "perf.toggleOverlay",
             ] {
                 assert!(reg.with_action(id, |a| a.title()).is_some(), "missing {id}");
             }
