@@ -13519,5 +13519,6 @@
   "Rearrange on Save": "保存时重新排列代码",
   "Reformat Files": "重新格式化多个文件",
   "Reformat on Save": "保存时重新格式化",
-  "No sbt build in this project": "No sbt build in this project"
+  "No sbt build in this project": "No sbt build in this project",
+  "Open the Containing Folder as a Project": "将所在文件夹作为项目打开"
 }

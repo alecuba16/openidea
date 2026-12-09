@@ -183,6 +183,13 @@ struct Shell {
     /// The interpreter widget's model (PythonStatus.tsx's Status), kept in
     /// step by refresh_interpreter_status; the bar and its popup read it.
     interpreter_status: ide_gpui_shell::interpreters::status::InterpreterStatus,
+    /// The memory indicator's assembled label (MemoryStatus.tsx, perf.memory
+    /// widget): `None` until the first host_metrics snapshot lands, the
+    /// poll loop (spawn_memory_poll) refreshes it every 2s.
+    memory_label: Option<String>,
+    /// The memory indicator's poll task (startPolling); `None` until the
+    /// first project opens. Dropping the Shell cancels it.
+    memory_poll: Option<gpui_kit::gpui::Task<()>>,
     /// The interpreter widget's menu (PythonStatus.tsx's Menu).
     interpreter_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     interpreter_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
@@ -2235,6 +2242,12 @@ impl Shell {
                 // The interpreter widget's first refresh rides the same
                 // open event (PythonStatus.tsx's refresh on mount).
                 shell.refresh_interpreter_status(cx);
+                // The memory indicator's poll (MemoryStatus.tsx
+                // startPolling on mount) starts with the project; the
+                // Option<Task> slot cancels when a new open replaces it.
+                if shell.memory_poll.is_none() {
+                    shell.memory_poll = Shell::spawn_memory_poll(cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -5895,6 +5908,37 @@ impl Shell {
         .detach();
     }
 
+    /// One memory-indicator refresh (MemoryStatus.tsx's startPolling →
+    /// refreshMetrics): host_metrics on the shell's async context, the
+    /// assembled indicatorLabel folds back into the bar's feed.
+    fn refresh_memory_label(&mut self, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let label = ide_gpui_shell::perf::snapshot(host).await.map(|m| ide_gpui_shell::perf::indicator_label(&m));
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                shell.memory_label = label;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The indicator's poll loop (MemoryStatus.tsx startPolling,
+    /// METRICS_INTERVAL_MS 2s): an Option<Task<()>> slot the Ready
+    /// entry owns; dropping the Shell cancels it.
+    fn spawn_memory_poll(cx: &mut Context<Self>) -> Option<gpui_kit::gpui::Task<()>> {
+        Some(cx.spawn(async move |this, cx| {
+            loop {
+                // A released Shell ends the poll (the widget is gone with
+                // it); the interval keeps the cadence off the main thread.
+                if this.update(cx, |shell: &mut Shell, cx| shell.refresh_memory_label(cx)).is_err() {
+                    break;
+                }
+                cx.background_spawn(async move { tokio::time::sleep(ide_gpui_shell::perf::interval()).await }).await;
+            }
+        }))
+    }
+
     /// One right widget's current label, for the more popup's rows.
     fn statusbar_widget_text(&self, id: &str, cx: &Context<Self>) -> Option<String> {
         let tasks = self.tasks.lock().map(|t| t.clone()).unwrap_or_default();
@@ -5903,6 +5947,7 @@ impl Shell {
             _ => statusbar::StatusData::default(),
         }
         .with_tasks(tasks)
+        .with_memory(self.memory_label.clone())
         .with_indent(self.statusbar_indent(cx))
         .with_agents_attention(self.agents_status_snapshot(cx))
         .with_macro_recording(
@@ -22681,6 +22726,7 @@ impl Render for Shell {
                 let status_snapshot = (**status)
                     .clone()
                     .with_tasks(tasks_snapshot)
+                    .with_memory(self.memory_label.clone())
                     .with_indent(self.statusbar_indent(cx))
                     .with_interpreter(interpreter_snapshot)
                     .with_agents_attention(agents_attention_snapshot)
@@ -23974,6 +24020,8 @@ fn main() {
             statusbar_more_menu: None,
             statusbar_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             interpreter_status: ide_gpui_shell::interpreters::status::InterpreterStatus::default(),
+            memory_label: None,
+            memory_poll: None,
             interpreter_menu: None,
             interpreter_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             line_ending_menu: None,
@@ -24937,6 +24985,8 @@ mod tests {
             statusbar_more_menu: None,
             statusbar_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             interpreter_status: ide_gpui_shell::interpreters::status::InterpreterStatus::default(),
+            memory_label: None,
+            memory_poll: None,
             interpreter_menu: None,
             interpreter_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             line_ending_menu: None,

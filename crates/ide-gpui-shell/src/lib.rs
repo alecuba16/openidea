@@ -26,6 +26,7 @@ pub mod navigation;
 pub mod new_project;
 pub mod notifications;
 pub mod overlays;
+pub mod perf;
 pub mod plots_pane;
 pub mod ports;
 pub mod problems;

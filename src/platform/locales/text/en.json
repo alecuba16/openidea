@@ -8512,5 +8512,20 @@
   "Toggle File Bookmark": "Toggle File Bookmark",
   "Update Tag with Emmet": "Update Tag with Emmet",
   "No deployment server configured": "No deployment server configured",
-  "No sbt build in this project": "No sbt build in this project"
+  "No sbt build in this project": "No sbt build in this project",
+  "Assign Shortcut…": "Assign Shortcut…",
+  "Stop Background Processes…": "Stop Background Processes…",
+  "Restore Tool Window Layout": "Restore Tool Window Layout",
+  "Rename Tool Window Layout…": "Rename Tool Window Layout…",
+  "Delete Tool Window Layout…": "Delete Tool Window Layout…",
+  "Open Module Settings": "Open Module Settings",
+  "Clear Caches": "Clear Caches",
+  "Show Memory Indicator Details": "Show Memory Indicator Details",
+  "Memory Indicator": "Memory Indicator",
+  "Toggle Performance Overlay (Dev)": "Toggle Performance Overlay (Dev)",
+  "New Workspace…": "New Workspace…",
+  "Keymap…": "Keymap…",
+  "Appearance…": "Appearance…",
+  "Terminating": "Terminating",
+  "Open the Containing Folder as a Project": "Open the Containing Folder as a Project"
 }
