@@ -50,6 +50,34 @@ pub enum PageId {
     FileColors,
     /// Settings › Appearance & Behavior › Scopes (scopes.ts:26).
     ScopesPage,
+    /// Settings › Editor › General (general.tsx:109).
+    EditorGeneral,
+    /// Settings › Editor › General › Auto Import (general.tsx:262).
+    EditorGeneralAutoImport,
+    /// Settings › Editor › General › Appearance (general.tsx:297).
+    EditorGeneralAppearance,
+    /// Settings › Editor › General › Breadcrumbs (general.tsx:402).
+    EditorGeneralBreadcrumbs,
+    /// Settings › Editor › General › Code Completion (general.tsx:472).
+    EditorGeneralCodeCompletion,
+    /// Settings › Editor › General › Code Folding (general.tsx:538).
+    EditorGeneralCodeFolding,
+    /// Settings › Editor › General › Editor Tabs (general.tsx:573).
+    EditorGeneralEditorTabs,
+    /// Settings › Editor › General › Gutter Icons (general.tsx:760).
+    EditorGeneralGutterIcons,
+    /// Settings › Editor › General › Inline Completion (general.tsx:955).
+    EditorGeneralInlineCompletion,
+    /// Settings › Editor › General › Rich-Text Copy (general.tsx:810).
+    EditorGeneralRichTextCopy,
+    /// Settings › Editor › General › Smart Keys (general.tsx:828).
+    EditorGeneralSmartKeys,
+    /// Settings › Editor › General › Sticky Lines (general.tsx:989).
+    EditorGeneralStickyLines,
+    /// Settings › Editor › Code Editing (general.tsx:1011).
+    EditorCodeEditing,
+    /// Settings › Editor › Inlay Hints (general.tsx:1069).
+    EditorInlayHints,
 }
 
 impl PageId {
@@ -80,6 +108,20 @@ impl PageId {
             Self::VcsSvn => "Subversion",
             Self::FileColors => "File Colors",
             Self::ScopesPage => "Scopes",
+            Self::EditorGeneral => "General",
+            Self::EditorGeneralAutoImport => "Auto Import",
+            Self::EditorGeneralAppearance => "Appearance",
+            Self::EditorGeneralBreadcrumbs => "Breadcrumbs",
+            Self::EditorGeneralCodeCompletion => "Code Completion",
+            Self::EditorGeneralCodeFolding => "Code Folding",
+            Self::EditorGeneralEditorTabs => "Editor Tabs",
+            Self::EditorGeneralGutterIcons => "Gutter Icons",
+            Self::EditorGeneralInlineCompletion => "Inline Completion",
+            Self::EditorGeneralRichTextCopy => "Rich-Text Copy",
+            Self::EditorGeneralSmartKeys => "Smart Keys",
+            Self::EditorGeneralStickyLines => "Sticky Lines",
+            Self::EditorCodeEditing => "Code Editing",
+            Self::EditorInlayHints => "Inlay Hints",
         }
     }
 
@@ -109,6 +151,23 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::Behavior, "Behavior"),
         (PageId::Keymap, "Keymap"),
         (PageId::Editor, "Editor"),
+        // The TS Editor group's General tree, subpages in general.tsx order
+        // (order 0-10), then Code Editing and Inlay Hints (font.tsx:22's Font
+        // page is the Editor page above).
+        (PageId::EditorGeneral, "General"),
+        (PageId::EditorGeneralAutoImport, "Auto Import"),
+        (PageId::EditorGeneralAppearance, "Appearance"),
+        (PageId::EditorGeneralBreadcrumbs, "Breadcrumbs"),
+        (PageId::EditorGeneralCodeCompletion, "Code Completion"),
+        (PageId::EditorGeneralCodeFolding, "Code Folding"),
+        (PageId::EditorGeneralEditorTabs, "Editor Tabs"),
+        (PageId::EditorGeneralGutterIcons, "Gutter Icons"),
+        (PageId::EditorGeneralInlineCompletion, "Inline Completion"),
+        (PageId::EditorGeneralRichTextCopy, "Rich-Text Copy"),
+        (PageId::EditorGeneralSmartKeys, "Smart Keys"),
+        (PageId::EditorGeneralStickyLines, "Sticky Lines"),
+        (PageId::EditorCodeEditing, "Code Editing"),
+        (PageId::EditorInlayHints, "Inlay Hints"),
         (PageId::FileTypes, "File Types"),
         (PageId::VersionControl, "Version Control"),
         (PageId::Terminal, "Terminal"),
@@ -236,6 +295,148 @@ impl SettingsRow {
             "editor.tabSize" => settings.editor.tab_size.to_string(),
             "editor.insertSpaces" => bool_text(settings.editor.insert_spaces),
             "editor.softWrap" => bool_text(settings.editor.soft_wrap),
+            "editor.showWhitespace" => bool_text(settings.editor.show_whitespace),
+            "editor.inlayHints" => bool_text(settings.editor.inlay_hints),
+            "editor.maxCodeInsightFileSizeMb" => settings.editor.max_code_insight_file_size_mb.to_string(),
+            "editor.showGutterIcons" => bool_text(settings.editor.show_gutter_icons),
+            "editor.general.markdownImageFolder" => settings.editor.general.markdown_image_folder.clone(),
+            "editor.general.markdownImageNamePattern" => settings.editor.general.markdown_image_name_pattern.clone(),
+            "editor.general.wheelZoom" => bool_text(settings.editor.general.wheel_zoom),
+            "editor.general.wheelZoomScope" => settings.editor.general.wheel_zoom_scope.clone(),
+            "editor.general.dragAndDrop" => bool_text(settings.editor.general.drag_and_drop),
+            "editor.general.softWrapFiles" => settings.editor.general.soft_wrap_files.clone(),
+            "editor.general.softWrapIndent" => bool_text(settings.editor.general.soft_wrap_indent),
+            "editor.general.scrollPastEnd" => bool_text(settings.editor.general.scroll_past_end),
+            "editor.general.caretScroll" => settings.editor.general.caret_scroll.clone(),
+            "editor.general.highlightModifiedLines" => bool_text(settings.editor.general.highlight_modified_lines),
+            "editor.general.highlightModifiedLinesInScrollbar" => {
+                bool_text(settings.editor.general.highlight_modified_lines_in_scrollbar)
+            }
+            "editor.general.stripTrailingScope" => settings.editor.general.strip_trailing_scope.clone(),
+            "editor.general.keepTrailingOnCaretLine" => bool_text(settings.editor.general.keep_trailing_on_caret_line),
+            "editor.general.removeTrailingBlankLines" => bool_text(settings.editor.general.remove_trailing_blank_lines),
+            "editor.general.richTextCopy" => bool_text(settings.editor.general.rich_text_copy),
+            "editor.autoImport.importsOnPaste" => match settings.editor.auto_import.imports_on_paste {
+                ide_core::editor_settings::ImportsOnPaste::Ask => "ask".into(),
+                ide_core::editor_settings::ImportsOnPaste::Always => "always".into(),
+                ide_core::editor_settings::ImportsOnPaste::Never => "never".into(),
+            },
+            "editor.autoImport.addUnambiguous" => bool_text(settings.editor.auto_import.add_unambiguous),
+            "editor.autoImport.optimizeOnTheFly" => bool_text(settings.editor.auto_import.optimize_on_the_fly),
+            "editor.appearance.caretBlinking" => bool_text(settings.editor.appearance.caret_blinking),
+            "editor.appearance.caretBlinkPeriod" => settings.editor.appearance.caret_blink_period.to_string(),
+            "editor.appearance.smoothCaretBlinking" => bool_text(settings.editor.appearance.smooth_caret_blinking),
+            "editor.appearance.blockCaret" => bool_text(settings.editor.appearance.block_caret),
+            "editor.appearance.smoothCaretMovement" => bool_text(settings.editor.appearance.smooth_caret_movement),
+            "editor.appearance.caretMovementStyle" => settings.editor.appearance.caret_movement_style.clone(),
+            "editor.appearance.hardWrapGuides" => bool_text(settings.editor.appearance.hard_wrap_guides),
+            "editor.appearance.lineNumbers" => bool_text(settings.editor.appearance.line_numbers),
+            "editor.appearance.lineNumberMode" => settings.editor.appearance.line_number_mode.clone(),
+            "editor.appearance.methodSeparators" => bool_text(settings.editor.appearance.method_separators),
+            "editor.appearance.indentGuides" => bool_text(settings.editor.appearance.indent_guides),
+            "editor.appearance.rainbowIndentGuides" => bool_text(settings.editor.appearance.rainbow_indent_guides),
+            "editor.appearance.rainbowIndentGuidesFill" => {
+                bool_text(settings.editor.appearance.rainbow_indent_guides_fill)
+            }
+            "editor.appearance.whitespaceLeading" => bool_text(settings.editor.appearance.whitespace_leading),
+            "editor.appearance.whitespaceInner" => bool_text(settings.editor.appearance.whitespace_inner),
+            "editor.appearance.whitespaceTrailing" => bool_text(settings.editor.appearance.whitespace_trailing),
+            "editor.appearance.renderDocComments" => bool_text(settings.editor.appearance.render_doc_comments),
+            "editor.appearance.distractionFreeWidth" => settings.editor.appearance.distraction_free_width.to_string(),
+            "editor.appearance.intentionBulb" => bool_text(settings.editor.appearance.intention_bulb),
+            "editor.breadcrumbs.show" => bool_text(settings.editor.breadcrumbs.show),
+            "editor.breadcrumbs.placement" => settings.editor.breadcrumbs.placement.clone(),
+            "editor.completion.matchCase" => bool_text(settings.editor.completion.match_case),
+            "editor.completion.caseSensitivity" => settings.editor.completion.case_sensitivity.clone(),
+            "editor.completion.autoInsertSingle" => bool_text(settings.editor.completion.auto_insert_single),
+            "editor.completion.sortAlphabetically" => bool_text(settings.editor.completion.sort_alphabetically),
+            "editor.completion.autoPopup" => bool_text(settings.editor.completion.auto_popup),
+            "editor.completion.insertOnSpecialKeys" => bool_text(settings.editor.completion.insert_on_special_keys),
+            "editor.completion.showDocumentation" => bool_text(settings.editor.completion.show_documentation),
+            "editor.completion.documentationDelay" => settings.editor.completion.documentation_delay.to_string(),
+            "editor.completion.insertParentheses" => bool_text(settings.editor.completion.insert_parentheses),
+            "editor.completion.parameterInfo" => bool_text(settings.editor.completion.parameter_info),
+            "editor.completion.parameterInfoDelay" => settings.editor.completion.parameter_info_delay.to_string(),
+            "editor.folding.showOutline" => bool_text(settings.editor.folding.show_outline),
+            "editor.folding.outlineVisibility" => match settings.editor.folding.outline_visibility {
+                ide_core::editor_settings::FoldingOutlineVisibility::Hover => "hover".into(),
+                ide_core::editor_settings::FoldingOutlineVisibility::Always => "always".into(),
+            },
+            "editor.folding.fileHeader" => bool_text(settings.editor.folding.file_header),
+            "editor.folding.imports" => bool_text(settings.editor.folding.imports),
+            "editor.folding.docComments" => bool_text(settings.editor.folding.doc_comments),
+            "editor.folding.goShortBlocks" => bool_text(settings.editor.folding.go_short_blocks),
+            "editor.tabs.placement" => settings.editor.tabs.placement.clone(),
+            "editor.tabs.multipleRows" => bool_text(settings.editor.tabs.multiple_rows),
+            "editor.tabs.oneRowOverflow" => settings.editor.tabs.one_row_overflow.clone(),
+            "editor.tabs.pinnedSeparateRow" => bool_text(settings.editor.tabs.pinned_separate_row),
+            "editor.tabs.showFileIcon" => bool_text(settings.editor.tabs.show_file_icon),
+            "editor.tabs.showExtension" => bool_text(settings.editor.tabs.show_extension),
+            "editor.tabs.showDirectoryForNonUnique" => bool_text(settings.editor.tabs.show_directory_for_non_unique),
+            "editor.tabs.markModified" => bool_text(settings.editor.tabs.mark_modified),
+            "editor.tabs.showFullPathOnHover" => bool_text(settings.editor.tabs.show_full_path_on_hover),
+            "editor.tabs.showCloseButton" => bool_text(settings.editor.tabs.show_close_button),
+            "editor.tabs.closeButtonPosition" => settings.editor.tabs.close_button_position.clone(),
+            "editor.tabs.sortAlphabetically" => bool_text(settings.editor.tabs.sort_alphabetically),
+            "editor.tabs.previewTab" => bool_text(settings.editor.tabs.preview_tab),
+            "editor.tabs.openAtEnd" => bool_text(settings.editor.tabs.open_at_end),
+            "editor.tabs.tabLimit" => settings.editor.tabs.tab_limit.to_string(),
+            "editor.tabs.closingPolicy" => settings.editor.tabs.closing_policy.clone(),
+            "editor.tabs.activateOnClose" => settings.editor.tabs.activate_on_close.clone(),
+            "editor.inlineCompletion.enabled" => bool_text(settings.editor.inline_completion.enabled),
+            "editor.inlineCompletion.onlyOnPause" => bool_text(settings.editor.inline_completion.only_on_pause),
+            "editor.inlineCompletion.pauseMs" => settings.editor.inline_completion.pause_ms.to_string(),
+            "editor.smartKeys.smartHome" => bool_text(settings.editor.smart_keys.smart_home),
+            "editor.smartKeys.pairBrackets" => bool_text(settings.editor.smart_keys.pair_brackets),
+            "editor.smartKeys.pairQuotes" => bool_text(settings.editor.smart_keys.pair_quotes),
+            "editor.smartKeys.camelHumps" => bool_text(settings.editor.smart_keys.camel_humps),
+            "editor.smartKeys.surroundSelection" => bool_text(settings.editor.smart_keys.surround_selection),
+            "editor.smartKeys.tabOutOfPair" => bool_text(settings.editor.smart_keys.tab_out_of_pair),
+            "editor.smartKeys.semicolonAtStatementEnd" => {
+                bool_text(settings.editor.smart_keys.semicolon_at_statement_end)
+            }
+            "editor.smartKeys.simultaneousTagEditing" => bool_text(settings.editor.smart_keys.simultaneous_tag_editing),
+            "editor.smartKeys.copyLineWhenNoSelection" => {
+                bool_text(settings.editor.smart_keys.copy_line_when_no_selection)
+            }
+            "editor.smartKeys.selectCopiedLine" => bool_text(settings.editor.smart_keys.select_copied_line),
+            "editor.smartKeys.linePasteMode" => settings.editor.smart_keys.line_paste_mode.clone(),
+            "editor.smartKeys.smartIndent" => bool_text(settings.editor.smart_keys.smart_indent),
+            "editor.smartKeys.insertDocStub" => bool_text(settings.editor.smart_keys.insert_doc_stub),
+            "editor.smartKeys.backspaceUnindent" => settings.editor.smart_keys.backspace_unindent.clone(),
+            "editor.smartKeys.reformatOnPaste" => settings.editor.smart_keys.reformat_on_paste.clone(),
+            "editor.smartKeys.escapeOnPaste" => bool_text(settings.editor.smart_keys.escape_on_paste),
+            "editor.smartKeys.cycleCase.snake" => bool_text(settings.editor.smart_keys.cycle_case.snake),
+            "editor.smartKeys.cycleCase.screaming" => bool_text(settings.editor.smart_keys.cycle_case.screaming),
+            "editor.smartKeys.cycleCase.kebab" => bool_text(settings.editor.smart_keys.cycle_case.kebab),
+            "editor.smartKeys.cycleCase.camel" => bool_text(settings.editor.smart_keys.cycle_case.camel),
+            "editor.smartKeys.cycleCase.pascal" => bool_text(settings.editor.smart_keys.cycle_case.pascal),
+            "editor.codeEditing.highlightUsages" => bool_text(settings.editor.code_editing.highlight_usages),
+            "editor.codeEditing.highlightBraces" => bool_text(settings.editor.code_editing.highlight_braces),
+            "editor.codeEditing.highlightSelection" => bool_text(settings.editor.code_editing.highlight_selection),
+            "editor.codeEditing.quickDocOnHover" => bool_text(settings.editor.code_editing.quick_doc_on_hover),
+            "editor.codeEditing.quickDocDelay" => settings.editor.code_editing.quick_doc_delay.to_string(),
+            "editor.codeEditing.nextErrorErrorsOnly" => bool_text(settings.editor.code_editing.next_error_errors_only),
+            "editor.codeEditing.showDiagnosticSourceOnHover" => {
+                bool_text(settings.editor.code_editing.show_diagnostic_source_on_hover)
+            }
+            "editor.inlay.codeVision" => bool_text(settings.editor.inlay.code_vision),
+            "editor.inlay.codeVisionUsages" => bool_text(settings.editor.inlay.code_vision_usages),
+            "editor.inlay.codeVisionUsagesPosition" => match settings.editor.inlay.code_vision_usages_position {
+                ide_core::editor_settings::CodeVisionPosition::Top => "top".into(),
+                ide_core::editor_settings::CodeVisionPosition::Right => "right".into(),
+            },
+            "editor.inlay.codeVisionNoUsages" => bool_text(settings.editor.inlay.code_vision_no_usages),
+            "editor.inlay.codeVisionAuthor" => bool_text(settings.editor.inlay.code_vision_author),
+            "editor.inlay.codeVisionAuthorPosition" => match settings.editor.inlay.code_vision_author_position {
+                ide_core::editor_settings::CodeVisionPosition::Top => "top".into(),
+                ide_core::editor_settings::CodeVisionPosition::Right => "right".into(),
+            },
+            "editor.inlay.types" => bool_text(settings.editor.inlay.types),
+            "editor.inlay.jsTsTypes" => bool_text(settings.editor.inlay.js_ts_types),
+            "editor.inlay.parameters" => bool_text(settings.editor.inlay.parameters),
+            "editor.inlay.closingLabels" => bool_text(settings.editor.inlay.closing_labels),
+            "editor.inlay.other" => bool_text(settings.editor.inlay.other),
             "editor.stickyScroll" => bool_text(settings.editor.sticky_scroll),
             "editor.codeEditing.stickyLinesMax" => settings.editor.code_editing.sticky_lines_max.to_string(),
             "general.openProjectIn" => settings.general.open_project_in.clone(),
@@ -631,6 +832,1028 @@ pub fn editor_rows() -> Vec<SettingsRow> {
     ]
 }
 
+/// The general.tsx:109 Editor › General page rows (EditorGeneralSettings,
+/// editor_settings.rs:12). `editor.formatOnSave` and `editor.softWrap` ride
+/// this page (general.tsx:248/198); the whole editor group is Project scope
+/// like the TS page's projectScope, except the Global-only `editor.stickyScroll`.
+/// `files.trimTrailingWhitespace`/`files.ensureFinalNewline` are files keys
+/// that live on the TS page but belong to the Files settings group here.
+pub fn editor_general_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.general.markdownImageFolder",
+            label: "Image folder",
+            hint: "Relative to the Markdown file.",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.general.markdownImageNamePattern",
+            label: "Image name pattern",
+            hint: "For clipboard images: {timestamp} becomes YYYYMMDD-HHmmss. Source file names are preserved.",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.general.wheelZoom",
+            label: "Change font size with Ctrl/Command+Mouse Wheel",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.general.wheelZoomScope",
+            label: "Wheel zoom scope",
+            hint: "the active editor or all editors",
+            kind: RowKind::Enum(WHEEL_ZOOM_SCOPES),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.general.dragAndDrop",
+            label: "Enable drag-and-drop functionality in editor",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.softWrap",
+            label: "Soft-wrap files",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.general.softWrapFiles",
+            label: "File patterns",
+            hint: "Use ; to separate patterns. * matches every file.",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.general.softWrapIndent",
+            label: "Use original line's indent for wrapped parts",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.general.scrollPastEnd",
+            label: "Show virtual space at file bottom",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.general.caretScroll",
+            label: "When caret is moved",
+            hint: "center the caret line or minimize scrolling",
+            kind: RowKind::Enum(CARET_SCROLLS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.general.highlightModifiedLines",
+            label: "Highlight modified lines in the gutter",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.general.highlightModifiedLinesInScrollbar",
+            label: "Highlight modified lines in error stripe on the scrollbar",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.maxCodeInsightFileSizeMb",
+            label: "Maximum file size for code insight",
+            hint: "Reopen files to apply the new limit.",
+            kind: RowKind::Number(1.0, 50.0),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.general.stripTrailingScope",
+            label: "Remove trailing spaces on",
+            hint: "",
+            kind: RowKind::Enum(STRIP_TRAILING_SCOPES),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.general.keepTrailingOnCaretLine",
+            label: "Keep trailing spaces on caret line",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.general.removeTrailingBlankLines",
+            label: "Remove trailing blank lines at the end of saved files",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.formatOnSave",
+            label: "Reformat code on save",
+            hint: "runs the language server's formatter before an explicit save",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// general.tsx:224's `active`/`all` options of `editor.general.wheelZoomScope`.
+pub const WHEEL_ZOOM_SCOPES: &[&str] = &["active", "all"];
+
+/// general.tsx:191's `center`/`minimize` options of `editor.general.caretScroll`.
+pub const CARET_SCROLLS: &[&str] = &["center", "minimize"];
+
+/// general.tsx:215's `modified`/`all` options of `editor.general.stripTrailingScope`.
+pub const STRIP_TRAILING_SCOPES: &[&str] = &["modified", "all"];
+
+/// The general.tsx:262 Editor › General › Auto Import page rows
+/// (AutoImportSettings, editor_settings.rs:189).
+pub fn editor_auto_import_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.autoImport.importsOnPaste",
+            label: "Insert imports on paste",
+            hint: "",
+            kind: RowKind::Enum(IMPORTS_ON_PASTE),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.autoImport.addUnambiguous",
+            label: "Add unambiguous imports on the fly",
+            hint: "Applies the import quick fix of an unresolved reference when the language server offers exactly one.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.autoImport.optimizeOnTheFly",
+            label: "Optimize imports on the fly",
+            hint: "Runs Optimize Imports when the file has no errors, unless it would change the caret line.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The general.tsx:277 `always`/`ask`/`never` options of `importsOnPaste`
+/// (ImportsOnPaste, editor_settings.rs:197).
+pub const IMPORTS_ON_PASTE: &[&str] = &["always", "ask", "never"];
+
+/// The general.tsx:297 Editor › General › Appearance page rows
+/// (EditorAppearanceSettings, editor_settings.rs:67).
+pub fn editor_appearance_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.appearance.caretBlinking",
+            label: "Caret blinking",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.caretBlinkPeriod",
+            label: "Caret blinking period",
+            hint: "blink period in ms",
+            kind: RowKind::Number(100.0, 2000.0),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.smoothCaretBlinking",
+            label: "Use smooth caret blinking",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.blockCaret",
+            label: "Use block caret",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.smoothCaretMovement",
+            label: "Use smooth caret movement",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.caretMovementStyle",
+            label: "Caret movement style",
+            hint: "",
+            kind: RowKind::Enum(CARET_MOVEMENT_STYLES),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.hardWrapGuides",
+            label: "Show hard wrap and visual guides (configured in Code Style options)",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.lineNumbers",
+            label: "Show line numbers",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.lineNumberMode",
+            label: "Line number mode",
+            hint: "",
+            kind: RowKind::Enum(LINE_NUMBER_MODES),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.methodSeparators",
+            label: "Show method separators",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.indentGuides",
+            label: "Show indent guides",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.rainbowIndentGuides",
+            label: "Rainbow indent guides",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.rainbowIndentGuidesFill",
+            label: "Fill indent levels",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.showWhitespace",
+            label: "Show whitespaces",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.whitespaceLeading",
+            label: "Leading",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.whitespaceInner",
+            label: "Inner",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.whitespaceTrailing",
+            label: "Trailing",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.renderDocComments",
+            label: "Render documentation comments",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.distractionFreeWidth",
+            label: "Distraction free mode text width",
+            hint: "width of the centred column, in characters",
+            kind: RowKind::Number(20.0, 500.0),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.appearance.intentionBulb",
+            label: "Show intention bulb",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// general.tsx:323's `snappy`/`gliding` options of `caretMovementStyle`.
+pub const CARET_MOVEMENT_STYLES: &[&str] = &["snappy", "gliding"];
+
+/// general.tsx:343's `absolute`/`relative`/`hybrid` options of `lineNumberMode`.
+pub const LINE_NUMBER_MODES: &[&str] = &["absolute", "relative", "hybrid"];
+
+/// The general.tsx:402 Editor › General › Breadcrumbs page rows
+/// (BreadcrumbsSettings, editor_settings.rs:131).
+pub fn editor_breadcrumbs_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.breadcrumbs.show",
+            label: "Show breadcrumbs",
+            hint: "The project path is always shown in the status bar navigation bar.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.breadcrumbs.placement",
+            label: "Breadcrumbs placement",
+            hint: "",
+            kind: RowKind::Enum(BREADCRUMB_PLACEMENTS),
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// general.tsx:417's `top`/`bottom` options of `breadcrumbs.placement`.
+pub const BREADCRUMB_PLACEMENTS: &[&str] = &["top", "bottom"];
+
+/// The general.tsx:472 Editor › General › Code Completion page rows
+/// (CompletionSettings, editor_settings.rs:148).
+pub fn editor_completion_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.completion.matchCase",
+            label: "Match case",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.completion.caseSensitivity",
+            label: "Case sensitivity",
+            hint: "first letter only or all letters",
+            kind: RowKind::Enum(COMPLETION_CASES),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.completion.autoInsertSingle",
+            label: "Automatically insert single suggestions",
+            hint: "When Basic Completion (⌃Space) finds only one suggestion.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.completion.sortAlphabetically",
+            label: "Sort suggestions alphabetically",
+            hint: "Also toggled by Sort by name in the completion popup.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.completion.autoPopup",
+            label: "Show suggestions as you type",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.completion.insertOnSpecialKeys",
+            label: "Insert selected suggestion by pressing space, dot, or other context-dependent keys",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.completion.showDocumentation",
+            label: "Show the documentation popup in",
+            hint: "milliseconds",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.completion.documentationDelay",
+            label: "Documentation popup delay",
+            hint: "milliseconds",
+            kind: RowKind::Number(0.0, 5000.0),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.completion.insertParentheses",
+            label: "Insert parentheses automatically when applicable",
+            hint: "Function and method suggestions get (); the caret goes inside unless there are no parameters.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.completion.parameterInfo",
+            label: "Show the parameter info popup in",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.completion.parameterInfoDelay",
+            label: "Parameter info popup delay",
+            hint: "milliseconds",
+            kind: RowKind::Number(0.0, 5000.0),
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// general.tsx:390's `first`/`all` options of `completion.caseSensitivity`.
+pub const COMPLETION_CASES: &[&str] = &["first", "all"];
+
+/// The general.tsx:538 Editor › General › Code Folding page rows
+/// (FoldingSettings, editor_settings.rs:207).
+pub fn editor_folding_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.folding.showOutline",
+            label: "Show code folding outline",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.folding.outlineVisibility",
+            label: "Outline visibility",
+            hint: "",
+            kind: RowKind::Enum(FOLDING_OUTLINE_VISIBILITIES),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.folding.fileHeader",
+            label: "File header",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.folding.imports",
+            label: "Imports",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.folding.docComments",
+            label: "Documentation comments",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.folding.goShortBlocks",
+            label: "Short Go error guards and case clauses",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// general.tsx:549's `hover`/`always` options of `folding.outlineVisibility`
+/// (FoldingOutlineVisibility, editor_settings.rs:231).
+pub const FOLDING_OUTLINE_VISIBILITIES: &[&str] = &["hover", "always"];
+
+/// The general.tsx:573 Editor › General › Editor Tabs page rows
+/// (EditorTabsSettings, editor_settings.rs:240).
+pub fn editor_tabs_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.tabs.placement",
+            label: "Tab placement",
+            hint: "",
+            kind: RowKind::Enum(TAB_PLACEMENTS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.multipleRows",
+            label: "Multiple rows",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.oneRowOverflow",
+            label: "When tabs do not fit in one row",
+            hint: "scroll the tabs panel or squeeze the tabs",
+            kind: RowKind::Enum(TAB_OVERFLOW_MODES),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.pinnedSeparateRow",
+            label: "Show pinned tabs in a separate row",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.showFileIcon",
+            label: "Show file icon",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.showExtension",
+            label: "Show file extension",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.showDirectoryForNonUnique",
+            label: "Show directory for non-unique file names",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.markModified",
+            label: "Mark modified (*)",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.showFullPathOnHover",
+            label: "Show full path on mouse hover",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.showCloseButton",
+            label: "Show close button",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.closeButtonPosition",
+            label: "Close button position",
+            hint: "",
+            kind: RowKind::Enum(TAB_CLOSE_POSITIONS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.sortAlphabetically",
+            label: "Sort tabs alphabetically",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.previewTab",
+            label: "Enable preview tab",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.openAtEnd",
+            label: "Open new tabs at the end",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.tabLimit",
+            label: "Tab limit",
+            hint: "",
+            kind: RowKind::Number(1.0, 100.0),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.closingPolicy",
+            label: "When the tab limit is reached",
+            hint: "",
+            kind: RowKind::Enum(TAB_CLOSING_POLICIES),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.tabs.activateOnClose",
+            label: "When the current tab is closed, activate",
+            hint: "",
+            kind: RowKind::Enum(TAB_ACTIVATE_ON_CLOSE),
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// general.tsx:585's `top`/`bottom`/`left`/`right`/`none` options of
+/// `tabs.placement` (settings.rs:1483 documents them).
+pub const TAB_PLACEMENTS: &[&str] = &["top", "bottom", "left", "right", "none"];
+
+/// general.tsx:628's `scroll`/`squeeze` options of `oneRowOverflow`.
+pub const TAB_OVERFLOW_MODES: &[&str] = &["scroll", "squeeze"];
+
+/// general.tsx:670's `right`/`left` options of `closeButtonPosition` (settings.rs:1496).
+pub const TAB_CLOSE_POSITIONS: &[&str] = &["right", "left"];
+
+/// general.tsx:646's `unchanged`/`lru` options of `closingPolicy`.
+pub const TAB_CLOSING_POLICIES: &[&str] = &["unchanged", "lru"];
+
+/// general.tsx:654's `left`/`right`/`mru` options of `activateOnClose`.
+pub const TAB_ACTIVATE_ON_CLOSE: &[&str] = &["left", "right", "mru"];
+
+/// The general.tsx:760 Editor › General › Gutter Icons page rows
+/// (settings.rs:1615-1616: `showGutterIcons` and the `gutterIconsDisabled`
+/// groups). The per-group list (run, bookmarks, inheritors, supers, colors;
+/// general.tsx:734-747) is a vec of ids this row model cannot edit.
+pub fn editor_gutter_icons_rows() -> Vec<SettingsRow> {
+    vec![SettingsRow {
+        key: "editor.showGutterIcons",
+        label: "Show gutter icons",
+        hint: "",
+        kind: RowKind::Boolean,
+        scope: SettingsScope::Project,
+    }]
+}
+
+/// The general.tsx:955 Editor › General › Inline Completion page rows
+/// (InlineCompletionSettings, editor_settings.rs:466).
+pub fn editor_inline_completion_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.inlineCompletion.enabled",
+            label: "Enable inline completion",
+            hint: "Gray suggestions at the caret from language servers that support inline completion. Tab accepts a suggestion, Escape dismisses it.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.inlineCompletion.onlyOnPause",
+            label: "Show only when typing pauses for",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.inlineCompletion.pauseMs",
+            label: "Typing pause",
+            hint: "milliseconds",
+            kind: RowKind::Number(0.0, 3000.0),
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The general.tsx:810 Editor › General › Rich-Text Copy page row
+/// (EditorGeneralSettings.rich_text_copy, editor_settings.rs:35).
+pub fn editor_rich_text_copy_rows() -> Vec<SettingsRow> {
+    vec![SettingsRow {
+        key: "editor.general.richTextCopy",
+        label: "Copy as rich text by default",
+        hint: "Copied code keeps the editor's syntax colors and font when pasted into documents and mail.",
+        kind: RowKind::Boolean,
+        scope: SettingsScope::Project,
+    }]
+}
+
+/// The general.tsx:828 Editor › General › Smart Keys page rows
+/// (SmartKeysSettings, editor_settings.rs:293).
+pub fn editor_smart_keys_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.smartKeys.smartHome",
+            label: "Home moves caret to first non-whitespace character",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.pairBrackets",
+            label: "Insert paired brackets (), [], {}",
+            hint: "Also pairs <> for generics where the syntax says a type starts.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.pairQuotes",
+            label: "Insert pair quote",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.camelHumps",
+            label: "Use \"CamelHumps\" words",
+            hint: "⌥← / ⌥→ and ⌥⌫ stop at humps of camelCase names.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.surroundSelection",
+            label: "Surround selection on typing quote or brace",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.tabOutOfPair",
+            label: "Jump outside closing bracket/quote with Tab",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.semicolonAtStatementEnd",
+            label: "Move ';' typed before ')' to the end of the statement",
+            hint: "In foo(bar|), typing ; gives foo(bar);|. Only when nothing but ) follows the caret; not in for headers, strings or comments.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.simultaneousTagEditing",
+            label: "Simultaneous <tag></tag> editing",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.copyLineWhenNoSelection",
+            label: "Copy or cut the current line with no selection",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.selectCopiedLine",
+            label: "Select the copied line after invoking Copy with no selection",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.linePasteMode",
+            label: "When pasting a line copied with no selection",
+            hint: "",
+            kind: RowKind::Enum(LINE_PASTE_MODES),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.smartIndent",
+            label: "Smart indent",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.insertDocStub",
+            label: "Insert documentation comment stub",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.backspaceUnindent",
+            label: "Unindent on Backspace",
+            hint: "",
+            kind: RowKind::Enum(BACKSPACE_UNINDENTS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.reformatOnPaste",
+            label: "Reformat on paste",
+            hint: "",
+            kind: RowKind::Enum(REFORMAT_ON_PASTES),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.escapeOnPaste",
+            label: "Escape text on paste in string literals",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.cycleCase.snake",
+            label: "snake_case",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.cycleCase.screaming",
+            label: "SCREAMING_SNAKE_CASE",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.cycleCase.kebab",
+            label: "kebab-case",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.cycleCase.camel",
+            label: "camelCase",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.smartKeys.cycleCase.pascal",
+            label: "PascalCase",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// general.tsx:918's `above`/`caret`/`trim` options of `linePasteMode`.
+pub const LINE_PASTE_MODES: &[&str] = &["above", "caret", "trim"];
+
+/// general.tsx:930's `autoindent`/`nearest`/`none` options of `backspaceUnindent`.
+pub const BACKSPACE_UNINDENTS: &[&str] = &["autoindent", "nearest", "none"];
+
+/// general.tsx:942's `none`/`indentBlock`/`indentEachLine` options of
+/// `reformatOnPaste`.
+pub const REFORMAT_ON_PASTES: &[&str] = &["none", "indentBlock", "indentEachLine"];
+
+/// The general.tsx:989 Editor › General › Sticky Lines page rows
+/// (settings.rs:1598 `stickyScroll` + code_editing.sticky_lines_max).
+pub fn editor_sticky_lines_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.stickyScroll",
+            label: "Show sticky lines while scrolling",
+            hint: "pin the enclosing scope headers above the viewport",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "editor.codeEditing.stickyLinesMax",
+            label: "Maximum number of lines",
+            hint: "",
+            kind: RowKind::Number(1.0, 20.0),
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The general.tsx:1011 Editor › Code Editing page rows
+/// (CodeEditingSettings, editor_settings.rs:373).
+pub fn editor_code_editing_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.codeEditing.highlightUsages",
+            label: "Usages of element at caret",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeEditing.highlightBraces",
+            label: "Matched brace",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeEditing.highlightSelection",
+            label: "Occurrences of selected text",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeEditing.quickDocOnHover",
+            label: "Show quick documentation on hover",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeEditing.quickDocDelay",
+            label: "Tooltip delay",
+            hint: "milliseconds",
+            kind: RowKind::Number(100.0, 5000.0),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeEditing.nextErrorErrorsOnly",
+            label: "Next error action goes to high priority problems only",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.codeEditing.showDiagnosticSourceOnHover",
+            label: "Show diagnostic source and code on hover",
+            hint: "Shows the language server and rule code beneath each problem in editor tooltips. The Problems tool window always shows them.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The general.tsx:1069 Editor › Inlay Hints page rows: the flat switches of
+/// `editor.inlayHints` (settings.rs) and InlayHintsSettings (editor_settings.rs:408).
+/// The per-language hint tree and the preview panel (InlayHintsPanel.tsx)
+/// are extra surfaces and stay out.
+pub fn editor_inlay_hints_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.inlayHints",
+            label: "Show inlay hints",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.inlay.codeVision",
+            label: "Show Code Vision",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.inlay.codeVisionUsages",
+            label: "Usages",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.inlay.codeVisionUsagesPosition",
+            label: "Usages position",
+            hint: "",
+            kind: RowKind::Enum(CODE_VISION_POSITIONS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.inlay.codeVisionNoUsages",
+            label: "Show “no usages”",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.inlay.codeVisionAuthor",
+            label: "Code author",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.inlay.codeVisionAuthorPosition",
+            label: "Code author position",
+            hint: "",
+            kind: RowKind::Enum(CODE_VISION_POSITIONS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.inlay.types",
+            label: "Type hints",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.inlay.jsTsTypes",
+            label: "JavaScript and TypeScript types",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.inlay.parameters",
+            label: "Parameter names",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.inlay.closingLabels",
+            label: "Closing labels",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.inlay.other",
+            label: "Other hints",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// general.tsx:1049's `top`/`right` options of the code vision positions
+/// (CodeVisionPosition, editor_settings.rs:435).
+pub const CODE_VISION_POSITIONS: &[&str] = &["top", "right"];
+
 /// The Version Control › Git page rows (vcs.tsx:1096-1324): the TS page's
 /// toggles, selects and number rows over `GitSettings`. The TS custom rows
 /// with no backend field stay out (GPG signing, passwords, the git
@@ -985,6 +2208,20 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
         PageId::Keymap => vec![],
         PageId::FileTypes => vec![],
         PageId::Editor => editor_rows(),
+        PageId::EditorGeneral => editor_general_rows(),
+        PageId::EditorGeneralAutoImport => editor_auto_import_rows(),
+        PageId::EditorGeneralAppearance => editor_appearance_rows(),
+        PageId::EditorGeneralBreadcrumbs => editor_breadcrumbs_rows(),
+        PageId::EditorGeneralCodeCompletion => editor_completion_rows(),
+        PageId::EditorGeneralCodeFolding => editor_folding_rows(),
+        PageId::EditorGeneralEditorTabs => editor_tabs_rows(),
+        PageId::EditorGeneralGutterIcons => editor_gutter_icons_rows(),
+        PageId::EditorGeneralInlineCompletion => editor_inline_completion_rows(),
+        PageId::EditorGeneralRichTextCopy => editor_rich_text_copy_rows(),
+        PageId::EditorGeneralSmartKeys => editor_smart_keys_rows(),
+        PageId::EditorGeneralStickyLines => editor_sticky_lines_rows(),
+        PageId::EditorCodeEditing => editor_code_editing_rows(),
+        PageId::EditorInlayHints => editor_inlay_hints_rows(),
         PageId::VersionControl => version_control_rows(),
         PageId::Terminal => terminal_rows(),
         PageId::Database => database_rows(),
@@ -1539,35 +2776,67 @@ mod tests {
         let all = page_list();
         assert_eq!(
             all.len(),
-            25,
-            "Appearance, Behavior, Keymap, Editor, File Types, Version Control, Terminal, Database, MCP Server, Python, Java, JavaScript Runtime, Go, the five agents pages, then File Colors, Scopes and the four VCS subpages"
+            39,
+            "Appearance, Behavior, Keymap, Editor with its 14 depth pages, File Types, Version Control, Terminal, Database, MCP Server, the four language pages, the five agents pages, File Colors, Scopes and the four VCS subpages"
         );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::Behavior, "Behavior"));
         assert_eq!(all[2], (PageId::Keymap, "Keymap"));
         assert_eq!(all[3], (PageId::Editor, "Editor"));
-        assert_eq!(all[4], (PageId::FileTypes, "File Types"));
-        assert_eq!(all[9], (PageId::Python, "Python"));
-        assert_eq!(all[10], (PageId::Java, "Java"));
-        assert_eq!(all[11], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
-        assert_eq!(all[12], (PageId::Go, "Go"));
-        assert_eq!(all[13], (PageId::AgentsMemory, "Agent Memory"));
-        assert_eq!(all[14], (PageId::AgentsSkills, "Agent Skills"));
-        assert_eq!(all[15], (PageId::AgentsAutomations, "Automations"));
-        assert_eq!(all[16], (PageId::AgentRegistry, "Agent Registry"));
-        assert_eq!(all[17], (PageId::AgentPlugins, "Agent Plugins"));
+        // general.tsx's GENERAL_PAGES order: General, then its subpages by
+        // order 0-10, then Code Editing (order 21) and Inlay Hints (33).
+        assert_eq!(all[4], (PageId::EditorGeneral, "General"));
+        assert_eq!(all[5], (PageId::EditorGeneralAutoImport, "Auto Import"));
+        assert_eq!(all[6], (PageId::EditorGeneralAppearance, "Appearance"));
+        assert_eq!(all[7], (PageId::EditorGeneralBreadcrumbs, "Breadcrumbs"));
+        assert_eq!(all[8], (PageId::EditorGeneralCodeCompletion, "Code Completion"));
+        assert_eq!(all[9], (PageId::EditorGeneralCodeFolding, "Code Folding"));
+        assert_eq!(all[10], (PageId::EditorGeneralEditorTabs, "Editor Tabs"));
+        assert_eq!(all[11], (PageId::EditorGeneralGutterIcons, "Gutter Icons"));
+        assert_eq!(all[12], (PageId::EditorGeneralInlineCompletion, "Inline Completion"));
+        assert_eq!(all[13], (PageId::EditorGeneralRichTextCopy, "Rich-Text Copy"));
+        assert_eq!(all[14], (PageId::EditorGeneralSmartKeys, "Smart Keys"));
+        assert_eq!(all[15], (PageId::EditorGeneralStickyLines, "Sticky Lines"));
+        assert_eq!(all[16], (PageId::EditorCodeEditing, "Code Editing"));
+        assert_eq!(all[17], (PageId::EditorInlayHints, "Inlay Hints"));
+        assert_eq!(all[18], (PageId::FileTypes, "File Types"));
+        assert_eq!(all[23], (PageId::Python, "Python"));
+        assert_eq!(all[24], (PageId::Java, "Java"));
+        assert_eq!(all[25], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
+        assert_eq!(all[26], (PageId::Go, "Go"));
+        assert_eq!(all[27], (PageId::AgentsMemory, "Agent Memory"));
+        assert_eq!(all[28], (PageId::AgentsSkills, "Agent Skills"));
+        assert_eq!(all[29], (PageId::AgentsAutomations, "Automations"));
+        assert_eq!(all[30], (PageId::AgentRegistry, "Agent Registry"));
+        assert_eq!(all[31], (PageId::AgentPlugins, "Agent Plugins"));
 
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
         // Title match plus row-label matches (spec.ts:77 the label filter):
-        // Database's "Open diff as editor tab", VcsConfirmation's "Open diff as editor tab".
-        assert_eq!(hits.len(), 3, "editor finds Editor and the pages with an editor-label row");
+        // the Editor and Editor Tabs titles, General's "Enable drag-and-drop
+        // functionality in editor", Database's and VcsConfirmation's
+        // "Open diff as editor tab".
+        assert_eq!(hits.len(), 5, "editor finds the editor-titled pages and the pages with an editor-label row");
         assert!(hits.contains(&(PageId::Editor, "Editor")));
+        assert!(hits.contains(&(PageId::EditorGeneral, "General")));
+        assert!(hits.contains(&(PageId::EditorGeneralEditorTabs, "Editor Tabs")));
         assert!(hits.contains(&(PageId::Database, "Database")));
         assert!(hits.contains(&(PageId::VcsConfirmation, "Confirmation")));
         assert_eq!(search_pages("version control"), vec![(PageId::VersionControl, "Version Control")]);
         assert_eq!(search_pages("zzz"), Vec::<(PageId, &str)>::new(), "no fake pages on no match");
-        assert_eq!(search_pages("  appearance "), all[..1].to_vec(), "trimmed, case-insensitive");
+        assert_eq!(
+            search_pages("  appearance "),
+            vec![(PageId::Appearance, "Appearance"), (PageId::EditorGeneralAppearance, "Appearance")],
+            "trimmed, case-insensitive, both appearance-titled pages"
+        );
+        // A per-option search hit (spec.ts:77): a tab-limit query finds the
+        // Editor Tabs page (tab limit row) and MCP Server (agent tab limit row)
+        // whose titles never say it.
+        assert_eq!(
+            search_pages("tab limit"),
+            vec![(PageId::EditorGeneralEditorTabs, "Editor Tabs"), (PageId::McpServer, "MCP Server")]
+        );
+        assert_eq!(search_pages("snake_case"), vec![(PageId::EditorGeneralSmartKeys, "Smart Keys")]);
     }
 
     #[test]
@@ -1935,6 +3204,220 @@ mod tests {
         let saved = serde_json::to_value(&settings).unwrap();
         assert_eq!(saved["languages"]["python"]["interpreter"], ".venv/bin/python");
         assert_eq!(saved["languages"]["go"]["gofumpt"], true);
+    }
+
+    #[test]
+    fn editor_depth_pages_have_rows_and_round_trip_the_struct_values() {
+        // The 14 general.tsx editor pages: every row reads its own struct
+        // field back, and the struct the host persists round-trips the same
+        // nested keys settings_set writes.
+        let mut settings = Settings::default();
+        settings.editor.general.wheel_zoom = true;
+        settings.editor.general.wheel_zoom_scope = "all".into();
+        settings.editor.general.caret_scroll = "center".into();
+        settings.editor.general.strip_trailing_scope = "all".into();
+        settings.editor.general.soft_wrap_files = "*.md".into();
+        settings.editor.general.rich_text_copy = false;
+        settings.editor.max_code_insight_file_size_mb = 20;
+        settings.editor.appearance.caret_blink_period = 300;
+        settings.editor.appearance.caret_movement_style = "gliding".into();
+        settings.editor.appearance.line_number_mode = "relative".into();
+        settings.editor.appearance.rainbow_indent_guides_fill = true;
+        settings.editor.show_whitespace = true;
+        settings.editor.appearance.distraction_free_width = 120;
+        settings.editor.breadcrumbs.placement = "top".into();
+        settings.editor.completion.case_sensitivity = "all".into();
+        settings.editor.completion.insert_on_special_keys = true;
+        settings.editor.completion.documentation_delay = 250;
+        settings.editor.completion.parameter_info_delay = 500;
+        settings.editor.auto_import.imports_on_paste = ide_core::editor_settings::ImportsOnPaste::Never;
+        settings.editor.folding.outline_visibility = ide_core::editor_settings::FoldingOutlineVisibility::Always;
+        settings.editor.folding.doc_comments = true;
+        settings.editor.tabs.placement = "bottom".into();
+        settings.editor.tabs.one_row_overflow = "squeeze".into();
+        settings.editor.tabs.tab_limit = 10;
+        settings.editor.tabs.closing_policy = "unchanged".into();
+        settings.editor.tabs.activate_on_close = "mru".into();
+        settings.editor.inline_completion.only_on_pause = true;
+        settings.editor.inline_completion.pause_ms = 300;
+        settings.editor.smart_keys.camel_humps = true;
+        settings.editor.smart_keys.line_paste_mode = "trim".into();
+        settings.editor.smart_keys.backspace_unindent = "nearest".into();
+        settings.editor.smart_keys.reformat_on_paste = "indentBlock".into();
+        settings.editor.smart_keys.cycle_case.kebab = false;
+        settings.editor.code_editing.quick_doc_delay = 300;
+        settings.editor.code_editing.sticky_lines_max = 3;
+        settings.editor.inlay.code_vision_usages_position = ide_core::editor_settings::CodeVisionPosition::Right;
+        settings.editor.inlay.other = false;
+        settings.editor.show_gutter_icons = false;
+
+        let check = |page: PageId, expect: &[(&str, &str)]| {
+            let rows = active_page_rows(page);
+            assert!(!rows.is_empty(), "{} has rows", page.title());
+            for (key, wanted) in expect {
+                let row = rows.iter().find(|r| r.key == *key).unwrap_or_else(|| panic!("missing {key}"));
+                assert_eq!(row.display_value(&settings), *wanted, "{}", key);
+            }
+        };
+        check(
+            PageId::EditorGeneral,
+            &[
+                ("editor.general.wheelZoom", "true"),
+                ("editor.general.wheelZoomScope", "all"),
+                ("editor.general.caretScroll", "center"),
+                ("editor.general.stripTrailingScope", "all"),
+                ("editor.general.softWrapFiles", "*.md"),
+                ("editor.maxCodeInsightFileSizeMb", "20"),
+            ],
+        );
+        check(
+            PageId::EditorGeneralAutoImport,
+            &[("editor.autoImport.importsOnPaste", "never"), ("editor.autoImport.addUnambiguous", "false")],
+        );
+        check(
+            PageId::EditorGeneralAppearance,
+            &[
+                ("editor.appearance.caretBlinkPeriod", "300"),
+                ("editor.appearance.caretMovementStyle", "gliding"),
+                ("editor.appearance.lineNumberMode", "relative"),
+                ("editor.appearance.rainbowIndentGuidesFill", "true"),
+                ("editor.showWhitespace", "true"),
+                ("editor.appearance.distractionFreeWidth", "120"),
+            ],
+        );
+        check(
+            PageId::EditorGeneralBreadcrumbs,
+            &[("editor.breadcrumbs.show", "true"), ("editor.breadcrumbs.placement", "top")],
+        );
+        check(
+            PageId::EditorGeneralCodeCompletion,
+            &[
+                ("editor.completion.caseSensitivity", "all"),
+                ("editor.completion.insertOnSpecialKeys", "true"),
+                ("editor.completion.documentationDelay", "250"),
+                ("editor.completion.parameterInfoDelay", "500"),
+            ],
+        );
+        check(
+            PageId::EditorGeneralCodeFolding,
+            &[("editor.folding.outlineVisibility", "always"), ("editor.folding.docComments", "true")],
+        );
+        check(
+            PageId::EditorGeneralEditorTabs,
+            &[
+                ("editor.tabs.placement", "bottom"),
+                ("editor.tabs.oneRowOverflow", "squeeze"),
+                ("editor.tabs.tabLimit", "10"),
+                ("editor.tabs.closingPolicy", "unchanged"),
+                ("editor.tabs.activateOnClose", "mru"),
+            ],
+        );
+        check(PageId::EditorGeneralGutterIcons, &[("editor.showGutterIcons", "false")]);
+        check(
+            PageId::EditorGeneralInlineCompletion,
+            &[("editor.inlineCompletion.onlyOnPause", "true"), ("editor.inlineCompletion.pauseMs", "300")],
+        );
+        check(PageId::EditorGeneralRichTextCopy, &[("editor.general.richTextCopy", "false")]);
+        check(
+            PageId::EditorGeneralSmartKeys,
+            &[
+                ("editor.smartKeys.camelHumps", "true"),
+                ("editor.smartKeys.linePasteMode", "trim"),
+                ("editor.smartKeys.backspaceUnindent", "nearest"),
+                ("editor.smartKeys.reformatOnPaste", "indentBlock"),
+                ("editor.smartKeys.cycleCase.kebab", "false"),
+            ],
+        );
+        check(
+            PageId::EditorGeneralStickyLines,
+            &[("editor.stickyScroll", "true"), ("editor.codeEditing.stickyLinesMax", "3")],
+        );
+        check(
+            PageId::EditorCodeEditing,
+            &[
+                ("editor.codeEditing.highlightUsages", "true"),
+                ("editor.codeEditing.quickDocDelay", "300"),
+                ("editor.codeEditing.showDiagnosticSourceOnHover", "true"),
+            ],
+        );
+        check(
+            PageId::EditorInlayHints,
+            &[
+                ("editor.inlayHints", "true"),
+                ("editor.inlay.codeVisionUsagesPosition", "right"),
+                ("editor.inlay.other", "false"),
+                ("editor.inlay.jsTsTypes", "true"),
+            ],
+        );
+
+        // The struct the host persists round-trips the nested keys
+        // settings_set writes through its dotted-key split.
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["editor"]["general"]["wheelZoomScope"], "all");
+        assert_eq!(saved["editor"]["general"]["richTextCopy"], false);
+        assert_eq!(saved["editor"]["appearance"]["lineNumberMode"], "relative");
+        assert_eq!(saved["editor"]["tabs"]["tabLimit"], 10);
+        assert_eq!(saved["editor"]["autoImport"]["importsOnPaste"], "never");
+        assert_eq!(saved["editor"]["inlay"]["other"], false);
+    }
+
+    #[test]
+    fn editor_depth_enum_rows_take_only_documented_values_and_scopes_match() {
+        // Every enum row encodes only the modes its struct documents.
+        let imports = active_page_rows(PageId::EditorGeneralAutoImport);
+        let paste = imports.iter().find(|r| r.key == "editor.autoImport.importsOnPaste").unwrap();
+        assert_eq!(paste.raw("always").as_deref(), Some("\"always\""));
+        assert_eq!(paste.raw("sometimes"), None);
+
+        let folding = active_page_rows(PageId::EditorGeneralCodeFolding);
+        let outline = folding.iter().find(|r| r.key == "editor.folding.outlineVisibility").unwrap();
+        assert_eq!(outline.raw("hover").as_deref(), Some("\"hover\""));
+        assert_eq!(outline.raw("never"), None);
+
+        let tabs = active_page_rows(PageId::EditorGeneralEditorTabs);
+        let placement = tabs.iter().find(|r| r.key == "editor.tabs.placement").unwrap();
+        assert_eq!(placement.raw("left").as_deref(), Some("\"left\""));
+        assert_eq!(placement.raw("middle"), None);
+        let activate = tabs.iter().find(|r| r.key == "editor.tabs.activateOnClose").unwrap();
+        assert_eq!(activate.raw("mru").as_deref(), Some("\"mru\""));
+        assert_eq!(activate.raw("top"), None);
+
+        let smart = active_page_rows(PageId::EditorGeneralSmartKeys);
+        let unindent = smart.iter().find(|r| r.key == "editor.smartKeys.backspaceUnindent").unwrap();
+        assert_eq!(unindent.raw("autoindent").as_deref(), Some("\"autoindent\""));
+        assert_eq!(unindent.raw("smart"), None);
+
+        let inlay = active_page_rows(PageId::EditorInlayHints);
+        let position = inlay.iter().find(|r| r.key == "editor.inlay.codeVisionUsagesPosition").unwrap();
+        assert_eq!(position.raw("right").as_deref(), Some("\"right\""));
+        assert_eq!(position.raw("bottom"), None);
+
+        // The whole editor depth group is Project scope (the TS pages'
+        // projectScope), except the Global `editor.stickyScroll` row.
+        for page in [
+            PageId::EditorGeneral,
+            PageId::EditorGeneralAutoImport,
+            PageId::EditorGeneralAppearance,
+            PageId::EditorGeneralBreadcrumbs,
+            PageId::EditorGeneralCodeCompletion,
+            PageId::EditorGeneralCodeFolding,
+            PageId::EditorGeneralEditorTabs,
+            PageId::EditorGeneralGutterIcons,
+            PageId::EditorGeneralInlineCompletion,
+            PageId::EditorGeneralRichTextCopy,
+            PageId::EditorGeneralSmartKeys,
+            PageId::EditorGeneralStickyLines,
+            PageId::EditorCodeEditing,
+            PageId::EditorInlayHints,
+        ] {
+            assert!(
+                active_page_rows(page)
+                    .iter()
+                    .all(|row| row.key == "editor.stickyScroll" || row.scope == SettingsScope::Project),
+                "{} rows are Project scoped",
+                page.title()
+            );
+        }
     }
 
     #[test]
