@@ -17,6 +17,7 @@ use crate::search_everywhere::SeCategory;
 use gpui_kit::App;
 use ide_dap::StepKind;
 use ide_gpui::platform::actions::{self, ActionSpec};
+use ide_lsp::types::GotoKind;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -190,6 +191,12 @@ pub enum ShellAction {
     OpenSearchEverywhereOn(SeCategory),
     RequestGotoLineDialog,
     RequestGotoDefinition,
+    /// navigate.typeDeclaration (lsp/actions.ts:477 gotoAction): the
+    /// host's goto op with TypeDefinition.
+    RequestGotoKind(GotoKind),
+    /// navigate.sourceDefinition (lsp/actions.ts:479): the host's
+    /// lsp_source_definition op.
+    RequestSourceDefinition,
     RequestShowDiff,
     /// vcs.branches (Branches…, actions.tsx:1151): open the Git
     /// Branches popup over `vcs_branches`.
@@ -531,9 +538,15 @@ pub enum ShellAction {
     /// (localHistoryActions.ts:32-52, actions.tsx:1136-1146): the local
     /// history lane's rows; KEPT_WITHOUT_GIT, all projectOpen.
     LocalHistoryAction(crate::history::local::LocalHistoryAction),
+    /// editor.toggleBreadcrumbs (actions.ts:1126): breadcrumbs.ts's
+    /// per-tab override flip on the active editor pane.
+    ToggleBreadcrumbs,
     RepeatDocSearch(bool),
     OpenDocSearch(bool),
     ShowHoverAtCaret,
+    /// code.generate (lsp/actions.ts:551): the generate-kind pick; opens
+    /// the kit's code-action menu, the surface code.showIntentions uses.
+    ShowGenerateMenu,
     ShowCompletions,
     /// refactor.this (Refactor This…, refactorThis.ts:286): the
     /// IDEA-ordered list popup; the pick routes to RunRefactor.
@@ -933,6 +946,14 @@ pub enum ShellAction {
     CopyEditorPathWithLines(bool),
     /// editor.copyReference (actions.ts:1153): the caret's word.
     CopyReferenceAtCaret,
+    /// code.copyAsPlainText (actions.ts:1253): the selection without formatting.
+    CopySelectionAsPlainText,
+    /// code.pasteAsPlainText (actions.ts:1248): the clipboard text into the
+    /// document, bypassing any rich-paste path.
+    PasteFromClipboardPlainText,
+    /// code.copyAsRichText (actions.ts:1258): the selection with syntax
+    /// colors, clipboard-format variant.
+    CopySelectionAsRichText,
     /// editor.closeUnmodifiedTabs (actions.ts:1842).
     CloseUnmodifiedTabs,
     /// editor.closeAllButPinned (actions.ts:1845).
@@ -2000,6 +2021,40 @@ fn install_refactor(cx: &App) {
     for id in crate::editor::refactor_dialogs::REFACTOR_IDS {
         register(cx, spec(id.action_id(), id.title(), Some(EDITOR_WHEN), None, ShellAction::RunRefactor(*id)));
     }
+    // refactor.thisMenu (lsp/actions.ts:516, the context menu's Refactor
+    // This… row): same pick as refactor.this, its own IDEA id.
+    register(cx, spec("refactor.thisMenu", "Refactor This…", Some(EDITOR_WHEN), None, ShellAction::OpenRefactorThis));
+    // code.generate (lsp/actions.ts:551): the generate-kind popup. The
+    // shell routes to the kit's code-action menu filtered the honest way:
+    // the registered id resolves the binding, the drain opens the same
+    // surface Show Context Actions uses (the caret's server actions).
+    register(cx, spec("code.generate", "Generate…", Some(EDITOR_WHEN), None, ShellAction::ShowGenerateMenu));
+    // Go To delta rows (controller.ts:1084-1101, lsp/actions.ts:477's
+    // gotoAction family): the host's goto op answers TypeDeclaration and
+    // SourceDefinition; no related-symbol or test op exists in ide-host,
+    // so those ids stay hidden-inert until one lands.
+    register(
+        cx,
+        spec(
+            "navigate.typeDeclaration",
+            "Type Declaration",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::RequestGotoKind(GotoKind::TypeDefinition),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "navigate.sourceDefinition",
+            "Go to Source Definition",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::RequestSourceDefinition,
+        ),
+    );
+    register(cx, hidden_spec_when("navigate.relatedSymbol", "Related Symbol…", EDITOR_WHEN));
+    register(cx, hidden_spec_when("navigate.gotoTest", "Test", EDITOR_WHEN));
 }
 
 /// The editor-area parity rows (the fix lane): the 107 missing
@@ -2415,7 +2470,21 @@ fn install_editor_parity(cx: &App) {
             "textEditorActive",
         ),
     );
-    register(cx, hidden_spec_when("editor.toggleBreadcrumbs", "Show Breadcrumbs", "textEditorActive"));
+    // actions.ts:1126-1137 editor.toggleBreadcrumbs: breadcrumbs.ts's
+    // toggle flips the per-tab override (a session-only in-memory record in
+    // TS, `useBreadcrumbOverrides`), the shell mirrors it on the pane
+    // (EditorPane's own flag, hidden while a tab lives): the settings row
+    // carries the persistence half.
+    register(
+        cx,
+        spec(
+            "editor.toggleBreadcrumbs",
+            "Show Breadcrumbs",
+            Some("textEditorActive"),
+            None,
+            ShellAction::ToggleBreadcrumbs,
+        ),
+    );
     register(cx, hidden_spec_when("editor.toggleRenderedDocs", "Render Documentation Comments", "textEditorActive"));
     for (id, title) in
         [("editor.toggleCodeVision", "Code Vision"), ("editor.toggleRenderedDocsForAll", "Render All Doc Comments")]
@@ -4829,18 +4898,33 @@ fn install_f1_registry(cx: &App) {
     );
     // code.reformat (lsp/actions.ts:382 via editorAction).
     register(cx, hidden_spec_when("code.reformat", "Reformat Code", EDITOR_WHEN));
-    // code.copyAsPlainText / copyAsRichText (core/actions.ts:1168/:1173
-    // via caret, diffText :909-913): the rich/plain clipboard variants.
-    for (id, title) in [("code.copyAsPlainText", "Copy as Plain Text"), ("code.copyAsRichText", "Copy as Rich Text")] {
-        register(
-            cx,
-            hidden_spec_when(
-                id,
-                title,
-                "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus || diffEditorFocus || embeddedEditorFocus",
-            ),
-        );
-    }
+    // code.copyAsPlainText / copyAsRichText / pasteAsPlainText (core/actions.ts
+    // :1248/:1253/:1258): the clipboard/doc variants. Rich text rides the
+    // kit's Copy (HTML clipboard payloads), plain strips to text.
+    register(
+        cx,
+        spec(
+            "code.copyAsPlainText",
+            "Copy as Plain Text",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::CopySelectionAsPlainText,
+        ),
+    );
+    register(
+        cx,
+        spec("code.copyAsRichText", "Copy as Rich Text", Some(EDITOR_WHEN), None, ShellAction::CopySelectionAsRichText),
+    );
+    register(
+        cx,
+        spec(
+            "code.pasteAsPlainText",
+            "Paste as Plain Text",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::PasteFromClipboardPlainText,
+        ),
+    );
     // code.commentLine (core/actions.ts:1062 via edit): Meta+/ re-enters
     // the kit through the gate, as the other text motions do.
     register(

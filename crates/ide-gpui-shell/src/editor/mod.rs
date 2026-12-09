@@ -1006,6 +1006,9 @@ pub struct EditorPane {
     /// The pending debounce timer task for the outline re-fetch; replacing
     /// it cancels the older one.
     _outline_debounce: Option<Task<()>>,
+    /// editor.toggleBreadcrumbs's per-pane override (breadcrumbs.ts's
+    /// zustand record shape): true hides the strip for this tab only.
+    breadcrumbs_hidden: bool,
     /// The last editorTextFocus value published, so render publishes
     /// transitions only (the terminalFocus cache shape, terminal/pane.rs).
     published_focus: bool,
@@ -1067,6 +1070,10 @@ pub struct EditorPane {
     /// an item click or an outside press dismisses through the menu's own
     /// DismissEvent subscription.
     gutter_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    /// StatusItems.tsx:245-310 CrumbNav's per-segment popup (the crumb's
+    /// sibling list), held while open.
+    crumb_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    crumb_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// Where the open gutter menu anchors (window space, the right-click).
     gutter_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// editor.increaseFontSize/decreaseFontSize (actions.ts:1663/:1671):
@@ -1301,6 +1308,7 @@ impl EditorPane {
             outline: Vec::new(),
             _outline: None,
             _outline_debounce: None,
+            breadcrumbs_hidden: false,
             published_focus: false,
             published_inline_visible: false,
             breakpoint_dialog: None,
@@ -1320,6 +1328,8 @@ impl EditorPane {
             show_whitespaces: false,
             gutter_menu: None,
             gutter_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            crumb_menu: None,
+            crumb_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             font_zoom: 0,
         }
     }
@@ -4779,6 +4789,189 @@ impl EditorPane {
             cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(word));
         }
     }
+
+    /// code.copyAsPlainText (actions.ts:1253, extras.ts copyAs "plain"):
+    /// the selection's text to the clipboard, no formatting payload.
+    pub fn copy_selection_as_plain_text(&self, cx: &mut Context<Self>) {
+        let Some(kit) = self.kit_editor() else { return };
+        let (text,) = kit.read_with(cx, |state, _| (state.selected_text().to_string(),));
+        if !text.is_empty() {
+            cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(text));
+        }
+    }
+
+    /// code.copyAsRichText (actions.ts:1258, copyAs "rich"): the kit's own
+    /// Copy (its HTML clipboard payload is the rich half).
+    pub fn copy_selection_as_rich_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(kit) = self.kit_editor().cloned() else { return };
+        let focus = kit.read(cx).focus_handle(cx).clone();
+        focus.dispatch_action(&gpui_kit::base::input::Copy, window, cx);
+    }
+
+    /// code.pasteAsPlainText (actions.ts:1248, pasteAsPlainText): the
+    /// clipboard's text inserted at the caret, read-only documents refuse.
+    pub fn paste_from_clipboard_plain_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(kit) = self.kit_editor().cloned() else { return };
+        if kit.read(cx).presentation().is_readonly() {
+            return;
+        }
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        kit.update(cx, |state, cx| state.insert(text, window, cx));
+    }
+
+    /// navigate.typeDeclaration / sourceDefinition: the goto ask with an
+    /// explicit kind (request_goto_definition's shape over lsp_goto).
+    pub fn request_goto_kind(&mut self, kind: ide_lsp::types::GotoKind, window: &mut Window, cx: &mut Context<Self>) {
+        let ctx = match &self.state {
+            PaneState::Ready { doc, .. } => Some((doc.id, self.cursor)),
+            _ => None,
+        };
+        let Some((doc_id, cursor)) = ctx else { return };
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let goto = cx.spawn_in(window, async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::lsp::lsp_goto(
+                        &host,
+                        WindowRegistry::MAIN,
+                        doc_id,
+                        ide_core::text::Pos::new(cursor.line, cursor.character),
+                        kind,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
+            let _ = this.update_in(cx, move |pane, _window, cx| {
+                let Ok(locations) = result else { return };
+                let targets = goto_definition::choose_targets(locations, &pane.path);
+                if let Some(target) = targets.into_iter().next() {
+                    pane.goto_position(target.line, target.col, _window, cx);
+                    cx.emit(EditorPaneEvent::DefinitionGotoRequested {
+                        path: target.path,
+                        line: target.line,
+                        col: target.col,
+                    });
+                }
+            });
+        });
+        self._goto = Some(goto);
+    }
+
+    /// navigate.sourceDefinition (lsp/actions.ts:479): the vtsls-specific
+    /// ask, lsp_source_definition.
+    pub fn request_source_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ctx = match &self.state {
+            PaneState::Ready { doc, .. } => Some((doc.id, self.cursor)),
+            _ => None,
+        };
+        let Some((doc_id, cursor)) = ctx else { return };
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let goto = cx.spawn_in(window, async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::lsp::lsp_source_definition(
+                        &host,
+                        WindowRegistry::MAIN,
+                        ide_core::RequestId::next(),
+                        doc_id,
+                        ide_core::text::Pos::new(cursor.line, cursor.character),
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
+            let _ = this.update_in(cx, move |pane, _window, cx| {
+                let Ok(locations) = result else { return };
+                let targets = goto_definition::choose_targets(locations, &pane.path);
+                if let Some(target) = targets.into_iter().next() {
+                    pane.goto_position(target.line, target.col, _window, cx);
+                    cx.emit(EditorPaneEvent::DefinitionGotoRequested {
+                        path: target.path,
+                        line: target.line,
+                        col: target.col,
+                    });
+                }
+            });
+        });
+        self._goto = Some(goto);
+    }
+
+    /// code.generate (lsp/actions.ts:551): the kit's code-action menu, the
+    /// same surface code.showIntentions opens (isGenerateAction's rows are
+    /// the server's source actions at the caret).
+    pub fn show_generate_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        window.dispatch_action(Box::new(gpui_kit::component::input::ToggleCodeActions), cx);
+    }
+
+    /// editor.toggleBreadcrumbs (actions.ts:1126, breadcrumbs.ts's
+    /// per-tab override): the pane-local flip, session-only like the TS
+    /// zustand record.
+    pub fn toggle_breadcrumbs(&mut self, cx: &mut Context<Self>) {
+        self.breadcrumbs_hidden = !self.breadcrumbs_hidden;
+        cx.notify();
+    }
+
+    /// StatusItems.tsx:245-310 CrumbNav's popup: the clicked segment's
+    /// sibling list (symbol_children of the parent level, NavBarPopup's
+    /// child rows), anchored at the crumb; accept navigates. Toggle-safe
+    /// like the npm menu (open dismisses, reopen re-renders).
+    pub fn open_crumb_menu(
+        &mut self,
+        index: usize,
+        at: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.crumb_menu.is_some() {
+            self.crumb_menu = None;
+            cx.notify();
+            return;
+        }
+        // navBar.ts symbolChildren: the parent's children at the crumb's
+        // level, the file's top level for the first crumb.
+        let chain = breadcrumbs::symbol_chain(&self.outline, self.cursor.line, self.cursor.character);
+        let siblings: Vec<_> = if index == 0 {
+            self.outline.clone()
+        } else {
+            chain.get(index - 1).map(|parent| parent.children.clone()).unwrap_or_default()
+        };
+        if siblings.is_empty() {
+            return;
+        }
+        let weak = std::rc::Rc::new(cx.entity().downgrade());
+        let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            for item in &siblings {
+                let line = item.selection_range.start.line;
+                let col = item.selection_range.start.col;
+                let weak = weak.clone();
+                menu = menu.item(PopupMenuItem::new(item.name.clone()).on_click(move |_, window, cx| {
+                    weak.update(cx, |pane, cx| {
+                        pane.crumb_menu = None;
+                        pane.goto_position(line, col, window, cx);
+                    })
+                    .ok();
+                }));
+            }
+            menu
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.crumb_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.crumb_menu = Some(menu);
+        self.crumb_menu_at = at;
+        cx.notify();
+    }
 }
 
 impl Render for EditorPane {
@@ -5044,9 +5237,10 @@ impl Render for EditorPane {
                 let breadcrumbs = &settings.editor.breadcrumbs;
                 let breadcrumbs_bottom = breadcrumbs.placement == "bottom";
                 let breadcrumb_crumbs = (breadcrumbs.show
-                    && !breadcrumbs.disabled_languages.contains(&doc.language.to_string()))
-                .then(|| self.breadcrumb_crumbs())
-                .flatten();
+                    && !breadcrumbs.disabled_languages.contains(&doc.language.to_string())
+                    && !self.breadcrumbs_hidden)
+                    .then(|| self.breadcrumb_crumbs())
+                    .flatten();
                 // signature.ts:122-189 signatureTooltip: the popup above the
                 // caret while the state is open and the editor holds focus.
                 // Anchored from the kit's prepaint caret geometry (the kit's
@@ -5082,6 +5276,10 @@ impl Render for EditorPane {
                     let at = self.gutter_menu_at;
                     div().id("editor-gutter-menu").absolute().top(at.y).left(at.x).child(menu)
                 });
+                let crumb_menu = self.crumb_menu.clone().map(|menu| {
+                    let at = self.crumb_menu_at;
+                    div().id("editor-crumb-menu").absolute().top(at.y).left(at.x).child(menu)
+                });
                 // controller.ts :1015-1170's editor context menu (GAP 1): the
                 // text surface's right-click. The wrapper claims every right
                 // press that reaches it in the bubble phase; the pane's own
@@ -5089,11 +5287,15 @@ impl Render for EditorPane {
                 // meanings (annotate, breakpoints, appearance menu) run first
                 // and a stop there keeps this menu closed - the same ordering
                 // the TS hit-test imposes. Rows map to registered actions
-                // only: rows whose action the shell has not registered yet
-                // (Rename…, Refactor, Generate, Local History, Run/Debug)
-                // stay out rather than dead-promise.
+                // only (controller.ts:1136's contributed Run/Debug group has
+                // no shell resolution yet, so it stays out rather than
+                // dead-promise).
                 let menu_editor = editor.clone();
                 let menu_read_only = editor.read(cx).presentation().is_readonly();
+                let menu_doc_language = match &self.state {
+                    PaneState::Ready { doc, .. } => Some(doc.language.to_string()),
+                    _ => None,
+                };
                 pane.child(
                     div()
                         .flex_1()
@@ -5104,9 +5306,7 @@ impl Render for EditorPane {
                         .children(if breadcrumbs_bottom {
                             None
                         } else {
-                            breadcrumb_crumbs
-                                .as_ref()
-                                .map(|crumbs| breadcrumbs::render_strip(crumbs, &theme, cx))
+                            breadcrumb_crumbs.as_ref().map(|crumbs| breadcrumbs::render_strip(crumbs, &theme, cx))
                         })
                         .children(merge_strip)
                         .children(console_strip)
@@ -5135,9 +5335,7 @@ impl Render for EditorPane {
                         .children(signature_popup)
                         .children(execution_banner)
                         .children(if breadcrumbs_bottom {
-                            breadcrumb_crumbs
-                                .as_ref()
-                                .map(|crumbs| breadcrumbs::render_strip(crumbs, &theme, cx))
+                            breadcrumb_crumbs.as_ref().map(|crumbs| breadcrumbs::render_strip(crumbs, &theme, cx))
                         } else {
                             None
                         })
@@ -5191,16 +5389,32 @@ impl Render for EditorPane {
                                 .map(|dialog| div().absolute().size_full().top_0().left_0().child(dialog.clone())),
                         )
                         .children(gutter_menu)
+                        .children(crumb_menu)
                         .context_menu({
                             let editor = menu_editor.clone();
                             let read_only = menu_read_only;
+                            let doc_language = menu_doc_language;
                             move |menu, window, cx| {
                                 let has_selection = editor.read_with(cx, |state, _| state.is_copyable());
                                 let focus = editor.read(cx).focus_handle(cx).clone();
                                 // All labels resolve up front: text_catalogs holds
                                 // an immutable cx borrow, the submenu builders take
                                 // it mutably (the same hoist every strip uses).
-                                let (context_actions, cut, copy, paste, special, column, find_usages, go_to, folding) = {
+                                let (
+                                    context_actions,
+                                    cut,
+                                    copy,
+                                    paste,
+                                    special,
+                                    column,
+                                    find_usages,
+                                    go_to,
+                                    folding,
+                                    rename,
+                                    refactor,
+                                    generate,
+                                    local_history,
+                                ) = {
                                     let tx = i18n::text_catalogs(cx);
                                     (
                                         tx.tx("Show Context Actions", &[]),
@@ -5212,6 +5426,10 @@ impl Render for EditorPane {
                                         tx.tx("Find Usages", &[]),
                                         tx.tx("Go To", &[]),
                                         tx.tx("Folding", &[]),
+                                        tx.tx("Rename…", &[]),
+                                        tx.tx("Refactor", &[]),
+                                        tx.tx("Generate…", &[]),
+                                        tx.tx("Local History", &[]),
                                     )
                                 };
                                 // controller.ts:1023-1071: Cut / Copy / Paste ride
@@ -5227,136 +5445,218 @@ impl Render for EditorPane {
                                         }
                                     }
                                 });
-                                let mut menu = menu.item(
-                                    PopupMenuItem::new(context_actions).on_click({
-                                        let run = run.clone();
-                                        move |_, _, cx| run(cx, "code.showIntentions")
-                                    }),
-                                );
+                                let mut menu = menu.item(PopupMenuItem::new(context_actions).on_click({
+                                    let run = run.clone();
+                                    move |_, _, cx| run(cx, "code.showIntentions")
+                                }));
                                 if has_selection {
-                                    menu = menu.separator().item(
-                                        PopupMenuItem::new(cut).disabled(read_only).on_click({
+                                    menu = menu
+                                        .separator()
+                                        .item(PopupMenuItem::new(cut).disabled(read_only).on_click({
                                             let focus = focus.clone();
                                             move |_, window, cx| {
                                                 focus.dispatch_action(&gpui_kit::base::input::Cut, window, cx);
                                             }
-                                        }),
-                                    ).item(
-                                        PopupMenuItem::new(copy).on_click({
+                                        }))
+                                        .item(PopupMenuItem::new(copy).on_click({
                                             let focus = focus.clone();
                                             move |_, window, cx| {
                                                 focus.dispatch_action(&gpui_kit::base::input::Copy, window, cx);
                                             }
-                                        }),
-                                    );
+                                        }));
                                 }
-                                menu
-                                    .item(PopupMenuItem::new(paste).disabled(read_only).on_click({
-                                        let focus = focus.clone();
-                                        move |_, window, cx| {
-                                            focus.dispatch_action(&gpui_kit::base::input::Paste, window, cx);
-                                        }
-                                    }))
-                                    .separator()
-                                    // Copy / Paste Special (controller.ts:1051-1077): the
-                                    // shell's registered copy formats.
-                                    .submenu(special, window, cx, {
-                                        let run = run.clone();
-                                        move |menu, _, cx| {
-                                            let tx = i18n::text_catalogs(cx);
-                                            menu.item(
-                                                PopupMenuItem::new(tx.tx("Copy Reference", &[])).on_click({
+                                menu.item(PopupMenuItem::new(paste).disabled(read_only).on_click({
+                                    let focus = focus.clone();
+                                    move |_, window, cx| {
+                                        focus.dispatch_action(&gpui_kit::base::input::Paste, window, cx);
+                                    }
+                                }))
+                                .separator()
+                                // Copy / Paste Special (controller.ts:1051-1077):
+                                // the registered clipboard variants, the
+                                // rich/plain pair gated on a selection like
+                                // TS (richTextCopy picks the format the
+                                // normal Copy does not give).
+                                .submenu(special, window, cx, {
+                                    let run = run.clone();
+                                    move |menu, _, cx| {
+                                        let tx = i18n::text_catalogs(cx);
+                                        let mut menu = menu
+                                            .item(PopupMenuItem::new(tx.tx("Copy Path/Reference…", &[])).on_click({
+                                                let run = run.clone();
+                                                move |_, _, cx| run(cx, "editor.copyPathReference")
+                                            }))
+                                            .item(PopupMenuItem::new(tx.tx("Copy Reference", &[])).on_click({
+                                                let run = run.clone();
+                                                move |_, _, cx| run(cx, "editor.copyReference")
+                                            }));
+                                        if has_selection {
+                                            menu = menu.item(
+                                                PopupMenuItem::new(tx.tx("Copy as Plain Text", &[])).on_click({
                                                     let run = run.clone();
-                                                    move |_, _, cx| run(cx, "editor.copyReference")
+                                                    move |_, _, cx| run(cx, "code.copyAsPlainText")
                                                 }),
-                                            )
+                                            );
                                         }
-                                    })
-                                    .item(
-                                        PopupMenuItem::new(column).on_click({
+                                        menu.item(
+                                            PopupMenuItem::new(tx.tx("Paste as Plain Text", &[]))
+                                                .disabled(read_only)
+                                                .on_click({
+                                                    let run = run.clone();
+                                                    move |_, _, cx| run(cx, "code.pasteAsPlainText")
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new(tx.tx("Paste from History…", &[])).on_click({
+                                                let run = run.clone();
+                                                move |_, _, cx| run(cx, "code.pasteFromHistory")
+                                            }),
+                                        )
+                                    }
+                                })
+                                .item(PopupMenuItem::new(column).on_click({
+                                    let run = run.clone();
+                                    move |_, _, cx| run(cx, "editor.toggleColumnSelection")
+                                }))
+                                .separator()
+                                .item(PopupMenuItem::new(find_usages).on_click({
+                                    let run = run.clone();
+                                    move |_, _, cx| run(cx, "find.usages")
+                                }))
+                                // Go To (controller.ts:1084-1101): the
+                                // registered navigation rows, TS's order
+                                // (Source Definition only for the
+                                // TS-family languages, Related Symbol / Test
+                                // inert until host ops land).
+                                .submenu(go_to, window, cx, {
+                                    let run = run.clone();
+                                    let ts_family = matches!(
+                                        doc_language.as_deref(),
+                                        Some("typescript" | "typescriptreact" | "javascript" | "javascriptreact")
+                                    );
+                                    move |menu, _, cx| {
+                                        let tx = i18n::text_catalogs(cx);
+                                        let mut menu = menu
+                                            .item(PopupMenuItem::new(tx.tx("Declaration or Usages", &[])).on_click({
+                                                let run = run.clone();
+                                                move |_, _, cx| run(cx, "navigate.declaration")
+                                            }))
+                                            .item(PopupMenuItem::new(tx.tx("Implementation(s)", &[])).on_click({
+                                                let run = run.clone();
+                                                move |_, _, cx| run(cx, "navigate.implementation")
+                                            }))
+                                            .item(PopupMenuItem::new(tx.tx("Type Declaration", &[])).on_click({
+                                                let run = run.clone();
+                                                move |_, _, cx| run(cx, "navigate.typeDeclaration")
+                                            }));
+                                        if ts_family {
+                                            menu = menu.item(
+                                                PopupMenuItem::new(tx.tx("Go to Source Definition", &[])).on_click({
+                                                    let run = run.clone();
+                                                    move |_, _, cx| run(cx, "navigate.sourceDefinition")
+                                                }),
+                                            );
+                                        }
+                                        menu.item(PopupMenuItem::new(tx.tx("Super Method", &[])).on_click({
                                             let run = run.clone();
-                                            move |_, _, cx| run(cx, "editor.toggleColumnSelection")
-                                        }),
-                                    )
-                                    .separator()
-                                    .item(
-                                        PopupMenuItem::new(find_usages).on_click({
+                                            move |_, _, cx| run(cx, "navigate.superMethod")
+                                        }))
+                                        .separator()
+                                        .item(PopupMenuItem::new(tx.tx("Call Hierarchy", &[])).on_click({
                                             let run = run.clone();
-                                            move |_, _, cx| run(cx, "find.usages")
-                                        }),
-                                    )
-                                    // Go To (controller.ts:1084-1101): the registered
-                                    // navigation rows only.
-                                    .submenu(go_to, window, cx, {
-                                        let run = run.clone();
-                                        move |menu, _, cx| {
-                                            let tx = i18n::text_catalogs(cx);
-                                            menu.item(
-                                                PopupMenuItem::new(tx.tx("Declaration or Usages", &[])).on_click({
+                                            move |_, _, cx| run(cx, "navigate.callHierarchy")
+                                        }))
+                                        .item(
+                                            PopupMenuItem::new(tx.tx("Type Hierarchy", &[])).on_click({
+                                                let run = run.clone();
+                                                move |_, _, cx| run(cx, "navigate.typeHierarchy")
+                                            }),
+                                        )
+                                    }
+                                })
+                                .separator()
+                                // Folding (controller.ts:1102-1112): all four
+                                // registered.
+                                .submenu(folding, window, cx, {
+                                    let run = run.clone();
+                                    move |menu, _, cx| {
+                                        let tx = i18n::text_catalogs(cx);
+                                        menu.item(PopupMenuItem::new(tx.tx("Expand", &[])).on_click({
+                                            let run = run.clone();
+                                            move |_, _, cx| run(cx, "code.unfold")
+                                        }))
+                                        .item(PopupMenuItem::new(tx.tx("Collapse", &[])).on_click({
+                                            let run = run.clone();
+                                            move |_, _, cx| run(cx, "code.fold")
+                                        }))
+                                        .item(PopupMenuItem::new(tx.tx("Expand All", &[])).on_click({
+                                            let run = run.clone();
+                                            move |_, _, cx| run(cx, "code.unfoldAll")
+                                        }))
+                                        .item(
+                                            PopupMenuItem::new(tx.tx("Collapse All", &[])).on_click({
+                                                let run = run.clone();
+                                                move |_, _, cx| run(cx, "code.foldAll")
+                                            }),
+                                        )
+                                    }
+                                })
+                                .separator()
+                                // Refactor / Generate (controller.ts:1114-1135):
+                                // the registered refactor dialogs and the
+                                // generate-kind pick, TS's order.
+                                .item(PopupMenuItem::new(rename).on_click({
+                                    let run = run.clone();
+                                    move |_, _, cx| run(cx, "refactor.rename")
+                                }))
+                                .submenu(refactor, window, cx, {
+                                    let run = run.clone();
+                                    move |menu, _, cx| {
+                                        let run_item =
+                                            |menu: PopupMenu,
+                                             tx: &ide_gpui::platform::i18n::TextCatalogs,
+                                             id: &'static str,
+                                             title: &'static str| {
+                                                menu.item(PopupMenuItem::new(tx.tx(title, &[])).on_click({
                                                     let run = run.clone();
-                                                    move |_, _, cx| run(cx, "navigate.declaration")
-                                                }),
-                                            )
-                                            .item(
-                                                PopupMenuItem::new(tx.tx("Implementation(s)", &[])).on_click({
-                                                    let run = run.clone();
-                                                    move |_, _, cx| run(cx, "navigate.implementation")
-                                                }),
-                                            )
-                                            .item(
-                                                PopupMenuItem::new(tx.tx("Super Method", &[])).on_click({
-                                                    let run = run.clone();
-                                                    move |_, _, cx| run(cx, "navigate.superMethod")
-                                                }),
-                                            )
-                                            .separator()
-                                            .item(
-                                                PopupMenuItem::new(tx.tx("Call Hierarchy", &[])).on_click({
-                                                    let run = run.clone();
-                                                    move |_, _, cx| run(cx, "navigate.callHierarchy")
-                                                }),
-                                            )
-                                            .item(
-                                                PopupMenuItem::new(tx.tx("Type Hierarchy", &[])).on_click({
-                                                    let run = run.clone();
-                                                    move |_, _, cx| run(cx, "navigate.typeHierarchy")
-                                                }),
-                                            )
+                                                    move |_, _, cx| run(cx, id)
+                                                }))
+                                            };
+                                        let tx = i18n::text_catalogs(cx);
+                                        let mut menu =
+                                            run_item(menu, tx, "refactor.thisMenu", "Refactor This…").separator();
+                                        for id in crate::editor::refactor_dialogs::REFACTOR_IDS.iter().filter(|id| {
+                                            !matches!(id, crate::editor::refactor_dialogs::RefactorId::Rename)
+                                        }) {
+                                            menu = run_item(menu, tx, id.action_id(), id.title());
                                         }
-                                    })
-                                    .separator()
-                                    // Folding (controller.ts:1102-1112): all four
-                                    // registered.
-                                    .submenu(folding, window, cx, {
-                                        let run = run.clone();
-                                        move |menu, _, cx| {
-                                            let tx = i18n::text_catalogs(cx);
-                                            menu.item(
-                                                PopupMenuItem::new(tx.tx("Expand", &[])).on_click({
-                                                    let run = run.clone();
-                                                    move |_, _, cx| run(cx, "code.unfold")
-                                                }),
-                                            )
-                                            .item(
-                                                PopupMenuItem::new(tx.tx("Collapse", &[])).on_click({
-                                                    let run = run.clone();
-                                                    move |_, _, cx| run(cx, "code.fold")
-                                                }),
-                                            )
-                                            .item(
-                                                PopupMenuItem::new(tx.tx("Expand All", &[])).on_click({
-                                                    let run = run.clone();
-                                                    move |_, _, cx| run(cx, "code.unfoldAll")
-                                                }),
-                                            )
-                                            .item(
-                                                PopupMenuItem::new(tx.tx("Collapse All", &[])).on_click({
-                                                    let run = run.clone();
-                                                    move |_, _, cx| run(cx, "code.foldAll")
-                                                }),
-                                            )
-                                        }
-                                    })
+                                        menu
+                                    }
+                                })
+                                .item(PopupMenuItem::new(generate).on_click({
+                                    let run = run.clone();
+                                    move |_, _, cx| run(cx, "code.generate")
+                                }))
+                                .separator()
+                                // Local History (controller.ts:1151,
+                                // localHistoryMenu): Show History and Put
+                                // Label over this file, both registered.
+                                .submenu(local_history, window, cx, {
+                                    let run = run.clone();
+                                    move |menu, _, cx| {
+                                        let tx = i18n::text_catalogs(cx);
+                                        menu.item(PopupMenuItem::new(tx.tx("Show History", &[])).on_click({
+                                            let run = run.clone();
+                                            move |_, _, cx| run(cx, "vcs.localHistory")
+                                        }))
+                                        .item(
+                                            PopupMenuItem::new(tx.tx("Put Label…", &[])).on_click({
+                                                let run = run.clone();
+                                                move |_, _, cx| run(cx, "localHistory.putLabel")
+                                            }),
+                                        )
+                                    }
+                                })
                             }
                         }),
                 )
