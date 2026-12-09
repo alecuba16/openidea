@@ -7691,33 +7691,33 @@ impl Shell {
     /// (FileStructurePopup.tsx); doc_outline over the shell's doc id when
     /// the editor is open, path-only otherwise.
     fn open_file_structure(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let ShellState::Ready { editor, .. } = &self.state else { return };
+        let ShellState::Ready { editor, structure, .. } = &self.state else { return };
         let Some(pane) = editor.clone() else { return };
         let path = pane.read(cx).path().to_path_buf();
         let doc = pane.read(cx).doc_id();
+        // FileStructureDialog reads the same structure options the tool
+        // window persists (useStructureOptions, StructureView.tsx:340-344).
+        let options = structure.read(cx).options();
         let host = ide_gpui::platform::ipc::host(cx);
         let picker_title: &'static str = "File Structure";
         cx.spawn(async move |this, cx| {
             let outline = ide_gpui_shell::structure::load_outline(&host, path.clone(), doc).await;
             let _ = this.update_in(cx, move |shell: &mut Shell, window: &mut Window, cx| {
-                let rows = outline
-                    .map(|items| {
-                        let mut rows = Vec::new();
-                        ide_gpui_shell::structure::flatten_outline(&items, 0, &mut rows);
-                        rows
-                    })
-                    .unwrap_or_default();
-                let rows = rows
-                    .into_iter()
-                    .map(|node| PickerRow {
-                        name: node.name,
-                        detail: String::new(),
-                        path: path.clone(),
-                        line: node.line,
-                        col: node.col,
-                    })
-                    .collect();
-                shell.open_nav_picker(picker_title, PickerSource::Rows(rows), window, cx);
+                if let Ok(items) = outline {
+                    shell.open_nav_picker(
+                        picker_title,
+                        PickerSource::Structure {
+                            items,
+                            path: path.clone(),
+                            fields: options.show_fields,
+                            non_public: options.show_non_public,
+                            inherited: options.show_inherited,
+                            narrow_down: options.narrow_down,
+                        },
+                        window,
+                        cx,
+                    );
+                }
             });
         })
         .detach();
