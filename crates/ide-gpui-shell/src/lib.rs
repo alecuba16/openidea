@@ -14,6 +14,7 @@ pub mod gutter;
 pub mod hierarchy;
 pub mod history;
 pub mod interpreters;
+pub mod macros;
 pub mod menubar;
 pub mod navigation;
 pub mod new_project;

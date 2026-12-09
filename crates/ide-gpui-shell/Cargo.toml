@@ -47,9 +47,10 @@ unicode-width = "0.2"
 tokio.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-# Only for uitest dump_png: Window::render_to_image hands back an
-# image::RgbaImage (gpui-pre pins image 0.25), png feature saves it.
-image = { version = "0.25", default-features = false, features = ["png"] }
+# Image decode for the diff view's image comparison (imageDiff.rs) and
+# uitest dump_png (Window::render_to_image hands back an image::RgbaImage).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+smallvec = "1"
 
 [dev-dependencies]
 tempfile.workspace = true

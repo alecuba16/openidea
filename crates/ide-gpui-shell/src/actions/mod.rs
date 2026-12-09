@@ -1116,6 +1116,14 @@ pub enum ShellAction {
     BuildToolAction {
         id: String,
     },
+    /// macro.* (macros/index.ts:171-219): the recorder now exists
+    /// (macros.rs); the arms run through the shell for the prompt and
+    /// notification surfaces.
+    MacroStartRecording,
+    MacroStopRecording,
+    MacroPlayLast,
+    MacroPlaySaved,
+    MacroEdit,
 }
 
 /// The per-tab menu's payload rows (controller.ts tabMenu:2694-2821), the
@@ -1198,15 +1206,20 @@ pub fn drain() -> Vec<ShellAction> {
     SHELL_ACTIONS.lock().map(|mut queue| std::mem::take(&mut *queue)).unwrap_or_default()
 }
 
-/// One spec from the row's columns (sample.rs:31-48 template).
+/// One spec from the row's columns (sample.rs:31-48 template). The push
+/// also feeds the macro recorder (hidden_spec_when_action's note).
 fn spec(id: &str, title: &str, when: Option<&str>, key_when: Option<&str>, action: ShellAction) -> ActionSpec {
+    let recorded_id = id.to_string();
     ActionSpec {
         id: id.to_string(),
         title: title.to_string(),
         when: when.map(str::to_string),
         key_when: key_when.map(str::to_string),
         keymap: true,
-        run: Some(Box::new(move |_| push(action.clone()))),
+        run: Some(Box::new(move |_| {
+            crate::macros::record_action(&recorded_id);
+            push(action.clone());
+        })),
         ..Default::default()
     }
 }
@@ -1234,10 +1247,17 @@ fn hidden_spec_when(id: &str, title: &str, when: &str) -> ActionSpec {
 
 /// Like `hidden_spec_when`, but routing to a shell action: the row stays
 /// out of the palette (`hidden`) yet its bindings run real behaviour.
+/// The push also feeds the macro recorder (onActionExecuted,
+/// macros/index.ts:157-164): every queued action records with its exact
+/// id, the recorder's own macro.* ids skip themselves.
 fn hidden_spec_when_action(id: &str, title: &str, when: &str, action: ShellAction) -> ActionSpec {
+    let recorded_id = id.to_string();
     ActionSpec {
         when: Some(when.to_string()),
-        run: Some(Box::new(move |_| push(action.clone()))),
+        run: Some(Box::new(move |_| {
+            crate::macros::record_action(&recorded_id);
+            push(action.clone());
+        })),
         ..hidden_spec(id, title)
     }
 }
@@ -5218,14 +5238,49 @@ fn install_app_chrome(cx: &App) {
     register(cx, hidden_spec_when("find.structural", "Search Structurally…", "projectOpen"));
     register(cx, hidden_spec_when("find.replaceStructural", "Replace Structurally…", "projectOpen"));
 
-    // macro.* (macros/index.ts:171-219): no macro engine in the port
-    // (declared non-goal); the ids resolve so the Edit menu rows do not
-    // toast.
-    register(cx, hidden_spec_when("macro.startRecording", "Start Macro Recording", "!macroRecording"));
-    register(cx, hidden_spec_when("macro.stopRecording", "Stop Macro Recording", "macroRecording"));
-    register(cx, hidden_spec_when("macro.playBack", "Play Back Last Macro", "!macroRecording && macroLastAvailable"));
-    register(cx, hidden_spec_when("macro.playSaved", "Play Saved Macros…", "!macroRecording && macrosSaved"));
-    register(cx, hidden_spec_when("macro.edit", "Edit Macros…", "!macroRecording && macrosSaved"));
+    // macro.* (macros/index.ts:171-219): the recorder lives in macros.rs;
+    // the run handlers queue the shell's arms (prompt/notification
+    // surfaces at the drain).
+    register(
+        cx,
+        hidden_spec_when_action(
+            "macro.startRecording",
+            "Start Macro Recording",
+            "!macroRecording",
+            ShellAction::MacroStartRecording,
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "macro.stopRecording",
+            "Stop Macro Recording",
+            "macroRecording",
+            ShellAction::MacroStopRecording,
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "macro.playBack",
+            "Play Back Last Macro",
+            "!macroRecording && macroLastAvailable",
+            ShellAction::MacroPlayLast,
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "macro.playSaved",
+            "Play Saved Macros…",
+            "!macroRecording && macrosSaved",
+            ShellAction::MacroPlaySaved,
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action("macro.edit", "Edit Macros…", "!macroRecording && macrosSaved", ShellAction::MacroEdit),
+    );
 
     // view.* appearance toggles (appearanceRuntime.ts:217-224/:271-273)
     // and quickSwitchScheme (shellActions.ts:106); zenMode is a declared

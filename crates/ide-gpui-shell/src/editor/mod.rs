@@ -7,6 +7,7 @@ pub mod breadcrumbs;
 pub mod code_actions;
 pub mod completion;
 pub mod diagnostics_render;
+pub mod doc_history;
 pub mod find_strip;
 pub mod folding;
 pub mod goto_definition;
@@ -1661,6 +1662,15 @@ impl EditorPane {
             return;
         }
         let batch = edits_to_change_set(&doc.text, event.edits());
+        // macros/index.ts:30-32 inputHandler: typed text records while a
+        // macro recording is open. The batch's inserts are the typed
+        // text; deletions and caret/editing keys have no port seam yet
+        // (macros.rs's module note).
+        for change in &batch.changes.changes {
+            if !change.insert.is_empty() {
+                crate::macros::record_step(crate::macros::MacroStep::Text { text: change.insert.clone() });
+            }
+        }
         doc.text = batch.resulting_text.clone();
         // rainbowBrackets.ts:573-576 update(): drop the checkpoints from the
         // first change's line start on (invalidate keeps those at/before it);

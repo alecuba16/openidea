@@ -47,6 +47,7 @@ fn language_file_rows(cx: &mut Context<Shell>) -> Vec<ide_gpui_shell::overlays::
     rows.dedup_by(|a, b| a.label == b.label);
     rows
 }
+use ide_gpui_shell::editor::doc_history::{DocHistory, DocViewEvent, DocViewOverlay};
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::highlighting_level::{HighlightingLevelMenu, HighlightingLevelMenuEvent};
@@ -286,6 +287,15 @@ struct Shell {
     welcome_trust_path: Option<PathBuf>,
     /// The New Scratch File language chooser (ScratchChooser.tsx).
     scratch_chooser: Option<Entity<ScratchChooserOverlay>>,
+    /// The Quick Documentation overlay (DocView.tsx over docs.ts), the
+    /// F1 popup host. Open at the caret; each link click pushes a step.
+    doc_view: Option<Entity<DocViewOverlay>>,
+    /// The Directory Compare table overlay (DirectoryCompare.tsx),
+    /// opened by Compare Directories over fs_compare_directories.
+    directory_compare: Option<Entity<ide_gpui_shell::diff::directory_compare::DirectoryCompareOverlay>>,
+    /// The Image Diff overlay (ImageDiff.tsx), opened by Compare Files on
+    /// an image pair and the DirectoryCompare row click on an image.
+    image_diff: Option<Entity<ide_gpui_shell::diff::image_diff::ImageDiffOverlay>>,
     /// The Recent Projects popup (RecentProjectsPopup.tsx), opened by
     /// "welcome.recentProjects" / "file.openRecent" over both Ready and
     /// Welcome states.
@@ -847,6 +857,16 @@ const STRUCTURE_HEIGHT: f32 = 260.0;
 /// Tab strip icons, lucide pin/close at the sizes the reference IconButton
 /// draws them (Tabs.tsx:542, :577 iconSize 14 / 11); the exact lucide svg.
 const PIN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>"#;
+/// The port's main-toolbar widget ids (mainToolbar.ts's title-item
+/// ids, the surface each renders here): the VCS family shares
+/// "vcs.branch" like the TS contribution, the run family shares
+/// "run", the new-task pair "agents.newTask" (NewTaskTitleItem.tsx),
+/// the search entry the ACTION_PREFIX form the reference uses.
+const MAIN_TOOLBAR_VCS: &str = "vcs.branch";
+const MAIN_TOOLBAR_SEARCH: &str = "action:navigate.searchEverywhere";
+const MAIN_TOOLBAR_RUN: &str = "run";
+const MAIN_TOOLBAR_NEW_TASK: &str = "agents.newTask";
+
 impl Shell {
     /// Records the opened project in the persisted recents, the openProject
     /// command's record_project (src-tauri/state.rs:168) and the web
@@ -2113,6 +2133,30 @@ impl Shell {
         let current_branch_pr = self.review_hook.as_ref().is_some_and(|hook| hook.read(cx).state.number.is_some());
         live.set("githubReviewDiff", ide_gpui::platform::context::ContextValue::Bool(review_active));
         live.set("githubCurrentBranchPullRequest", ide_gpui::platform::context::ContextValue::Bool(current_branch_pr));
+        // githubPrTab (toolwindow/store.ts:73-74): "list", "create" or
+        // "pr" (a mounted timeline tab is the active editor), the gates
+        // github.refresh / github.pullRequest.refresh key on.
+        let pr_tab = match &self.state {
+            ShellState::Ready { github, tabs, .. } => {
+                let timeline_active = tabs.entries().iter().any(|entry| {
+                    entry.active && matches!(TabKind::from_path(&entry.path), Some(TabKind::PrTimeline { .. }))
+                });
+                if timeline_active { "pr" } else { github.read(cx).pr_tab() }
+            }
+            _ => "list",
+        };
+        live.set("githubPrTab", ide_gpui::platform::context::ContextValue::Str(pr_tab.to_string()));
+        // The macro gates (macros/index.ts:148-152 publish): the hidden
+        // macro.* registrations' when-clauses key on these.
+        live.set(
+            "macroRecording",
+            ide_gpui::platform::context::ContextValue::Bool(ide_gpui_shell::macros::is_recording()),
+        );
+        live.set(
+            "macroLastAvailable",
+            ide_gpui::platform::context::ContextValue::Bool(ide_gpui_shell::macros::last_available()),
+        );
+        live.set("macrosSaved", ide_gpui::platform::context::ContextValue::Bool(ide_gpui_shell::macros::saved_exist()));
     }
 
     /// Shows a bottom window, showToolWindow (store.ts:578-604): the slot
@@ -4858,6 +4902,14 @@ impl Shell {
                 shell.open_encoding_menu(at, window, cx);
             });
         });
+        // macros.recording click (MacroStatus's BarButton): the row stops
+        // the recording, the same action the TS widget executes.
+        let shell_for_macro = cx.entity().downgrade();
+        let macro_recording: statusbar::StatusbarClick = std::rc::Rc::new(move |_, window, cx| {
+            let _ = shell_for_macro.update(cx, |shell, cx| {
+                shell.macro_stop_flow(window, cx);
+            });
+        });
         [
             ("vcs.statusBranch", branch),
             ("editor.indent", indent),
@@ -4865,6 +4917,7 @@ impl Shell {
             ("python.interpreter", interpreter),
             ("editor.lineEnding", line_ending),
             ("editor.encoding", encoding),
+            ("macros.recording", macro_recording),
         ]
         .into()
     }
@@ -4922,8 +4975,171 @@ impl Shell {
             _ => statusbar::StatusData::default(),
         }
         .with_tasks(tasks)
-        .with_indent(self.statusbar_indent(cx));
+        .with_indent(self.statusbar_indent(cx))
+        .with_macro_recording(
+            ide_gpui_shell::macros::is_recording()
+                .then(|| i18n::text_catalogs(cx).tx("Recording macro…", &[]).to_string()),
+        );
         statusbar::widget_registry().into_iter().find(|w| w.id == id).and_then(|w| statusbar::widget_text(&w, &data))
+    }
+
+    /// mainToolbar.ts defaultToolbar for the port's widget set: the
+    /// project name is always shown (PROJECT_WIDGET), the VCS and new-task
+    /// widgets left of the run family, search last on the right.
+    fn default_main_toolbar() -> ide_core::settings::MainToolbarSettings {
+        ide_core::settings::MainToolbarSettings {
+            left: vec![MAIN_TOOLBAR_VCS.into(), MAIN_TOOLBAR_NEW_TASK.into()],
+            center: Vec::new(),
+            right: vec![MAIN_TOOLBAR_RUN.into(), MAIN_TOOLBAR_SEARCH.into()],
+            hidden: Vec::new(),
+        }
+    }
+
+    /// The saved toolbar layout, or the default (mainToolbar.ts
+    /// resolveToolbar with `saved == null`).
+    fn main_toolbar(&self, cx: &Context<Self>) -> ide_core::settings::MainToolbarSettings {
+        settings_get_global(&ide_gpui::platform::ipc::host(cx))
+            .appearance
+            .main_toolbar
+            .unwrap_or_else(Self::default_main_toolbar)
+    }
+
+    /// The Customize Main Toolbar submenu's rows (TitleBar.tsx
+    /// customizeToolbarItems): one checkbox per widget, checked when
+    /// shown, in the saved order. Unlisted ids the renderer does not own
+    /// are skipped (widgetTitle falls back to the id, nothing to show).
+    fn main_toolbar_entries(&self, cx: &Context<Self>) -> Vec<(String, String, bool)> {
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let layout = self.main_toolbar(cx);
+        let hidden: Vec<&str> = layout.hidden.iter().map(String::as_str).collect();
+        let order: Vec<String> = layout.left.iter().chain(&layout.center).chain(&layout.right).cloned().collect();
+        let defaults = Self::default_main_toolbar();
+        let mut all: Vec<String> = order;
+        for id in defaults.left.iter().chain(&defaults.right) {
+            if !all.contains(id) {
+                all.push(id.clone());
+            }
+        }
+        all.into_iter()
+            .filter_map(|id| {
+                let label = match id.as_str() {
+                    MAIN_TOOLBAR_VCS => "VCS Widget",
+                    MAIN_TOOLBAR_SEARCH => "Search Everywhere",
+                    MAIN_TOOLBAR_RUN => "Run",
+                    MAIN_TOOLBAR_NEW_TASK => "New Agent Task",
+                    _ => return None,
+                };
+                let shown = !hidden.contains(&id.as_str());
+                Some((id, tx.tx(label, &[]).to_string(), shown))
+            })
+            .collect()
+    }
+
+    /// toggleWidget (mainToolbar.ts:189-201): a shown widget moves to
+    /// `hidden`, a hidden one comes back on its default side.
+    fn toggle_titlebar_widget(&mut self, id: String, cx: &mut Context<Self>) {
+        let mut layout = self.main_toolbar(cx);
+        let shown = layout.left.iter().chain(&layout.center).chain(&layout.right).any(|x| *x == id);
+        if shown {
+            layout.left.retain(|x| *x != id);
+            layout.center.retain(|x| *x != id);
+            layout.right.retain(|x| *x != id);
+            layout.hidden.push(id);
+        } else {
+            layout.hidden.retain(|x| *x != id);
+            let side =
+                if id == MAIN_TOOLBAR_SEARCH || id == MAIN_TOOLBAR_RUN { &mut layout.right } else { &mut layout.left };
+            side.push(id);
+        }
+        self.save_main_toolbar(layout, cx);
+        cx.notify();
+    }
+
+    /// "Restore Default Toolbar" (customizeToolbarItems' reset row).
+    fn reset_main_toolbar(&mut self, cx: &mut Context<Self>) {
+        self.save_main_toolbar(Self::default_main_toolbar(), cx);
+        cx.notify();
+    }
+
+    /// saveToolbar: the layout as `appearance.mainToolbar`, Global scope.
+    /// The settings write runs on the host runtime like apply_zoom's.
+    fn save_main_toolbar(&mut self, layout: ide_core::settings::MainToolbarSettings, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx).clone();
+        let runtime = host.runtime.clone();
+        runtime.spawn_blocking(move || {
+            let raw = serde_json::to_string(&layout).unwrap_or_else(|_| "{}".into());
+            let _ = ide_host::ops::project::settings_set(
+                &host,
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                ide_workspace::settings::SettingsScope::Global,
+                "appearance.mainToolbar".to_string(),
+                raw,
+            );
+        });
+    }
+
+    /// quickSwitch.ts setTheme's shell half: apply instantly, persist the
+    /// committed pick through `appearance.theme` (Global scope).
+    fn choose_theme(&mut self, id: String, cx: &mut Context<Self>) {
+        self.apply_theme(id.clone(), cx);
+        let host = ide_gpui::platform::ipc::host(cx).clone();
+        let runtime = host.runtime.clone();
+        runtime.spawn_blocking(move || {
+            let _ = ide_host::ops::project::settings_set(
+                &host,
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                ide_workspace::settings::SettingsScope::Global,
+                "appearance.theme".to_string(),
+                id,
+            );
+        });
+    }
+
+    /// themePreview().start: the hovered theme applies live without
+    /// touching the persisted `appearance.theme`.
+    fn preview_theme(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.theme_mode != id {
+            self.apply_theme(id, cx);
+        }
+    }
+
+    /// themePreview().end: back to the committed theme when the menu
+    /// closed without a choice. A choose already rewrote theme_mode, so
+    /// this is a no-op after a pick.
+    fn end_theme_preview(&mut self, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let settings = settings_get_global(&host);
+        let committed = settings.appearance.theme;
+        if committed != self.theme_mode {
+            self.apply_theme(committed, cx);
+        }
+    }
+
+    /// quickSwitch.ts selectKeymap: `keymap`, Global scope, then the
+    /// dispatcher table rebuild (the settings page's apply_live_keymap
+    /// route, keymap_page.rs binding_table).
+    fn select_keymap(&mut self, id: String, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx).clone();
+        let runtime = host.runtime.clone();
+        let for_table = id.clone();
+        runtime.spawn_blocking(move || {
+            let _ = ide_host::ops::project::settings_set(
+                &host,
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                ide_workspace::settings::SettingsScope::Global,
+                "keymap".to_string(),
+                for_table,
+            );
+        });
+        // The live table swaps from the draft the settings would produce;
+        // a preset id is the common case, customs resolve their overrides.
+        let settings = settings_get_global(ide_gpui::platform::ipc::host(cx).as_ref());
+        let mut draft = ide_gpui_shell::settings::keymap_page::draft_from_settings(&settings);
+        if draft.preset != id {
+            draft = ide_gpui_shell::settings::keymap_page::switch_preset(&draft, &id);
+        }
+        let table = ide_gpui_shell::settings::keymap_page::binding_table(&draft);
+        let _ = key_adapter::with_dispatcher(cx, |d| d.set_table(table));
     }
 
     /// The titlebar's right widgets (mainToolbar.ts resolveToolbar's right
@@ -5199,11 +5415,56 @@ impl Shell {
                 });
             }),
         });
+        // resolveToolbar (mainToolbar.ts:103-131): the saved layout's
+        // order and hidden list over the built widgets. Each widget maps
+        // to its toolbar id (the VCS family -> "vcs.branch", the run
+        // family -> "run", the new-task pair -> "agents.newTask", the
+        // search entry -> the ACTION_PREFIX form); the gear stays last
+        // and always shown (it hosts the customization itself).
+        let layout = self.main_toolbar(cx);
+        let widget_group = |id: &str| match id {
+            "titlebar-vcs"
+            | "titlebar-branch"
+            | "titlebar-merge-rebase-resolve"
+            | "titlebar-merge-rebase-continue"
+            | "titlebar-merge-rebase-abort" => Some(MAIN_TOOLBAR_VCS),
+            "titlebar-search" => Some(MAIN_TOOLBAR_SEARCH),
+            "titlebar-run" | "titlebar-run-start" | "titlebar-run-debug" | "titlebar-run-stop"
+            | "titlebar-run-more" => Some(MAIN_TOOLBAR_RUN),
+            "titlebar-new-task" | "titlebar-choose-agent" => Some(MAIN_TOOLBAR_NEW_TASK),
+            _ => None,
+        };
+        let hidden = |group: &str| layout.hidden.iter().any(|x| x == group);
+        let order_of = |group: &str| -> Option<usize> {
+            layout.left.iter().chain(&layout.center).chain(&layout.right).position(|x| x == group)
+        };
+        let mut ranked: Vec<(usize, usize, TitlebarWidget)> = Vec::new();
+        for (index, widget) in widgets.into_iter().enumerate() {
+            let Some(group) = widget_group(widget.id) else {
+                // The gear (and any future always-on widget) renders as is.
+                ranked.push((usize::MAX, index, widget));
+                continue;
+            };
+            if hidden(group) {
+                continue;
+            }
+            // Unlisted groups keep their built-in slot after the ordered
+            // ones (insertAtDefault appends new widgets at the end).
+            let rank = order_of(group).unwrap_or(usize::MAX - 1);
+            ranked.push((rank, index, widget));
+        }
+        ranked.sort_by_key(|(rank, index, _)| (*rank, *index));
+        widgets = ranked.into_iter().map(|(_, _, widget)| widget).collect();
         widgets
     }
 
-    /// GearButton.tsx's menu (gearMenuItems): the rows the shell's
-    /// registry can run today.
+    /// GearButton.tsx's menu (gearMenuItems, TitleBar.tsx:175-218): the
+    /// registry rows plus the Theme / Keymap / View Mode / Customize Main
+    /// Toolbar submenus over the same models the settings pages serve.
+    /// A hovered theme previews instantly (quickSwitch.ts themeItems'
+    /// onActive -> preview), and the menu's dismissal restores the
+    /// committed theme when nothing was chosen (themePreview().end).
+    #[allow(clippy::too_many_lines)]
     fn open_gear_menu(
         &mut self,
         position: gpui_kit::Point<gpui_kit::Pixels>,
@@ -5217,10 +5478,31 @@ impl Shell {
             return;
         }
         let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        // quickSwitch.ts keymapState: the keymap in effect and the user's
+        // custom keymaps, the same settings the Keymap page reads.
+        let settings = ide_host::ops::project::settings_get_global(ide_gpui::platform::ipc::host(cx).as_ref());
+        let keymap_id = settings.keymap.clone();
+        let custom_keymaps: Vec<(String, String)> = settings
+            .custom_keymaps
+            .iter()
+            .map(|(id, k)| (id.clone(), if k.name.is_empty() { id.clone() } else { k.name.clone() }))
+            .collect();
+        // The committed theme the preview restores to on dismissal
+        // (themePreview().restore). "system" previews resolve through
+        // apply_theme like every other pick.
+        let committed_theme = self.theme_mode.clone();
+        let theme_rows: Vec<(&'static str, String)> = [
+            ("light", tx.tx("Islands Light", &[]).to_string()),
+            ("dark", tx.tx("Islands Dark", &[]).to_string()),
+            ("dark-hc", tx.tx("High Contrast", &[]).to_string()),
+            ("system", tx.tx("Sync with OS", &[]).to_string()),
+        ]
+        .into();
         let rows: Vec<(&'static str, String)> = [
             ("runAnything.show", tx.tx("Run Anything…", &[]).to_string()),
             ("file.projectStructure", tx.tx("Project Structure…", &[]).to_string()),
             ("file.settings", tx.tx("Settings…", &[]).to_string()),
+            ("plugins.settings", tx.tx("Plugins…", &[]).to_string()),
             // GearButton.tsx's View Mode section: zen, distraction free
             // and fullscreen, the registry rows the drain now owns.
             ("view.toggleZenMode", tx.tx("Toggle Zen Mode", &[]).to_string()),
@@ -5235,24 +5517,172 @@ impl Shell {
             ("window.toggleFullScreen", tx.tx("Toggle Full Screen", &[]).to_string()),
         ]
         .into();
+        let toolbar = std::rc::Rc::new(self.main_toolbar_entries(cx));
+        let theme_label = tx.tx("Theme", &[]).to_string();
+        let keymap_label = tx.tx("Keymap", &[]).to_string();
+        let customize_toolbar_label = tx.tx("Customize Main Toolbar", &[]).to_string();
+        let updates_label = tx.tx("Check for Updates…", &[]).to_string();
         let weak = cx.entity().downgrade();
-        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
-            let mut menu = menu;
+        let weak = std::rc::Rc::new(weak);
+        let menu = PopupMenu::build(window, cx, move |mut menu, window, _cx| {
             for (id, label) in rows {
                 let weak = weak.clone();
                 let id = id.to_string();
                 menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, cx| {
-                    let _ = weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                    weak.update_in(cx, |shell: &mut Shell, window, cx| {
                         shell.gear_menu = None;
+                        // The theme preview ends with the menu (the
+                        // DismissEvent subscription restores it); rows that
+                        // did not choose a theme leave the committed one.
                         let id = id.clone();
                         shell.run_titlebar_run_action_owned(id, window, cx);
-                    });
+                    })
+                    .ok();
                 }));
             }
-            menu
+            let weak_theme = weak.clone();
+            let theme_rows = std::rc::Rc::new(theme_rows);
+            let committed_theme = committed_theme.clone();
+            menu = menu.separator().submenu(theme_label.clone(), window, _cx, move |menu, _window, _cx| {
+                let mut menu = menu;
+                for (id, label) in theme_rows.iter() {
+                    let weak = weak_theme.clone();
+                    let selected = committed_theme == *id;
+                    let id_owned = id.to_string();
+                    let theme_id: &'static str = id;
+                    // quickSwitch.ts themeItems' onActive: resting the
+                    // pointer on a theme previews it instantly. The kit
+                    // menu item has no hover hook, so the row is an element
+                    // item whose label carries the on_hover.
+                    let row_weak = std::rc::Rc::new(weak.clone());
+                    let preview_id = std::rc::Rc::new(id.to_string());
+                    let hover_label = label.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_window: &mut Window, _cx: &mut App| {
+                            let row_weak = row_weak.clone();
+                            let preview_id = preview_id.clone();
+                            div()
+                                .id(SharedString::from(format!("gear-theme-{theme_id}")))
+                                .flex_1()
+                                .on_hover(move |hovered: &bool, _window, cx| {
+                                    if *hovered {
+                                        row_weak
+                                            .update_in(cx, |shell: &mut Shell, _window, cx| {
+                                                shell.preview_theme(preview_id.to_string(), cx);
+                                            })
+                                            .ok();
+                                    }
+                                })
+                                .child(Label::new(hover_label.clone()))
+                                .into_any_element()
+                        })
+                        .accessibility_label(label.clone())
+                        .checked(selected)
+                        .on_click(move |_, _window, cx| {
+                            weak.update_in(cx, |shell: &mut Shell, _window, cx| {
+                                shell.gear_menu = None;
+                                shell.choose_theme(id_owned.clone(), cx);
+                            })
+                            .ok();
+                        }),
+                    );
+                }
+                let weak_appearance = weak_theme.clone();
+                menu.item(PopupMenuItem::separator()).item(
+                    PopupMenuItem::new(
+                        ide_gpui::platform::i18n::text_catalogs(_cx).tx("Settings › Appearance", &[]).to_string(),
+                    )
+                    .on_click(move |_, _window, cx| {
+                        weak_appearance
+                            .update_in(cx, |shell: &mut Shell, window, cx| {
+                                shell.gear_menu = None;
+                                shell.open_settings_page(
+                                    ide_gpui_shell::settings::model::PageId::Appearance,
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .ok();
+                    }),
+                )
+            });
+            let weak_keymap = weak.clone();
+            menu = menu.submenu(keymap_label.clone(), window, _cx, move |menu, _window, _cx| {
+                let mut menu = menu;
+                for (id, label) in keymap_rows(&custom_keymaps, _cx) {
+                    let weak = weak_keymap.clone();
+                    menu = menu.item(PopupMenuItem::new(label).checked(id == keymap_id).on_click(
+                        move |_, _window, cx| {
+                            weak.update_in(cx, |shell: &mut Shell, _window, cx| {
+                                shell.gear_menu = None;
+                                shell.select_keymap(id.clone(), cx);
+                            })
+                            .ok();
+                        },
+                    ));
+                }
+                let weak_configure = weak_keymap.clone();
+                menu.item(PopupMenuItem::separator()).item(
+                    PopupMenuItem::new(
+                        ide_gpui::platform::i18n::text_catalogs(_cx).tx("Configure Keymap…", &[]).to_string(),
+                    )
+                    .on_click(move |_, _window, cx| {
+                        weak_configure
+                            .update_in(cx, |shell: &mut Shell, window, cx| {
+                                shell.gear_menu = None;
+                                shell.open_settings_page(ide_gpui_shell::settings::model::PageId::Keymap, window, cx);
+                            })
+                            .ok();
+                    }),
+                )
+            });
+            // Customize Main Toolbar (TitleBar.tsx:216): a checkbox per
+            // widget over the saved layout, then the dialog row and the
+            // restore (customizeToolbarItems, TitleBar.tsx:151-171).
+            let weak_toolbar = weak.clone();
+            menu = menu.submenu(customize_toolbar_label.clone(), window, _cx, move |menu, _window, _cx| {
+                let mut menu = menu;
+                for (id, label, shown) in toolbar.iter() {
+                    let weak = weak_toolbar.clone();
+                    let id = id.clone();
+                    menu =
+                        menu.item(PopupMenuItem::new(label.clone()).checked(*shown).on_click(move |_, _window, cx| {
+                            weak.update_in(cx, |shell: &mut Shell, _window, cx| {
+                                shell.toggle_titlebar_widget(id.clone(), cx);
+                            })
+                            .ok();
+                        }));
+                }
+                let weak_reset = weak_toolbar.clone();
+                let catalogs = ide_gpui::platform::i18n::text_catalogs(_cx);
+                menu.item(PopupMenuItem::separator()).item(
+                    PopupMenuItem::new(catalogs.tx("Restore Default Toolbar", &[]).to_string()).on_click(
+                        move |_, _window, cx| {
+                            weak_reset
+                                .update_in(cx, |shell: &mut Shell, _window, cx| {
+                                    shell.gear_menu = None;
+                                    shell.reset_main_toolbar(cx);
+                                })
+                                .ok();
+                        },
+                    ),
+                )
+            });
+            let weak_updates = weak.clone();
+            menu.separator().item(PopupMenuItem::new(updates_label.clone()).on_click(move |_, _window, cx| {
+                weak_updates
+                    .update_in(cx, |shell: &mut Shell, window, cx| {
+                        shell.gear_menu = None;
+                        shell.run_titlebar_run_action_owned("app.checkForUpdates".to_string(), window, cx);
+                    })
+                    .ok();
+            }))
         });
         cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
             shell.gear_menu = None;
+            // The preview ends with the menu (themePreview().end): a
+            // hovered-but-not-chosen theme goes back to the committed one.
+            shell.end_theme_preview(cx);
             cx.notify();
         })
         .detach();
@@ -9952,6 +10382,70 @@ impl Shell {
         .detach();
     }
 
+    /// The Quick Documentation view's open (quickDocumentation's F1 popup,
+    /// docs.ts hoverDoc + DocView.tsx): fetch the caret's hover docs and
+    /// show them as the first history entry. A new open starts a fresh
+    /// history, as the TS popup does.
+    fn open_doc_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.doc_view.is_some() {
+            return;
+        }
+        let Some(pane) = self.ready_editor() else { return };
+        let Some(doc) = pane.read(cx).doc_id() else { return };
+        let Some((line, col)) = pane.read(cx).cursor_position_for_dialog(cx) else { return };
+        let (line, col) = (line as u32, col as u32);
+        let path = pane.read(cx).path().to_path_buf();
+        let host = ipc::host(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let entry = ide_gpui_shell::editor::doc_history::doc_at(&host, &path, line, col).await.ok().flatten();
+            _ = this.update_in(cx, |shell, window, cx| {
+                if shell.doc_view.is_some() {
+                    return;
+                }
+                let mut history = DocHistory::default();
+                if let Some((markup, source)) = entry {
+                    history.push(ide_gpui_shell::editor::doc_history::DocEntry { markup, file: path.clone(), source });
+                }
+                let history = std::rc::Rc::new(history);
+                let overlay = cx.new(|cx| DocViewOverlay::new(history, window, cx));
+                cx.subscribe_in(&overlay, window, |shell, _, event, window, cx| {
+                    shell.on_doc_view_event(event.clone(), window, cx);
+                })
+                .detach();
+                shell.doc_view = Some(overlay);
+                cx.notify();
+                let _ = doc;
+            });
+        })
+        .detach();
+    }
+
+    /// DocView events: the history steps the shared DocHistory (docStep),
+    /// Edit Source opens the declaration and closes the view
+    /// (editDocSource:142), Closed drops it.
+    fn on_doc_view_event(&mut self, event: DocViewEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            DocViewEvent::Closed => {
+                self.doc_view = None;
+                cx.notify();
+            }
+            DocViewEvent::Step(delta) => {
+                if let Some(overlay) = self.doc_view.as_ref() {
+                    overlay.update(cx, |view, cx| {
+                        if let Some(history) = std::rc::Rc::get_mut(&mut view.history) {
+                            history.step(delta);
+                        }
+                        cx.notify();
+                    });
+                }
+            }
+            DocViewEvent::EditSource { path, line, col } => {
+                self.doc_view = None;
+                self.open_editor_at(path, line, col, window, cx);
+            }
+        }
+    }
+
     fn open_scratch_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scratch_chooser.is_some() {
             return;
@@ -10376,14 +10870,129 @@ impl Shell {
             )
             .await;
             let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match result {
-                Ok(entries) => {
-                    let title = format!(
-                        "{} <-> {}",
-                        left.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                        right.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                Ok(entries) => shell.open_directory_compare(left, right, entries, window, cx),
+                Err(e) => {
+                    ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Error,
+                        &e.to_string(),
+                        None,
                     );
-                    let listing = directory_compare_listing(cx, &entries);
-                    let input = DiffInput::compare_texts_titled(String::new(), listing, None, title);
+                    shell.refresh_notifications(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The Image Diff view's open (ImageDiff.tsx over imagePixels.ts):
+    /// decode both sides on the blocking pool, then the overlay. Two image
+    /// files only; Git-rev sides stay on the text diff (documented gap).
+    fn open_image_diff(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::diff::image_diff::{ImageDiffEvent, ImageDiffOverlay, decode_pixels};
+        cx.spawn_in(window, async move |this, cx| {
+            let (l0, r0) = (left.clone(), right.clone());
+            let decode = move || {
+                let mut frames = [None, None];
+                let mut errors: [Option<String>; 2] = [None, None];
+                for (i, path) in [&l0, &r0].iter().enumerate() {
+                    match std::fs::read(path) {
+                        Ok(bytes) => match decode_pixels(&bytes) {
+                            Some(pixels) => frames[i] = Some(pixels),
+                            None => errors[i] = Some("decode failed".to_string()),
+                        },
+                        Err(e) => errors[i] = Some(e.to_string()),
+                    }
+                }
+                (frames, errors)
+            };
+            let (frames, errors) = cx.background_spawn(async move { decode() }).await;
+            _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                let (l, r) = (left.clone(), right.clone());
+                let overlay = cx.new(|cx| ImageDiffOverlay::new(l, r, frames, errors, window, cx));
+                cx.subscribe_in(&overlay, window, |shell, _, event: &ImageDiffEvent, _, cx| match event {
+                    ImageDiffEvent::Closed => {
+                        shell.image_diff = None;
+                        cx.notify();
+                    }
+                })
+                .detach();
+                shell.image_diff = Some(overlay);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The DirectoryCompare overlay's open (DirectoryCompare.tsx:192): the
+    /// compare result as the table overlay, the window section the TS tab
+    /// shows. Replaces the previous text-listing stand-in.
+    fn open_directory_compare(
+        &mut self,
+        left: PathBuf,
+        right: PathBuf,
+        entries: Vec<ide_vfs::DirectoryCompareEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.directory_compare = None;
+        let overlay = cx.new(|cx| {
+            ide_gpui_shell::diff::directory_compare::DirectoryCompareOverlay::new(left, right, entries, window, cx)
+        });
+        cx.subscribe_in(&overlay, window, |shell, _, event, window, cx| {
+            shell.on_directory_compare_event(event.clone(), window, cx);
+        })
+        .detach();
+        self.directory_compare = Some(overlay);
+        cx.notify();
+    }
+
+    /// The overlay's events: Closed drops it, OpenDiff opens the clicked
+    /// row's two-sided diff (directoryDiff:126 -> DiffEditor).
+    fn on_directory_compare_event(
+        &mut self,
+        event: ide_gpui_shell::diff::directory_compare::DirectoryCompareEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::diff::directory_compare::DirectoryCompareEvent;
+        let (left, right, path) = match (event, self.directory_compare.as_ref()) {
+            (DirectoryCompareEvent::Closed, _) => {
+                self.directory_compare = None;
+                cx.notify();
+                return;
+            }
+            (DirectoryCompareEvent::OpenDiff { path }, Some(overlay)) => {
+                let overlay = overlay.read(cx);
+                (overlay.left_path().to_path_buf(), overlay.right_path().to_path_buf(), path)
+            }
+            (DirectoryCompareEvent::OpenDiff { .. }, None) => return,
+        };
+        // imageDiffKind (imageDiffInput.ts:11): an image row opens the
+        // image diff view instead of the text compare.
+        {
+            let (left_file, right_file) = (left.join(&path), right.join(&path));
+            if ide_gpui_shell::diff::image_diff::is_image_path(&left_file)
+                && ide_gpui_shell::diff::image_diff::is_image_path(&right_file)
+            {
+                self.open_image_diff(left_file, right_file, window, cx);
+                return;
+            }
+        }
+        let host = ipc::host(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let left_file = left.join(&path);
+            let right_file = right.join(&path);
+            let texts =
+                ide_host::ops::fs::fs_read_texts(&host, WindowRegistry::MAIN, vec![left_file, right_file]).await;
+            _ = this.update_in(cx, |shell, window, cx| match texts {
+                Ok(texts) => {
+                    // directoryDiff's missing side: the (does not exist)
+                    // placeholder text (DirectoryCompare.tsx:129).
+                    let tx = i18n::text_catalogs(cx);
+                    let missing = || tx.tx("(does not exist)", &[]).to_string();
+                    let left_text = texts.first().cloned().flatten().unwrap_or_else(missing);
+                    let right_text = texts.get(1).cloned().flatten().unwrap_or_else(missing);
+                    let input = DiffInput::compare_texts_titled(left_text, right_text, None, path.clone());
                     shell.open_diff_input(input, window, cx);
                 }
                 Err(e) => {
@@ -10420,6 +11029,16 @@ impl Shell {
                 return;
             }
             let [a, b] = [paths[0].clone(), paths[1].clone()];
+            // imageDiffKind (imageDiffInput.ts:11): an image pair opens
+            // the image diff view instead of the text compare.
+            if ide_gpui_shell::diff::image_diff::is_image_path(&a)
+                && ide_gpui_shell::diff::image_diff::is_image_path(&b)
+            {
+                let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                    shell.open_image_diff(a, b, window, cx);
+                });
+                return;
+            }
             let left = ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, a.clone()).await;
             let right = ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, b.clone()).await;
             let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match (left, right) {
@@ -16446,23 +17065,20 @@ fn ssh_config_label(c: &ide_core::remote_settings::SshConfiguration) -> String {
     label
 }
 
-fn directory_compare_listing(cx: &gpui_kit::gpui::App, entries: &[ide_vfs::DirectoryCompareEntry]) -> String {
-    use ide_vfs::DirectoryCompareStatus;
-    let t = i18n::text_catalogs(cx);
-    entries
+/// quickSwitch.ts keymapItems (gear menu's Keymap submenu): the bundled
+/// presets' titles first, then the custom keymaps by name, `verbatim`
+/// for the customs (their names are user text, never re-localized).
+fn keymap_rows(customs: &[(String, String)], cx: &gpui_kit::gpui::App) -> Vec<(String, String)> {
+    let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+    let mut rows: Vec<(String, String)> = ide_gpui::platform::keymaps::preset_names()
         .iter()
-        .filter(|e| e.status != DirectoryCompareStatus::Equal)
-        .map(|e| {
-            let status = match e.status {
-                DirectoryCompareStatus::LeftOnly => t.tx("Only in the left directory", &[]),
-                DirectoryCompareStatus::RightOnly => t.tx("Only in the right directory", &[]),
-                DirectoryCompareStatus::Different => t.tx("Different", &[]),
-                DirectoryCompareStatus::Equal => t.tx("Equal", &[]),
-            };
-            format!("{status:<24}  {}", e.path)
+        .map(|id| {
+            let title = ide_gpui_shell::settings::keymap_page::preset_title(id).unwrap_or(id);
+            ((*id).to_string(), tx.tx(title, &[]).to_string())
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    rows.extend(customs.iter().map(|(id, name)| (id.clone(), name.clone())));
+    rows
 }
 
 impl Shell {
@@ -17588,6 +18204,10 @@ impl Shell {
                 if let Some(pane) = self.ready_editor() {
                     pane.update(cx, |pane, cx| pane.show_hover_at_caret(window, cx));
                 }
+                // F1 also opens the Quick Documentation view with its
+                // history (quickDocumentation's DocView popup, DocView.tsx:1-3);
+                // the kit popover stays the mouse-hover host.
+                self.open_doc_view(window, cx);
             }
             A::ShowSignatureAtCaret => {
                 if let Some(pane) = self.ready_editor() {
@@ -19471,6 +20091,23 @@ impl Shell {
                     TabMenuAction::SendToAgent(_) => self.tab_menu_notice("agents.sendToAgent", window, cx),
                 }
             }
+            // macro.* (macros/index.ts:75-111 stop, playMacro, :204-219): the
+            // arms own the prompt/notification surfaces; the recorder and
+            // the store live in macros.rs.
+            A::MacroStartRecording => {
+                ide_gpui_shell::macros::start_recording();
+                cx.notify();
+            }
+            A::MacroStopRecording => self.macro_stop_flow(window, cx),
+            A::MacroPlayLast => {
+                if let Some(steps) = ide_gpui_shell::macros::last_steps()
+                    && let Some(steps) = ide_gpui_shell::macros::begin_playback(steps)
+                {
+                    self.macro_playback(steps, None, window, cx);
+                }
+            }
+            A::MacroPlaySaved => self.macro_play_saved_flow(window, cx),
+            A::MacroEdit => self.macro_edit_flow(window, cx),
         }
     }
 
@@ -19569,6 +20206,295 @@ impl Shell {
     /// live editor, and the drain keeps that honesty for dispatch intents.
     fn ready_editor(&self) -> Option<Entity<EditorPane>> {
         if let ShellState::Ready { editor: Some(pane), .. } = &self.state { Some(pane.clone()) } else { None }
+    }
+
+    /// macro.stopRecording (macros/index.ts:75-111 stop): the recorded
+    /// steps become the last macro; a name saves them, the empty name
+    /// keeps only the last macro, an existing name asks replace/rename.
+    fn macro_stop_flow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let steps = ide_gpui_shell::macros::stop_recording();
+        let host = ide_gpui::platform::ipc::host(cx);
+        ide_gpui_shell::macros::persist(&host);
+        cx.notify();
+        if steps.is_empty() {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Info,
+                &i18n::text_catalogs(cx).tx("Nothing was recorded", &[]),
+                None,
+            );
+            self.refresh_notifications(cx);
+            return;
+        }
+        let spec = ide_gpui_shell::overlays::prompt::PromptSpec::text(
+            i18n::text_catalogs(cx).tx("Enter Macro Name", &[]).to_string(),
+            Some(i18n::text_catalogs(cx).tx("Name (leave empty to keep it only as the last macro):", &[]).to_string()),
+            "",
+        );
+        let steps = std::rc::Rc::new(steps);
+        let steps_prompt = steps.clone();
+        self.open_prompt(
+            spec,
+            move |shell, result, window, cx| {
+                let name = result.value.trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                if ide_gpui_shell::macros::save_macro(&name, steps_prompt.to_vec(), None) {
+                    let host = ide_gpui::platform::ipc::host(cx);
+                    ide_gpui_shell::macros::persist(&host);
+                    cx.notify();
+                    return;
+                }
+                shell.macro_replace_ask(name, steps_prompt.to_vec(), window, cx);
+            },
+            |_, _, _| {},
+            window,
+            cx,
+        );
+    }
+
+    /// The replace/rename branch of the stop flow (index.ts:97-110 ask):
+    /// Replace Macro? with Choose Another Name / Replace rows, the
+    /// prompt's checkbox stands in for the second button (checked =
+    /// Replace).
+    fn macro_replace_ask(
+        &mut self,
+        name: String,
+        steps: Vec<ide_gpui_shell::macros::MacroStep>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let spec = ide_gpui_shell::overlays::prompt::PromptSpec::confirm(
+            i18n::text_catalogs(cx).tx("Replace Macro?", &[]).to_string(),
+            i18n::text_catalogs(cx)
+                .tx("A macro named '{name}' already exists. Replace its recorded steps?", &[("name", name.as_str())])
+                .to_string(),
+        )
+        .with_checkbox(i18n::text_catalogs(cx).tx("Replace", &[]).to_string());
+        self.open_prompt(
+            spec,
+            move |shell, result, window, cx| {
+                if result.checked && ide_gpui_shell::macros::save_macro(&name, steps, Some(name.as_str())) {
+                    let host = ide_gpui::platform::ipc::host(cx);
+                    ide_gpui_shell::macros::persist(&host);
+                    cx.notify();
+                } else {
+                    // Choose Another Name: back to the name prompt with
+                    // the taken name prefilled.
+                    shell.macro_rename_prompt(name, window, cx);
+                }
+            },
+            |_, _, _| {},
+            window,
+            cx,
+        );
+    }
+
+    /// The Choose Another Name round (index.ts:109 initial = name).
+    fn macro_rename_prompt(&mut self, initial: String, window: &mut Window, cx: &mut Context<Self>) {
+        let steps = ide_gpui_shell::macros::last_steps().unwrap_or_default();
+        let spec = ide_gpui_shell::overlays::prompt::PromptSpec::text(
+            i18n::text_catalogs(cx).tx("Enter Macro Name", &[]).to_string(),
+            Some(i18n::text_catalogs(cx).tx("Name (leave empty to keep it only as the last macro):", &[]).to_string()),
+            initial,
+        );
+        self.open_prompt(
+            spec,
+            move |shell, result, window, cx| {
+                let name = result.value.trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                if ide_gpui_shell::macros::save_macro(&name, steps, None) {
+                    let host = ide_gpui::platform::ipc::host(cx);
+                    ide_gpui_shell::macros::persist(&host);
+                    cx.notify();
+                    return;
+                }
+                shell.macro_replace_ask(name, ide_gpui_shell::macros::last_steps().unwrap_or_default(), window, cx);
+            },
+            |_, _, _| {},
+            window,
+            cx,
+        );
+    }
+
+    /// playMacro (macros/index.ts:64-73): the steps run one after another,
+    /// a step that cannot run stops the macro with the warning notice.
+    /// The port replays synchronously (the registry's runs queue intents
+    /// for the next render, which is the settle TS's setTimeout(0) gives).
+    fn macro_playback(
+        &mut self,
+        steps: Vec<ide_gpui_shell::macros::MacroStep>,
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut ok = true;
+        for step in &steps {
+            match step {
+                ide_gpui_shell::macros::MacroStep::Action { id } => {
+                    let ctx =
+                        ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot()).unwrap_or_default();
+                    if ide_gpui::platform::actions::execute_action(cx, id, &ctx).is_err() {
+                        ok = false;
+                    }
+                }
+                ide_gpui_shell::macros::MacroStep::Text { text } => {
+                    if !self.macro_type_text(text, window, cx) {
+                        ok = false;
+                    }
+                }
+                ide_gpui_shell::macros::MacroStep::Key { .. } => {}
+            }
+            if !ok {
+                break;
+            }
+        }
+        ide_gpui_shell::macros::end_playback();
+        if !ok {
+            let tx = i18n::text_catalogs(cx);
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Warning,
+                &match name.as_deref() {
+                    Some(name) => tx.tx("Macro '{name}' stopped", &[("name", name)]).to_string(),
+                    None => tx.tx("Macro playback stopped", &[]).to_string(),
+                },
+                Some(tx.tx("A recorded step could not run here.", &[]).to_string()),
+            );
+            self.refresh_notifications(cx);
+        }
+        cx.notify();
+    }
+
+    /// typeText (macros/index.ts:45-54): the focused editor receives the
+    /// text as typed input; false when no editor holds focus.
+    fn macro_type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(pane) = self.ready_editor() else { return false };
+        let Some(editor) = pane.read(cx).kit_editor().cloned() else { return false };
+        if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            return false;
+        }
+        editor.update(cx, |state, cx| {
+            state.insert(text, window, cx);
+        });
+        true
+    }
+
+    /// macro.playSaved (index.ts:199-212): the saved macros' chooser, then
+    /// the playback with the macro's name.
+    fn macro_play_saved_flow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let names = ide_gpui_shell::macros::saved_names();
+        if names.is_empty() {
+            return;
+        }
+        let spec = ide_gpui_shell::overlays::prompt::PromptSpec::choose_many(
+            i18n::text_catalogs(cx).tx("Play Saved Macro", &[]).to_string(),
+            names,
+            Vec::new(),
+            None,
+        );
+        self.open_prompt(
+            spec,
+            move |shell, result, window, cx| {
+                if let Some(steps) = ide_gpui_shell::macros::saved_steps(result.value.trim())
+                    && let Some(steps) = ide_gpui_shell::macros::begin_playback(steps)
+                {
+                    let name = Some(result.value.trim().to_string());
+                    shell.macro_playback(steps, name, window, cx);
+                }
+            },
+            |_, _, _| {},
+            window,
+            cx,
+        );
+    }
+
+    /// macro.edit (MacrosDialog.tsx EditMacrosDialog): the TS dialog's
+    /// list + steps panes; the port's prompt surfaces compose the same
+    /// ops: pick a macro, then Play/Rename/Delete (the divergence is the
+    /// single-prompt composition, the ops are the dialog's toolbar's).
+    fn macro_edit_flow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let names = ide_gpui_shell::macros::saved_names();
+        if names.is_empty() {
+            return;
+        }
+        let tx = i18n::text_catalogs(cx);
+        let spec = ide_gpui_shell::overlays::prompt::PromptSpec::choose_many(
+            tx.tx("Edit Macros", &[]).to_string(),
+            names,
+            Vec::new(),
+            None,
+        );
+        self.open_prompt(
+            spec,
+            move |shell, result, window, cx| {
+                let name = result.value.trim().to_string();
+                if ide_gpui_shell::macros::saved_steps(&name).is_none() {
+                    return;
+                }
+                shell.macro_edit_actions(name, window, cx);
+            },
+            |_, _, _| {},
+            window,
+            cx,
+        );
+    }
+
+    /// The picked macro's action rows (the dialog toolbar's Delete /
+    /// Rename, plus playback from the same surface).
+    fn macro_edit_actions(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let tx = i18n::text_catalogs(cx);
+        let options = vec![
+            tx.tx("Play Saved Macro", &[]).to_string(),
+            tx.tx("Rename…", &[]).to_string(),
+            tx.tx("Delete", &[]).to_string(),
+        ];
+        let spec = ide_gpui_shell::overlays::prompt::PromptSpec::choose_many(name.clone(), options, Vec::new(), None);
+        let name_act = name.clone();
+        self.open_prompt(
+            spec,
+            move |shell, result, window, cx| {
+                let tx = i18n::text_catalogs(cx);
+                let action = result.value.trim().to_string();
+                if action == tx.tx("Play Saved Macro", &[]) {
+                    if let Some(steps) = ide_gpui_shell::macros::saved_steps(&name_act)
+                        && let Some(steps) = ide_gpui_shell::macros::begin_playback(steps)
+                    {
+                        shell.macro_playback(steps, Some(name_act.clone()), window, cx);
+                    }
+                } else if action == tx.tx("Rename…", &[]) {
+                    let spec = ide_gpui_shell::overlays::prompt::PromptSpec::text(
+                        tx.tx("Rename Macro", &[]).to_string(),
+                        Some(tx.tx("New name:", &[]).to_string()),
+                        name_act.clone(),
+                    )
+                    .with_ok_label(tx.tx("Rename", &[]).to_string());
+                    let name_for_prompt = name_act.clone();
+                    shell.open_prompt(
+                        spec,
+                        move |_shell, result, _window, cx| {
+                            if ide_gpui_shell::macros::rename_macro(&name_for_prompt, result.value.trim()) {
+                                let host = ide_gpui::platform::ipc::host(cx);
+                                ide_gpui_shell::macros::persist(&host);
+                                cx.notify();
+                            }
+                        },
+                        |_, _, _| {},
+                        window,
+                        cx,
+                    );
+                } else if action == tx.tx("Delete", &[]) {
+                    ide_gpui_shell::macros::delete_macro(&name_act);
+                    let host = ide_gpui::platform::ipc::host(cx);
+                    ide_gpui_shell::macros::persist(&host);
+                    cx.notify();
+                }
+            },
+            |_, _, _| {},
+            window,
+            cx,
+        );
     }
 
     /// db.execute's run token (executionMarks.ts:455 `token`): a fresh
@@ -20126,7 +21052,11 @@ impl Render for Shell {
                     .clone()
                     .with_tasks(tasks_snapshot)
                     .with_indent(self.statusbar_indent(cx))
-                    .with_interpreter(interpreter_snapshot);
+                    .with_interpreter(interpreter_snapshot)
+                    .with_macro_recording(
+                        ide_gpui_shell::macros::is_recording()
+                            .then(|| i18n::text_catalogs(cx).tx("Recording macro…", &[]).to_string()),
+                    );
                 let measures = statusbar::right_widget_measures(window, &status_snapshot, &overrides, theme.clone());
                 let gap = spacing.two;
                 let left_width = statusbar::left_widget_width(window, &status_snapshot, &overrides, theme.clone());
@@ -20542,6 +21472,15 @@ impl Render for Shell {
                 self.scratch_chooser
                     .clone()
                     .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(self.doc_view.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)))
+            .children(
+                self.directory_compare
+                    .clone()
+                    .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
+                self.image_diff.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
                 self.definition_chooser
@@ -21394,6 +22333,9 @@ fn main() {
             tab_actions_menu: None,
             tab_actions_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             scratch_chooser: None,
+            doc_view: None,
+            directory_compare: None,
+            image_diff: None,
                         recent_projects_popup: None,
                         scratch_recent: Vec::new(),
                         scratch_buffer: 0,
@@ -21494,6 +22436,10 @@ fn main() {
                         _notify_events: Some(_notify_events),
                         _interp_events: Some(_interp_events),
                     };
+                    // The persisted macros load with the shell (model.ts read
+                    // at store creation); the host is up by now (the same
+                    // Shell::new that owns the wiring below).
+                    ide_gpui_shell::macros::load(&ide_gpui::platform::ipc::host(cx));
                     // The Shell's own theme copy follows the global too (its
                     // render and the tab strip read it directly).
                     cx.observe_global::<ide_gpui::platform::theme::Theme>(|shell: &mut Shell, cx| {
@@ -22369,6 +23315,9 @@ mod tests {
             welcome_remove_dialog: None,
             welcome_trust_path: None,
             scratch_chooser: None,
+            doc_view: None,
+            directory_compare: None,
+            image_diff: None,
             recent_projects_popup: None,
             scratch_recent: Vec::new(),
             scratch_buffer: 0,
