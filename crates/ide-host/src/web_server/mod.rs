@@ -6,6 +6,9 @@
 
 pub mod commands;
 
+#[cfg(target_os = "macos")]
+pub mod menubar;
+
 use crate::plugins::remote::{RemotePluginLanguages, SYNC_COMMAND};
 use crate::rpc::{self, ChannelSignal, ChannelSink, Dispatcher, ServerInfo};
 use crate::{Host, HostConfig};
@@ -99,6 +102,66 @@ impl RunningWebServer {
             let _ = tx.send(());
         }
         let _ = self.join.await;
+    }
+
+    /// Hands the shutdown sender to a caller that triggers it out of band (the menu bar item).
+    pub fn take_shutdown_sender(&mut self) -> Option<oneshot::Sender<()>> {
+        self.shutdown_tx.take()
+    }
+}
+
+/// State shared with the macOS menu bar item ([`menubar`]): the address it displays, the
+/// URL "Open web UI" opens, and the shutdown sender "Stop server" shares with Ctrl-C.
+#[derive(Clone, Default)]
+pub struct MenubarHandle {
+    inner: std::sync::Arc<MenubarShared>,
+}
+
+#[derive(Default)]
+struct MenubarShared {
+    info: Mutex<Option<MenubarInfo>>,
+    shutdown: Mutex<Option<oneshot::Sender<()>>>,
+    notify: tokio::sync::Notify,
+}
+
+/// What the menu bar item shows once the server has bound.
+#[derive(Clone)]
+pub struct MenubarInfo {
+    /// Listen address as displayed next to the clock (e.g. `127.0.0.1:8787`).
+    pub address: String,
+    /// `http://<host>:<port>/<base-path>/` opened in the default browser.
+    pub url: String,
+}
+
+impl MenubarHandle {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Reports the bound address and UI URL; `None` until the server has started.
+    pub fn info(&self) -> Option<MenubarInfo> {
+        self.inner.info.lock().clone()
+    }
+
+    fn set_info(&self, info: MenubarInfo) {
+        *self.inner.info.lock() = Some(info);
+    }
+
+    fn set_shutdown_sender(&self, tx: oneshot::Sender<()>) {
+        *self.inner.shutdown.lock() = Some(tx);
+    }
+
+    /// Fires the same graceful shutdown Ctrl-C uses; safe to call more than once.
+    pub fn trigger_shutdown(&self) {
+        if let Some(tx) = self.inner.shutdown.lock().take() {
+            let _ = tx.send(());
+            self.inner.notify.notify_waiters();
+        }
+    }
+
+    /// Resolves once "Stop server" has fired.
+    pub async fn stopped(&self) {
+        self.inner.notify.notified().await;
     }
 }
 
@@ -379,8 +442,11 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
 }
 
 /// Runs the web server until `SIGINT` or `SIGTERM` is received.
-pub async fn run(config: WebServerConfig, base: PathBuf) -> i32 {
-    let running = match start(config.clone(), base).await {
+///
+/// With a [`MenubarHandle`] (macOS menu bar item), "Stop server" and Ctrl-C share one
+/// shutdown sender: whichever fires first ends the accept loop.
+pub async fn run(config: WebServerConfig, base: PathBuf, menubar: Option<MenubarHandle>) -> i32 {
+    let mut running = match start(config.clone(), base).await {
         Ok(r) => r,
         Err(e) => {
             eprintln!("openidea-server --web: {e}");
@@ -406,8 +472,30 @@ pub async fn run(config: WebServerConfig, base: PathBuf) -> i32 {
         eprintln!("Access URL with token: http://{}:{}{}?token={}", display_host, running.addr.port(), prefix, token);
     }
 
-    wait_for_shutdown_signal().await;
+    if let Some(handle) = &menubar {
+        if let Some(tx) = running.take_shutdown_sender() {
+            handle.set_shutdown_sender(tx);
+        }
+        handle.set_info(MenubarInfo {
+            address: format!("{}:{}", display_host, running.addr.port()),
+            url: format!("http://{}:{}{}", display_host, running.addr.port(), prefix),
+        });
+    }
+
+    // "Stop server" fires the same sender Ctrl-C would: both end this select.
+    match &menubar {
+        Some(handle) => {
+            tokio::select! {
+                () = wait_for_shutdown_signal() => {}
+                () = handle.stopped() => {}
+            }
+        }
+        None => wait_for_shutdown_signal().await,
+    }
     tracing::info!("shutting down openidea-server web mode");
+    if let Some(handle) = &menubar {
+        handle.trigger_shutdown();
+    }
     running.shutdown().await;
     0
 }
