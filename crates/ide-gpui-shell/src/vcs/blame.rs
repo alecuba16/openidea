@@ -290,7 +290,7 @@ pub async fn save_next_staged_text(
     Ok(())
 }
 
-async fn load_staged_text(host: &Arc<ide_host::Host>, path: &Path) -> IdeResult<Option<ide_vcs::StagedText>> {
+pub async fn load_staged_text(host: &Arc<ide_host::Host>, path: &Path) -> IdeResult<Option<ide_vcs::StagedText>> {
     let inner = host.clone();
     let path = path.to_owned();
     host.runtime
@@ -478,11 +478,105 @@ pub fn hunks_at_row(hunks: &[EditorHunk], row: u32, to_row: u32) -> Vec<EditorHu
 // The show-diff-for-lines popup (HunkPopup.tsx's diff body, shell edition)
 // ---------------------------------------------------------------------------
 
-/// The popup's data: the hunk's HEAD text against its current text.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The popup's data: the hunk's HEAD text against its current text, plus
+/// the HunkPopup's own frame (HunkPopup.tsx): the hunk the popup hangs on
+/// (its staging half decides which versions show and what rollback and
+/// copy target) and its position in the file's hunk list (the counter).
+#[derive(Clone, Debug, PartialEq)]
 pub struct LineDiffPopupData {
     pub old_text: String,
     pub new_text: String,
+    /// The popup's hunk, gutter.ts's EditorHunk with its optional staging
+    /// state (HunkPopup's `stage`).
+    pub hunk: EditorHunk,
+    /// The hunk's 0-based index in the file's hunk list and the list's
+    /// length (HunkPopup's `index` over `editorHunks(view.state)`); the
+    /// counter shows only when the hunk is live and the list holds more
+    /// than one.
+    pub hunk_index: Option<usize>,
+    pub hunk_total: usize,
+}
+
+impl LineDiffPopupData {
+    /// HunkPopup.tsx:172: the text the Copy Original Text button copies.
+    /// An unstaged hunk's original is the INDEX text (editing an unstaged
+    /// hunk edits the staged version); a staged or plain hunk's original
+    /// is the HEAD text.
+    pub fn popup_original(&self) -> &str {
+        match self.hunk.staging.as_ref() {
+            Some(staging) if staging.unstaged => &staging.index_text,
+            _ => &self.old_text,
+        }
+    }
+
+    /// HunkPopup.tsx:174: `!view.state.readOnly && (!stage || (stage.unstaged
+    /// && canStageEdit))` - the pane's read-only gate is the caller's
+    /// (the shell passes `read_only`); the pure part here is the staging
+    /// rule: a plain hunk always rolls back, a staged-only hunk never
+    /// (rollback would lose the staged state), an unstaged hunk rolls
+    /// back when it is still editable (`editable`, the shell's fresh +
+    /// staging-area gate).
+    pub fn can_rollback(&self, read_only: bool, editable: bool) -> bool {
+        if read_only {
+            return false;
+        }
+        match self.hunk.staging.as_ref() {
+            None => true,
+            Some(staging) => staging.unstaged && editable,
+        }
+    }
+
+    /// gutter.ts rollbackHunks: the text a rollback splices over the
+    /// hunk's current rows (`staging?.indexText ?? oldText`, the working
+    /// copy's range replaced with it).
+    pub fn rollback_text(&self) -> &str {
+        match self.hunk.staging.as_ref() {
+            Some(staging) => &staging.index_text,
+            None => &self.old_text,
+        }
+    }
+
+    /// HunkPopup.tsx:274: which version sections show. A staged hunk
+    /// shows its HEAD text (the `versions` block's HEAD arm), an unstaged
+    /// hunk shows the staged (index) text (the Staged (index) arm); a
+    /// hunk with neither flag shows nothing here (the plain body
+    /// already carries the HEAD text).
+    pub fn versions(&self) -> Vec<(&'static str, &str)> {
+        let Some(staging) = self.hunk.staging.as_ref() else { return Vec::new() };
+        let mut versions = Vec::new();
+        if staging.staged && !self.old_text.is_empty() {
+            versions.push(("HEAD", self.old_text.as_str()));
+        }
+        if staging.unstaged && !staging.index_text.is_empty() {
+            versions.push(("Staged (index)", staging.index_text.as_str()));
+        }
+        versions
+    }
+
+    /// stagingTitle (gutter.ts:90) when the hunk carries staging state,
+    /// else HunkPopup's KIND_TITLE keys (HunkPopup.tsx:124).
+    pub fn title_key(&self) -> &'static str {
+        match self.hunk.staging.as_ref() {
+            Some(staging) if staging.staged && staging.unstaged => "Staged and unstaged changes",
+            Some(staging) if staging.staged => "Staged changes",
+            Some(_) => "Unstaged changes",
+            None => match self.hunk.kind {
+                ide_vcs::HunkKind::Added => "Added lines",
+                ide_vcs::HunkKind::Modified => "Modified lines",
+                ide_vcs::HunkKind::Deleted => "Deleted lines",
+            },
+        }
+    }
+}
+
+/// HunkPopup's counter source: the hunk's 0-based index over the live
+/// list (the TS matches `start` and `oldStart`, which the shell's
+/// EditorHunk expresses as start + old_text) and the list's length.
+/// -1 when the hunk is no longer live (the TS's findIndex miss).
+pub fn hunk_counter(hunks: &[EditorHunk], hunk: &EditorHunk) -> (Option<usize>, usize) {
+    let index =
+        hunks.iter().position(|h| h.start == hunk.start && h.lines == hunk.lines && h.old_text == hunk.old_text);
+    (index, hunks.len())
 }
 
 /// The popup's rows (old then new, +/- prefixes), HunkPopup's diff body.
@@ -509,10 +603,117 @@ mod tests {
 
     #[test]
     fn line_diff_rows_prefix_old_and_new() {
-        let data = LineDiffPopupData { old_text: "a\nb\n".to_owned(), new_text: "a\nc\n".to_owned() };
+        let data = LineDiffPopupData {
+            old_text: "a\nb\n".to_owned(),
+            new_text: "a\nc\n".to_owned(),
+            hunk: hunk(HunkKind::Added, 2, 3, ""),
+            hunk_index: None,
+            hunk_total: 1,
+        };
         let rows = line_diff_rows(&data);
         let rendered: Vec<String> = rows.into_iter().map(|(sign, text)| format!("{sign}{text}")).collect();
         assert_eq!(rendered, ["-a", "-b", "+a", "+c"]);
+    }
+
+    fn staged_hunk(staged: bool, unstaged: bool, old_text: &str, index_text: &str) -> EditorHunk {
+        EditorHunk {
+            kind: HunkKind::Modified,
+            start: 1,
+            lines: 2,
+            old_text: old_text.to_owned(),
+            staging: Some(StagingState {
+                index_version: "v1".to_owned(),
+                index_start: 1,
+                index_lines: 2,
+                index_text: index_text.to_owned(),
+                staged,
+                unstaged,
+            }),
+        }
+    }
+
+    fn popup_with(hunk: EditorHunk) -> LineDiffPopupData {
+        LineDiffPopupData {
+            old_text: hunk.old_text.clone(),
+            new_text: String::new(),
+            hunk,
+            hunk_index: None,
+            hunk_total: 1,
+        }
+    }
+
+    #[test]
+    fn popup_original_targets_index_for_unstaged_and_head_otherwise() {
+        // HunkPopup.tsx:172: stage?.unstaged ? stage.indexText : hunk.oldText.
+        let unstaged = popup_with(staged_hunk(false, true, "head text", "index text"));
+        assert_eq!(unstaged.popup_original(), "index text");
+        let staged = popup_with(staged_hunk(true, false, "head text", "index text"));
+        assert_eq!(staged.popup_original(), "head text");
+        let plain = popup_with(hunk(HunkKind::Modified, 1, 2, "head text"));
+        assert_eq!(plain.popup_original(), "head text");
+    }
+
+    #[test]
+    fn rollback_eligibility_follows_readonly_and_staging() {
+        // HunkPopup.tsx:174: canRollback = !readOnly && (!stage || (stage.unstaged && canStageEdit)).
+        let plain = popup_with(hunk(HunkKind::Added, 1, 1, ""));
+        assert!(plain.can_rollback(false, false));
+        assert!(!plain.can_rollback(true, false));
+        let staged_only = popup_with(staged_hunk(true, false, "", ""));
+        assert!(!staged_only.can_rollback(false, true));
+        let unstaged = popup_with(staged_hunk(false, true, "", ""));
+        assert!(unstaged.can_rollback(false, true));
+        assert!(!unstaged.can_rollback(false, false));
+        assert!(!unstaged.can_rollback(true, true));
+    }
+
+    #[test]
+    fn rollback_text_takes_index_text_for_staging_hunks() {
+        // gutter.ts rollbackHunks: staging?.indexText ?? oldText.
+        let unstaged = popup_with(staged_hunk(false, true, "head", "index"));
+        assert_eq!(unstaged.rollback_text(), "index");
+        let plain = popup_with(hunk(HunkKind::Deleted, 1, 0, "head"));
+        assert_eq!(plain.rollback_text(), "head");
+    }
+
+    #[test]
+    fn versions_show_head_for_staged_and_index_for_unstaged() {
+        // HunkPopup.tsx:274-287: the versions block's two arms.
+        let staged = popup_with(staged_hunk(true, false, "head text", "index text"));
+        assert_eq!(staged.versions(), vec![("HEAD", "head text")]);
+        let unstaged = popup_with(staged_hunk(false, true, "head text", "index text"));
+        assert_eq!(unstaged.versions(), vec![("Staged (index)", "index text")]);
+        let both = popup_with(staged_hunk(true, true, "head text", "index text"));
+        assert_eq!(both.versions(), vec![("HEAD", "head text"), ("Staged (index)", "index text")]);
+        let plain = popup_with(hunk(HunkKind::Added, 1, 1, "head text"));
+        assert!(plain.versions().is_empty());
+        // Empty texts hide their section (the TS's && guards).
+        let empty = popup_with(staged_hunk(true, false, "", "index text"));
+        assert!(empty.versions().is_empty());
+    }
+
+    #[test]
+    fn title_key_picks_staging_title_or_kind_title() {
+        assert_eq!(popup_with(staged_hunk(true, true, "", "")).title_key(), "Staged and unstaged changes");
+        assert_eq!(popup_with(staged_hunk(true, false, "", "")).title_key(), "Staged changes");
+        assert_eq!(popup_with(staged_hunk(false, true, "", "")).title_key(), "Unstaged changes");
+        assert_eq!(popup_with(hunk(HunkKind::Added, 1, 1, "")).title_key(), "Added lines");
+        assert_eq!(popup_with(hunk(HunkKind::Modified, 1, 1, "")).title_key(), "Modified lines");
+        assert_eq!(popup_with(hunk(HunkKind::Deleted, 1, 0, "")).title_key(), "Deleted lines");
+    }
+
+    #[test]
+    fn hunk_counter_finds_position_and_misses_stale_hunks() {
+        let hunks = vec![
+            hunk(HunkKind::Added, 1, 1, "a"),
+            hunk(HunkKind::Modified, 4, 2, "b"),
+            hunk(HunkKind::Deleted, 8, 0, "c"),
+        ];
+        let (index, total) = hunk_counter(&hunks, &hunks[1]);
+        assert_eq!((index, total), (Some(1), 3));
+        // A hunk that moved under the popup: findIndex's -1.
+        let stale = hunk(HunkKind::Modified, 4, 2, "moved");
+        assert_eq!(hunk_counter(&hunks, &stale), (None, 3));
     }
 
     #[test]
