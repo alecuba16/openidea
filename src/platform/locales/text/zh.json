@@ -6422,7 +6422,6 @@
   "Download from {server}": "从 {server} 下载",
   "Sync with Deployed to {server}…": "与 {server} 上已部署的同步…",
   "Sync with Deployed to Default Server": "与默认服务器上已部署的同步",
-  "Deployment Dialogs": "部署对话框",
   "Compare local files with the default deployment server and synchronize them": "将本地文件与默认部署服务器比较并同步",
   "Upload the selected files and folders to the default deployment server": "将选定的文件和文件夹上传到默认部署服务器",
   "Upload to…": "上传到…",

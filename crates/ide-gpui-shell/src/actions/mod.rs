@@ -7255,22 +7255,6 @@ fn install_app_chrome(cx: &App) {
     register(cx, hidden_spec("deployment.syncWithLocal", "Sync with Local…"));
     register(cx, hidden_spec("deployment.uploadFolder", "Upload Folder…"));
     register(cx, hidden_spec("deployment.downloadRemoteInto", "Download Remote Files Into Folder"));
-    // deployment.dialogs (index.ts:86, overlay): the TS mounts its
-    // SecretDialog + SyncDialog host component. The shell mounts each
-    // dialog itself (deploy_open_sync_dialog, the deployment secret
-    // prompt), no host component exists to toggle — registered inert,
-    // the gap stated here.
-    register(
-        cx,
-        ActionSpec {
-            id: "deployment.dialogs".into(),
-            title: "Deployment Dialogs".into(),
-            category: Some("Deployment".into()),
-            hidden: true,
-            run: Some(Box::new(|_| {})),
-            ..Default::default()
-        },
-    );
 
     // github.* (github/index.ts:147-177): the port's GitHub surface is
     // the Pull Requests pane; no gist/share/actions surfaces.
