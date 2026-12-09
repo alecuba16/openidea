@@ -159,6 +159,18 @@ pub fn hierarchy_slot() -> StripeSlot {
     StripeSlot { id: "hierarchy", label: "Hierarchy" }
 }
 
+/// The right stripe's Documentation slot (editor/lsp/index.ts:172-182's
+/// "documentation" tool window, anchor right, order 90, secondary).
+pub fn documentation_slot() -> StripeSlot {
+    StripeSlot { id: "documentation", label: "Documentation" }
+}
+
+/// The bottom stripe's Database Output slot (database/index.ts:77-86's
+/// "databaseOutput" tool window, anchor bottom, order 9).
+pub fn database_output_slot() -> StripeSlot {
+    StripeSlot { id: "databaseOutput", label: "Database Output" }
+}
+
 /// Whether `slot` is the active tool window. The Project island is docked
 /// permanently in the spike, so it is active by construction; the Agents
 /// window reports the shell's right-slot state instead.
@@ -194,6 +206,8 @@ pub fn slot_by_id(id: &str) -> Option<StripeSlot> {
         "graphql" => Some(graphql_slot()),
         "httpClient" => Some(http_client_slot()),
         "hierarchy" => Some(hierarchy_slot()),
+        "documentation" => Some(documentation_slot()),
+        "databaseOutput" => Some(database_output_slot()),
         _ => None,
     }
 }
@@ -652,6 +666,8 @@ pub fn right_stripe_with_plots_sbt_remote(
     on_plots_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
     hierarchy_active: bool,
     on_hierarchy_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    documentation_active: bool,
+    on_documentation_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     div()
         .id("right-stripe")
@@ -691,7 +707,22 @@ pub fn right_stripe_with_plots_sbt_remote(
             on_endpoints_activate,
         ))
         .child(stripe_slot_button(plots_slot(), theme.clone(), focus, plots_active, None, on_plots_activate))
-        .child(stripe_slot_button(hierarchy_slot(), theme, focus, hierarchy_active, None, on_hierarchy_activate))
+        .child(stripe_slot_button(
+            hierarchy_slot(),
+            theme.clone(),
+            focus,
+            hierarchy_active,
+            None,
+            on_hierarchy_activate,
+        ))
+        .child(stripe_slot_button(
+            documentation_slot(),
+            theme,
+            focus,
+            documentation_active,
+            None,
+            on_documentation_activate,
+        ))
         .into_any_element()
 }
 
@@ -762,6 +793,7 @@ pub fn bottom_stripe(
         todo_slot(),
         git_slot(),
         services_slot(),
+        database_output_slot(),
         ports_slot(),
         graphql_slot(),
     ]
@@ -775,6 +807,7 @@ pub fn bottom_stripe(
             "problems" => badges.problems.clone(),
             "todo" => badges.todo.clone(),
             "services" => badges.services.clone(),
+            "databaseOutput" => None,
             "remote.ports" => None,
             "graphql" => None,
             _ => badges.git.clone(),

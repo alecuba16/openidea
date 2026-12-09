@@ -10,6 +10,7 @@ pub mod completion;
 pub mod dependency_versions;
 pub mod diagnostics_render;
 pub mod doc_history;
+pub mod documentation_window;
 pub mod find_strip;
 pub mod folding;
 pub mod goto_definition;

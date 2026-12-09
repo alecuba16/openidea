@@ -135,6 +135,14 @@ struct Shell {
     /// code-insight/index.ts:127), built once in construct_ready; it
     /// mirrors the shared dialog's tree once a hierarchy opens.
     hierarchy_window: Option<Entity<ide_gpui_shell::hierarchy::window::HierarchyToolWindow>>,
+    /// The mounted Documentation tool window pane (right slot,
+    /// editor/lsp/index.ts:172), built once in construct_ready; it docks
+    /// the quick-doc pages F1 collects.
+    documentation_window: Option<Entity<ide_gpui_shell::editor::documentation_window::DocumentationToolWindow>>,
+    /// The mounted Database Output tool window pane (bottom slot,
+    /// database/index.ts:77), built once in construct_ready; the SQL
+    /// client picker over the shell's per-path results.
+    database_output_window: Option<Entity<ide_gpui_shell::database::output_window::DatabaseOutputPane>>,
     /// The definitions chooser, cmd+b with several targets (navigation.ts's
     /// chooser popup); overlay like goto_dialog so it renders above all.
     definition_chooser: Option<Entity<DefinitionChooser>>,
@@ -816,6 +824,10 @@ enum RightWindow {
     /// right, id "hierarchy"): the docked mirror of the shared hierarchy
     /// dialog tree.
     Hierarchy,
+    /// The Documentation tool window (editor/lsp/index.ts:172-182, id
+    /// "documentation", anchor right, secondary): the docked DocView
+    /// host for the quick-doc pages.
+    Documentation,
 }
 
 impl RightWindow {
@@ -833,6 +845,7 @@ impl RightWindow {
             Self::Endpoints => "endpoints",
             Self::Plots => "plots",
             Self::Hierarchy => "hierarchy",
+            Self::Documentation => "documentation",
         }
         .to_string()
     }
@@ -924,6 +937,10 @@ pub(crate) enum BottomWindow {
     /// The Duplicates window (analysis/index.ts:49 id "duplicates",
     /// anchor bottom, order 37).
     Duplicates,
+    /// The Database Output window (database/index.ts:77-86 id
+    /// "databaseOutput", anchor bottom, order 9): the SQL client
+    /// picker plus the Output tab over the shell's per-path results.
+    DatabaseOutput,
 }
 
 /// Which dock an island frames (D1's pane chrome): the Hide and
@@ -954,6 +971,7 @@ impl DockKind {
             Self::Right(RightWindow::Gradle) => "right-gradle",
             Self::Right(RightWindow::Plots) => "right-plots",
             Self::Right(RightWindow::Hierarchy) => "right-hierarchy",
+            Self::Right(RightWindow::Documentation) => "right-documentation",
             Self::Right(RightWindow::Sbt) => "right-sbt",
             Self::Right(RightWindow::RemoteHost) => "right-remotehost",
             Self::Bottom(_) => "bottom",
@@ -987,6 +1005,7 @@ impl BottomWindow {
             Self::Build => "build",
             Self::Inspection => "inspection",
             Self::Duplicates => "duplicates",
+            Self::DatabaseOutput => "databaseOutput",
         }
         .to_string()
     }
@@ -1741,6 +1760,31 @@ impl Shell {
         let hierarchy_window: Entity<ide_gpui_shell::hierarchy::window::HierarchyToolWindow> =
             cx.new(|cx| ide_gpui_shell::hierarchy::window::HierarchyToolWindow::new(window, cx));
         self.hierarchy_window = Some(hierarchy_window);
+        // The Documentation tool window pane (right slot,
+        // editor/lsp/index.ts:172): mounted once, F1 pushes the doc pages
+        // into it while the overlay keeps its own history copy.
+        let documentation_window: Entity<ide_gpui_shell::editor::documentation_window::DocumentationToolWindow> = cx
+            .new(|cx| {
+                ide_gpui_shell::editor::documentation_window::DocumentationToolWindow::new(
+                    std::rc::Rc::new(ide_gpui_shell::editor::doc_history::DocHistory::default()),
+                    window,
+                    cx,
+                )
+            });
+        self.documentation_window = Some(documentation_window);
+        // The Database Output tool window pane (bottom slot,
+        // database/index.ts:77): mounted once, the shell feeds it the
+        // console paths with results as the client set.
+        let database_output_window: Entity<ide_gpui_shell::database::output_window::DatabaseOutputPane> =
+            cx.new(|cx| ide_gpui_shell::database::output_window::DatabaseOutputPane::new(window, cx));
+        cx.subscribe_in(&database_output_window, window, |shell, _, event, window, cx| match event {
+            ide_gpui_shell::database::output_window::DatabaseOutputEvent::OpenClient(path) => {
+                // DatabaseOutput.tsx:88: openFile with focus.
+                shell.open_editor(path.clone(), window, cx);
+            }
+        })
+        .detach();
+        self.database_output_window = Some(database_output_window);
         let find: Entity<FindToolWindow> = cx.new(|cx| FindToolWindow::new(window, cx));
         let vcs: Entity<VcsToolWindow> = cx.new(|cx| VcsToolWindow::new(window, cx));
         cx.subscribe_in(&vcs, window, move |shell, vcs, event, window, cx| match event {
@@ -2674,6 +2718,11 @@ impl Shell {
     /// show+focus, visible but unfocused -> focus, focused -> hide with
     /// the editor refocus.
     fn activate_bottom_window(&mut self, window_id: BottomWindow, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(window_id, BottomWindow::DatabaseOutput) {
+            // The client set refreshes when the window opens
+            // (DatabaseOutput.tsx:30-39 recompute on render).
+            self.sync_database_output_clients(cx);
+        }
         match self.bottom_window {
             Some(current) if current == window_id => {
                 if self.bottom_window_focused(window_id, window, cx) {
@@ -2686,6 +2735,16 @@ impl Shell {
             _ => self.show_bottom_window(window_id, window, cx),
         }
         cx.notify();
+    }
+
+    /// The Database Output pane's client set: the console paths with
+    /// results models (DatabaseOutput.tsx:30-39 `clients`), the map's
+    /// key order stands in for recency.
+    fn sync_database_output_clients(&mut self, cx: &mut Context<Self>) {
+        let clients: Vec<std::path::PathBuf> = self.database_results.keys().cloned().collect();
+        if let Some(pane) = self.database_output_window.as_ref() {
+            pane.update(cx, |pane, cx| pane.set_clients(clients, cx));
+        }
     }
 
     /// Whether the dock's pane subtree holds focus: the pane root or any of
@@ -2729,6 +2788,10 @@ impl Shell {
             BottomWindow::Inspection => inspection.read(cx).focus_handle().contains_focused(window, cx),
             BottomWindow::Duplicates => duplicates.read(cx).focus_handle().contains_focused(window, cx),
             BottomWindow::Usages => shell_usages_focused(self, window, cx),
+            BottomWindow::DatabaseOutput => self
+                .database_output_window
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).focus_handle().contains_focused(window, cx)),
             BottomWindow::Git => history.read(cx).is_focused(window, cx),
             BottomWindow::Debug => debug.read(cx).is_focused(window, cx),
         }
@@ -2781,6 +2844,10 @@ impl Shell {
             BottomWindow::Inspection => inspection.read(cx).focus_handle(),
             BottomWindow::Duplicates => duplicates.read(cx).focus_handle(),
             BottomWindow::Usages => shell_usages_focus_handle(self, cx),
+            BottomWindow::DatabaseOutput => match self.database_output_window.as_ref() {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
             BottomWindow::Git => history.read(cx).focus_handle(),
             BottomWindow::Debug => debug.read(cx).focus_handle(),
         };
@@ -2962,6 +3029,10 @@ impl Shell {
                 Some(pane) => pane.read(cx).focus_handle(),
                 None => return,
             },
+            (RightWindow::Documentation, _) => match self.documentation_window.as_ref() {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
             (RightWindow::Notifications, _) => match self.notifications.as_ref() {
                 Some(pane) => pane.read(cx).focus_handle(),
                 None => return,
@@ -2985,6 +3056,7 @@ impl Shell {
             (RightWindow::Endpoints, _) => return,
             (RightWindow::Plots, _) => return,
             (RightWindow::Hierarchy, _) => return,
+            (RightWindow::Documentation, _) => return,
             (RightWindow::Agents, _) => return,
         };
         let focused = focus.contains_focused(window, cx);
@@ -11564,7 +11636,13 @@ impl Shell {
                 }
                 let mut history = DocHistory::default();
                 if let Some((markup, source)) = entry {
-                    history.push(ide_gpui_shell::editor::doc_history::DocEntry { markup, file: path.clone(), source });
+                    let entry = ide_gpui_shell::editor::doc_history::DocEntry { markup, file: path.clone(), source };
+                    history.push(entry.clone());
+                    // docs.ts:60 showInDocWindow: the same page docks in the
+                    // Documentation tool window (its own history copy).
+                    if let Some(pane) = shell.documentation_window.as_ref() {
+                        pane.update(cx, |pane, cx| pane.push(entry, cx));
+                    }
                 }
                 let history = std::rc::Rc::new(history);
                 let overlay = cx.new(|cx| DocViewOverlay::new(history, window, cx));
@@ -22676,6 +22754,11 @@ impl Render for Shell {
                             .as_ref()
                             .map(|pane| pane.clone().into_any_element())
                             .unwrap_or_else(|| div().into_any_element()),
+                        RightWindow::Documentation => self
+                            .documentation_window
+                            .as_ref()
+                            .map(|pane| pane.clone().into_any_element())
+                            .unwrap_or_else(|| div().into_any_element()),
                     };
                     self.island_docked(
                         Some(
@@ -22689,6 +22772,7 @@ impl Render for Shell {
                                 RightWindow::Endpoints => "Endpoints",
                                 RightWindow::Plots => "Plots",
                                 RightWindow::Hierarchy => "Hierarchy",
+                                RightWindow::Documentation => "Documentation",
                             }
                             .into(),
                         ),
@@ -22804,6 +22888,15 @@ impl Render for Shell {
                                 });
                             }
                         },
+                        self.right_window == Some(RightWindow::Documentation),
+                        {
+                            let shell = cx.entity();
+                            move |window, cx| {
+                                shell.update(cx, |shell, cx| {
+                                    shell.activate_right_window_on(RightWindow::Documentation, window, cx)
+                                });
+                            }
+                        },
                     ));
                 // The bottom dock is one slot: at most one window shows
                 // (visible[slot] = id, store.ts:573-598), None while hidden.
@@ -22826,6 +22919,10 @@ impl Render for Shell {
                         BottomWindow::Inspection => inspection.clone().into_any_element(),
                         BottomWindow::Duplicates => duplicates.clone().into_any_element(),
                         BottomWindow::Usages => shell_usages_element(self, cx),
+                        BottomWindow::DatabaseOutput => match self.database_output_window.as_ref() {
+                            Some(pane) => pane.clone().into_any_element(),
+                            None => div().into_any_element(),
+                        },
                         BottomWindow::Git => self.git_window_element(vcs.clone(), history.clone(), compare.clone(), cx),
                         BottomWindow::Debug => debug.clone().into_any_element(),
                     };
@@ -22867,6 +22964,7 @@ impl Render for Shell {
                             BottomWindow::PythonPackages => Some("pythonPackages"),
                             BottomWindow::Inspection => Some("inspection"),
                             BottomWindow::Duplicates => Some("duplicates"),
+                            BottomWindow::DatabaseOutput => Some("databaseOutput"),
                             BottomWindow::Git => Some("git"),
                             _ => None,
                         }),
@@ -22888,6 +22986,7 @@ impl Render for Shell {
                                     "pythonPackages" => BottomWindow::PythonPackages,
                                     "inspection" => BottomWindow::Inspection,
                                     "duplicates" => BottomWindow::Duplicates,
+                                    "databaseOutput" => BottomWindow::DatabaseOutput,
                                     _ => BottomWindow::Git,
                                 };
                                 shell.update(cx, |shell, cx| shell.activate_bottom_window(target, window, cx));
@@ -24345,6 +24444,8 @@ fn main() {
             usages: None,
             hierarchy_dialog: None,
             hierarchy_window: None,
+            documentation_window: None,
+            database_output_window: None,
                         definition_chooser: None,
                         highlighting_level_menu: None,
                         settings_window: None,
@@ -25314,6 +25415,8 @@ mod tests {
             usages: None,
             hierarchy_dialog: None,
             hierarchy_window: None,
+            documentation_window: None,
+            database_output_window: None,
             definition_chooser: None,
             highlighting_level_menu: None,
             settings_window: None,

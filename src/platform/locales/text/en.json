@@ -8569,5 +8569,6 @@
   "MCP Servers…": "MCP Servers…",
   "Add Context": "Add Context",
   "Hierarchy": "Hierarchy",
-  "Use Call Hierarchy (⌃⌥H) or Type Hierarchy (⌃H) on a symbol to see its hierarchy here": "Use Call Hierarchy (⌃⌥H) or Type Hierarchy (⌃H) on a symbol to see its hierarchy here"
+  "Use Call Hierarchy (⌃⌥H) or Type Hierarchy (⌃H) on a symbol to see its hierarchy here": "Use Call Hierarchy (⌃⌥H) or Type Hierarchy (⌃H) on a symbol to see its hierarchy here",
+  "No documentation": "No documentation"
 }
