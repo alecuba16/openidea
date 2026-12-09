@@ -100,6 +100,9 @@ pub struct HomeModel {
     pub draft: ComposerDraft,
     /// `agent_refresh_models`'s latest catalog for the provider.
     pub models_refreshing: bool,
+    /// The catalog fetch's error line (`agent_refresh_models`'s Err side,
+    /// ModelRefreshFooter's `error`).
+    pub model_catalog_error: Option<String>,
     /// The probe's error line (HomeEditor.tsx:415 `probe?.error`).
     pub probe_error: Option<String>,
     /// The create call's state.
@@ -296,6 +299,9 @@ pub struct HomePane {
     /// Select), the popup entity plus its anchor point.
     agent_menu: Option<Entity<PopupMenu>>,
     agent_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The ModelPicker popup (ConfigPickers.tsx:552), its anchor point.
+    model_menu: Option<Entity<PopupMenu>>,
+    model_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// The open session picker (SessionPicker's Popup; one at a time), its
     /// family and anchor point.
     picker: Option<Entity<PopupMenu>>,
@@ -353,6 +359,8 @@ impl HomePane {
             _create: None,
             agent_menu: None,
             agent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            model_menu: None,
+            model_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             picker: None,
             picker_family: None,
             picker_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
@@ -436,9 +444,7 @@ impl HomePane {
                 .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
             this.update(cx, |pane, cx| {
                 pane.model.models_refreshing = false;
-                if let Err(e) = result {
-                    pane.model.error = Some(e.to_string());
-                }
+                pane.model.model_catalog_error = result.err().map(|e| e.to_string());
                 cx.notify();
             })
             .ok();
@@ -1278,6 +1284,36 @@ impl HomePane {
             .into_any_element()
     }
 
+    /// The model chip (ModelPicker's primary chip, ConfigPickers.tsx:588:
+    /// the picked model's name, or Default) opening the models popup.
+    fn render_model_chip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let name = self.model_name(&tx).unwrap_or_else(|| tx.tx("Default", &[]));
+        div()
+            .id("home-model")
+            .role(Role::Button)
+            .tab_index(0)
+            .aria_label(tx.tx("Model", &[]).to_string())
+            .flex()
+            .items_center()
+            .h(px(24.0))
+            .px(px(IslandsTheme::SPACING.two))
+            .rounded(px(IslandsTheme::RADIUS.control))
+            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+            .on_click(cx.listener(|pane, e: &ClickEvent, window, cx| {
+                pane.open_model_menu(gpui_kit::Point { x: e.position().x, y: e.position().y }, window, cx);
+            }))
+            .child(
+                Label::new(name)
+                    .text_size(px(typography.fs_small))
+                    .font_family(typography.font_ui)
+                    .text_color(theme.ink_secondary()),
+            )
+            .into_any_element()
+    }
+
     /// The model / effort chips (ConfigPickers.tsx:430-500): each option's
     /// picked value; clicking cycles (nextValue, composerModel.ts:704 —
     /// registration asks give them action ids later).
@@ -1338,6 +1374,201 @@ impl HomePane {
             None => option.values[0].value.clone(),
         };
         self.set_option(id, &next, cx);
+    }
+
+    /// `settingName`, ConfigPickers.tsx:521.
+    fn setting_name(option: &ide_agent::AgentConfigOption) -> &str {
+        if option.category.as_deref() == Some("thought_level") {
+            "Effort Level"
+        } else if matches!(option.id.as_str(), "context" | "context_tier" | "contextTier") {
+            "Context Size"
+        } else {
+            option.name.as_str()
+        }
+    }
+
+    /// `settingsSummary`, ConfigPickers.tsx:533: the settings chip's one-line
+    /// digest (`Name: value · Name`), inactive switches skipped when more
+    /// than one setting exists.
+    fn settings_summary(&self, options: &[ide_agent::AgentConfigOption], tx: &i18n::TextCatalogs) -> Option<String> {
+        let mut parts = Vec::new();
+        for option in options {
+            let current = option
+                .current
+                .as_deref()
+                .and_then(|c| option.values.iter().find(|v| v.value == c))
+                .or_else(|| option.values.first());
+            let label = current.map(|v| v.name.clone()).unwrap_or_else(|| tx.tx("Default", &[]));
+            let on_value = option.values.iter().find(|v| matches!(v.value.as_str(), "on" | "true" | "On" | "True"));
+            let off_value =
+                option.values.iter().find(|v| matches!(v.value.as_str(), "off" | "false" | "Off" | "False"));
+            if let (Some(on), Some(_)) = (on_value, off_value) {
+                let is_on = current.is_some_and(|c| std::ptr::eq(c, on));
+                if !is_on && options.len() > 1 {
+                    continue;
+                }
+                parts.push(if is_on {
+                    tx.tx(&option.name, &[])
+                } else {
+                    format!("{}: {}", tx.tx(&option.name, &[]), label)
+                });
+                continue;
+            }
+            parts.push(match option.category.as_deref() {
+                Some("thought_level") | Some("context_tier") => label,
+                _ => format!("{}: {}", tx.tx(&option.name, &[]), label),
+            });
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        Some(parts.join(" \u{b7} "))
+    }
+
+    /// The model chip's label (ModelPicker's `modelName`, ConfigPickers.tsx
+    /// :571): the picked value's name, `{model} (unavailable)` when a
+    /// refresh exists but the value is gone, else `Default`.
+    fn model_name(&self, tx: &i18n::TextCatalogs) -> Option<String> {
+        let option = self.model.model_option()?;
+        let picked = self
+            .model
+            .config
+            .iter()
+            .find(|(k, _)| k == &option.id)
+            .map(|(_, v)| v.clone())
+            .or_else(|| option.current.clone());
+        let selected = picked.as_deref().and_then(|v| option.values.iter().find(|c| c.value == v));
+        match (selected, picked) {
+            (Some(v), _) => Some(v.name.clone()),
+            (None, Some(picked)) => Some(tx.tx("{model} (unavailable)", &[("model", picked.as_str())])),
+            (None, None) => Some(tx.tx("Default", &[])),
+        }
+    }
+
+    /// The ModelPicker popup (ConfigPickers.tsx:552): the model rows, the
+    /// settings digest, the refresh footer. PopupMenu rows are fixed at
+    /// build: the settings digest is one row (TS keeps a per-setting
+    /// SelectListbox, ModelSettings :703), and the usage-limits footer is
+    /// absent because the Limits event rides the Agents pane's subscription
+    /// (model.rs's apply comment), not this pane's data.
+    pub fn open_model_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model_menu.is_some() {
+            self.model_menu = None;
+            cx.notify();
+            return;
+        }
+        let Some(option) = self.model.model_option() else { return };
+        let tx = i18n::text_catalogs(cx);
+        let weak = std::rc::Rc::new(cx.entity().downgrade());
+        let mut rows: Vec<PopupMenuItem> = Vec::new();
+        let picked = self
+            .model
+            .config
+            .iter()
+            .find(|(k, _)| k == &option.id)
+            .map(|(_, v)| v.clone())
+            .or_else(|| option.current.clone());
+        let selected = picked.as_deref().and_then(|v| option.values.iter().find(|c| c.value == v));
+        if picked.is_some() && selected.is_none() {
+            // `unavailable`, ConfigPickers.tsx:570: the catalog no longer
+            // names the picked model.
+            rows.push(PopupMenuItem::label(tx.tx("Choose another model before starting.", &[])));
+        }
+        if !option.values.is_empty() {
+            for value in &option.values {
+                let id = option.id.clone();
+                let value_id = value.value.clone();
+                let weak_row = weak.clone();
+                rows.push(
+                    PopupMenuItem::new(value.name.clone())
+                        .checked(selected.is_some_and(|s| s.value == value.value))
+                        .on_click(move |_, _window, cx: &mut App| {
+                            weak_row
+                                .update(cx, |pane, cx| {
+                                    pane.model_menu = None;
+                                    pane.set_option(&id, &value_id, cx);
+                                })
+                                .ok();
+                        }),
+                );
+            }
+        } else if self.model.models_refreshing {
+            rows.push(PopupMenuItem::label(tx.tx("Loading models\u{2026}", &[])));
+        } else {
+            rows.push(PopupMenuItem::label(tx.tx("No models reported by this agent.", &[])));
+        }
+        // The settings digest row (ModelPicker's settings chip,
+        // ConfigPickers.tsx:585: one row here where TS keeps a per-setting
+        // SelectListbox, ModelSettings :703; a click cycles the value).
+        let settings: Vec<ide_agent::AgentConfigOption> =
+            self.model.config_options().into_iter().filter(|o| o.id != option.id && !o.values.is_empty()).collect();
+        if let Some(summary) = self.settings_summary(&settings, &tx) {
+            rows.push(PopupMenuItem::separator());
+            rows.push(PopupMenuItem::label(tx.tx("Model settings: {summary}", &[("summary", &summary)])));
+            for setting in &settings {
+                let label = format!("{}: {}", tx.tx(Self::setting_name(setting), &[]), {
+                    let current = setting
+                        .current
+                        .as_deref()
+                        .and_then(|c| setting.values.iter().find(|v| v.value == c))
+                        .or_else(|| setting.values.first());
+                    current.map(|v| v.name.clone()).unwrap_or_default()
+                });
+                let id = setting.id.clone();
+                let weak_row = weak.clone();
+                rows.push(PopupMenuItem::new(label).on_click(move |_, _window, cx: &mut App| {
+                    // cycle_option's shape, ModelSettings' onChoose.
+                    weak_row
+                        .update(cx, |pane, cx| {
+                            pane.model_menu = None;
+                            pane.cycle_option(&id, cx);
+                        })
+                        .ok();
+                }));
+            }
+        }
+        // The refresh footer (ModelRefreshFooter, ConfigPickers.tsx:798).
+        rows.push(PopupMenuItem::separator());
+        if let Some(error) = self.model.model_catalog_error.as_deref() {
+            rows.push(PopupMenuItem::label(tx.tx("Could not refresh models: {detail}", &[("detail", error)])));
+        }
+        let refreshing = self.model.models_refreshing;
+        let weak_refresh = weak.clone();
+        rows.push(
+            PopupMenuItem::new(tx.tx(if refreshing { "Refreshing\u{2026}" } else { "Refresh models" }, &[]))
+                .disabled(refreshing)
+                .on_click(move |_, _window, cx: &mut App| {
+                    weak_refresh
+                        .update(cx, |pane, cx| {
+                            pane.model_menu = None;
+                            pane.refresh_models(cx);
+                        })
+                        .ok();
+                }),
+        );
+        // isLongModelList, ConfigPickers.tsx:25: a long list scrolls
+        // (TS's searchable SelectListbox keeps its own filter field).
+        let long_list = option.values.len() > 8 || option.values.iter().any(|v| v.value.contains('/'));
+        let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            for row in rows {
+                menu = menu.item(row);
+            }
+            menu.scrollable(long_list).max_h(gpui_kit::px(320.))
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.model_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.model_menu = Some(menu);
+        self.model_menu_at = position;
+        cx.notify();
     }
 
     /// The context meter (ContextMeter.tsx:55): the usage share and its
@@ -1767,7 +1998,9 @@ impl Render for HomePane {
         let options = self.model.config_options();
         let mut chips = vec![self.render_provider(cx)];
         for (idx, option) in options.iter().enumerate() {
-            if matches!(option.category.as_deref(), Some("model") | Some("thought_level") | Some("mode")) {
+            if option.category.as_deref() == Some("model") {
+                chips.push(self.render_model_chip(cx));
+            } else if matches!(option.category.as_deref(), Some("thought_level") | Some("mode")) {
                 chips.push(self.render_option_chip(option, idx, cx));
             }
         }
@@ -1828,6 +2061,10 @@ impl Render for HomePane {
             .when_some(self.agent_menu.clone(), |el, menu| {
                 let at = self.agent_menu_at;
                 el.child(div().id("home-agent-menu").absolute().top(at.y).left(at.x).child(menu))
+            })
+            .when_some(self.model_menu.clone(), |el, menu| {
+                let at = self.model_menu_at;
+                el.child(div().id("home-model-menu").absolute().top(at.y).left(at.x).child(menu))
             })
             .when_some(self.picker.clone(), |el, menu| {
                 let at = self.picker_at;
