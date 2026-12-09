@@ -360,6 +360,8 @@ struct Shell {
     service_import_kind: Option<String>,
     /// NavBarPopup.tsx's popup (navigate.navigationBar).
     nav_bar_popup: Option<Entity<ide_gpui_shell::overlays::nav_bar::NavBarPopup>>,
+    /// The Select In popup (navigate.selectIn, actions.ts:135).
+    select_in_popup: Option<Entity<ide_gpui_shell::overlays::select_in::SelectInPopup>>,
     /// The log paths filter (PathFilterDialog.tsx LogPathsEditor), one
     /// path per line into LogFilters.
     path_filter_dialog: Option<Entity<ide_gpui_shell::overlays::path_filter::PathFilterDialog>>,
@@ -4948,6 +4950,118 @@ impl Shell {
         popup.update(cx, |popup, cx| popup.load(cx));
         self.nav_bar_popup = Some(popup);
         cx.notify();
+    }
+
+    /// The Select In popup (navigate.selectIn, actions.ts:135): the
+    /// chooser of the places that can show the active editor's file
+    /// (the tree selection when no editor file is open, selectInTargets'
+    /// `path ?? activePath()`). Without any target the TS run returns
+    /// false; the port surfaces the same nothing as an info notice.
+    fn open_select_in_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::select_in::{SelectInEvent, SelectInPopup};
+        if self.select_in_popup.is_some() {
+            return;
+        }
+        let path = if let Some(pane) = self.ready_editor() {
+            Some(pane.read(cx).path().to_path_buf())
+        } else if let ShellState::Ready { tree, .. } = &self.state {
+            tree.read(cx).selected().map(Path::to_path_buf)
+        } else {
+            None
+        };
+        let Some(path) = path else {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Info,
+                &i18n::text_catalogs(cx).tx("No file to select in", &[]),
+                None,
+            );
+            self.refresh_notifications(cx);
+            return;
+        };
+        let ShellState::Ready { tree, .. } = &self.state else { return };
+        let tree = tree.clone();
+        // The engine panes ride the same list only when available
+        // (actions.ts:141 `mode !== "unity" || unity`).
+        let (unity, unreal) = (tree.read(cx).unity, tree.read(cx).unreal);
+        let mut mode_list = Vec::new();
+        if unity {
+            mode_list.push(ide_gpui_shell::tree::ViewMode::Unity);
+        }
+        if unreal {
+            mode_list.push(ide_gpui_shell::tree::ViewMode::Unreal);
+        }
+        mode_list.extend([
+            ide_gpui_shell::tree::ViewMode::Project,
+            ide_gpui_shell::tree::ViewMode::ProjectFiles,
+            ide_gpui_shell::tree::ViewMode::OpenFiles,
+            ide_gpui_shell::tree::ViewMode::ChangedFiles,
+            ide_gpui_shell::tree::ViewMode::Scratches,
+        ]);
+        // modeShows is read once up front: the closure below cannot hold
+        // the Context borrow.
+        let modes = mode_list
+            .into_iter()
+            .map(|mode| {
+                let shows = tree.read(cx).mode_shows(&mode, &path);
+                (mode, shows)
+            })
+            .collect::<Vec<_>>();
+        let mode_list = modes.iter().map(|(mode, _)| mode.clone()).collect::<Vec<_>>();
+        let popup = cx.new(|cx| {
+            SelectInPopup::new(
+                path,
+                mode_list,
+                |mode, _path| modes.iter().find(|(probe, _)| probe == mode).map(|(_, shows)| *shows).unwrap_or(false),
+                cx,
+            )
+        });
+        cx.subscribe_in(&popup, window, |shell, popup, event, window, cx| match event {
+            SelectInEvent::Run(target) => {
+                shell.select_in_popup = None;
+                let path = popup.read(cx).path().to_path_buf();
+                shell.run_select_in_target(target.clone(), &path, window, cx);
+                cx.notify();
+            }
+            SelectInEvent::Closed => {
+                shell.select_in_popup = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        self.select_in_popup = Some(popup);
+        cx.notify();
+    }
+
+    /// One Select In row's run (actions.ts:141-170): a mode pick switches
+    /// the pane then reveals (setViewMode + selectInProjectView), Reveal
+    /// in Finder opens the OS file manager, Terminal activates the pane
+    /// (no per-directory spawn in the port, the honest form of
+    /// terminal.openAt).
+    fn run_select_in_target(
+        &mut self,
+        target: ide_gpui_shell::overlays::select_in::SelectInTarget,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::overlays::select_in::SelectInTarget;
+        match target {
+            SelectInTarget::ProjectView(mode) => {
+                let ShellState::Ready { tree, .. } = &self.state else { return };
+                let tree = tree.clone();
+                // selectInProjectView's auto-switch: a scratch shows in its
+                // own pane, everything else in the plain project pane.
+                let mode = mode.unwrap_or(ide_gpui_shell::tree::ViewMode::Project);
+                tree.update(cx, |tree, cx| {
+                    tree.set_view_mode(mode.clone(), cx);
+                    tree.select_opened(path.to_path_buf(), cx);
+                });
+            }
+            SelectInTarget::RevealInFileManager => self.reveal_in_file_manager(path, cx),
+            SelectInTarget::Terminal => {
+                self.activate_bottom_window(BottomWindow::Terminal, window, cx);
+            }
+        }
     }
 
     /// The local-changes review (LocalChangesReviewDialog.tsx:95,
@@ -20111,6 +20225,7 @@ impl Shell {
             ),
             A::OpenPasteHistory => self.open_paste_history(window, cx),
             A::OpenNavBarPopup => self.open_nav_bar_popup(window, cx),
+            A::OpenSelectInPopup => self.open_select_in_popup(window, cx),
             A::OpenAddInterpreterDialog => self.open_add_interpreter(window, cx),
             A::OpenInterpreterPathsDialog => self.open_interpreter_paths(window, cx),
             A::OpenPythonSettings => {
@@ -25146,6 +25261,9 @@ impl Render for Shell {
                 self.nav_bar_popup.clone().map(|popup| div().absolute().top_0().left_0().size_full().child(popup)),
             )
             .children(
+                self.select_in_popup.clone().map(|popup| div().absolute().top_0().left_0().size_full().child(popup)),
+            )
+            .children(
                 self.settings_window
                     .clone()
                     .map(|settings| div().absolute().top_0().left_0().size_full().child(settings)),
@@ -26216,6 +26334,7 @@ fn main() {
                         service_import_dialog: None,
                         service_import_kind: None,
                         nav_bar_popup: None,
+                        select_in_popup: None,
                         review_dialog: None,
                         new_popup: None,
                         about_dialog: None,
@@ -27202,6 +27321,7 @@ mod tests {
             service_import_dialog: None,
             service_import_kind: None,
             nav_bar_popup: None,
+            select_in_popup: None,
             review_dialog: None,
             new_popup: None,
             about_dialog: None,

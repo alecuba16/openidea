@@ -50,7 +50,7 @@ pub enum ViewMode {
 impl ViewMode {
     /// The title's label (useProjectTitleMenu's label): the active mode's
     /// VIEW_MODES label, the scope's name, or the "Project" fallback.
-    fn label(&self, tx: &ide_gpui::platform::i18n::TextCatalogs) -> String {
+    pub(crate) fn label(&self, tx: &ide_gpui::platform::i18n::TextCatalogs) -> String {
         match self {
             ViewMode::Scope(name) => name.clone(),
             ViewMode::Unity => tx.tx("Unity", &[]),
@@ -739,8 +739,8 @@ pub struct ProjectTree {
     pub mode: ViewMode,
     /// Whether the project is a Unity / Unreal project (ProjectInfo.unity /
     /// .unreal), for the pane menu's availability filter.
-    unity: bool,
-    unreal: bool,
+    pub unity: bool,
+    pub unreal: bool,
     /// The files of the filtered panes (store.ts openFiles / changedFiles /
     /// scopeFiles), fed by the shell; Scratches lists the host's scratch dir.
     open_files: Vec<PathBuf>,
@@ -1185,6 +1185,27 @@ impl ProjectTree {
     pub fn set_user_scopes(&mut self, scopes: Vec<(String, String)>, cx: &mut Context<Self>) {
         self.user_scopes = scopes;
         cx.notify();
+    }
+
+    /// modeShows (store.ts:1768) for the Select In popup's mode rows: the
+    /// path's pane membership. Project/ProjectFiles match under the root,
+    /// Open Files and Changed Files against their feeds, Scratches is the
+    /// scratches dir (fetched, not yet held as a path set), Unity/Unreal
+    /// gate on availability plus the root like the tree model. The
+    /// reference's exclude-glob and member subtleties ride the tree's
+    /// visible-row math where a model answer is cheap.
+    pub fn mode_shows(&self, mode: &ViewMode, path: &Path) -> bool {
+        let root = self.model.root();
+        match mode {
+            ViewMode::Unity => self.unity && path.starts_with(root),
+            ViewMode::Unreal => self.unreal && path.starts_with(root),
+            ViewMode::Project => path.starts_with(root),
+            ViewMode::ProjectFiles => path.starts_with(root),
+            ViewMode::OpenFiles => self.open_files.iter().any(|p| p == path),
+            ViewMode::ChangedFiles => self.changed_files.iter().any(|p| p == path),
+            ViewMode::Scratches => self.scratch_rows.iter().any(|row| row.path == path),
+            ViewMode::Scope(_) => self.scope_files.iter().any(|p| p == path),
+        }
     }
 
     /// scopeFiles (index.ts:261): the scope's pattern match, host-side. The

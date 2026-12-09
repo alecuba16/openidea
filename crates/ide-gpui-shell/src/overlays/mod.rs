@@ -23,5 +23,6 @@ pub mod new_popup;
 pub mod paste_history;
 pub mod path_filter;
 pub mod prompt;
+pub mod select_in;
 pub mod whatsnew;
 pub mod workspace_dialog;

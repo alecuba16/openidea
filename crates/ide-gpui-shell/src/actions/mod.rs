@@ -90,6 +90,9 @@ pub enum ShellAction {
     /// navigate.navigationBar (core/actions.ts:1790): the breadcrumbs
     /// popup (NavBarPopup.tsx) over the editor's location chain.
     OpenNavBarPopup,
+    /// navigate.selectIn (project-tree/actions.ts:272): the Select In
+    /// popup over the active editor's file (actions.ts:135).
+    OpenSelectInPopup,
     /// python.addInterpreter (PythonStatus.tsx:290): the Add Python
     /// Interpreter dialog (AddInterpreterDialog.tsx).
     OpenAddInterpreterDialog,
@@ -6986,9 +6989,9 @@ fn install_f1_registry(cx: &App) {
             "projectOpen && textEditorActive",
         ),
     );
-    // navigate.selectIn (project-tree/actions.ts:272, OPEN :72): the Select
-    // In popup; no popup chooser in the port.
-    register(cx, hidden_spec_when("navigate.selectIn", "Select In…", "projectOpen"));
+    // navigate.selectIn (project-tree/actions.ts:272, OPEN :72): the
+    // Select In popup over the active editor's file (actions.ts:135).
+    register(cx, spec("navigate.selectIn", "Select In…", Some("projectOpen"), None, ShellAction::OpenSelectInPopup));
     // navigate.showFilePath (project-tree/actions.ts:520).
     register(cx, hidden_spec_when("navigate.showFilePath", "File Path", "projectOpen"));
     // navigate.searchText (search/index.ts:406): SE on the Text tab.
