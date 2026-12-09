@@ -274,7 +274,7 @@ pub async fn revert_file_change(
 
 /// getFilesFromRevision (logChanges.ts:396) single file: the working file
 /// takes the revision content — read `vcs_file_at`, write
-/// `fs_create_file_bytes`; a file the change deleted is removed with
+/// `fs_write_text`; a file the change deleted is removed with
 /// `fs_delete` when it exists. Paths are joined to the project root by the
 /// caller (this op takes absolute paths).
 pub async fn get_file_from_revision(
@@ -295,18 +295,11 @@ pub async fn get_file_from_revision(
         return Ok(());
     }
     let text = vcs::vcs_file_at(host, WindowRegistry::MAIN, path.clone(), Some(commit_id)).await?.unwrap_or_default();
-    let exists =
-        fs::fs_entry_kind(host, path.clone()).await.map(|k| matches!(k, ide_vfs::EntryKind::File)).unwrap_or(false);
-    if !exists {
-        fs::fs_create_file_bytes(
-            host,
-            WindowRegistry::MAIN,
-            path.clone(),
-            ide_core::IpcBytes(text.clone().into_bytes()),
-        )
-        .await?;
-    }
-    fs::fs_create_file_bytes(host, WindowRegistry::MAIN, path, ide_core::IpcBytes(text.into_bytes())).await
+    // A file missing on disk takes the revision text through the same
+    // write (fs_write_text's NotFound arm saves a new file as UTF-8);
+    // an existing one is overwritten, saveAll-before-write is the
+    // caller's confirm flow (TS writeFileText { save: true }).
+    fs::fs_write_text(host, WindowRegistry::MAIN, path, text).await
 }
 
 /// The extract/drop rewrite over one file's changes

@@ -765,12 +765,11 @@ pub(crate) enum ShellState {
         /// The Duplicates pane (analysis/index.ts:49).
         duplicates: Entity<ide_gpui_shell::analysis::DuplicatesPane>,
         history: Entity<HistoryToolWindow>,
-        /// The Git window's Compare tab entity when one comparison is open
-        /// (compareTool.tsx's closable tab family holds many; the shell
-        /// keeps one Compare surface per open, keyed by nothing yet -
-        /// the latest comparison replaces the pane's content, the honest
-        /// single-tab port).
-        compare: Option<Entity<ide_gpui_shell::vcs::compare::CompareTool>>,
+        /// The Git window's Compare tab surface (compareTool.tsx's window
+        /// over the closable tab family: one tab per comparison, Close /
+        /// Close All / Close Other context menu, Jump to Source / Get /
+        /// Swap Sides toolbar).
+        compare: Entity<ide_gpui_shell::vcs::compare::CompareWindow>,
         structure: Entity<StructureToolWindow>,
         run: Entity<RunPane>,
         terminal: Entity<TerminalPane>,
@@ -1949,6 +1948,42 @@ impl Shell {
         .detach();
         let history: Entity<HistoryToolWindow> = cx.new(|cx| HistoryToolWindow::new(window, cx));
         let history_host = ide_gpui::platform::ipc::host(cx);
+        // The Compare window (compareTool.tsx): created empty, each
+        // comparison opens as a tab (showComparisonTab / showWorktreeComparison).
+        let compare: Entity<ide_gpui_shell::vcs::compare::CompareWindow> =
+            cx.new(|cx| ide_gpui_shell::vcs::compare::CompareWindow::new(history_host.clone(), cx));
+        cx.subscribe_in(
+            &compare,
+            window,
+            move |shell, _, event: &ide_gpui_shell::vcs::compare::CompareToolEvent, window, cx| {
+                use ide_gpui_shell::vcs::compare::CompareToolEvent;
+                match event {
+                    CompareToolEvent::OpenFileDiff { path, kind: _, root, swapped } => {
+                        // The row's repository-relative path joined to its
+                        // repository root; the rev-vs-worktree diff follows,
+                        // its pair flipped when Swap Sides toggled (TS's
+                        // swapped comparisonDiffData sides).
+                        let full = shell.compare_file_path(path, root);
+                        let rev = shell.compare_revision(cx).unwrap_or_else(|| "HEAD".to_string());
+                        if *swapped {
+                            shell.open_swapped_rev_worktree_diff(full, rev, window, cx);
+                        } else {
+                            shell.open_rev_worktree_diff_compare(full, rev, window, cx);
+                        }
+                    }
+                    CompareToolEvent::JumpToSource { path } => {
+                        shell.open_editor(path.clone(), window, cx);
+                    }
+                    CompareToolEvent::Closed => {
+                        // The last tab closed: the window's stripe entry goes
+                        // with it (disposeCompareWindowNow's honest port,
+                        // the tab count badge reads zero).
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
         cx.subscribe_in(&history, window, move |shell, _, event, window, cx| {
             match event {
                 HistoryToolWindowEvent::OpenCommitFileDiff { commit_id, short_id, parent, path, old_path, kind } => {
@@ -2469,7 +2504,7 @@ impl Shell {
             inspection,
             duplicates,
             history,
-            compare: None,
+            compare,
             structure,
             run,
             services,
@@ -12983,7 +13018,6 @@ impl Shell {
     /// changed files, and the window switches to it. A file row's click
     /// opens its revision-vs-worktree diff (the event subscription).
     fn open_compare_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let host = ipc::host(cx);
         let comparison = ide_gpui_shell::vcs::compare::Comparison {
             // comparePaths.ts:18 names the comparison after the picked
             // revision; the chooser flow keeps that for the file case, the
@@ -12999,36 +13033,22 @@ impl Shell {
             files: None,
             skipped_paths: Vec::new(),
         };
-        let pane = cx.new(|cx| ide_gpui_shell::vcs::compare::CompareTool::new(host, comparison, window, cx));
-        cx.subscribe_in(
-            &pane,
-            window,
-            |shell, _, event: &ide_gpui_shell::vcs::compare::CompareToolEvent, window, cx| {
-                use ide_gpui_shell::vcs::compare::CompareToolEvent;
-                match event {
-                    CompareToolEvent::OpenFileDiff { path, kind: _, root } => {
-                        // The row's repository-relative path joined to its
-                        // repository root; the rev-vs-worktree diff follows.
-                        let full = shell.compare_file_path(path, root);
-                        let rev = shell.compare_revision(cx).unwrap_or_else(|| "HEAD".to_string());
-                        shell.open_rev_worktree_diff_compare(full, rev, window, cx);
-                    }
-                }
-            },
-        )
-        .detach();
+        // showWorktreeComparison / showComparisonTab: the comparison opens
+        // as the window's new active tab (useCompareTool.show), the Git
+        // window's Compare tab shows it.
         if let ShellState::Ready { compare, .. } = &mut self.state {
-            *compare = Some(pane);
+            let host = compare.read(cx).host().clone();
+            compare.update(cx, |compare, cx| compare.open(host, comparison, window, cx));
         }
         self.git_tab = GitTab::Compare;
         self.activate_bottom_window(BottomWindow::Git, window, cx);
         cx.notify();
     }
 
-    /// The Compare tab's compared revision (the latest comparison's).
+    /// The Compare tab's compared revision (the active comparison's).
     fn compare_revision(&self, cx: &App) -> Option<String> {
-        if let ShellState::Ready { compare: Some(pane), .. } = &self.state {
-            return Some(pane.read(cx).compare_revision());
+        if let ShellState::Ready { compare, .. } = &self.state {
+            return compare.read(cx).compare_revision(cx);
         }
         None
     }
@@ -13112,6 +13132,44 @@ impl Shell {
             let worktree = ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, path.clone()).await;
             let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match (rev, worktree) {
                 (Ok(Some(before)), Ok(after)) => {
+                    let input = DiffInput::compare_texts_titled(before, after, None, title);
+                    shell.open_diff_input(input, window, cx);
+                }
+                (Ok(None), _) => ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Info,
+                    "The file does not exist at that revision",
+                    None,
+                ),
+                (Err(e), _) | (_, Err(e)) => ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Error,
+                    &e.to_string(),
+                    None,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    /// The compare row's rev-vs-worktree diff with Swap Sides on
+    /// (comparisonDiffData's swapped arm): the worktree text is the left
+    /// side, the revision text the right one, the title flips with them.
+    fn open_swapped_rev_worktree_diff(
+        &mut self,
+        path: std::path::PathBuf,
+        revision: String,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ipc::host(cx);
+        let title = format!(
+            "{} (Local <-> {revision})",
+            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        );
+        cx.spawn(async move |this, cx| {
+            let rev = ide_host::ops::vcs::vcs_file_at(&host, WindowRegistry::MAIN, path.clone(), Some(revision)).await;
+            let worktree = ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, path.clone()).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match (rev, worktree) {
+                (Ok(Some(after)), Ok(before)) => {
                     let input = DiffInput::compare_texts_titled(before, after, None, title);
                     shell.open_diff_input(input, window, cx);
                 }
@@ -18547,7 +18605,7 @@ impl Shell {
         &self,
         vcs: Entity<VcsToolWindow>,
         history: Entity<HistoryToolWindow>,
-        compare: Option<Entity<ide_gpui_shell::vcs::compare::CompareTool>>,
+        compare: Entity<ide_gpui_shell::vcs::compare::CompareWindow>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme.clone();
@@ -18599,27 +18657,7 @@ impl Shell {
         }
         let body = match active {
             GitTab::Log => history.into_any_element(),
-            GitTab::Compare => match compare {
-                Some(compare) => compare.into_any_element(),
-                // No comparison open: the honest empty state (compareTool
-                // opens with a comparison, never on its own).
-                None => div()
-                    .id("git-window-compare-empty")
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Label::new(t.tx("No comparison", &[]))
-                            .id("git-window-compare-empty-label")
-                            .font_family(typography.font_ui)
-                            .text_size(px(typography.fs_ui))
-                            .text_color(theme.ink_muted()),
-                    )
-                    .into_any_element(),
-            },
+            GitTab::Compare => compare.into_any_element(),
             GitTab::Console | GitTab::Worktrees => {
                 let (notice, action_title) = match active {
                     GitTab::Console => ("The Git console opens as an overlay in this build", "Show Git Console"),

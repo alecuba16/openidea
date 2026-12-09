@@ -72,6 +72,7 @@
   "Enter HEAD, a numeric revision, or {YYYY-MM-DD}": "Enter HEAD, a numeric revision, or {YYYY-MM-DD}",
   "Expand Linear Branches": "Expand Linear Branches",
   "File history is not available in this build yet": "File history is not available in this build yet",
+  "Get": "Get",
   "Get from Revision": "Get from Revision",
   "Git log opened for the selected folder": "Git log opened for the selected folder",
   "Go to Hash/Branch/Tag": "Go to Hash/Branch/Tag",
