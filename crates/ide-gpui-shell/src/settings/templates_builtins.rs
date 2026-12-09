@@ -4124,6 +4124,56 @@ mod tests {
     }
 
     #[test]
+    fn live_and_postfix_ids_are_unique_and_match_the_ts_group_counts() {
+        // builtins.ts/live/model.ts: every table's ids are unique within the
+        // table, and each group's entry count equals the TS group's. The two
+        // tables share id shapes (`rust.for` is a live template in
+        // live/builtins.ts and a postfix template in postfix/model.ts with a
+        // different body) - TS uses the same `<group>.<key>` ids in both, so
+        // cross-table collisions are expected, in-table ones are not.
+        let mut live_ids: Vec<&str> = BUILTIN_LIVE_TEMPLATES.iter().map(|t| t.id.as_str()).collect();
+        let mut sorted = live_ids.clone();
+        sorted.sort();
+        live_ids.dedup();
+        assert_eq!(live_ids.len(), sorted.len(), "live template ids contain duplicates");
+        let mut postfix_ids: Vec<&str> = POSTFIX_TEMPLATES.iter().map(|t| t.id.as_str()).collect();
+        let mut sorted = postfix_ids.clone();
+        sorted.sort();
+        postfix_ids.dedup();
+        assert_eq!(postfix_ids.len(), sorted.len(), "postfix template ids contain duplicates");
+
+        let group_count =
+            |table: &[&str], group: &str| table.iter().filter(|id| id.starts_with(&format!("{group}."))).count();
+        // live/builtins.ts group() calls: each group's id key and entry
+        // count, in file order. The keys are not derived from the display
+        // names (Python is "py", General is "any").
+        let live_groups = [
+            ("rust", 24usize),
+            ("ts", 29),
+            ("py", 13),
+            ("go", 13),
+            ("zig", 19),
+            ("c", 16),
+            ("cpp", 17),
+            ("java", 15),
+            ("kt", 17),
+            ("php", 14),
+            ("sql", 10),
+            ("any", 4),
+            ("surround", 5),
+        ];
+        for (group, count) in live_groups {
+            assert_eq!(group_count(&live_ids, group), count, "live group {group}");
+        }
+        // postfix/model.ts set() calls.
+        let postfix_groups =
+            [("ts", 20usize), ("rust", 19), ("py", 16), ("go", 12), ("zig", 12), ("java", 15), ("kt", 17)];
+        for (group, count) in postfix_groups {
+            assert_eq!(group_count(&postfix_ids, group), count, "postfix group {group}");
+        }
+    }
+
+    #[test]
     fn file_template_merge_overlays_deletes_and_appends() {
         let mut custom = FileCustomizations::default();
         let builtin = &BUILTIN_FILE_TEMPLATES[0];
