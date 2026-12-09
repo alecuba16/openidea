@@ -2973,9 +2973,10 @@ expect_edit_dialog_templates 2
     fn settings_page_rejects_unknown_title() {
         // The expected list is the live `page_list`, so new pages cannot
         // make this test a lie by hardcoding titles.
+        let bogus = format!("No Such Page {}", "\u{200b}");
         let expected =
-            format!("line 1: settings_page needs a page title ({}), got 'Plugins'", settings_page_titles().join("|"));
-        assert_eq!(parse("settings_page Plugins\n").unwrap_err(), expected);
+            format!("line 1: settings_page needs a page title ({}), got '{}'", settings_page_titles().join("|"), bogus);
+        assert_eq!(parse(&format!("settings_page {bogus}\n")).unwrap_err(), expected);
     }
 
     #[test]

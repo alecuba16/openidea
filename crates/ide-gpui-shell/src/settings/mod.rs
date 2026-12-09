@@ -16,6 +16,7 @@ pub mod dialogs;
 pub mod file_types_page;
 pub mod keymap_page;
 pub mod model;
+pub mod plugins_page;
 pub mod scopes_page;
 pub mod system_pages;
 pub mod tools_pages;
@@ -127,6 +128,9 @@ pub struct SettingsWindow {
     /// The Color Scheme page entity (colorScheme.tsx), mounted while that
     /// page is selected (TS's 30+ scheme subpages folded into it).
     color_scheme_page: Option<gpui_kit::Entity<color_scheme_page::ColorSchemePage>>,
+    /// The IDE Plugins page entity (PluginsPage.tsx port), mounted while
+    /// its page is selected.
+    ide_plugins_page: Option<gpui_kit::Entity<plugins_page::PluginsPage>>,
     /// The Project Trust page entity (project-trust index.tsx TrustSettings).
     trust_page: Option<gpui_kit::Entity<trust_page::TrustPage>>,
     /// The Language Servers page entity (LanguageServersPage.tsx).
@@ -205,6 +209,7 @@ impl SettingsWindow {
             inspections_page: None,
             todo_page: None,
             color_scheme_page: None,
+            ide_plugins_page: None,
             trust_page: None,
             languages_servers_page: None,
             tools_external_tools_page: None,
@@ -541,6 +546,12 @@ impl SettingsWindow {
                 this.commit_system_page(event, window, cx);
             })
             .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.ide_plugins_page = if self.page == PageId::Plugins {
+            let page = plugins_page::PluginsPage::new(window, cx);
             Some(page)
         } else {
             None
@@ -2061,6 +2072,7 @@ impl Render for SettingsWindow {
                                     .children(self.inspections_page.iter().cloned())
                                     .children(self.todo_page.iter().cloned())
                                     .children(self.color_scheme_page.iter().cloned())
+                                    .children(self.ide_plugins_page.iter().cloned())
                                     .children(self.trust_page.iter().cloned())
                                     .children(self.languages_servers_page.iter().cloned())
                                     .children(self.tools_external_tools_page.iter().cloned())
