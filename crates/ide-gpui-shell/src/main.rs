@@ -230,6 +230,14 @@ struct Shell {
     /// The About dialog (AboutDialog.tsx, Help > About): version,
     /// platform, config dir, Copy Info.
     about_dialog: Option<Entity<ide_gpui_shell::overlays::about::AboutDialog>>,
+    /// help.keymapReference's sheet (KeymapReference.tsx's overlay).
+    keymap_reference_dialog: Option<Entity<ide_gpui_shell::overlays::keymap_reference::KeymapReferenceDialog>>,
+    /// app.checkForUpdates' in-flight check (updates.tsx's `checking`
+    /// singleton): a second click joins the running check.
+    update_check: Option<Task<()>>,
+    /// app.installCli/uninstallCli's in-flight run (cliCommand.ts's
+    /// one-at-a-time notice key).
+    cli_run: Option<Task<()>>,
     /// The Askpass credential dialog (AskpassDialog.tsx), fed by
     /// IdeEvent::Askpass through the shell's askpass queue.
     askpass_dialog: Option<Entity<ide_gpui_shell::overlays::askpass::AskpassDialog>>,
@@ -4034,6 +4042,195 @@ impl Shell {
         .detach();
         self.whatsnew_dialog = Some(dialog);
         cx.notify();
+    }
+
+    /// help.showLog (appActions.ts:29-38 showLog): the backend log
+    /// location (`app_log_location`'s rule: `~/Library/Logs/<identifier>`
+    /// on macOS, the host's own log_dir resolver) with the newest file
+    /// revealed in the platform file manager. The shell runs the
+    /// blocking work on the host pool; the reveal reuses the tree's
+    /// reveal helper.
+    fn reveal_log_file(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            // app_log_location's rule (web_server/commands.rs:193,
+            // logging.rs log_dir_for): the host's log dir resolver,
+            // `~/Library/Logs/openidea_rust` on this build.
+            let dir = ide_host::data_dirs::log_dir("openidea_rust");
+            let file = match dir {
+                Ok(dir) => {
+                    // latest_log's rule (logging.rs): the newest
+                    // `openidea*.log` in the dir, else the dir itself.
+                    std::fs::read_dir(&dir)
+                        .ok()
+                        .and_then(|entries| {
+                            let mut logs: Vec<_> = entries
+                                .flatten()
+                                .filter(|e| {
+                                    let name = e.file_name();
+                                    let name = name.to_string_lossy();
+                                    name.starts_with("openidea") && name.ends_with(".log")
+                                })
+                                .map(|e| e.path())
+                                .collect();
+                            logs.sort();
+                            logs.pop()
+                        })
+                        .unwrap_or(dir)
+                }
+                Err(_) => {
+                    let _ = this.update(cx, |shell, cx| {
+                        let tx = i18n::text_catalogs(cx);
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Error,
+                            &tx.tx("Cannot show the log", &[]),
+                            None,
+                        );
+                        shell.refresh_notifications(cx);
+                    });
+                    return;
+                }
+            };
+            let _ = this.update(cx, |shell, cx| shell.reveal_in_file_manager(&file, cx));
+        })
+        .detach();
+    }
+
+    /// app.checkForUpdates (updates.tsx runCheck's `!r.enabled`
+    /// branch): the update endpoint is Tauri-build surface the
+    /// in-process backend does not carry, so the check resolves the
+    /// way the disabled answer does (app.update.disabled key).
+    fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        let tx = i18n::text_catalogs(cx);
+        let title = tx.tx("Automatic updates are not configured", &[]).to_string();
+        let body = tx
+            .tx(
+                "Set an update endpoint (OPENIDEA_UPDATE_ENDPOINT or plugins.updater.endpoints) to enable update checks.",
+                &[],
+            )
+            .to_string();
+        ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, Some(body));
+        self.refresh_notifications(cx);
+        // The synchronous notice needs no in-flight task; the field
+        // stays as the slot the real network check lands in (wave-10).
+        let _ = &self.update_check;
+    }
+
+    /// help.keymapReference (KeymapReference.tsx): the shortcuts sheet
+    /// over the registry and the effective bindings of the live keymap
+    /// (preset + overrides, the same `draft_from_settings` resolution
+    /// the Keymap settings page reads).
+    fn open_keymap_reference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::keymap_reference::{KeymapReferenceDialog, KeymapReferenceEvent};
+        if self.keymap_reference_dialog.is_some() {
+            return;
+        }
+        let registry = ide_gpui::platform::actions::registry(cx);
+        let settings = ide_host::ops::project::settings_get_global(&ide_gpui::platform::ipc::host(cx));
+        let draft = ide_gpui_shell::settings::keymap_page::draft_from_settings(&settings);
+        let preset_title = ide_gpui_shell::settings::keymap_page::preset_title(&draft.preset)
+            .unwrap_or(draft.preset.as_str())
+            .to_string();
+        let tx = i18n::text_catalogs(cx);
+        let other = tx.tx("Other", &[]).to_string();
+        // effectiveBindings over the registry: every id with its
+        // resolved (override-else-preset) bindings; the group builder
+        // reads titles, categories and the hidden flag from the same
+        // walk.
+        let mut bindings: Vec<(String, Vec<String>)> = Vec::new();
+        registry.all_sorted(|a| {
+            let keys = ide_gpui_shell::settings::keymap_page::resolve_bindings(&draft, &a.id);
+            if !keys.is_empty() {
+                bindings.push((a.id.clone(), keys));
+            }
+        });
+        let groups = ide_gpui_shell::overlays::keymap_reference::keymap_reference(
+            &|id: &str| registry.with_action(id, |a| (a.title(), a.category.clone(), a.hidden)),
+            bindings,
+            "",
+            &other,
+        );
+        let dialog = cx.new(|cx| KeymapReferenceDialog::new(groups, preset_title, window, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &KeymapReferenceEvent, window, cx| match event {
+            KeymapReferenceEvent::Closed => {
+                shell.keymap_reference_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.keymap_reference_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// file.invalidateCaches (InvalidateCaches.tsx): the host's
+    /// caches_schedule_invalidation op is web-server/Tauri surface the
+    /// in-process backend does not expose, so the honest notice stands
+    /// in for the dialog until that op lands (wave-10 carries it).
+    fn open_invalidate_caches(&mut self, cx: &mut Context<Self>) {
+        let tx = i18n::text_catalogs(cx);
+        let title = tx.tx("Invalidate Caches…", &[]).to_string();
+        ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, None);
+        self.refresh_notifications(cx);
+    }
+
+    /// app.installCli / app.uninstallCli (cliCommand.ts): the ide-cli
+    /// install/uninstall runs on the host blocking pool, the notice
+    /// carries the result the TS notification key `app.cli` carries.
+    fn run_cli_install(&mut self, install: bool, cx: &mut Context<Self>) {
+        if self.cli_run.is_some() {
+            return;
+        }
+        let runtime = ide_gpui::platform::ipc::host(cx).runtime.clone();
+        self.cli_run = Some(cx.spawn(async move |this, cx| {
+            let install = install;
+            let result = runtime
+                .spawn_blocking(move || {
+                    if install {
+                        ide_cli::install::install_current().map(|r| (r.path, r.path_directory))
+                    } else {
+                        ide_cli::install::uninstall_current()
+                            .map(|links| (links.first().cloned().unwrap_or_default(), None))
+                    }
+                })
+                .await;
+            let result = result.unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+            let _ = this.update(cx, |shell, cx| {
+                shell.cli_run = None;
+                let tx = i18n::text_catalogs(cx);
+                match result {
+                    Ok((path, path_directory)) => {
+                        let title = if install {
+                            tx.tx("The openidea command is installed", &[])
+                        } else {
+                            tx.tx("The openidea command is uninstalled", &[])
+                        };
+                        // cliCommand.ts: the path plus the PATH hint
+                        // when the link dir is not on PATH.
+                        let mut body = path.to_string_lossy().into_owned();
+                        if let Some(dir) = path_directory {
+                            body.push('\n');
+                            body.push_str(&tx.tx(
+                                "Add {path} to the beginning of PATH, then open a new terminal.",
+                                &[("path", &dir.to_string_lossy())],
+                            ));
+                        } else {
+                            body.push('\n');
+                            body.push_str(&tx.tx("Open a new terminal to use the openidea command.", &[]));
+                        }
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, Some(body));
+                    }
+                    Err(e) => {
+                        let title = if install {
+                            tx.tx("Cannot install the openidea command", &[])
+                        } else {
+                            tx.tx("Cannot uninstall the openidea command", &[])
+                        };
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e.to_string()));
+                    }
+                }
+                shell.refresh_notifications(cx);
+            });
+        }));
     }
 
     /// remote.connect (remote-dev/index.ts:129): the Connect dialog; the
@@ -8793,7 +8990,10 @@ impl Shell {
             ide_gpui_shell::notifications::notify(
                 NotificationLevel::Info,
                 &tx.tx("Not available in this port", &[]),
-                Some(tx.tx("{what} is not available in this port yet", &[("what", "build.executeGoal")])),
+                Some(tx.tx(
+                    "{what} is not available in this port yet",
+                    &[("what", "maven.executeGoal / gradle.executeTask")],
+                )),
             );
             self.refresh_notifications(cx);
             return;
@@ -16388,6 +16588,36 @@ impl Shell {
             ),
             A::OpenConnectDialog => self.open_connect(window, cx),
             A::OpenWhatsNew => self.open_whatsnew(window, cx),
+            A::Quit => cx.quit(),
+            A::ShowLog => self.reveal_log_file(cx),
+            A::CheckForUpdates => self.check_for_updates(cx),
+            A::OpenKeymapReference => self.open_keymap_reference(window, cx),
+            A::OpenInvalidateCaches => self.open_invalidate_caches(cx),
+            A::InstallCli => self.run_cli_install(true, cx),
+            A::UninstallCli => self.run_cli_install(false, cx),
+            A::ToggleTheme => {
+                // shellActions.ts toggleTheme: light <-> dark, the same
+                // settings write the Appearance page's commit runs.
+                let mode = if self.theme_mode == "dark" { "light" } else { "dark" };
+                self.apply_theme(mode.to_string(), cx);
+                let host = ide_gpui::platform::ipc::host(cx).clone();
+                let runtime = host.runtime.clone();
+                runtime.spawn_blocking(move || {
+                    let _ = ide_host::ops::project::settings_set(
+                        &host,
+                        ide_gpui::platform::window::WindowRegistry::MAIN,
+                        ide_workspace::settings::SettingsScope::Global,
+                        "appearance.theme".to_string(),
+                        mode.to_string(),
+                    );
+                });
+            }
+            A::OpenSshSettings => {
+                // ssh/index.ts:32 runs file.settings on the SSH page; the
+                // port's settings window has no SSH page, the settings
+                // window itself is the honest fallback.
+                self.open_settings(window, cx);
+            }
             A::OpenGhSignIn => {
                 self.open_cli_sign_in(ide_gpui_shell::overlays::cli_sign_in::SignInTarget::Gh, window, cx)
             }
@@ -20088,6 +20318,11 @@ impl Render for Shell {
                 self.about_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
+                self.keymap_reference_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
                 self.askpass_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
@@ -21123,6 +21358,9 @@ fn main() {
                         review_dialog: None,
                         new_popup: None,
                         about_dialog: None,
+                        keymap_reference_dialog: None,
+                        update_check: None,
+                        cli_run: None,
                         askpass_dialog: None,
                         askpass_queue: ide_gpui_shell::overlays::askpass::AskpassQueue::default(),
                         askpass_server: None,
@@ -22060,6 +22298,9 @@ mod tests {
             review_dialog: None,
             new_popup: None,
             about_dialog: None,
+            keymap_reference_dialog: None,
+            update_check: None,
+            cli_run: None,
             askpass_dialog: None,
             askpass_queue: ide_gpui_shell::overlays::askpass::AskpassQueue::default(),
             askpass_server: None,

@@ -8193,5 +8193,18 @@
   "Not saved yet: until a profile is edited or added, the build directories already configured in the project (else build/) are used.": "Not saved yet: until a profile is edited or added, the build directories already configured in the project (else build/) are used.",
   "From CMakePresets.json: read-only. Copy it to edit a profile of your own.": "From CMakePresets.json: read-only. Copy it to edit a profile of your own.",
   "Quote arguments containing spaces. Build options go to cmake --build; use -- before native build tool options.": "Quote arguments containing spaces. Build options go to cmake --build; use -- before native build tool options.",
-  "Presets are listed with the profiles, disabled until enabled.": "Presets are listed with the profiles, disabled until enabled."
+  "Presets are listed with the profiles, disabled until enabled.": "Presets are listed with the profiles, disabled until enabled.",
+  "Cannot show the log": "Cannot show the log",
+  "Automatic updates are not configured": "Automatic updates are not configured",
+  "Set an update endpoint (OPENIDEA_UPDATE_ENDPOINT or plugins.updater.endpoints) to enable update checks.": "Set an update endpoint (OPENIDEA_UPDATE_ENDPOINT or plugins.updater.endpoints) to enable update checks.",
+  "Project to run in": "Project to run in",
+  "Configure Gutter Icons…": "Configure Gutter Icons…",
+  "Configure Soft Wraps…": "Configure Soft Wraps…",
+  "Show Sticky Lines": "Show Sticky Lines",
+  "Transaction mode": "Transaction mode",
+  "Delete branch {branch}?": "Delete branch {branch}?",
+  "'{file}' is deleted in the revision. Delete the local copy?": "'{file}' is deleted in the revision. Delete the local copy?",
+  "Check out revision {commit}? This detaches HEAD at the commit.": "Check out revision {commit}? This detaches HEAD at the commit.",
+  "Extract the changes to '{file}' in commit {id} into a new commit?": "Extract the changes to '{file}' in commit {id} into a new commit?",
+  "Replace '{file}' with its content from the revision? Local changes to it are lost.": "Replace '{file}' with its content from the revision? Local changes to it are lost."
 }

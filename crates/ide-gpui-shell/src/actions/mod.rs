@@ -111,6 +111,32 @@ pub enum ShellAction {
     OpenConnectDialog,
     /// app.whatsNew (whats-new/index.ts:21): the What's New surface.
     OpenWhatsNew,
+    /// app.quit (appActions.ts:102 quitApp): close the window; GPUI's
+    /// quit exits the process through NSApp terminate.
+    Quit,
+    /// help.showLog (appActions.ts:29-38 showLog): reveal the app log
+    /// file in the platform file manager.
+    ShowLog,
+    /// app.checkForUpdates (appActions.ts:80-92): the update check flow
+    /// (updates.tsx runCheck's slice).
+    CheckForUpdates,
+    /// help.keymapReference (KeymapReference.tsx showKeymapReference):
+    /// the shortcuts sheet over the effective keymap.
+    OpenKeymapReference,
+    /// file.invalidateCaches (InvalidateCaches.tsx:127): the invalidate
+    /// caches dialog.
+    OpenInvalidateCaches,
+    /// app.installCli (cliCommand.ts:27 installCli).
+    InstallCli,
+    /// app.uninstallCli (cliCommand.ts:46 uninstallCli).
+    UninstallCli,
+    /// view.toggleTheme (shellActions.ts:98 toggleTheme): flip the theme
+    /// mode between light and dark.
+    ToggleTheme,
+    /// ssh.configurations (ssh/index.ts:32): Settings › SSH Configurations.
+    /// The port has no SSH settings page, the drain arm routes to the
+    /// settings window's Version Control page as the honest fallback.
+    OpenSshSettings,
     /// gh's interactive sign-in (CliSignInDialog with SignInTarget::Gh,
     /// the GithubConnectionGate's button); hidden until the shell's
     /// GitHub gate mounts.
@@ -1189,6 +1215,16 @@ fn hidden_spec_when(id: &str, title: &str, when: &str) -> ActionSpec {
     ActionSpec { when: Some(when.to_string()), ..hidden_spec(id, title) }
 }
 
+/// Like `hidden_spec_when`, but routing to a shell action: the row stays
+/// out of the palette (`hidden`) yet its bindings run real behaviour.
+fn hidden_spec_when_action(id: &str, title: &str, when: &str, action: ShellAction) -> ActionSpec {
+    ActionSpec {
+        when: Some(when.to_string()),
+        run: Some(Box::new(move |_| push(action.clone()))),
+        ..hidden_spec(id, title)
+    }
+}
+
 /// Like `hidden_spec_when`, plus the TS registration's `keyWhen` — the
 /// full TS gate pair. `keyWhen` orders binding resolution
 /// (BindingTable::candidates, dispatch.rs) and `is_key_enabled_with`
@@ -1247,6 +1283,7 @@ pub fn install(cx: &mut App) {
     install_agents(cx);
     install_database(cx);
     install_view(cx);
+    install_app_chrome(cx);
     install_f1_registry(cx);
 }
 
@@ -2016,6 +2053,12 @@ fn install_editor_keys(cx: &App) {
     register(cx, spec("code.unfold", "Expand", Some(EDITOR_WHEN), None, ShellAction::UnfoldAtCaret));
     register(cx, spec("code.foldAll", "Collapse All", Some(EDITOR_WHEN), None, ShellAction::FoldAll));
     register(cx, spec("code.unfoldAll", "Expand All", Some(EDITOR_WHEN), None, ShellAction::UnfoldAll));
+    // actions.ts:1571: the block fold rides the folding engine's caret
+    // fold (collapseBlock's TS view.fold range work maps onto it).
+    register(
+        cx,
+        hidden_spec_when_action("code.collapseBlock", "Fold Code Block", EDITOR_WHEN, ShellAction::FoldAtCaret),
+    );
     // actions.ts:1256-1257, 1546: the occurrence commands. Titles are the TS
     // literals; the preset bindings (⌃G / ⌃⌘G / ⌃⇧G on intellij-macos) ride
     // presets.json's rows, which already ship the ids.
@@ -4955,6 +4998,305 @@ fn install_view(cx: &App) {
     register(cx, spec("view.resetZoom", "Reset IDE Zoom", None, None, ShellAction::ResetZoom));
 }
 
+/// The menubar-completion census: backend menu-spec rows (menu.rs `spec`)
+/// the menubar installs through MenuAction -> execute_action, every one
+/// of which needs a registry row or the pick error-toasts. TS
+/// registrations are the source of truth per id (the site cited on each
+/// row): rows with a shell behavior chain via spec + ShellAction (drain
+/// arm in main.rs); rows whose TS surface the port lacks register hidden
+/// and inert so their preset bindings resolve without a toast.
+fn install_app_chrome(cx: &App) {
+    // app.quit (appActions.ts:102 quitApp).
+    register(cx, spec("app.quit", "Quit OpenIDEA", None, None, ShellAction::Quit));
+    // help.showLog (appActions.ts:112 showLog).
+    register(cx, spec("help.showLog", "Show Log in Finder", None, None, ShellAction::ShowLog));
+    // help.keymapReference (appActions.ts:104 showKeymapReference).
+    register(cx, spec("help.keymapReference", "Keymap Reference", None, None, ShellAction::OpenKeymapReference));
+    // app.checkForUpdates (appActions.ts:80-92, updateActions).
+    register(cx, spec("app.checkForUpdates", "Check for Updates…", None, None, ShellAction::CheckForUpdates));
+    // file.invalidateCaches (InvalidateCaches.tsx:127 openInvalidateCaches).
+    register(cx, spec("file.invalidateCaches", "Invalidate Caches…", None, None, ShellAction::OpenInvalidateCaches));
+    // app.installCli / app.uninstallCli (cliCommand.ts:70/:81).
+    register(cx, spec("app.installCli", "Install 'openidea' Command", None, None, ShellAction::InstallCli));
+    register(cx, spec("app.uninstallCli", "Uninstall 'openidea' Command", None, None, ShellAction::UninstallCli));
+    // view.toggleTheme (shellActions.ts:98 toggleTheme).
+    register(cx, spec("view.toggleTheme", "Toggle Light/Dark Theme", None, None, ShellAction::ToggleTheme));
+    // view.notifications (shellActions.ts:135): the Notifications tool
+    // window's activation.
+    register(cx, spec("view.notifications", "Notifications", None, None, ShellAction::ActivateNotifications));
+    // ssh.configurations (ssh/index.ts:32 routes to file.settings' SSH
+    // page): the port's settings window has no SSH page, the drain arm
+    // opens the settings window itself as the honest fallback.
+    register(cx, spec("ssh.configurations", "SSH Configurations…", None, None, ShellAction::OpenSshSettings));
+
+    // Edit menu rows macOS hands to the native roles: TS registers them
+    // hidden (appActions.ts:118-123) so a second binding can attach; the
+    // AppKit selector owns the key, so inert hidden rows resolve.
+    for (id, title) in [
+        ("edit.undo", "Undo"),
+        ("edit.redo", "Redo"),
+        ("edit.cut", "Cut"),
+        ("edit.copy", "Copy"),
+        ("edit.paste", "Paste"),
+        ("edit.selectAll", "Select All"),
+    ] {
+        register(cx, hidden_spec(id, title));
+    }
+
+    // code.* editor motions (core/actions.ts edit/text helpers): rows
+    // the port's editor kit has no surface for, gated like the TS
+    // registrations so their preset chords resolve without a toast.
+    // :1149/:1108-1117/:1487/:1551-1552/:1472/:1240/:1244/:1584/:1141-1145.
+    for (id, title, when) in [
+        ("code.duplicateLine", "Duplicate Line or Selection", EDITOR_WHEN),
+        ("code.moveLineUp", "Move Line Up", EDITOR_WHEN),
+        ("code.moveLineDown", "Move Line Down", EDITOR_WHEN),
+        ("code.moveStatementUp", "Move Statement Up", EDITOR_WHEN),
+        ("code.moveStatementDown", "Move Statement Down", EDITOR_WHEN),
+        ("code.moveElementLeft", "Move Element Left", EDITOR_WHEN),
+        ("code.moveElementRight", "Move Element Right", EDITOR_WHEN),
+        ("code.autoIndentLines", "Auto-Indent Lines", EDITOR_WHEN),
+        ("code.sortLines", "Sort Lines", EDITOR_WHEN),
+        ("code.reverseLines", "Reverse Lines", EDITOR_WHEN),
+        ("code.extendSelection", "Extend Selection", EDITOR_WHEN),
+        ("code.shrinkSelection", "Shrink Selection", EDITOR_WHEN),
+        ("code.cyclicExpandWord", "Cyclic Expand Word", EDITOR_WHEN),
+        ("code.cyclicExpandWordBackward", "Cyclic Expand Word Backward", EDITOR_WHEN),
+    ] {
+        register(cx, hidden_spec_when(id, title, when));
+    }
+    // navigate.customRegion (core/actions.ts:1472).
+    register(cx, hidden_spec_when("navigate.customRegion", "Custom Folding…", EDITOR_WHEN));
+    // Fold family (core/actions.ts text helper, :1238-1256 + FOLD_LEVELS
+    // :1559-1566): foldToggle :1140, foldSelection :1584.
+    register(cx, hidden_spec_when("code.foldToggle", "Toggle Fold", EDITOR_WHEN));
+    register(cx, hidden_spec_when("code.foldSelection", "Fold Selection / Remove Region", EDITOR_WHEN));
+    register(cx, hidden_spec_when("code.collapseDocComments", "Collapse Doc Comments", EDITOR_WHEN));
+    register(cx, hidden_spec_when("code.expandDocComments", "Expand Doc Comments", EDITOR_WHEN));
+    for (id, title) in [
+        ("code.expandToLevel1", "Expand to Level 1"),
+        ("code.expandToLevel2", "Expand to Level 2"),
+        ("code.expandToLevel3", "Expand to Level 3"),
+        ("code.expandToLevel4", "Expand to Level 4"),
+        ("code.expandToLevel5", "Expand to Level 5"),
+        ("code.expandAllToLevel1", "Expand All to Level 1"),
+        ("code.expandAllToLevel2", "Expand All to Level 2"),
+        ("code.expandAllToLevel3", "Expand All to Level 3"),
+        ("code.expandAllToLevel4", "Expand All to Level 4"),
+        ("code.expandAllToLevel5", "Expand All to Level 5"),
+    ] {
+        register(cx, hidden_spec_when(id, title, EDITOR_WHEN));
+    }
+    // code.commentBlock (core/actions.ts:1063).
+    register(
+        cx,
+        hidden_spec_when(
+            "code.commentBlock",
+            "Comment with Block Comment",
+            "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus || diffEditorFocus || embeddedEditorFocus",
+        ),
+    );
+    // code.unwrap (core/actions.ts:1575).
+    register(cx, hidden_spec_when("code.unwrap", "Unwrap/Remove", EDITOR_WHEN));
+    // LSP rows (lsp/actions.ts editorAction, :358/:366/:368/:439/:493/:589/:597/:605).
+    register(cx, hidden_spec_when("code.smartTypeCompletion", "Smart Type", EDITOR_WHEN));
+    register(cx, hidden_spec_when("code.quickDefinition", "Quick Definition", EDITOR_WHEN));
+    register(cx, hidden_spec_when("code.quickTypeDefinition", "Quick Type Definition", EDITOR_WHEN));
+    register(cx, hidden_spec_when("code.showErrorDescription", "Error Description", EDITOR_WHEN));
+    register(cx, hidden_spec_when("code.expressionTypeInfo", "Expression Type Info", EDITOR_WHEN));
+    register(cx, hidden_spec_when("code.implementMethods", "Implement Methods…", EDITOR_WHEN));
+    register(cx, hidden_spec_when("code.overrideMethods", "Override Methods…", EDITOR_WHEN));
+    // code.cleanup / code.rearrange (analysis/index.ts:80, lsp/actions.ts:439).
+    register(cx, hidden_spec_when("code.cleanup", "Code Cleanup", "projectOpen"));
+    register(cx, hidden_spec_when("code.rearrange", "Rearrange Code", EDITOR_WHEN));
+
+    // navigate.* (core/actions.ts:1800/:1807, search/index.ts:642/:649,
+    // navigation/index.ts:317-318, lsp/actions.ts:487/:489).
+    register(cx, hidden_spec_when("navigate.lastEditLocation", "Last Edit Location", "projectOpen"));
+    register(cx, hidden_spec_when("navigate.nextEditLocation", "Next Edit Location", "projectOpen"));
+    register(cx, hidden_spec_when("navigate.nextBookmark", "Next Bookmark", "projectOpen"));
+    register(cx, hidden_spec_when("navigate.prevBookmark", "Previous Bookmark", "projectOpen"));
+    register(cx, hidden_spec_when("navigate.nextMethod", "Next Method", EDITOR_WHEN));
+    register(cx, hidden_spec_when("navigate.previousMethod", "Previous Method", EDITOR_WHEN));
+    register(cx, hidden_spec_when("navigate.nextError", "Next Highlighted Error", EDITOR_WHEN));
+    register(cx, hidden_spec_when("navigate.prevError", "Previous Highlighted Error", EDITOR_WHEN));
+
+    // file.* rows (windows.ts:686/:698/:709, project-tree/actions.ts:349,
+    // projectActions.ts:232/:239/:246/:253/:260, settings/actions.ts:46,
+    // settingsSync.ts, core/actions.ts:1617/:1679, lineSeparators
+    // :569-573).
+    register(cx, hidden_spec_when("file.openInNewWindow", "Open in New Window…", ""));
+    register(cx, hidden_spec_when("file.openFile", "Open File…", ""));
+    register(cx, hidden_spec_when("file.newUntitled", "New File", ""));
+    register(cx, hidden_spec_when("file.new", "New…", "projectOpen"));
+    register(cx, hidden_spec("file.exportSettings", "Export Settings…"));
+    register(cx, hidden_spec("file.importSettings", "Import Settings…"));
+    register(cx, hidden_spec("file.importJetBrainsSettings", "Import Settings from JetBrains IDE…"));
+    register(cx, hidden_spec("file.importJetBrainsRecentProjects", "Import Recent Projects from JetBrains IDE…"));
+    register(cx, hidden_spec("file.syncSettings", "Sync Settings Now"));
+    register(cx, hidden_spec_when("file.renameProject", "Rename Project…", "projectOpen"));
+    // file.reloadAllFromDisk (core/actions.ts:1617): the sweep needs the
+    // host file-watch diff the port does not own.
+    register(cx, hidden_spec_when("file.reloadAllFromDisk", "Reload All from Disk", "projectOpen"));
+    register(cx, hidden_spec_when("file.toggleReadOnly", "Toggle Read-only Attribute", "textEditorActive"));
+    register(cx, hidden_spec_when("file.togglePowerSave", "Power Save Mode", "projectOpen"));
+    register(cx, hidden_spec("file.newProjectsSettings", "Settings for New Projects…"));
+    for (id, title) in [
+        ("file.lineSeparators.crLf", "CRLF - Windows (\\r\\n)"),
+        ("file.lineSeparators.lf", "LF - Unix and macOS (\\n)"),
+        ("file.lineSeparators.cr", "CR - Classic Mac OS (\\r)"),
+    ] {
+        register(cx, hidden_spec_when(id, title, EDITOR_WHEN));
+    }
+
+    // analyze.* (analysis/index.ts:61/:105) + find.structural pair
+    // (:113/:122).
+    register(cx, hidden_spec_when("analyze.inspectCode", "Inspect Code…", "projectOpen"));
+    register(cx, hidden_spec_when("analyze.locateDuplicates", "Locate Duplicates…", "projectOpen"));
+    register(cx, hidden_spec_when("find.structural", "Search Structurally…", "projectOpen"));
+    register(cx, hidden_spec_when("find.replaceStructural", "Replace Structurally…", "projectOpen"));
+
+    // macro.* (macros/index.ts:171-219): no macro engine in the port
+    // (declared non-goal); the ids resolve so the Edit menu rows do not
+    // toast.
+    register(cx, hidden_spec_when("macro.startRecording", "Start Macro Recording", "!macroRecording"));
+    register(cx, hidden_spec_when("macro.stopRecording", "Stop Macro Recording", "macroRecording"));
+    register(cx, hidden_spec_when("macro.playBack", "Play Back Last Macro", "!macroRecording && macroLastAvailable"));
+    register(cx, hidden_spec_when("macro.playSaved", "Play Saved Macros…", "!macroRecording && macrosSaved"));
+    register(cx, hidden_spec_when("macro.edit", "Edit Macros…", "!macroRecording && macrosSaved"));
+
+    // view.* appearance toggles (appearanceRuntime.ts:217-224/:271-273)
+    // and quickSwitchScheme (shellActions.ts:106); zenMode is a declared
+    // non-goal, the row stays inert.
+    register(cx, hidden_spec("view.toggleCompactMode", "Compact Mode"));
+    register(cx, hidden_spec("view.toggleToolbar", "Toolbar"));
+    register(cx, hidden_spec("view.toggleToolWindowBars", "Tool Window Bars"));
+    register(cx, hidden_spec("view.toggleStatusBar", "Status Bar"));
+    register(cx, hidden_spec("view.togglePresentationAssistant", "Presentation Assistant"));
+    register(cx, hidden_spec("view.toggleZenMode", "Enter Zen Mode"));
+    register(cx, hidden_spec("view.navigationBarTop", "Top"));
+    register(cx, hidden_spec("view.navigationBarStatusBar", "Status Bar"));
+    register(cx, hidden_spec("view.navigationBarHidden", "Don't Show"));
+    register(cx, hidden_spec("view.quickSwitchScheme", "Quick Switch Scheme…"));
+    // toolbar.customize (shellActions.ts:113): no customizable toolbar
+    // surface in the port.
+    register(cx, hidden_spec("toolbar.customize", "Customize Main Toolbar…"));
+
+    // window.* (windows.ts:708/:584/:593): one OS window in the port.
+    register(cx, hidden_spec("window.new", "New Window"));
+    register(cx, hidden_spec_when("window.mergeAllWindows", "Merge All Project Windows", "projectOpen"));
+    register(cx, hidden_spec_when("window.detachTab", "Move Tab to New Window", "windowGrouped"));
+    // workspace.open (windows.ts:485): the OS folder picker opening the
+    // picked folder as a project.
+    register(cx, spec("workspace.open", "Open Workspace…", None, None, ShellAction::OpenProject));
+    // project.attach (windows.ts:428): the attach flow has no shell
+    // surface; inert row.
+    register(cx, hidden_spec_when("project.attach", "Attach Project…", "projectLocal && !projectOpenAsk"));
+
+    // layout.* (toolwindows/actions.ts:72/:103/:115/:126): the layout
+    // store has no shell surface; inert rows so the Window menu rows do
+    // not toast.
+    register(cx, hidden_spec_when("layout.save", "Save Current Layout as…", "projectOpen"));
+    register(cx, hidden_spec_when("layout.restoreCurrent", "Restore Current Layout", "projectOpen"));
+    register(cx, hidden_spec_when("layout.saveCurrent", "Save Changes in Current Layout", "projectOpen"));
+    register(cx, hidden_spec_when("layout.restoreDefault", "Restore Default Layout", "projectOpen"));
+
+    // toolwindow.* (toolwindows/actions.ts:237-278): rows the port's
+    // single-slot docks do not serve; gates verbatim.
+    register(cx, hidden_spec_when("toolwindow.jumpToLast", "Jump to Last Tool Window", "projectOpen"));
+    register(cx, hidden_spec_when("toolwindow.hideSide", "Hide Side Tool Windows", "projectOpen && !popupOpen"));
+    register(cx, hidden_spec_when("toolwindow.closeContent", "Close Tool Window Tab", "toolWindowFocus && !popupOpen"));
+    register(cx, hidden_spec_when("toolwindow.focusEditor", "Focus Editor", "toolWindowFocus && !popupOpen"));
+    register(cx, hidden_spec_gated("toolwindow.resizeLeft", "Stretch to Left", "toolWindowFocus", "!popupOpen"));
+    register(cx, hidden_spec_gated("toolwindow.resizeRight", "Stretch to Right", "toolWindowFocus", "!popupOpen"));
+    register(cx, hidden_spec_gated("toolwindow.resizeUp", "Stretch to Top", "toolWindowFocus", "!popupOpen"));
+    register(cx, hidden_spec_gated("toolwindow.resizeDown", "Stretch to Bottom", "toolWindowFocus", "!popupOpen"));
+
+    // remote-dev rows (remote-dev/index.ts:145/:161/:190/:201): the
+    // in-process backend has no remote surface; remote.* gate on keys
+    // the port never publishes, so they read false.
+    register(cx, hidden_spec_when("remote.disconnect", "Disconnect from Remote Host", "projectRemote"));
+    register(
+        cx,
+        hidden_spec_when("remote.stopBackend", "Stop Remote Backend", "projectRemote && !remoteConnectionLost"),
+    );
+    register(
+        cx,
+        hidden_spec_when("remote.reopenInContainer", "Reopen in Container", "projectLocal && !projectOpenAsk"),
+    );
+    register(cx, hidden_spec_when("remote.reloadEnvironment", "Reload Environment", "projectOpen"));
+
+    // ssh.startSession (ssh/index.ts:22): no SSH terminal surface.
+    register(cx, hidden_spec_when("ssh.startSession", "Start SSH Session…", "projectOpen"));
+
+    // deployment.* (deployment/actions.tsx): no deployment surface.
+    for (id, title) in [
+        ("deployment.uploadToDefault", "Upload to Default Server"),
+        ("deployment.uploadTo", "Upload to…"),
+        ("deployment.downloadFromDefault", "Download from Default Server"),
+        ("deployment.downloadFrom", "Download from…"),
+        ("deployment.syncWith", "Sync with Deployed…"),
+        ("deployment.compareWithDefault", "Compare with Deployed Version"),
+        ("deployment.compareWith", "Compare with Deployed Version on…"),
+        ("deployment.deleteFromServer", "Delete from Server"),
+        ("deployment.toggleAutoUpload", "Automatic Upload"),
+        ("deployment.browseRemoteHost", "Browse Remote Host"),
+        ("deployment.openInBrowser", "Open in Browser"),
+        ("deployment.configure", "Configuration…"),
+    ] {
+        register(cx, hidden_spec(id, title));
+    }
+
+    // github.* (github/index.ts:147-177): the port's GitHub surface is
+    // the Pull Requests pane; no gist/share/actions surfaces.
+    register(cx, hidden_spec("github.openInBrowser", "Open on GitHub"));
+    register(cx, hidden_spec("github.createGist", "Create Gist…"));
+    register(cx, hidden_spec("github.shareProject", "Share Project on GitHub"));
+    register(cx, hidden_spec("github.actions.show", "GitHub Actions"));
+
+    // http.newRequest / http.showToolWindow (http-client/index.ts:300/:333):
+    // no HTTP client surface in the port.
+    register(cx, hidden_spec_when("http.newRequest", "New HTTP Request", "projectOpen"));
+    register(cx, hidden_spec_when("http.showToolWindow", "HTTP Client", "projectOpen"));
+
+    // profiler.openSnapshot (profiler/index.ts:77): no profiler surface.
+    register(cx, hidden_spec_when("profiler.openSnapshot", "Open Snapshot…", "projectOpen"));
+    // coverage.hide (coverage/index.ts:77): coverageVisible never
+    // publishes in the port.
+    register(cx, hidden_spec_when("coverage.hide", "Hide Coverage", "coverageVisible"));
+
+    // templates.saveFileAsTemplate (templates/index.ts:238): no template
+    // engine (declared non-goal).
+    register(
+        cx,
+        hidden_spec_when(
+            "templates.saveFileAsTemplate",
+            "Save File as Template…",
+            "textEditorActive && (editorFocus || !toolWindowFocus)",
+        ),
+    );
+
+    // diff.compareWithClipboard (compare.tsx): the tab menu already owns
+    // the per-file route; the palette row chains the same arm.
+    register(
+        cx,
+        spec(
+            "diff.compareWithClipboard",
+            "Compare with Clipboard",
+            Some("projectOpen"),
+            None,
+            ShellAction::DiffAction(crate::diff::actions::DiffAction::CompareWithClipboard),
+        ),
+    );
+
+    // localHistory.* (localHistoryActions.ts:35/:44) and vcs pair
+    // (actions.tsx:990/:1136): the Local History pane's own rows.
+    register(cx, hidden_spec_when("localHistory.putLabel", "Local History: Put Label…", "projectOpen"));
+    register(cx, hidden_spec_when("localHistory.recentChanges", "Recent Changes", "projectOpen"));
+    register(cx, hidden_spec_when("vcs.compareWithBranch", "Compare with Branch or Revision…", "vcsAvailable"));
+    register(cx, hidden_spec_when("vcs.localHistory", "Show Local History", "projectOpen"));
+}
+
 /// The F1 census: 94 intellij-macos-bound ids that TS registers in src/
 /// but the shell registry lacked, so their preset keystrokes resolved to
 /// nothing (UXB's keymap-unregistered finding). Source of truth per id is
@@ -5233,6 +5575,9 @@ fn install_f1_registry(cx: &App) {
     // navigate.findAction (search/index.ts:399): the actions palette; the
     // drain chains SE on its All tab, which hosts the action rows.
     register(cx, spec("navigate.findAction", "Find Action…", None, None, ShellAction::OpenSearchEverywhereActions));
+    // search/index.ts:356: Search Everywhere over all categories; the
+    // double-Shift chord stays the shell's own opener.
+    register(cx, spec("navigate.searchEverywhere", "Search Everywhere", None, None, ShellAction::OpenSearchEverywhere));
     // navigate.navigationBar (core/actions.ts:1790): the breadcrumbs popup
     // (NavBarPopup.tsx) over the editor's location chain.
     register(
@@ -5677,6 +6022,31 @@ mod tests {
                 assert!(reg.with_action(id, |a| a.title()).is_some(), "missing {id}");
             }
             // Enough spot checks to pin the register path itself ran.
+        });
+    }
+
+    #[gpui_kit::test]
+    fn every_menu_spec_id_is_registered(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            ide_gpui::platform::actions::init(cx);
+            let _ = ide_gpui::platform::i18n::init(
+                cx,
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/platform/locales/text"),
+                None,
+                "en",
+            );
+            install(cx);
+            let reg = ide_gpui::platform::actions::registry(cx);
+            // menu.rs `spec` is the menubar's whole row list; the menubar
+            // installs each row as MenuAction -> execute_action, so a row
+            // id the registry does not know silently does nothing.
+            let mut missing = Vec::new();
+            for id in ide_host::menu::action_ids(&ide_host::menu::spec(ide_host::menu::Os::Mac)) {
+                if reg.with_action(id, |a| a.title()).is_none() {
+                    missing.push(id);
+                }
+            }
+            assert!(missing.is_empty(), "unregistered menu ids: {missing:?}");
         });
     }
 
