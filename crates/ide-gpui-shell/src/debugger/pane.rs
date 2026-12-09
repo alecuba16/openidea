@@ -36,6 +36,7 @@ use super::watches::WatchList;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
@@ -320,6 +321,14 @@ pub struct DebugPane {
     watches: WatchList,
     /// The watch input field (DebugToolWindow.tsx:884's Add to Watches).
     watch_input: Entity<InputState>,
+    /// The watch evaluation's per-stop generation (stopSeq * 100000 +
+    /// frame in TS, DebugToolWindow.tsx:714); one bump per refresh.
+    watch_generation: u64,
+    /// The last fetched watch rows (DebugToolWindow.tsx:719's watchData)
+    /// with their generation; rows from a stale call never render.
+    watch_fetched: Option<(Vec<super::watches::WatchRow>, u64)>,
+    /// One in-flight watch evaluation (the effect's cancelled flag).
+    _watch_eval: Option<Task<()>>,
     /// F1: the variables tree's expanded scope references
     /// (VariablesView.tsx's expanded scope roots). Collapsed scopes render
     /// their name row only; expanding fetches the reference's children.
@@ -487,6 +496,9 @@ impl DebugPane {
             _disassembly_fetch: None,
             watches: WatchList::new(),
             watch_input,
+            watch_generation: 0,
+            watch_fetched: None,
+            _watch_eval: None,
             expanded_scopes: BTreeSet::new(),
             scope_vars: BTreeMap::new(),
             expanded_vars: BTreeSet::new(),
@@ -990,12 +1002,15 @@ impl DebugPane {
                 })
                 .await;
             if let Ok((session, _)) = refreshed {
-                let _ = this.update_in(cx, |pane, _window, cx| {
+                let _ = this.update_in(cx, |pane, window, cx| {
                     pane.model.fold_refreshed(session);
                     // A new stop invalidates the variables tree's cached
                     // rows (F1): the open scopes refetch right after the
                     // fold (below), the same refresh TS's tree does per stop.
                     pane.refetch_expanded_scopes(cx);
+                    // The stop re-evaluates the pinned watches too
+                    // (DebugToolWindow.tsx:745-767's effect).
+                    pane.evaluate_watches(window, cx);
                     cx.notify();
                 });
             }
@@ -1890,7 +1905,35 @@ impl DebugPane {
             return;
         }
         self.watches.add(&text);
+        // A fresh watch evaluates at once under the paused frame
+        // (DebugToolWindow.tsx:745's effect also runs on watches change).
+        self.evaluate_watches(window, cx);
         cx.notify();
+    }
+
+    /// Re-evaluates every pinned expression against the paused frame
+    /// (DebugToolWindow.tsx:745-767's effect): the rows hop to the host
+    /// runtime, results from a stale generation never land. No paused
+    /// session keeps the rows as they were (TS shows the frame == null
+    /// roots with "Not suspended").
+    fn evaluate_watches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.watches.is_empty() {
+            return;
+        }
+        let Some(session) = self.model.paused_session() else { return };
+        let expressions: Vec<String> = self.watches.expressions().to_vec();
+        let frame_id = session.frames.first().map(|f| f.id);
+        self.watch_generation += 1;
+        let generation = self.watch_generation;
+        let fetcher = VariablesFetcher::new(ipc::host(cx), ipc::host(cx).runtime.clone(), session.id);
+        self._watch_eval = Some(cx.spawn_in(window, async move |this, cx| {
+            let (generation, rows) =
+                super::watches::evaluate_watches(std::sync::Arc::new(fetcher), expressions, frame_id, generation).await;
+            let _ = this.update_in(cx, |pane, _window, cx| {
+                pane.watch_fetched = Some((rows, generation));
+                cx.notify();
+            });
+        }));
     }
 
     /// The shell pushes the store's mute state (F1): the toggle renders
@@ -2579,6 +2622,8 @@ impl DebugPane {
 
     /// The Watches body (D3): the pinned expressions with their values
     /// once a stop evaluated them, plus the Add to Watches input row.
+    /// The row's context menu carries the TS watch rows' Remove Watch /
+    /// Remove All Watches (VariablesView.tsx:429-432).
     fn watches_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -2586,7 +2631,17 @@ impl DebugPane {
         if self.watches.is_empty() {
             return empty_note(cx, "No variables", &theme);
         }
-        for (idx, expression) in self.watches.expressions().iter().enumerate() {
+        let suspended = self.model.paused_session().is_some();
+        let fetched =
+            self.watch_fetched.as_ref().filter(|(_, g)| *g == self.watch_generation).map(|(rows, _)| rows.as_slice());
+        let rows = super::watches::watch_rows(
+            &self.watches,
+            fetched.map(|r| (r, self.watch_generation)),
+            self.watch_generation,
+            suspended,
+        );
+        for (idx, row) in rows.iter().enumerate() {
+            let row = row.clone();
             list = list.child(
                 div()
                     .id(("debug-watch-row", idx as u64))
@@ -2596,12 +2651,56 @@ impl DebugPane {
                     .h(px(22.0))
                     .px(px(IslandsTheme::SPACING.two))
                     .child(
-                        Label::new(expression.clone())
+                        Label::new(row.expression.clone())
                             .font_family(typography.font_mono)
                             .text_size(px(typography.fs_code))
                             .text_color(theme.ink()),
                     )
-                    .child(div().id("debug-watch-row-spacer").flex_1()),
+                    .child(div().id("debug-watch-row-spacer").flex_1())
+                    .child(
+                        Label::new(row.error.clone().unwrap_or(row.value))
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_code))
+                            .text_color(if row.error.is_some() { theme.danger() } else { theme.ink_secondary() })
+                            .line_height(px(typography.fs_code + 4.)),
+                    )
+                    .context_menu({
+                        let weak = cx.entity().downgrade();
+                        let expression = row.expression.clone();
+                        move |menu, _window, cx| {
+                            let tx = i18n::text_catalogs(cx);
+                            let remove_label = tx.tx("Remove Watch", &[]);
+                            let remove_all_label = tx.tx("Remove All Watches", &[]);
+                            let weak_remove = weak.clone();
+                            let weak_all = weak.clone();
+                            let remove_expr = expression.clone();
+                            menu.item(gpui_kit::component::menu::PopupMenuItem::new(remove_label).on_click(
+                                move |_, _, cx| {
+                                    let _ = weak_remove.update(cx, |pane, cx| {
+                                        pane.watches.remove(&remove_expr);
+                                        // The fetched rows drop with the
+                                        // expression; the next stop
+                                        // re-evaluates the rest.
+                                        if let Some((rows, _)) = pane.watch_fetched.as_mut() {
+                                            rows.retain(|r| r.expression != remove_expr);
+                                        }
+                                        cx.notify();
+                                    });
+                                },
+                            ))
+                            .item(
+                                gpui_kit::component::menu::PopupMenuItem::new(remove_all_label).on_click(
+                                    move |_, _, cx| {
+                                        let _ = weak_all.update(cx, |pane, cx| {
+                                            pane.watches.clear();
+                                            pane.watch_fetched = None;
+                                            cx.notify();
+                                        });
+                                    },
+                                ),
+                            )
+                        }
+                    }),
             );
         }
         let input_row = div()

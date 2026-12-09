@@ -998,6 +998,7 @@
   "Not enough disk space for the heap dump: {needed} needed, {available} free.": "Not enough disk space for the heap dump: {needed} needed, {available} free.",
   "Cannot open the heap dump": "Cannot open the heap dump",
   "Cannot save the heap dump": "Cannot save the heap dump",
+  "Heap dump saved": "Heap dump saved",
   "Cannot ignore the commit": "Cannot ignore the commit",
   "Ignore This Commit": "Ignore This Commit",
   "Ignore Whitespaces": "Ignore Whitespaces",

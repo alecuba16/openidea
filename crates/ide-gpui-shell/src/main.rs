@@ -31,6 +31,20 @@ use ide_gpui_shell::database::tree::{DatabaseTree, DatabaseTreeEvent, database_t
 use ide_gpui_shell::debugger;
 use ide_gpui_shell::diff::{DiffAction, DiffInput, DiffSource, DiffView, DiffViewEvent};
 
+/// `formatBytes` (rows.ts:66-75): the debugger's memory view sizes its
+/// dump-space and snapshot rows with, one decimal above B.
+fn heap_bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = n as f64;
+    let mut unit = 0;
+    // Compare the rounded value so 1048575 B becomes "1.0 MB", not "1024.0 KB".
+    while unit < UNITS.len() - 1 && (value * 10.0).round() / 10.0 >= 1024.0 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 { format!("{value} B") } else { format!("{value:.1} {}", UNITS[unit]) }
+}
+
 /// The New popup's language-kind rows (NewPopup's file types): one row
 /// per shipped language with a primary extension, "<Name> File". No
 /// template backend exists, so a kind creates an empty file with that
@@ -588,6 +602,10 @@ struct Shell {
     /// The shell's shared named bookmark lists (store.ts lists); the
     /// Bookmarks tool window renames, deletes and moves over it.
     bookmark_lists: Arc<Mutex<Vec<ide_gpui_shell::bookmarks::BookmarkList>>>,
+    /// The heap snapshots the shell captured or opened
+    /// (heapDumpFiles.tsx's store): the Save Heap Dump As… row targets the
+    /// latest; no heap editor view exists yet, so nothing renders them.
+    heap_snapshots: Vec<ide_host::ops::heap::HeapSnapshotInfo>,
     /// The mounted Bookmarks tool window (left slot, search/index.ts:260's
     /// "bookmarks"), built once in construct_ready.
     bookmarks_window: Option<Entity<ide_gpui_shell::bookmarks::window::BookmarksToolWindow>>,
@@ -2819,6 +2837,18 @@ impl Shell {
         live.set("debugSessionActive", ide_gpui::platform::context::ContextValue::Bool(debug_active));
         live.set("debugSessionPaused", ide_gpui::platform::context::ContextValue::Bool(debug_paused));
         live.set("debugCanStop", ide_gpui::platform::context::ContextValue::Bool(debug_can_stop));
+        // debugHasJvmMemory (state.ts:584): a live session supports the
+        // JVM Memory view; debugHeapSnapshotCaptured (heapDumpFiles.tsx's
+        // sync): a captured or opened snapshot sits in the shell's list.
+        let debug_has_jvm_memory = match &self.state {
+            ShellState::Ready { debug, .. } => debug.read(cx).live_session().is_some_and(|s| s.caps.jvm_memory),
+            _ => false,
+        };
+        live.set("debugHasJvmMemory", ide_gpui::platform::context::ContextValue::Bool(debug_has_jvm_memory));
+        live.set(
+            "debugHeapSnapshotCaptured",
+            ide_gpui::platform::context::ContextValue::Bool(!self.heap_snapshots.is_empty()),
+        );
         // agentSessionFocus (sessionFocus.ts:20): true when the workbench's
         // focused session surface is a session tab - the TS publisher rides
         // the focused-session store; here the active tab is the session
@@ -11813,6 +11843,110 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// The capture refusal's wording (HeapCapture.tsx:33-57's refusalText
+    /// over unavailableText.ts): the memory reasons reuse the class table's
+    /// texts, the dump's own get their catalog keys.
+    fn heap_refusal_text(tx: &ide_gpui::platform::i18n::TextCatalogs, reason: &ide_dap::JvmHeapUnavailable) -> String {
+        use ide_dap::{JvmHeapUnavailable as H, JvmMemoryUnavailable as M};
+        match reason {
+            H::Memory { reason: M::UnsafeWhileSuspended { java_major } } if *java_major > 0 => tx
+                .tx(
+                    "JDK {v} cannot write a heap dump while suspended. Resume the program, then capture again.",
+                    &[("v", &java_major.to_string())],
+                ),
+            H::Memory { reason: M::UnsafeWhileSuspended { .. } } => tx.tx(
+                "This JDK cannot write a heap dump while suspended. Resume the program, then capture again.",
+                &[],
+            ),
+            H::Memory { reason: M::AttachedJvmNotFound } => tx.tx(
+                "Memory view needs a JVM on this computer started with -XX:+StartAttachListener. Programs the IDE debugs get it automatically.",
+                &[],
+            ),
+            H::Memory { reason: M::ListenModeNotSupported } => {
+                tx.tx("Memory view is not available when the IDE listens for the JVM to connect.", &[])
+            }
+            H::Memory { reason: M::UnsupportedPlatform } => {
+                tx.tx("Memory view is not available on this platform yet.", &[])
+            }
+            H::Memory { reason: M::NoJvmProcess } => tx.tx("Could not find the program's JVM process.", &[]),
+            H::Memory { reason: M::ListenerNotRunning } => tx.tx(
+                "The JVM does not accept attach requests. Restart the debug session without -XX:+DisableAttachMechanism.",
+                &[],
+            ),
+            H::Memory { reason: M::ProgramExited } => tx.tx("The program has exited.", &[]),
+            H::Memory { reason: M::TimedOut } => tx.tx("The JVM did not answer within 10 seconds.", &[]),
+            H::NotEnoughDiskSpace { needed, available } => tx.tx(
+                "Not enough disk space for the heap dump: {needed} needed, {available} free.",
+                &[("needed", heap_bytes(*needed).as_str()), ("available", heap_bytes(*available).as_str())],
+            ),
+            H::DumpFailed { message } => tx.tx(
+                "The JVM could not write the heap dump: {message}",
+                &[("message", message.as_str())],
+            ),
+            H::DumpTimedOut { seconds } => tx.tx(
+                "The JVM did not finish the heap dump within {n} seconds.",
+                &[("n", &seconds.to_string())],
+            ),
+        }
+    }
+
+    /// debug.heap.capture's fold: a Ready snapshot joins the list (the
+    /// Save row's target), Unavailable / Cancelled / the op's error land
+    /// as notifications (no heap editor view renders the snapshot yet).
+    fn fold_heap_capture(
+        &mut self,
+        result: ide_core::IdeResult<ide_host::ops::heap::HeapCaptureResult>,
+        cx: &mut Context<Self>,
+    ) {
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        match result {
+            Ok(ide_host::ops::heap::HeapCaptureResult::Ready { snapshot }) => {
+                self.heap_snapshots.push(snapshot);
+            }
+            Ok(ide_host::ops::heap::HeapCaptureResult::Unavailable { reason }) => {
+                ide_gpui_shell::notifications::notify(
+                    NotificationLevel::Warning,
+                    &Self::heap_refusal_text(&tx, &reason),
+                    None,
+                );
+            }
+            Ok(ide_host::ops::heap::HeapCaptureResult::Cancelled) => {}
+            Err(e) => ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None),
+        }
+    }
+
+    /// debug.heap.open's fold, the same landing as the capture's; the
+    /// disk-space refusal is HeapOpenResult's own variant (the index's
+    /// size, next to the dump).
+    fn fold_heap_open(
+        &mut self,
+        result: ide_core::IdeResult<ide_host::ops::heap::HeapOpenResult>,
+        cx: &mut Context<Self>,
+    ) {
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        match result {
+            Ok(ide_host::ops::heap::HeapOpenResult::Ready { snapshot }) => {
+                self.heap_snapshots.push(snapshot);
+            }
+            Ok(ide_host::ops::heap::HeapOpenResult::NotEnoughDiskSpace { needed, available }) => {
+                ide_gpui_shell::notifications::notify(
+                    NotificationLevel::Warning,
+                    &tx.tx(
+                        "Not enough disk space for the heap dump: {needed} needed, {available} free.",
+                        &[("needed", heap_bytes(needed).as_str()), ("available", heap_bytes(available).as_str())],
+                    ),
+                    None,
+                );
+            }
+            Ok(ide_host::ops::heap::HeapOpenResult::Cancelled) => {}
+            Err(e) => ide_gpui_shell::notifications::notify(
+                NotificationLevel::Error,
+                &tx.tx("Cannot open the heap dump", &[]),
+                Some(e.to_string()),
+            ),
+        }
     }
 
     /// The welcome pane's row activations. OpenRecent mirrors the TS
@@ -21279,6 +21413,104 @@ impl Shell {
                 })
                 .detach();
             }
+            // debug.heap.capture (actions.ts:921): debug_heap_capture on
+            // the paused session, progress dropped (no progress surface);
+            // the snapshot lands in the shell's list, the outcome names
+            // why when the JVM refuses (debug_heap_capture's Unavailable).
+            A::DebugHeapCapture => {
+                let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
+                let Some(id) = debug.read(cx).paused_session().map(|s| s.id) else { return };
+                let host = ipc::host(cx);
+                cx.spawn(async move |this, cx| {
+                    let request = ipc::next_request_id();
+                    let channel = ide_host::ops::Channel::new(|_| {});
+                    let result = ide_host::ops::heap::debug_heap_capture(
+                        &host,
+                        debugger::breakpoints::MAIN_WINDOW,
+                        id,
+                        request,
+                        channel,
+                    )
+                    .await;
+                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                        shell.fold_heap_capture(result, cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            // debug.heap.open (actions.ts:929): pick an .hprof, the host
+            // analyzes it into a snapshot (debug_heap_open), the same
+            // trust gate the host op carries.
+            A::DebugHeapOpen => {
+                let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: None,
+                });
+                let host = ipc::host(cx);
+                cx.spawn(async move |this, cx| {
+                    let Ok(Ok(Some(paths))) = receiver.await else { return };
+                    let Some(path) = paths.into_iter().next() else { return };
+                    let request = ipc::next_request_id();
+                    let channel = ide_host::ops::Channel::new(|_| {});
+                    let result = ide_host::ops::heap::debug_heap_open(
+                        &host,
+                        debugger::breakpoints::MAIN_WINDOW,
+                        path.into(),
+                        request,
+                        channel,
+                    )
+                    .await;
+                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                        shell.fold_heap_open(result, cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            // debug.heap.saveDump (actions.ts:933): copy the latest
+            // snapshot's dump to the picked path (debug_heap_save).
+            A::DebugHeapSaveDump => {
+                let Some(snapshot) = self.heap_snapshots.last().cloned() else { return };
+                let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: None,
+                });
+                let host = ipc::host(cx);
+                cx.spawn(async move |this, cx| {
+                    let Ok(Ok(Some(paths))) = receiver.await else { return };
+                    let Some(path) = paths.into_iter().next() else { return };
+                    let result = ide_host::ops::heap::debug_heap_save(
+                        &host,
+                        debugger::breakpoints::MAIN_WINDOW,
+                        snapshot.id,
+                        path.into(),
+                    )
+                    .await;
+                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                        match result {
+                            Ok(()) => ide_gpui_shell::notifications::notify(
+                                NotificationLevel::Info,
+                                &tx.tx("Heap dump saved", &[]),
+                                None,
+                            ),
+                            Err(e) => ide_gpui_shell::notifications::notify(
+                                NotificationLevel::Error,
+                                &tx.tx("Cannot save the heap dump", &[]),
+                                Some(e.to_string()),
+                            ),
+                        }
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
             // debug.hotReload / debug.hotRestart (actions.ts:1057/:1069):
             // the Dart ops on the live session (ops/debug.rs:575/:579).
             A::DebugHotReload | A::DebugHotRestart => {
@@ -25602,6 +25834,7 @@ fn main() {
                         zoom: 100,
                         bookmarks: Arc::new(Mutex::new(Vec::new())),
                         bookmark_lists: Arc::new(Mutex::new(Vec::new())),
+                        heap_snapshots: Vec::new(),
                         bookmarks_window: None,
                         github_issues_window: None,
                         github_actions_window: None,
@@ -26601,6 +26834,7 @@ mod tests {
             zoom: 100,
             bookmarks: Arc::new(Mutex::new(Vec::new())),
             bookmark_lists: Arc::new(Mutex::new(Vec::new())),
+            heap_snapshots: Vec::new(),
             bookmarks_window: None,
             github_issues_window: None,
             github_actions_window: None,

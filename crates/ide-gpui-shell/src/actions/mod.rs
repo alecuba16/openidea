@@ -846,6 +846,15 @@ pub enum ShellAction {
     /// toggle the toolwindow.debug id chains).
     DebugReloadChangedClasses,
     DebugDumpThreads,
+    /// debug.heap.capture / open / saveDump (actions.ts:921-938):
+    /// debug_heap_capture on the paused session, debug_heap_open over
+    /// the picked .hprof, debug_heap_save copying the last snapshot to
+    /// the picked path. The shell tracks the snapshot; no heap editor
+    /// view exists in the port yet, so the outcome lands as a
+    /// notification (the memory.* rows stay inert).
+    DebugHeapCapture,
+    DebugHeapOpen,
+    DebugHeapSaveDump,
     DebugHotReload,
     DebugHotRestart,
     DebugCancelHotSwap,
@@ -5021,15 +5030,33 @@ fn install_debug(cx: &App) {
     register(cx, hidden_spec_when("debug.attach", "Attach Debugger", "projectOpen"));
     register(cx, hidden_spec_when("debug.jvmAttachReady", "Check the JVM Debugger", "projectOpen"));
     register(cx, hidden_spec("debug.debugInBrowser", "Debug in Browser"));
-    // The JVM memory / heap / stream-trace family (actions.ts:853-991,
-    // 1450-1493): no memory view, heap snapshot store nor stream trace
-    // session exists in the shell to chain; the host ops
-    // (debug_jvm_memory_*, heap, stream trace) have no pane surface yet.
+    // The JVM memory / stream-trace rows (actions.ts:853-991,
+    // 1450-1493): no memory view nor stream trace session exists in the
+    // shell to chain; the host ops have no pane surface yet. The heap
+    // trio moved out above: real host ops back them.
+    register(
+        cx,
+        spec(
+            "debug.heap.capture",
+            "Capture Heap Snapshot",
+            Some("debugHasJvmMemory"),
+            None,
+            ShellAction::DebugHeapCapture,
+        ),
+    );
+    register(cx, spec("debug.heap.open", "Open Heap Dump…", Some("projectOpen"), None, ShellAction::DebugHeapOpen));
+    register(
+        cx,
+        spec(
+            "debug.heap.saveDump",
+            "Save Heap Dump As…",
+            Some("debugHeapSnapshotCaptured"),
+            None,
+            ShellAction::DebugHeapSaveDump,
+        ),
+    );
     for (id, title, when) in [
         ("debug.memory.refresh", "Refresh Memory View", Some("debugHasJvmMemory")),
-        ("debug.heap.capture", "Capture Heap Snapshot", Some("debugHasJvmMemory")),
-        ("debug.heap.open", "Open Heap Dump…", Some("projectOpen")),
-        ("debug.heap.saveDump", "Save Heap Dump As…", Some("debugHeapSnapshotCaptured")),
         ("debug.memory.showInstances", "Show Instances", Some("debugSessionPaused")),
         ("debug.memory.jumpToSource", "Jump to Source", Some("projectOpen")),
         ("debug.memory.showReferrers", "Show Referrers", Some("debugSessionPaused")),
