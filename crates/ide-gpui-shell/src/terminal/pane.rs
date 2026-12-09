@@ -55,6 +55,11 @@ pub enum TerminalPaneEvent {
     Exited(TerminalId),
     /// A clicked link's URI (OSC 8 target or regex-detected URL text).
     OpenUrl(String),
+    /// Move to Editor's request (TerminalView.tsx tabMenu:456, the
+    /// terminal.moveToEditor action): the shell owns the editor-area
+    /// surface, so the pane only asks; no payload, the shell adopts the
+    /// active session.
+    MoveToEditor,
 }
 
 impl EventEmitter<TerminalPaneEvent> for TerminalPane {}
@@ -1212,7 +1217,10 @@ impl TerminalPane {
             // The tab's context menu (TerminalView.tsx tabMenu:446-473): Rename
             // opens the same inline rename a double-click does, Close rows
             // the strip's close paths, split rows stay disabled until the
-            // shell has a GroupLayout (census #11).
+            // shell has a terminal GroupLayout (census #11). Move to Editor
+            // routes to the shell (terminal.moveToEditor, index.ts:192): the
+            // editor-area surface is the shell's, the pane emits and the
+            // shell adopts the active session.
             let weak = cx.entity().downgrade();
             let cell = cell.context_menu(move |menu, _window, cx| {
                 let tx = i18n::text_catalogs(cx);
@@ -1233,8 +1241,14 @@ impl TerminalPane {
                         weak.update(cx, |pane, cx| pane.begin_rename(idx, cx)).ok();
                     }
                 }))
-                // terminal.moveToEditor: no shell surface yet.
-                .item(PopupMenuItem::new(move_to_editor).disabled(true))
+                // terminal.moveToEditor: the adopted editor surface (the
+                // W9-1 move) mounts through the shell's event.
+                .item(PopupMenuItem::new(move_to_editor).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |_, cx| cx.emit(TerminalPaneEvent::MoveToEditor)).ok();
+                    }
+                }))
                 .separator()
                 .item(PopupMenuItem::new(close).on_click({
                     let weak = weak.clone();

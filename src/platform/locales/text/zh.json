@@ -13455,5 +13455,9 @@
   "'{file}' is deleted in the revision. Delete the local copy?": "“{file}”在该修订中已删除。要删除本地副本吗？",
   "Check out revision {commit}? This detaches HEAD at the commit.": "检出修订 {commit}？这会使 HEAD 分离到该提交。",
   "Extract the changes to '{file}' in commit {id} into a new commit?": "将提交 {id} 中对“{file}”的更改提取到新提交中？",
-  "Replace '{file}' with its content from the revision? Local changes to it are lost.": "用修订中的内容替换“{file}”？对其的本地更改将丢失。"
+  "Replace '{file}' with its content from the revision? Local changes to it are lost.": "用修订中的内容替换“{file}”？对其的本地更改将丢失。",
+  "Show Log in Finder": "在 Finder 中显示日志",
+  "Show Log in Explorer": "在资源管理器中显示日志",
+  "Show Log in Files": "在文件管理器中显示日志",
+  "Quit OpenIDEA": "退出 OpenIDEA"
 }

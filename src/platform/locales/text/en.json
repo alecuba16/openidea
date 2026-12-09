@@ -8213,5 +8213,8 @@
   "{count} running": "{count} running",
   "Not started": "Not started",
   "Copy Rows as CSV": "Copy Rows as CSV",
-  "No configurations of this type": "No configurations of this type"
+  "No configurations of this type": "No configurations of this type",
+  "Show Log in Finder": "Show Log in Finder",
+  "Show Log in Explorer": "Show Log in Explorer",
+  "Show Log in Files": "Show Log in Files"
 }
