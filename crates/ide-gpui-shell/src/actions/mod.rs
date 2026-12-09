@@ -14,6 +14,7 @@
 //! Escape must pass through to the root cascade, criterion 8).
 
 use crate::search_everywhere::SeCategory;
+use crate::splits::SplitEdge;
 use gpui_kit::App;
 use ide_dap::StepKind;
 use ide_gpui::platform::actions::{self, ActionSpec};
@@ -1347,6 +1348,20 @@ pub enum ShellAction {
     EditorChangeOrientation,
     /// Maximize Editor / Normalize Splits (actions.ts:2081).
     EditorMaximizeInSplit,
+    /// The splitter management family (actions.ts:2046-2226): focus
+    /// edges/directions, swap, rotate and the moveSplitter edges. The
+    /// TS focusAdjacentSplitter "left"/"right"/"top"/"bottom" map onto
+    /// SplitEdge's four sides.
+    EditorFocusEdge {
+        edge: SplitEdge,
+    },
+    EditorSwapSplitter,
+    EditorRotateSplits {
+        forward: bool,
+    },
+    EditorMoveSplitter {
+        edge: SplitEdge,
+    },
     /// view.toggleZenMode (zenMode.ts:61): distraction free + fullscreen
     /// together, or both off.
     ToggleZenMode,
@@ -3431,6 +3446,141 @@ fn install_editor_parity(cx: &App) {
             ShellAction::EditorMaximizeInSplit,
         ),
     );
+    // Splitter management (actions.ts:2046-2226, vim splits.ts:136-186):
+    // the focus family, swap, rotate and moveSplitter. All rows carry the
+    // TS hidden+keymap pair and run real behaviour through the drain
+    // (focus_edge/swap_nearest/rotate/move_to_edge on GroupLayout).
+    register(
+        cx,
+        hidden_spec_when_action(
+            "editor.focusFirstSplitter",
+            "Focus First Splitter",
+            "editorSplit",
+            ShellAction::EditorFocusEdge { edge: SplitEdge::First },
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "editor.focusLastSplitter",
+            "Focus Last Splitter",
+            "editorSplit",
+            ShellAction::EditorFocusEdge { edge: SplitEdge::Last },
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "editor.focusLeftSplitter",
+            "Focus Left Splitter",
+            "editorSplit",
+            ShellAction::EditorFocusEdge { edge: SplitEdge::Left },
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "editor.focusRightSplitter",
+            "Focus Right Splitter",
+            "editorSplit",
+            ShellAction::EditorFocusEdge { edge: SplitEdge::Right },
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "editor.focusUpperSplitter",
+            "Focus Upper Splitter",
+            "editorSplit",
+            ShellAction::EditorFocusEdge { edge: SplitEdge::Up },
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "editor.focusLowerSplitter",
+            "Focus Lower Splitter",
+            "editorSplit",
+            ShellAction::EditorFocusEdge { edge: SplitEdge::Down },
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "editor.swapSplitter",
+            "Swap Splitters",
+            "editorSplit",
+            ShellAction::EditorSwapSplitter,
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "editor.rotateSplitsForward",
+            "Rotate Splits Forward",
+            "editorSplit",
+            ShellAction::EditorRotateSplits { forward: true },
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "editor.rotateSplitsBackward",
+            "Rotate Splits Backward",
+            "editorSplit",
+            ShellAction::EditorRotateSplits { forward: false },
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "editor.moveSplitterLeft",
+            "Move Splitter to Far Left",
+            "editorSplit",
+            ShellAction::EditorMoveSplitter { edge: SplitEdge::Left },
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "editor.moveSplitterRight",
+            "Move Splitter to Far Right",
+            "editorSplit",
+            ShellAction::EditorMoveSplitter { edge: SplitEdge::Right },
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "editor.moveSplitterTop",
+            "Move Splitter to Top",
+            "editorSplit",
+            ShellAction::EditorMoveSplitter { edge: SplitEdge::Up },
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "editor.moveSplitterBottom",
+            "Move Splitter to Bottom",
+            "editorSplit",
+            ShellAction::EditorMoveSplitter { edge: SplitEdge::Down },
+        ),
+    );
+    // editor.equalizeSplits (actions.ts:2117, equalizeSplits),
+    // editor.resizeSplit (:2127, resizeSplit),
+    // editor.maximizeSplitHeight/:maximizeSplitWidth (:2146-2156,
+    // maximizeSplitAxis) and editor.focusPreviousSplitter (:2072,
+    // focusPreviousSplitter) are inert: the GroupLayout holds no
+    // per-child sizes (equalize/resize/maximize axis need them) and
+    // tracks no last-active group history (focusPreviousSplitter
+    // needs it). The ids resolve so preset bindings and the vim window
+    // command table survive.
+    register(cx, hidden_spec_when("editor.equalizeSplits", "Normalize Splits", "editorSplit"));
+    register(cx, hidden_spec_when("editor.resizeSplit", "Resize Split", "editorSplit"));
+    register(cx, hidden_spec_when("editor.maximizeSplitHeight", "Maximize Split Height", "editorSplit"));
+    register(cx, hidden_spec_when("editor.maximizeSplitWidth", "Maximize Split Width", "editorSplit"));
+    register(cx, hidden_spec_when("editor.focusPreviousSplitter", "Focus Last Active Splitter", "editorSplit"));
     // Appearance toggles with no shell surface (actions.ts:920-1014, :1041/
     // :1055, :1198-1234): the kit editor exposes no gutter-icons,
     // breadcrumbs, code-vision, rendered-docs, semantic-highlight or
