@@ -808,6 +808,22 @@ pub enum ShellAction {
     ReviewPreviousComment,
     ReviewNextComment,
     ShowReviewDiff,
+    /// github.pullRequest.diff.addComment / addMultilineComment
+    /// (diff/index.ts:41-53, reviewDiff.tsx contextMenuItems :458/:464):
+    /// the focused review diff's new-comment rows on the caret line / the
+    /// selected lines.
+    ReviewAddComment,
+    ReviewAddMultilineComment,
+    /// github.pullRequest.diff.refreshReview (diff/index.ts:72-78): the
+    /// review diff's Refresh Review Data.
+    ReviewRefresh,
+    /// github.issue.show (github/index.ts:74, IssuesToolWindow.tsx:57): view
+    /// the issue's description and comments (timeline surface).
+    GithubIssueShow,
+    /// github.pullRequest.openInWorktree (github/index.ts:310, ListPanel
+    /// .tsx:35, runtime.ts:86): fetch the PR branch into a Git worktree and
+    /// open it.
+    GithubPrOpenInWorktree,
     /// github.issue.create / openInBrowser / copyUrl / createBranch
     /// (github/index.ts:66-96, IssuesToolWindow.tsx:60): the issue family.
     /// create opens the repo's new-issue page in the browser; createBranch
@@ -5108,6 +5124,67 @@ fn install_debug(cx: &App) {
             Some("projectOpen && githubConnected && githubCurrentBranchPullRequest"),
             None,
             ShellAction::ShowReviewDiff,
+        ),
+    );
+    // github.pullRequest.diff.addComment / addMultilineComment
+    // (diff/index.ts:41-53, the Code.Review.Editor.New.Comment ids):
+    // the same review_when clause; the drain parks the pending draft on
+    // the review hook, the diff view's inlay surface is a later slice.
+    register(
+        cx,
+        spec(
+            "github.pullRequest.diff.addComment",
+            "Add Review Comment",
+            Some(review_when),
+            None,
+            ShellAction::ReviewAddComment,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "github.pullRequest.diff.addMultilineComment",
+            "Add Multiline Review Comment",
+            Some(review_when),
+            None,
+            ShellAction::ReviewAddMultilineComment,
+        ),
+    );
+    // github.pullRequest.diff.refreshReview (diff/index.ts:72-78).
+    register(
+        cx,
+        spec(
+            "github.pullRequest.diff.refreshReview",
+            "Refresh Review Data",
+            Some(review_when),
+            None,
+            ShellAction::ReviewRefresh,
+        ),
+    );
+    // github.issue.show (github/index.ts:74): the Issues tool window is a
+    // declared gap, so the drain shows the pane's selected PR timeline as
+    // the honest surface (openIssue's description-and-comments view).
+    register(
+        cx,
+        spec(
+            "github.issue.show",
+            "View Issue",
+            Some("projectOpen && githubConnected"),
+            None,
+            ShellAction::GithubIssueShow,
+        ),
+    );
+    // github.pullRequest.openInWorktree (github/index.ts:310, ListPanel
+    // .tsx:35, runtime.ts:86): the drain builds the `{root}_PR_{n}`
+    // worktree over vcs_add_worktree (data/local.ts openInWorktree).
+    register(
+        cx,
+        spec(
+            "github.pullRequest.openInWorktree",
+            "Open in Worktree",
+            Some("projectOpen && githubConnected"),
+            None,
+            ShellAction::GithubPrOpenInWorktree,
         ),
     );
     register_github_tail(cx);

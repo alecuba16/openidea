@@ -13520,5 +13520,7 @@
   "Reformat Files": "重新格式化多个文件",
   "Reformat on Save": "保存时重新格式化",
   "No sbt build in this project": "No sbt build in this project",
-  "Open the Containing Folder as a Project": "将所在文件夹作为项目打开"
+  "Open the Containing Folder as a Project": "将所在文件夹作为项目打开",
+  "Creating worktree for #{n}…": "正在为 #{n} 创建工作树…",
+  "Couldn't create the worktree for #{n}": "无法为 #{n} 创建工作树"
 }

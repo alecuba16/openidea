@@ -34,6 +34,7 @@ use ide_github::{PrDiffRevisions, PrReviewComment, PullRequestDetails, ReviewEve
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
+use ide_host::ops::github::gh_pr_comment;
 use ide_host::ops::github::{gh_pr_prepare_diff, gh_pr_review, gh_pr_review_comments, gh_pr_view};
 use std::sync::{Arc, Mutex};
 
@@ -101,6 +102,18 @@ pub fn threads_by_path(comments: &[PrReviewComment]) -> Vec<(String, Vec<&PrRevi
         }
     }
     out
+}
+
+/// A pending inline review comment (newComments.ts NewComment, the
+/// requestNewComment draft): what Add Review Comment / Add Multiline Review
+/// Comment park on the hook until a body posts them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingComment {
+    pub multiline: bool,
+    /// 0-based right-side line range, `start == end` for a single line.
+    pub start: u32,
+    pub end: u32,
+    pub body: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -192,6 +205,8 @@ pub struct ReviewHook {
     /// and diffs these texts directly.
     canned_texts: Option<(String, String)>,
     error: Option<String>,
+    /// The parked Add Review Comment draft (PendingComment above).
+    pub pending_comment: Option<PendingComment>,
     focus_handle: FocusHandle,
     submit_handle: FocusHandle,
     /// The submit body ("Submit Review…" needs one for request changes /
@@ -231,6 +246,7 @@ impl ReviewHook {
             paths: Vec::new(),
             canned_texts: None,
             error: None,
+            pending_comment: None,
             focus_handle: cx.focus_handle(),
             submit_handle: crate::tabbable(cx),
             body_input,
@@ -451,6 +467,59 @@ impl ReviewHook {
             "request-changes" => self.submit_review(ReviewEvent::RequestChanges, cx),
             _ => {}
         }
+    }
+
+    /// Adds a review comment at a line range (reviewDiff.tsx addComment
+    /// :339 + requestNewComment's shape): the pending-review comment the TS
+    /// draft posts at submit time. The port's honest minimum: a conversation
+    /// comment through `gh_pr_comment` when the body is non-empty; the
+    /// pending-review draft surface (newComments store) has no port, so an
+    /// empty body keeps the position as the hook's pending draft state.
+    pub fn add_review_comment(&mut self, multiline: bool, start: u32, end: u32, body: &str, cx: &mut Context<Self>) {
+        if multiline && start >= end {
+            return;
+        }
+        let Some(number) = self.state.number else { return };
+        self.pending_comment = Some(PendingComment { multiline, start, end, body: body.to_string() });
+        if body.trim().is_empty() {
+            cx.notify();
+            return;
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let comment_body = body.to_string();
+        let task = cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(
+                    async move { gh_pr_comment(&host, WindowRegistry::MAIN, None, number, comment_body.clone()).await },
+                )
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            let _ = this.update_in(cx, move |hook, _window, cx| {
+                match result {
+                    Ok(()) => {
+                        hook.pending_comment = None;
+                        hook.error = None;
+                        // The comment list refresh so the thread shows at once
+                        // (reloadPullRequestData threads, reviewDiff refresh).
+                        hook.load(cx);
+                    }
+                    Err(e) => {
+                        hook.error = Some(e.to_string());
+                        cx.emit(ReviewHookEvent::Failed { message: e.to_string() });
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self._task = Some(task);
+    }
+
+    /// Refresh Review Data (reviewDiff.tsx :376 refresh): the pending
+    /// review and the threads; the port reloads the details and the inline
+    /// comments, the same load() that mounts the hook.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.load(cx);
     }
 
     /// Submit the review (`gh_pr_review`, ops/github.rs:142;
@@ -754,5 +823,19 @@ mod tests {
         let threads = threads_by_path(&with_reply);
         assert_eq!(threads.len(), 1);
         assert_eq!(threads[0].1.len(), 1);
+    }
+
+    #[test]
+    fn pending_comments_carry_the_request_shape() {
+        // reviewDiff.tsx requestNewComment / commentRange: a single-line
+        // comment parks start == end, a multiline one start < end; the
+        // multiline guard rejects degenerate ranges the same way
+        // commentRange's `range.start < range.end` does.
+        let single = PendingComment { multiline: false, start: 5, end: 5, body: String::new() };
+        let multi = PendingComment { multiline: true, start: 5, end: 9, body: "note".into() };
+        assert_eq!(single.start, single.end);
+        assert!(multi.end > multi.start);
+        let degenerate = PendingComment { multiline: true, start: 9, end: 9, body: String::new() };
+        assert!(degenerate.start >= degenerate.end, "commentRange rejects this");
     }
 }

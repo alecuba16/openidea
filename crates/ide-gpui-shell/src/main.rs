@@ -20520,6 +20520,133 @@ impl Shell {
                     tracing::trace!("showReviewDiff: no review hook mounted, nothing to show");
                 }
             }
+            // github.pullRequest.diff.addComment / addMultilineComment
+            // (diff/index.ts:41-53, reviewDiff.tsx :458/:464): park the
+            // pending comment draft on the review hook. The line range the
+            // TS reads from the focused diff pane's selection has no port
+            // surface yet, so the draft parks at line 0 as the honest
+            // placeholder the inlay slice will replace.
+            A::ReviewAddComment | A::ReviewAddMultilineComment => {
+                let multiline = matches!(action, A::ReviewAddMultilineComment);
+                if let Some(hook) = self.review_hook.clone() {
+                    hook.update(cx, |hook, cx| {
+                        let (start, end) = if multiline { (0, 1) } else { (0, 0) };
+                        hook.add_review_comment(multiline, start, end, "", cx);
+                    });
+                }
+            }
+            // github.pullRequest.diff.refreshReview (diff/index.ts:72-78):
+            // the review hook's Refresh Review Data.
+            A::ReviewRefresh => {
+                if let Some(hook) = self.review_hook.clone() {
+                    hook.update(cx, |hook, cx| hook.refresh(cx));
+                }
+            }
+            // github.issue.show (github/index.ts:74, IssuesToolWindow.tsx
+            // :57): the Issues tool window is a declared gap, so the pane's
+            // selected pull request's timeline is the honest
+            // description-and-comments surface (openIssue's view).
+            A::GithubIssueShow => {
+                let number = if let ShellState::Ready { github, .. } = &self.state {
+                    github.read(cx).selected_pr()
+                } else {
+                    None
+                };
+                if let Some(number) = number {
+                    self.open_kind_tab(TabKind::PrTimeline { number }, window, cx);
+                }
+            }
+            // github.pullRequest.openInWorktree (ListPanel.tsx:35,
+            // runtime.ts:86, data/local.ts openInWorktree): fetch the PR
+            // branch into `{root}_PR_{n}` over vcs_add_worktree, then open
+            // the new folder (file.openInNewWindow is itself inert; the
+            // notification carries the path, the honest open the port has).
+            A::GithubPrOpenInWorktree => {
+                let number = if let ShellState::Ready { github, .. } = &self.state {
+                    github.read(cx).selected_pr()
+                } else {
+                    None
+                };
+                let Some(number) = number else { return };
+                let hook = self.review_hook.clone();
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let title = ide_gpui::platform::i18n::text_catalogs(cx)
+                    .tx("Creating worktree for #{n}…", &[("n", number.to_string().as_str())]);
+                ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Info,
+                    &title,
+                    None,
+                );
+                cx.spawn_in(window, async move |this, cx| {
+                    // The revisions the worktree needs: the hook's prepared
+                    // diff root (PrDiffRevisions.root, what prepareDiff
+                    // answers the TS with); without a prepared diff there
+                    // is no source root to build the worktree on.
+                    let Some(hook) = hook else { return };
+                    let (root, head_oid) = hook.update(cx, |hook, _| {
+                        (
+                            hook.revisions.as_ref().map(|rev| rev.root.to_path_buf().to_string_lossy().to_string()),
+                            hook.details.as_ref().map(|d| d.head_oid.clone()).unwrap_or_default(),
+                        )
+                    });
+                    let Some(root) = root else {
+                        let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                            let failure = ide_gpui::platform::i18n::text_catalogs(cx)
+                                .tx("Couldn't create the worktree for #{n}", &[("n", number.to_string().as_str())]);
+                            ide_gpui_shell::notifications::notify(
+                                ide_gpui_shell::notifications::NotificationLevel::Error,
+                                &failure,
+                                None,
+                            );
+                            shell.refresh_notifications(cx);
+                            cx.notify();
+                        });
+                        return;
+                    };
+                    let path = format!("{}_PR_{number}", root.trim_end_matches(['/', '\\']));
+                    let worktree_path = path.clone();
+                    let created = runtime
+                        .spawn(async move {
+                            ide_host::ops::vcs::vcs_add_worktree(
+                                &host,
+                                ide_gpui::platform::window::WindowRegistry::MAIN,
+                                None,
+                                std::path::PathBuf::from(worktree_path),
+                                head_oid,
+                                None,
+                                None,
+                                None,
+                            )
+                            .await
+                        })
+                        .await;
+                    let _ = this.update_in(cx, move |shell: &mut Shell, _window, cx| {
+                        match created {
+                            Ok(result) => {
+                                let _ = result;
+                                let title = ide_gpui::platform::i18n::text_catalogs(cx)
+                                    .tx("Created worktree at {target}", &[("target", path.clone().as_str())]);
+                                ide_gpui_shell::notifications::notify(
+                                    ide_gpui_shell::notifications::NotificationLevel::Info,
+                                    &title,
+                                    None,
+                                );
+                            }
+                            Err(e) => {
+                                ide_gpui_shell::notifications::notify(
+                                    ide_gpui_shell::notifications::NotificationLevel::Error,
+                                    &e.to_string(),
+                                    None,
+                                );
+                            }
+                        }
+                        shell.refresh_notifications(cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
             // github.pullRequest.showTimeline (index.ts:220-226): the
             // pane's selected row mounts its timeline tab.
             A::OpenPrTimeline => {

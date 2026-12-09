@@ -8547,5 +8547,11 @@
   "Check TODO": "Check TODO",
   "Code analysis": "Code analysis",
   "Limit body line": "Limit body line",
-  "Wrap when typing reaches right margin": "Wrap when typing reaches right margin"
+  "Wrap when typing reaches right margin": "Wrap when typing reaches right margin",
+  "Add Review Comment": "Add Review Comment",
+  "Add Multiline Review Comment": "Add Multiline Review Comment",
+  "Refresh Review Data": "Refresh Review Data",
+  "Open in Worktree": "Open in Worktree",
+  "Creating worktree for #{n}…": "Creating worktree for #{n}…",
+  "Couldn't create the worktree for #{n}": "Couldn't create the worktree for #{n}"
 }
