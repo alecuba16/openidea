@@ -240,6 +240,38 @@ pub enum ShellAction {
     /// run.services.hideConfig (services.tsx:739): Remove from Services
     /// on the selected configuration.
     ServicesHideConfig,
+    /// docker.refresh (services/index.ts:181): re-read every connection's
+    /// snapshot.
+    DockerRefresh,
+    /// docker.start (services/index.ts:195): start the selected Docker
+    /// node's stopped containers (a Compose project through Compose).
+    DockerStart,
+    /// docker.stop (services/index.ts:204): stop the selected node's
+    /// running containers.
+    DockerStop,
+    /// docker.restart (services/index.ts:214): restart the selected
+    /// container or Compose project.
+    DockerRestart,
+    /// docker.remove (services/index.ts:222): the delete confirm over
+    /// the selected object.
+    DockerRemove,
+    /// docker.openLogInEditor (services/index.ts:252).
+    DockerOpenLogInEditor,
+    /// docker.toggleStoppedContainers (services/index.ts:322).
+    DockerToggleStoppedContainers,
+    /// docker.toggleUntaggedImages (services/index.ts:331).
+    DockerToggleUntaggedImages,
+    /// docker.execShell (services/index.ts:337): a terminal tab running
+    /// docker exec in the selected container.
+    DockerExecShell,
+    /// docker.pullImage (services/index.ts:345): the pull prompt.
+    DockerPullImage,
+    /// docker.prune (services/index.ts:352): the prune confirm (arg
+    /// target, default system).
+    DockerPrune,
+    /// docker.composeUp (services/index.ts:363): the Compose target at
+    /// the caret runs as a temporary configuration.
+    DockerComposeUp,
     ActivateProblems,
     ActivateTodo,
     /// Structure's View Options menu (StructureView.tsx:49-91) and the
@@ -6085,31 +6117,93 @@ fn install_services_remote_data(cx: &App) {
     // pane already exposes stay inert-registered; a Services-tree
     // context-menu route (drain arm keyed to the pane selection) is the
     // follow-up this lane flags for the coordinator.
-    for (id, title) in [
-        ("docker.setComposeFileOverride", "Set Docker Compose File Detection"),
-        ("docker.refresh", "Refresh Docker"),
-        ("docker.connect", "Connect to Docker"),
-        ("docker.disconnect", "Disconnect from Docker"),
-        ("docker.start", "Start Container"),
-        ("docker.stop", "Stop Container"),
-        ("docker.restart", "Restart Container"),
-        ("docker.remove", "Delete Docker Object…"),
-        ("docker.showDashboard", "Show Docker Dashboard"),
-        ("docker.showLog", "Show Container Log"),
-        ("docker.openLogInEditor", "Open Container Log in Editor"),
-        ("docker.jumpToSource", "Jump to Source"),
-        ("docker.showProcesses", "Show Container Processes"),
-        ("docker.showLayers", "Show Image Layers"),
-        ("docker.inspect", "Inspect Docker Object"),
-        ("docker.toggleStoppedContainers", "Toggle Stopped Containers"),
-        ("docker.toggleUntaggedImages", "Toggle Untagged Images"),
-        ("docker.execShell", "Create Terminal in Container"),
-        ("docker.pullImage", "Pull Docker Image…"),
-        ("docker.prune", "Prune Docker…"),
-        ("docker.composeUp", "Compose Up"),
-    ] {
-        register(cx, hidden_spec_when(id, title, "projectOpen"));
-    }
+    //
+    // Rows the pane selection can drive go live as chained ShellActions
+    // (hidden rows, same ids/titles/when as the TS registrations); the
+    // drain arms in main.rs resolve the pane's selection.
+    register(cx, hidden_spec_when("docker.setComposeFileOverride", "Set Docker Compose File Detection", "projectOpen"));
+    register(
+        cx,
+        hidden_spec_when_action("docker.refresh", "Refresh Docker", "projectOpen", ShellAction::DockerRefresh),
+    );
+    // docker.connect / docker.disconnect (index.ts:187/:194): the saved
+    // connections' connect/disconnect through docker_save_settings; the
+    // port's Services pane keeps the TS settings' saved set read-only, so
+    // the rows stay inert (no connect chooser surface in the shell).
+    register(cx, hidden_spec_when("docker.connect", "Connect to Docker", "projectOpen"));
+    register(cx, hidden_spec_when("docker.disconnect", "Disconnect from Docker", "projectOpen"));
+    register(cx, hidden_spec_when_action("docker.start", "Start Container", "projectOpen", ShellAction::DockerStart));
+    register(cx, hidden_spec_when_action("docker.stop", "Stop Container", "projectOpen", ShellAction::DockerStop));
+    register(
+        cx,
+        hidden_spec_when_action("docker.restart", "Restart Container", "projectOpen", ShellAction::DockerRestart),
+    );
+    register(
+        cx,
+        hidden_spec_when_action("docker.remove", "Delete Docker Object…", "projectOpen", ShellAction::DockerRemove),
+    );
+    // docker.showDashboard / showProcesses / showLayers / inspect
+    // (index.ts:232/:267/:277/:286): the detail pane's tabs over the
+    // selection. The port has no Services detail pane (the tree is the
+    // whole pane), so the rows stay inert; the coordinator decides the
+    // pane's detail slice.
+    register(cx, hidden_spec_when("docker.showDashboard", "Show Docker Dashboard", "projectOpen"));
+    // docker.showLog (index.ts:245): the Services detail pane's log tab;
+    // the port has no detail pane, so the row stays inert.
+    register(cx, hidden_spec_when("docker.showLog", "Show Container Log", "projectOpen"));
+    register(
+        cx,
+        hidden_spec_when_action(
+            "docker.openLogInEditor",
+            "Open Container Log in Editor",
+            "projectOpen",
+            ShellAction::DockerOpenLogInEditor,
+        ),
+    );
+    // docker.jumpToSource (index.ts:259): opens the Compose project's
+    // compose file from the container's labels. The shell's editor
+    // opening goes through host-project paths the row has no bridging
+    // for yet; inert until the Services tree carries compose files.
+    register(cx, hidden_spec_when("docker.jumpToSource", "Jump to Source", "projectOpen"));
+    register(cx, hidden_spec_when("docker.showProcesses", "Show Container Processes", "projectOpen"));
+    register(cx, hidden_spec_when("docker.showLayers", "Show Image Layers", "projectOpen"));
+    register(cx, hidden_spec_when("docker.inspect", "Inspect Docker Object", "projectOpen"));
+    register(
+        cx,
+        hidden_spec_when_action(
+            "docker.toggleStoppedContainers",
+            "Toggle Stopped Containers",
+            "projectOpen",
+            ShellAction::DockerToggleStoppedContainers,
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "docker.toggleUntaggedImages",
+            "Toggle Untagged Images",
+            "projectOpen",
+            ShellAction::DockerToggleUntaggedImages,
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "docker.execShell",
+            "Create Terminal in Container",
+            "projectOpen",
+            ShellAction::DockerExecShell,
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action("docker.pullImage", "Pull Docker Image…", "projectOpen", ShellAction::DockerPullImage),
+    );
+    register(cx, hidden_spec_when_action("docker.prune", "Prune Docker…", "projectOpen", ShellAction::DockerPrune));
+    register(
+        cx,
+        hidden_spec_when_action("docker.composeUp", "Compose Up", "projectOpen", ShellAction::DockerComposeUp),
+    );
 
     // remote.showResources / remote.reconnect (remote-dev/index.ts:105/:126):
     // remote resources widget and the lost-connection reconnect; the
