@@ -8910,5 +8910,22 @@
   "Open OpenIDEA on your phone and scan this code.": "Open OpenIDEA on your phone and scan this code.",
   "The phone works with this computer's projects, agents, databases and repositories.": "The phone works with this computer's projects, agents, databases and repositories.",
   "The code works once and expires in {time}.": "The code works once and expires in {time}.",
-  "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer.": "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer."
+  "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer.": "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer.",
+  "Anonymize literals": "Anonymize literals",
+  "Anonymize variables, fields, methods and types": "Anonymize variables, fields, methods and types",
+  "Apply the language servers' automatic fixes": "Apply the language servers' automatic fixes",
+  "Directory": "Directory",
+  "File '{name}'": "File '{name}'",
+  "File mask": "File mask",
+  "File mask:": "File mask:",
+  "Locate Duplicates": "Locate Duplicates",
+  "Minimum duplicate size in tokens": "Minimum duplicate size in tokens",
+  "Minimum size": "Minimum size",
+  "Replace template": "Replace template",
+  "Run Code Cleanup": "Run Code Cleanup",
+  "Search template": "Search template",
+  "Specify Inspection Scope": "Specify Inspection Scope",
+  "Structural Replace": "Structural Replace",
+  "Structural Search": "Structural Search",
+  "{count} selected items": "{count} selected items"
 }

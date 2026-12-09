@@ -301,6 +301,13 @@ struct Shell {
     /// value, a confirm, or a filterable multi-choice; focus restores
     /// through focus_editor_after_overlay.
     prompt_dialog: Option<Entity<ide_gpui_shell::overlays::prompt::PromptDialog>>,
+    /// The analysis dialog (analysis/dialogs.rs: Inspect Code / Locate
+    /// Duplicates / Code Cleanup / Reformat Code / Structural Search &
+    /// Replace), one overlay slot like the TS dialog stack shows one.
+    analysis_dialog: Option<Entity<ide_gpui_shell::analysis::AnalysisDialog>>,
+    /// cleanup.ts `running`: one Code Cleanup / Reformat Code batch at a
+    /// time (the flag; the loop's cancellation runs through the task id).
+    cleanup_run: Option<()>,
     /// The Conflicts dialog (conflictsUi.tsx), over the workbench while a
     /// stopped operation leaves conflicted files.
     conflicts_dialog: Option<Entity<ide_gpui_shell::overlays::conflicts::ConflictsDialog>>,
@@ -1167,6 +1174,32 @@ const MAIN_TOOLBAR_VCS: &str = "vcs.branch";
 const MAIN_TOOLBAR_SEARCH: &str = "action:navigate.searchEverywhere";
 const MAIN_TOOLBAR_RUN: &str = "run";
 const MAIN_TOOLBAR_NEW_TASK: &str = "agents.newTask";
+
+/// A dialog scope with its resolved backend scope as the pane's
+/// ScopeChoice (the resolved form carries what `changed` / `custom`
+/// resolved to; directory keeps the dialog's text for Rerun's replay).
+fn analysis_choice(
+    scope: &ide_gpui_shell::analysis::AnalysisScope,
+    resolved: &ide_search::SearchScope,
+) -> ide_gpui_shell::analysis::ScopeChoice {
+    use ide_gpui_shell::analysis::ScopeChoice;
+    match resolved {
+        ide_search::SearchScope::Project => ScopeChoice::Project,
+        ide_search::SearchScope::Directory { .. } => {
+            ScopeChoice::Directory { directory: scope.directory.trim().to_string() }
+        }
+        ide_search::SearchScope::Files { paths } => {
+            let file = paths.first().map(|p| p.display().to_string());
+            if paths.len() == 1 {
+                ScopeChoice::File { file }
+            } else {
+                ScopeChoice::Files { paths: paths.iter().map(|p| p.display().to_string()).collect() }
+            }
+        }
+        ide_search::SearchScope::Pattern { pattern } => ScopeChoice::Pattern { pattern: pattern.clone() },
+        ide_search::SearchScope::FileSet { .. } => ScopeChoice::Project,
+    }
+}
 
 impl Shell {
     /// Records the opened project in the persisted recents, the openProject
@@ -4466,6 +4499,604 @@ impl Shell {
         cx.notify();
     }
 
+    /// The current file's path (analysis/index.ts currentFile).
+    fn analysis_current_file(&self, cx: &Context<Self>) -> Option<String> {
+        self.ready_editor().and_then(|pane| {
+            let path = pane.read(cx).path().to_path_buf();
+            path.to_str().map(str::to_owned)
+        })
+    }
+
+    /// analysis/dialogs.tsx showInspectCodeDialog / showDuplicatesDialog /
+    /// showCodeCleanupDialog: the dialog over the workbench; OK runs the
+    /// pane (the event subscription), Cancel just closes.
+    fn open_analysis_dialog(
+        &mut self,
+        kind: ide_gpui_shell::analysis::DialogKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::analysis::{AnalysisDialog, AnalysisDialogEvent};
+        if self.analysis_dialog.is_some() {
+            return;
+        }
+        let current_file = self.analysis_current_file(cx);
+        let root = ide_gpui_shell::analysis::root_of(&ide_gpui::platform::ipc::host(cx));
+        let dialog = cx.new(|cx| match &kind {
+            ide_gpui_shell::analysis::DialogKind::InspectCode => {
+                AnalysisDialog::inspect_code(current_file.clone(), &root, window, cx)
+            }
+            ide_gpui_shell::analysis::DialogKind::Duplicates => {
+                AnalysisDialog::duplicates(current_file.clone(), &root, window, cx)
+            }
+            ide_gpui_shell::analysis::DialogKind::CodeCleanup => {
+                AnalysisDialog::code_cleanup(current_file.clone(), &root, window, cx)
+            }
+            _ => unreachable!("structural and reformat dialogs open through their own helpers"),
+        });
+        cx.subscribe_in(&dialog, window, |shell, _, event: &AnalysisDialogEvent, window, cx| {
+            shell.handle_analysis_event(event, window, cx);
+        })
+        .detach();
+        dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+        self.analysis_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// showReformatCodeDialog (analysis/dialogs.tsx:166): the project
+    /// view's selection (reformatNodes targets: the tree's selection plus
+    /// its root folder when the selection holds one).
+    fn open_reformat_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::analysis::{AnalysisDialog, AnalysisDialogEvent, ReformatTarget};
+        if self.analysis_dialog.is_some() {
+            return;
+        }
+        let mut targets = Vec::new();
+        if let ShellState::Ready { tree, .. } = &self.state {
+            // reformatNodes targets: the tree's selection (single in the
+            // port; TS walks a multi-selection).
+            if let Some(selected) = tree.read(cx).selected() {
+                let path = selected.display().to_string();
+                let dir = selected.is_dir();
+                targets.push(ReformatTarget { path, dir });
+            }
+        }
+        if targets.is_empty() {
+            // TS reformatNodes bails without targets; the port opens the
+            // dialog over the project root so the action still has a use.
+            let root = ide_gpui_shell::analysis::root_of(&ide_gpui::platform::ipc::host(cx));
+            if root.is_empty() {
+                return;
+            }
+            targets.push(ReformatTarget { path: root, dir: true });
+        }
+        let dialog = cx.new(|cx| AnalysisDialog::reformat(targets, window, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &AnalysisDialogEvent, window, cx| {
+            shell.handle_analysis_event(event, window, cx);
+        })
+        .detach();
+        dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+        self.analysis_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// showStructuralDialog (analysis/dialogs.tsx:202): the supported
+    /// languages load first (useStructuralLanguages; the select needs a
+    /// Window), then the dialog with the editor's language kept.
+    fn open_structural_dialog(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::analysis::{AnalysisDialog, AnalysisDialogEvent};
+        if self.analysis_dialog.is_some() {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let languages = runtime
+                .spawn(async move {
+                    ide_host::ops::analysis::structural_languages(&host)
+                        .await
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|l| (l.id.0, l.name))
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .unwrap_or_default();
+            let _ = this.update_in(cx, |shell, window, cx| {
+                if shell.analysis_dialog.is_some() {
+                    return;
+                }
+                let current_file = shell.analysis_current_file(cx);
+                let language = shell
+                    .ready_editor()
+                    .and_then(|pane| pane.read(cx).doc_meta().map(|(lang, _, _, _)| lang.0.clone()))
+                    .unwrap_or_default();
+                let root = ide_gpui_shell::analysis::root_of(&ide_gpui::platform::ipc::host(cx));
+                let dialog = cx.new(|cx| {
+                    AnalysisDialog::structural(
+                        replace,
+                        language,
+                        current_file.clone(),
+                        &root,
+                        languages.clone(),
+                        window,
+                        cx,
+                    )
+                });
+                cx.subscribe_in(&dialog, window, |shell, _, event: &AnalysisDialogEvent, window, cx| {
+                    shell.handle_analysis_event(event, window, cx);
+                })
+                .detach();
+                dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+                shell.analysis_dialog = Some(dialog);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The dialog events: run the pane (inspect, duplicates), the
+    /// background loop (cleanup, reformat) or the structural search, then
+    /// close the overlay.
+    fn handle_analysis_event(
+        &mut self,
+        event: &ide_gpui_shell::analysis::AnalysisDialogEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::analysis::AnalysisDialogEvent;
+        match event {
+            AnalysisDialogEvent::Cancelled => {
+                self.analysis_dialog = None;
+                self.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            AnalysisDialogEvent::Inspect(scope) => {
+                self.run_inspection_scope(scope, window, cx);
+            }
+            AnalysisDialogEvent::Duplicates(scope, options) => {
+                self.run_duplicates_scope(scope, options.clone(), window, cx);
+            }
+            AnalysisDialogEvent::Cleanup(scope, fix_all, optimize_imports, reformat) => {
+                self.run_code_cleanup(scope.clone(), *fix_all, *optimize_imports, *reformat, window, cx);
+            }
+            AnalysisDialogEvent::Reformat(targets, options) => {
+                self.run_reformat_files(targets.clone(), options.clone(), window, cx);
+            }
+            AnalysisDialogEvent::Structural { replace, pattern, replacement, language, scope } => {
+                self.run_structural(
+                    *replace,
+                    pattern.clone(),
+                    replacement.clone(),
+                    language.clone(),
+                    scope.clone(),
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// Inspect Code over a dialog scope (scope.ts resolveScope first; a
+    /// message is a warning, the dialog stays open).
+    fn run_inspection_scope(
+        &mut self,
+        scope: &ide_gpui_shell::analysis::AnalysisScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let scope = scope.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let resolved = ide_gpui_shell::analysis::resolve_search_scope(&host, &scope).await;
+            let _ = this.update_in(cx, |shell, window, cx| match resolved {
+                Ok(search_scope) => {
+                    let choice = analysis_choice(&scope, &search_scope);
+                    shell.analysis_dialog = None;
+                    shell.focus_editor_after_overlay(window, cx);
+                    if let ShellState::Ready { inspection, .. } = &shell.state {
+                        shell.bottom_window = Some(BottomWindow::Inspection);
+                        let current_file = shell.analysis_current_file(cx);
+                        inspection.update(cx, |pane, cx| {
+                            pane.run(choice, current_file.as_deref(), cx);
+                        });
+                    }
+                    cx.notify();
+                }
+                Err(message) => {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Warning,
+                        "Inspect Code",
+                        Some(message.clone()),
+                    );
+                    shell.refresh_notifications(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Locate Duplicates over a dialog scope.
+    fn run_duplicates_scope(
+        &mut self,
+        scope: &ide_gpui_shell::analysis::AnalysisScope,
+        options: ide_analysis::duplicates::DuplicateOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let scope = scope.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let resolved = ide_gpui_shell::analysis::resolve_search_scope(&host, &scope).await;
+            let _ = this.update_in(cx, |shell, window, cx| match resolved {
+                Ok(search_scope) => {
+                    let choice = analysis_choice(&scope, &search_scope);
+                    shell.analysis_dialog = None;
+                    shell.focus_editor_after_overlay(window, cx);
+                    if let ShellState::Ready { duplicates, .. } = &shell.state {
+                        shell.bottom_window = Some(BottomWindow::Duplicates);
+                        let current_file = shell.analysis_current_file(cx);
+                        duplicates.update(cx, |pane, cx| {
+                            pane.run_with_options(choice, current_file.as_deref(), options, cx);
+                        });
+                    }
+                    cx.notify();
+                }
+                Err(message) => {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Warning,
+                        "Locate Duplicates",
+                        Some(message.clone()),
+                    );
+                    shell.refresh_notifications(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// cleanup.ts runCodeCleanup: the scope's files (a message is a
+    /// warning), then the background loop. Runs over CONFIRM_ABOVE files
+    /// would ask first in TS; the port runs (the dialog itself was the
+    /// gate, the confirm callback has no thread to prompt from).
+    fn run_code_cleanup(
+        &mut self,
+        scope: ide_gpui_shell::analysis::AnalysisScope,
+        fix_all: bool,
+        optimize_imports: bool,
+        reformat: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let files = ide_gpui_shell::analysis::cleanup_files(&host, &scope).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| match files {
+                Ok(files) => {
+                    shell.analysis_dialog = None;
+                    shell.start_cleanup_run(
+                        "code.cleanup",
+                        "Code Cleanup",
+                        files,
+                        fix_all,
+                        optimize_imports,
+                        reformat,
+                        cx,
+                    );
+                }
+                Err(message) => {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Warning,
+                        "Code Cleanup",
+                        Some(message.clone()),
+                    );
+                    shell.refresh_notifications(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// cleanup.ts runReformat: the targets' files, then the same loop with
+    /// fixAll off. `changedTextOnly` only filters the file set (the TS
+    /// reformat ranges have no shell-side source yet).
+    fn run_reformat_files(
+        &mut self,
+        targets: Vec<ide_gpui_shell::analysis::ReformatTarget>,
+        options: ide_gpui_shell::analysis::ReformatOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let files = ide_gpui_shell::analysis::reformat_targets(&host, &targets, &options).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                shell.analysis_dialog = None;
+                match files {
+                    Ok(files) => {
+                        if files.is_empty() {
+                            let body = if options.changed_text_only {
+                                "No changed files to reformat"
+                            } else {
+                                "No files to reformat"
+                            };
+                            ide_gpui_shell::notifications::notify(
+                                NotificationLevel::Info,
+                                "Reformat Code",
+                                Some(body.to_string()),
+                            );
+                            shell.refresh_notifications(cx);
+                            return;
+                        }
+                        shell.start_cleanup_run(
+                            "code.reformatFiles",
+                            "Reformat Code",
+                            files,
+                            false,
+                            options.optimize_imports,
+                            true,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Warning,
+                            "Reformat Code",
+                            Some(e.message.clone()),
+                        );
+                        shell.refresh_notifications(cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// cleanup.ts runOverFiles: the background loop, the task row's
+    /// progress (upsertTask as the task event the status bar folds) and
+    /// the summary note at the end. Cancelling from the Background Tasks
+    /// popup stops the loop (cancel_task over the cancel handle).
+    fn start_cleanup_run(
+        &mut self,
+        task_key: &str,
+        title: &str,
+        files: Vec<String>,
+        fix_all: bool,
+        optimize_imports: bool,
+        reformat: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cleanup_run.is_some() {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let total = files.len();
+        let name_of = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+        let sink = host.window_sink(WindowRegistry::MAIN);
+        let run = ide_gpui_shell::analysis::CleanupRun::new();
+        let cancel_flag = run.cancel.clone();
+        let task = run.task_id();
+        let cancel_handle =
+            ide_core::task::on_cancel(task, { move || cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed) });
+        let is_cleanup = task_key == "code.cleanup";
+        let title = title.to_string();
+        let runtime = host.runtime.clone();
+        let files_for_progress = files.clone();
+        self.cleanup_run = Some(());
+        cx.spawn(async move |this, cx| {
+            let progress_sink = sink.clone();
+            let progress_files = files_for_progress.clone();
+            let progress_title = title.clone();
+            let on_file = move |done: usize| {
+                let name = progress_files.get(done.saturating_sub(1)).map(|p| name_of(p)).unwrap_or_default();
+                progress_sink.emit(IdeEvent::Task {
+                    id: task,
+                    title: progress_title.clone(),
+                    message: Some(name),
+                    fraction: Some(done as f32 / total.max(1) as f32),
+                    done: false,
+                    cancellable: true,
+                });
+            };
+            let summary = runtime
+                .spawn(async move {
+                    let _handle = cancel_handle;
+                    run.run_over_files(&host, &files, fix_all, optimize_imports, reformat, on_file).await
+                })
+                .await
+                .expect("cleanup join failed");
+            sink.emit(IdeEvent::Task {
+                id: task,
+                title: title.clone(),
+                message: None,
+                fraction: Some(1.0),
+                done: true,
+                cancellable: false,
+            });
+            let count = summary.no_formatter.len();
+            let names = summary.no_formatter.iter().take(5).map(|p| name_of(p)).collect::<Vec<_>>().join(", ")
+                + if count > 5 { ", …" } else { "" };
+            let message = if summary.cancelled {
+                format!("{title} cancelled after {} of {} files", summary.done, total)
+            } else if is_cleanup {
+                format!("{title} processed {} files", summary.done)
+            } else {
+                format!("Reformatted {} of {} files", summary.formatted, total)
+            };
+            let body = if count > 0 && !summary.cancelled {
+                format!("{message}. Skipped {count} files without a formatter: {names}")
+            } else {
+                message
+            };
+            ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, Some(body.clone()));
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                shell.cleanup_run = None;
+                shell.refresh_notifications(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// structural.ts searchStructurally + showStructuralResults /
+    /// applyStructuralReplace: resolve the scope, stream the matches, show
+    /// them in the Find Usages window (a replace builds and applies a
+    /// workspace edit instead).
+    fn run_structural(
+        &mut self,
+        replace: bool,
+        pattern: String,
+        replacement: String,
+        language: String,
+        scope: ide_gpui_shell::analysis::AnalysisScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let title: &'static str = if replace { "Replace Structurally" } else { "Search Structurally" };
+        let label_pattern = pattern.clone();
+        // The Stream binds to the app before the spawn (its registry is
+        // an App global, not reachable from AsyncWindowContext).
+        let request = ide_gpui::platform::ipc::next_request_id();
+        let stream = ide_gpui::platform::ipc::Stream::new(cx, request);
+        let channel = stream.ops_channel::<ide_host::ops::analysis::StructuralEvent>();
+        cx.spawn_in(window, async move |this, cx| {
+            let resolved = ide_gpui_shell::analysis::resolve_search_scope(&host, &scope).await;
+            let search_scope = match resolved {
+                Ok(scope) => scope,
+                Err(message) => {
+                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Warning, title, Some(message.clone()));
+                        shell.refresh_notifications(cx);
+                    });
+                    return;
+                }
+            };
+            let query = ide_analysis::structural::StructuralQuery {
+                pattern,
+                language: ide_core::LanguageId(language),
+                replacement: replace.then_some(replacement).filter(|r| !r.is_empty()),
+                max_matches: 0,
+            };
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ide_host::ops::analysis::StructuralEvent>();
+            let stream_tx = tx.clone();
+            let subscription = stream.subscribe(std::sync::Arc::new(move |value: &serde_json::Value| {
+                if let Ok(event) = serde_json::from_value::<ide_host::ops::analysis::StructuralEvent>(value.clone()) {
+                    let _ = stream_tx.send(event);
+                }
+            }));
+            let host_for_search = host.clone();
+            let result = runtime
+                .spawn(async move {
+                    let _subscription = subscription;
+                    ide_host::ops::analysis::structural_search(
+                        &host_for_search,
+                        WindowRegistry::MAIN,
+                        request,
+                        search_scope,
+                        query,
+                        channel,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|_| Err(ide_core::IdeError::internal("structural join failed")));
+            if let Err(e) = result {
+                let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, title, Some(e.message.clone()));
+                    shell.refresh_notifications(cx);
+                });
+                return;
+            }
+            // Channel messages may trail the command's result slightly
+            // (structural.ts:112); drain what arrived until quiet.
+            let mut files: Vec<ide_analysis::structural::StructuralFile> = Vec::new();
+            let mut summary = ide_analysis::structural::StructuralSummary::default();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                match rx.try_recv() {
+                    Ok(ide_host::ops::analysis::StructuralEvent::File { file }) => files.push(file),
+                    Ok(ide_host::ops::analysis::StructuralEvent::Done { summary: s }) => {
+                        summary = s;
+                        break;
+                    }
+                    Err(_) if std::time::Instant::now() > deadline => break,
+                    Err(_) => {
+                        cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                    }
+                }
+            }
+            files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                shell.analysis_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                if replace {
+                    let edit = ide_gpui_shell::analysis::build_replace_edit(&files, &std::collections::BTreeSet::new());
+                    let host = ide_gpui::platform::ipc::host(cx);
+                    let runtime = host.runtime.clone();
+                    let title = title.to_string();
+                    cx.spawn(async move |this, cx| {
+                        let result = runtime
+                            .spawn(async move {
+                                let prepared =
+                                    ide_host::ops::lsp::prepare_workspace_edit(&host, WindowRegistry::MAIN, edit)
+                                        .await?;
+                                ide_host::ops::lsp::apply_workspace_edit(&host, WindowRegistry::MAIN, prepared).await
+                            })
+                            .await
+                            .unwrap_or_else(|_| Err(ide_core::IdeError::internal("replace join failed")));
+                        let _ = this.update(cx, |shell: &mut Shell, cx| {
+                            let (level, body) = match result {
+                                Ok(()) => (NotificationLevel::Info, "Replaced".to_string()),
+                                Err(ref e) => (NotificationLevel::Error, e.message.clone()),
+                            };
+                            ide_gpui_shell::notifications::notify(level, &title, Some(body.clone()));
+                            shell.refresh_notifications(cx);
+                        });
+                    })
+                    .detach();
+                } else {
+                    if files.is_empty() {
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Info,
+                            "Search Structurally",
+                            Some("No occurrences found".to_string()),
+                        );
+                        shell.refresh_notifications(cx);
+                        return;
+                    }
+                    // showStructuralResults: the pattern as the symbol
+                    // (whitespace collapsed, capped at 60).
+                    let squashed = label_pattern.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let label = if squashed.chars().count() > 60 {
+                        let cut: String = squashed.chars().take(59).collect();
+                        format!("{cut}…")
+                    } else {
+                        squashed
+                    };
+                    let locations = ide_gpui_shell::analysis::match_locations(&files);
+                    shell.ensure_usages_pane(window, cx);
+                    if let Some(usages) = shell.usages.clone() {
+                        shell.bottom_window = Some(BottomWindow::Usages);
+                        usages.update(cx, |pane, cx| {
+                            pane.show_usage_results(&label, &locations, cx);
+                        });
+                    }
+                    if summary.limit_hit {
+                        let body = format!("Stopped after {} matches", summary.matches);
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Warning,
+                            "Search Structurally",
+                            Some(body.clone()),
+                        );
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Edit › Paste from History (PasteHistoryDialog.tsx, the clipboard
     /// ring): the ring's entries; a pick inserts at the caret through the
     /// pane's kit editor, Delete removes, Escape just closes.
@@ -5820,7 +6451,7 @@ impl Shell {
                 &[],
             )
             .to_string();
-        ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, Some(body));
+        ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, Some(body.to_string()));
         self.refresh_notifications(cx);
         // The synchronous notice needs no in-flight task; the field
         // stays as the slot the real network check lands in (wave-10).
@@ -5929,7 +6560,7 @@ impl Shell {
                             body.push('\n');
                             body.push_str(&tx.tx("Open a new terminal to use the openidea command.", &[]));
                         }
-                        ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, Some(body));
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, Some(body.to_string()));
                     }
                     Err(e) => {
                         let title = if install {
@@ -20392,6 +21023,18 @@ impl Shell {
                 self.open_settings_page(ide_gpui_shell::settings::model::PageId::Python, window, cx)
             }
             A::OpenDownloadJdkDialog => self.open_download_jdk(window, cx),
+            A::OpenInspectCodeDialog => {
+                self.open_analysis_dialog(ide_gpui_shell::analysis::DialogKind::InspectCode, window, cx)
+            }
+            A::OpenDuplicatesDialog => {
+                self.open_analysis_dialog(ide_gpui_shell::analysis::DialogKind::Duplicates, window, cx)
+            }
+            A::OpenCodeCleanupDialog => {
+                self.open_analysis_dialog(ide_gpui_shell::analysis::DialogKind::CodeCleanup, window, cx)
+            }
+            A::OpenReformatDialog => self.open_reformat_dialog(window, cx),
+            A::OpenStructuralSearch => self.open_structural_dialog(false, window, cx),
+            A::OpenStructuralReplace => self.open_structural_dialog(true, window, cx),
             A::OpenNewPopup => {
                 let at = if let ShellState::Ready { tree, .. } = &self.state {
                     tree.read(cx).selected().map(Path::to_path_buf)
@@ -20639,10 +21282,13 @@ impl Shell {
                     });
                 }
             }
-            // analyze.inspectCode / inspectFile (analysis/index.ts:65/:71):
-            // the pane's run, project scope for the former, the active file
-            // for the latter; the window shows without focus steal.
-            A::AnalyzeInspectCode | A::AnalyzeInspectFile => {
+            // analyze.inspectCode (analysis/index.ts:65) opens the scope
+            // dialog first; the dialog's OK runs the pane. inspectFile
+            // (:71) stays pane-direct (Editor Settings, no dialog).
+            A::AnalyzeInspectCode => {
+                self.open_analysis_dialog(ide_gpui_shell::analysis::DialogKind::InspectCode, window, cx)
+            }
+            A::AnalyzeInspectFile => {
                 if let ShellState::Ready { inspection, .. } = &self.state {
                     self.bottom_window = Some(BottomWindow::Inspection);
                     cx.notify();
@@ -20661,17 +21307,10 @@ impl Shell {
                     });
                 }
             }
-            // analyze.locateDuplicates (analysis/index.ts:94): the
-            // Duplicates window's run, project scope like TS's default
-            // dialog scope.
+            // analyze.locateDuplicates (analysis/index.ts:94): the scope
+            // dialog first; the dialog's OK runs the Duplicates window.
             A::AnalyzeLocateDuplicates => {
-                if let ShellState::Ready { duplicates, .. } = &self.state {
-                    self.bottom_window = Some(BottomWindow::Duplicates);
-                    cx.notify();
-                    duplicates.update(cx, |pane, cx| {
-                        pane.run(ide_gpui_shell::analysis::ScopeChoice::Project, None, cx);
-                    });
-                }
+                self.open_analysis_dialog(ide_gpui_shell::analysis::DialogKind::Duplicates, window, cx)
             }
             A::ActivateStructure => self.activate_structure(window, cx),
             // Structure's toolbar pair and View Options toggles route to the
@@ -25349,6 +25988,9 @@ impl Render for Shell {
                 self.prompt_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
+                self.analysis_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
                 self.askpass_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
@@ -26545,6 +27187,8 @@ fn main() {
                         scratch_buffer: 0,
                         trust_overlay: None,
                         prompt_dialog: None,
+                        analysis_dialog: None,
+                        cleanup_run: None,
                         conflicts_dialog: None,
                         file_refactor_dialog: None,
                         paste_history_dialog: None,
@@ -27562,6 +28206,8 @@ mod tests {
             tab_actions_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             trust_overlay: None,
             prompt_dialog: None,
+            analysis_dialog: None,
+            cleanup_run: None,
             conflicts_dialog: None,
             file_refactor_dialog: None,
             paste_history_dialog: None,

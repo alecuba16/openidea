@@ -295,6 +295,28 @@ impl UsagesToolWindow {
         &self.results
     }
 
+    /// find.showUsageResults (usages.ts:481): locations found elsewhere
+    /// (Safe Delete, structural search) shown as one search's tab, no
+    /// rerun. Structural matches carry their match text, so rows read
+    /// without a file load (group_usages' `files` stays None like
+    /// fold_refs does).
+    pub fn show_usage_results(&mut self, symbol: &str, locations: &[ide_core::Location], cx: &mut Context<Self>) {
+        self.cancel_running(cx);
+        self.push_or_reuse_tab(symbol);
+        self.last_query = None;
+        let groups = group_usages(locations, &|_| None::<Arc<Vec<String>>>, &|_| None);
+        self.results = UsagesResults {
+            symbol: Some(symbol.to_string()),
+            groups,
+            outcome: Some(UsagesOutcome::Complete(References::default())),
+        };
+        if let Some((_, tab)) = self.active.and_then(|active| self.tabs.get_mut(active)) {
+            tab.results = self.results.clone();
+        }
+        self.sync_tab_focus_handles(cx);
+        cx.notify();
+    }
+
     /// Keeps one focus handle per tab (the toolbar button pattern).
     fn sync_tab_focus_handles(&mut self, cx: &mut Context<Self>) {
         if self.tab_focus_handles.len() != self.tabs.len() {
