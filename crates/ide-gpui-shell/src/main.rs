@@ -2243,7 +2243,7 @@ impl Shell {
                 );
                 shell.refresh_notifications(cx);
             }
-            ProjectTreeEvent::DeleteConfirmRequested(path) => {
+            ProjectTreeEvent::DeleteConfirmRequested(path, is_dir) => {
                 // confirmChecked (operations.ts:508-527): the modal over
                 // the tree's armed pending Delete; the answer routes back
                 // through delete_answered (run or drop).
@@ -2251,7 +2251,7 @@ impl Shell {
                 if shell.delete_confirm_dialog.is_some() {
                     return;
                 }
-                let dialog = cx.new(|cx| DeleteConfirmDialog::new(cx, &path));
+                let dialog = cx.new(|cx| DeleteConfirmDialog::new(cx, &path, *is_dir));
                 let delete_path = path.clone();
                 cx.subscribe_in(&dialog, window, {
                     let path = delete_path.clone();

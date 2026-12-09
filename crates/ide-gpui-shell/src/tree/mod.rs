@@ -572,7 +572,7 @@ pub enum ProjectTreeEvent {
     /// confirmChecked): the shell opens the dialog over the pending
     /// Delete; the answer comes back through [`ProjectTree::`]
     /// delete_answered.
-    DeleteConfirmRequested(PathBuf),
+    DeleteConfirmRequested(PathBuf, bool),
     /// An action ran through the registry (execute_action); the shell owns
     /// the live context.
     RunAction(String),
@@ -1107,8 +1107,9 @@ impl ProjectTree {
         .item(PopupMenuItem::new(delete).on_click({
             let weak = weak_menu.clone();
             let path = path.clone();
+            let is_dir = is_dir;
             move |_, _, cx| {
-                weak.update(cx, |tree, cx| tree.begin_delete(path.clone(), cx)).ok();
+                weak.update(cx, |tree, cx| tree.begin_delete(path.clone(), is_dir, cx)).ok();
             }
         }))
         .separator()
@@ -1306,9 +1307,9 @@ impl ProjectTree {
     /// Delete: the confirm modal's backing (operations.ts
     /// deleteSelection's confirm flow). The pending op arms, the modal
     /// request goes to the shell; the answer runs or drops it.
-    fn begin_delete(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn begin_delete(&mut self, path: PathBuf, is_dir: bool, cx: &mut Context<Self>) {
         self.pending = Some(PendingOp::Delete { path: path.clone(), confirmed: false });
-        cx.emit(ProjectTreeEvent::DeleteConfirmRequested(path));
+        cx.emit(ProjectTreeEvent::DeleteConfirmRequested(path, is_dir));
         cx.notify();
     }
 

@@ -39,14 +39,19 @@ pub enum DeleteConfirmEvent {
 }
 
 pub struct DeleteConfirmDialog {
+    /// confirmChecked's title: "Delete" (operations.ts:518); the
+    /// question and the Trash note are the body below it.
     title: String,
+    /// The Delete dialog's question (deleteQuestion, operations.ts:377-385).
+    question: String,
     /// The Safe delete checkbox's state (SAFE_DELETE_KEY's remembered
     /// value; the port keeps it session-local, an honest gap of the
     /// localStorage persistence).
     safe_delete: bool,
-    /// A single file row can offer Safe delete (SAFE_DELETE_MAX_FILES
-    /// gates multi-file selections in TS; the port's tree confirms one
-    /// row per Delete).
+    /// Only file rows offer Safe delete: TS's `searchable` needs
+    /// `files.length > 0`, and a folder selection contributes none
+    /// (operations.ts:507, SAFE_DELETE_MAX_FILES gates multi-file
+    /// selections; the port's tree confirms one row per Delete).
     searchable: bool,
     focus_handle: FocusHandle,
     delete_focus_handle: FocusHandle,
@@ -58,12 +63,13 @@ const PANEL_WIDTH: f32 = 440.0;
 const BUTTON_HEIGHT: f32 = 26.0;
 
 impl DeleteConfirmDialog {
-    pub fn new(cx: &mut gpui_kit::App, path: &Path) -> Self {
-        let title = delete_question(cx, path, false);
+    pub fn new(cx: &mut gpui_kit::App, path: &Path, is_dir: bool) -> Self {
+        let question = delete_question(cx, path, is_dir);
         Self {
-            title,
+            title: i18n::text_catalogs(cx).tx("Delete", &[]).to_string(),
+            question,
             safe_delete: true,
-            searchable: true,
+            searchable: !is_dir,
             focus_handle: cx.focus_handle(),
             delete_focus_handle: crate::tabbable(cx),
         }
@@ -154,6 +160,7 @@ impl Render for DeleteConfirmDialog {
         let trash_note = tx.tx("Items are moved to the Trash.", &[]).to_string();
         let checkbox_label = tx.tx("Safe delete (with usage search)", &[]).to_string();
         let panel_title = self.title.clone();
+        let panel_question = self.question.clone();
         let safe_delete = self.safe_delete;
         let delete_focus = self.delete_focus_handle.clone();
         let cancel = self.button("delete-confirm-cancel", cancel_label, false, &crate::tabbable(cx), false, cx);
@@ -195,6 +202,12 @@ impl Render for DeleteConfirmDialog {
             .p(px(spacing.two))
             .child(
                 Label::new(panel_title)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink()),
+            )
+            .child(
+                Label::new(panel_question)
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_ui))
                     .text_color(theme.ink()),
