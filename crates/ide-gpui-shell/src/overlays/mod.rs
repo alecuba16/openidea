@@ -10,6 +10,7 @@ pub mod connect;
 pub mod date_range;
 pub mod dialog_window;
 pub mod file_refactor;
+pub mod github_dialogs;
 pub mod keymap_reference;
 pub mod local_changes_review;
 pub mod lsp_messages;

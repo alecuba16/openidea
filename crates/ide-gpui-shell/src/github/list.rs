@@ -551,6 +551,30 @@ impl GithubPane {
         self.selected
     }
 
+    /// The selected row itself (the shell's github.pullRequest.* arms read
+    /// its URL and title; the row-menu arg shape of runtime.ts's runs).
+    pub fn selected_row(&self) -> Option<PrRow> {
+        let number = self.selected?;
+        self.model.rows.iter().find(|row| row.number == number).cloned()
+    }
+
+    /// The selected row's URL (withPullRequest's prUrl, local.ts:55):
+    /// the `withPullRequest` rows act on it (openInBrowser / copyUrl).
+    pub fn selected_pr_url(&self) -> Option<String> {
+        Some(self.selected_row()?.url)
+    }
+
+    /// newIssue's page URL (issues/actions.ts:18):
+    /// `${repository.url}/issues/new/choose`, from the gate's repository.
+    pub fn new_issue_url(&self) -> Option<String> {
+        match &self.model.gate {
+            GateState::Ready { repo, .. } => {
+                Some(format!("https://github.com/{}/issues/new/choose", repo.name_with_owner()))
+            }
+            _ => None,
+        }
+    }
+
     /// `githubPrTab` (toolwindow/store.ts:73-74): the pane's active tab
     /// as the tab-specific shortcut gates read it ("list" or "create");
     /// "pr" comes from the shell's mounted timeline tab.
@@ -651,6 +675,14 @@ impl GithubPane {
     /// ops/github.rs:92). Output streams into the pane's line list.
     fn checkout_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(number) = self.selected else { return };
+        self.checkout_pr(number, window, cx);
+    }
+
+    /// Checkout of a given pull request number: the same funnel the list's
+    /// selection takes, fed by the github.dialogs number prompt
+    /// (runtime.ts:54 checkoutPullRequest's `numberDialog` answer) and
+    /// `github.pullRequest.checkoutBranch` (index.ts:301).
+    pub fn checkout_pr(&mut self, number: u32, window: &mut Window, cx: &mut Context<Self>) {
         let host = ipc::host(cx);
         let request = ipc::next_request_id();
         let stream = ipc::Stream::new(cx, request);

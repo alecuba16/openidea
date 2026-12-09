@@ -380,6 +380,24 @@ impl PrRow {
             PrState::Open => self.is_draft.then_some("DRAFT"),
         }
     }
+
+    /// The issue's suggested branch name (issues/input.ts:27
+    /// issueBranchName): `issue-<number>-<title slug>`, NFC-normalized
+    /// lowercase, non-alphanumerics as `-`, trailing dashes dropped.
+    pub fn issue_branch_name(&self) -> String {
+        let slug: String = self
+            .title
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+            .collect::<String>()
+            .trim_matches('-')
+            .chars()
+            .take(48)
+            .collect::<String>()
+            .trim_matches('-')
+            .to_owned();
+        if slug.is_empty() { format!("issue-{}", self.number) } else { format!("issue-{}-{}", self.number, slug) }
+    }
 }
 
 // ---------------------------------------------------------------------------

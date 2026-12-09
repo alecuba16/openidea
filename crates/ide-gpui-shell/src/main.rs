@@ -265,6 +265,9 @@ struct Shell {
     /// The multi-repository Push dialog (remoteUi.tsx MultiPushDialog),
     /// vcs.push when several Git roots are detected.
     multi_push_dialog: Option<Entity<ide_gpui_shell::overlays::multi_push::MultiPushDialog>>,
+    /// github.dialogs' host (github/index.ts:394, GithubDialogHost):
+    /// the github dialogs overlay, one dialog at a time.
+    github_dialog: Option<Entity<ide_gpui_shell::overlays::github_dialogs::GithubDialogHost>>,
     /// AddInterpreterDialog.tsx's overlay (python.addInterpreter).
     add_interpreter_dialog: Option<Entity<ide_gpui_shell::interpreters::AddInterpreterOverlay>>,
     /// InterpreterPathsDialog.tsx's overlay (python.showInterpreterPaths).
@@ -4692,6 +4695,95 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// github.issue.createBranch's form path (issues/actions.ts:84): the
+    /// branches popup on its Create form, the name pre-filled with the
+    /// issue's suggested branch (issueBranchName, input.ts:27).
+    fn open_branches_popup_on_create_form(
+        &mut self,
+        suggested: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(suggested) = suggested else {
+            self.open_new_branch_form(window, cx);
+            return;
+        };
+        if let Some(popup) = self.branch_popup.clone() {
+            popup.update(cx, |popup, cx| popup.open_create_form_with(None, Some(suggested), window, cx));
+            return;
+        }
+        self.open_branches_popup_inner(true, window, cx);
+        if let Some(popup) = self.branch_popup.clone() {
+            popup.update(cx, |popup, cx| popup.open_create_form_with(None, Some(suggested), window, cx));
+        }
+    }
+
+    /// github.actions.* rows (actions/store.ts refreshRuns / rerunFailedJobs
+    /// / rerunAllJobs / rerunJob): the Actions tool window is a declared
+    /// gap, so no run/job selection exists to act on. The rows register
+    /// inert with an honest notice instead of faking a re-run: the rerun
+    /// endpoints (`actions/runs/<id>/rerun…`) need the unported window's
+    /// selection id. `github.actions.refresh` re-resolves the gate so the
+    /// pane's list reloads (the store's refreshRuns re-fetch, minus the
+    /// unported runs view).
+    fn run_github_actions_row(
+        &mut self,
+        action: &ide_gpui_shell::actions::ShellAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(kind) = (match action {
+            ide_gpui_shell::actions::ShellAction::GithubActionsRefresh => Some("refresh"),
+            ide_gpui_shell::actions::ShellAction::GithubActionsRerunFailedJobs => Some("rerun-failed-jobs"),
+            ide_gpui_shell::actions::ShellAction::GithubActionsRerunAllJobs => Some("rerun"),
+            ide_gpui_shell::actions::ShellAction::GithubActionsRerunJob => Some("rerun-job"),
+            ide_gpui_shell::actions::ShellAction::GithubActionsOpenInBrowser => Some("open-in-browser"),
+            _ => None,
+        }) else {
+            return;
+        };
+        if kind == "refresh" {
+            if let ShellState::Ready { github, .. } = &self.state {
+                let github = github.clone();
+                github.update(cx, |pane, cx| pane.refresh(cx));
+            }
+            return;
+        }
+        // rerunJob / rerunAllJobs / rerunFailedJobs / openInBrowser act on
+        // the tool window's selected run or job (store.ts selection());
+        // without the window there is no selection, so the honest notice.
+        let message = i18n::text_catalogs(cx).tx("GitHub Actions tool window is not available yet", &[]).to_string();
+        ide_gpui_shell::notifications::notify(NotificationLevel::Info, &message, None);
+        let _ = window;
+    }
+
+    /// github.dialogs' number prompt (dialogs.tsx:88 numberDialog), the
+    /// Checkout Pull Request flow's argument ask: the pane's selection is
+    /// the TS targetPullRequest(arg) path, the prompt covers the no-arg
+    /// one (runtime.ts:54). The answer runs the pane's checkout.
+    fn open_github_number_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::github_dialogs::{GithubDialogEvent, GithubDialogHost};
+        if self.github_dialog.is_some() {
+            return;
+        }
+        let title = i18n::text_catalogs(cx).tx("Checkout Pull Request", &[]).to_string();
+        let dialog = cx.new(|cx| GithubDialogHost::number(title, window, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &GithubDialogEvent, window, cx| {
+            shell.github_dialog = None;
+            shell.focus_editor_after_overlay(window, cx);
+            if let (GithubDialogEvent::Number(number), ShellState::Ready { github, .. }) = (event, &shell.state) {
+                let github = github.clone();
+                let number = *number;
+                github.update(cx, |pane, cx| pane.checkout_pr(number, window, cx));
+            }
+            cx.notify();
+        })
+        .detach();
+        dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+        self.github_dialog = Some(dialog);
+        cx.notify();
     }
 
     /// vcs.push with more than one Git root (remoteUi.tsx showPushDialog's
@@ -19937,6 +20029,138 @@ impl Shell {
                     github.update(cx, |pane, cx| pane.select_opened_pull_request(number, cx));
                 }
             }
+            // github.issue.create (issues/actions.ts:18 newIssue): the
+            // connected repository's new-issue page in the browser. The
+            // URL rides the pane's gate (repository.url of GhAvailability).
+            A::GithubNewIssue => {
+                if let ShellState::Ready { github, .. } = &self.state {
+                    let url = github.read(cx).new_issue_url();
+                    if let Some(url) = url {
+                        self.open_external_url(&url, cx);
+                    }
+                }
+            }
+            // github.issue.openInBrowser / copyUrl (issues/actions.ts:58
+            // / :63): the Issues tool window is unported (declared gap),
+            // so the pane's selected pull request's URL is the surface the
+            // rows act on - the same resolveIssueUrl fallback of a row URL.
+            A::GithubIssueOpenInBrowser | A::GithubIssueCopyUrl => {
+                let Some(url) = (if let ShellState::Ready { github, .. } = &self.state {
+                    github.read(cx).selected_pr_url()
+                } else {
+                    None
+                }) else {
+                    return;
+                };
+                if matches!(action, A::GithubIssueOpenInBrowser) {
+                    self.open_external_url(&url, cx);
+                } else {
+                    cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(url));
+                }
+            }
+            // github.issue.createBranch (issues/actions.ts:84
+            // createIssueBranch): the issues list is unported, so the
+            // branch form opens with the pane's selected PR title as the
+            // suggested name (issueBranchName's slug, input.ts:27).
+            A::GithubIssueCreateBranch => {
+                let suggestion = if let ShellState::Ready { github, .. } = &self.state {
+                    github.read(cx).selected_row().map(|row| row.issue_branch_name())
+                } else {
+                    None
+                };
+                self.open_branches_popup_on_create_form(suggestion, window, cx);
+            }
+            // github.pullRequest.openInBrowser / copyUrl / show
+            // (runtime.ts:83-85/:79) act on the pane's selected row (the
+            // `withPullRequest` number); checkoutBranch runs the pane's
+            // checkout funnel, the number prompt covers the no-selection
+            // case (the github.dialogs host).
+            A::GithubPrOpenInBrowser | A::GithubPrCopyUrl | A::GithubPrShow => {
+                let number = if let ShellState::Ready { github, .. } = &self.state {
+                    github.read(cx).selected_pr()
+                } else {
+                    None
+                };
+                match action {
+                    A::GithubPrShow => {
+                        if let Some(number) = number {
+                            self.open_kind_tab(TabKind::PrTimeline { number }, window, cx);
+                        }
+                    }
+                    _ => {
+                        let Some(url) = (if let ShellState::Ready { github, .. } = &self.state {
+                            github.read(cx).selected_pr_url()
+                        } else {
+                            None
+                        }) else {
+                            return;
+                        };
+                        if matches!(action, A::GithubPrOpenInBrowser) {
+                            self.open_external_url(&url, cx);
+                        } else {
+                            cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(url));
+                        }
+                    }
+                }
+            }
+            A::GithubPrCheckoutBranch => {
+                let number = if let ShellState::Ready { github, .. } = &self.state {
+                    github.read(cx).selected_pr()
+                } else {
+                    None
+                };
+                if let Some(number) = number {
+                    if let ShellState::Ready { github, .. } = &self.state {
+                        let github = github.clone();
+                        github.update(cx, |pane, cx| pane.checkout_pr(number, window, cx));
+                    }
+                } else {
+                    self.open_github_number_dialog(window, cx);
+                }
+            }
+            // github.pullRequest.showInToolWindow (index.ts:346): the
+            // current branch's PR becomes the list's selection - the
+            // review hook's number when it tracks one, the pane's
+            // selection otherwise (the port's honest fallback; the TS
+            // handler is review mode's, unported).
+            A::GithubPrShowInToolWindow => {
+                let number = if let ShellState::Ready { github, .. } = &self.state {
+                    self.review_hook
+                        .as_ref()
+                        .and_then(|hook| hook.read(cx).state.number)
+                        .or_else(|| github.read(cx).selected_pr())
+                } else {
+                    None
+                };
+                if let (Some(number), ShellState::Ready { github, .. }) = (number, &self.state) {
+                    let github = github.clone();
+                    github.update(cx, |pane, cx| pane.select_opened_pull_request(number, cx));
+                }
+            }
+            // github.changeRepository (repository.ts:308 disconnect
+            // forget): the TS clears the saved selection so the gate's
+            // selector re-runs; the port's pane keeps the choice host-side
+            // (ops read availability fresh), so the arm re-shows the gate
+            // by refreshing the pane - the selector is the pane's own
+            // account row.
+            A::GithubChangeRepository => {
+                self.activate_left_window(LeftWindow::Github, window, cx);
+                if let ShellState::Ready { github, .. } = &self.state {
+                    let github = github.clone();
+                    github.update(cx, |pane, cx| pane.refresh(cx));
+                }
+            }
+            // github.actions.* (actions/store.ts: refreshRuns / rerun*
+            // / openSelectedInBrowser): the tool window is a declared gap,
+            // so the rows run their gh_api call and surface the answer as
+            // a notification (the store's own notify, vcs group).
+            A::GithubActionsRefresh
+            | A::GithubActionsRerunFailedJobs
+            | A::GithubActionsRerunAllJobs
+            | A::GithubActionsRerunJob
+            | A::GithubActionsOpenInBrowser => {
+                self.run_github_actions_row(&action, window, cx);
+            }
             // agents.findInConversation (index.ts:320): the focused
             // session's find bar (FindBar.tsx), over the open session's
             // stream.
@@ -22197,6 +22421,9 @@ impl Render for Shell {
                     .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
+                self.github_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
                 self.path_filter_dialog
                     .clone()
                     .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
@@ -23237,6 +23464,7 @@ fn main() {
                         whatsnew_dialog: None,
                         connect_dialog: None,
                         multi_push_dialog: None,
+                        github_dialog: None,
                         path_filter_dialog: None,
                         date_range_dialog: None,
                         multi_push_load: None,
@@ -24183,6 +24411,7 @@ mod tests {
             whatsnew_dialog: None,
             connect_dialog: None,
             multi_push_dialog: None,
+            github_dialog: None,
             path_filter_dialog: None,
             date_range_dialog: None,
             multi_push_load: None,

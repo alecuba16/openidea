@@ -4865,6 +4865,8 @@ impl EditorPane {
         let host = self.host.clone();
         let soft_wrap = self.soft_wrap;
         let show_whitespaces = self.show_whitespaces;
+        let blame_popup_open = self.blame_popup_open();
+        let blame_available = !self.blame_lines.is_empty();
         let settings = crate::database::console::effective_settings(&self.host);
         let line_numbers = settings.editor.appearance.line_numbers;
         let sticky_scroll = settings.editor.sticky_scroll;
@@ -4893,9 +4895,18 @@ impl EditorPane {
             move |menu, window, cx| {
                 // All labels resolve up front: text_catalogs holds an
                 // immutable cx borrow, the submenu builders take it mutably.
-                let (soft_wrap_label, soft_wraps_config, appearance, gutter_icons_config) = {
+                let (
+                    annotate_label,
+                    close_annotations,
+                    soft_wrap_label,
+                    soft_wraps_config,
+                    appearance,
+                    gutter_icons_config,
+                ) = {
                     let tx = i18n::text_catalogs(cx);
                     (
+                        tx.tx("Annotate with Git Blame", &[]),
+                        tx.tx("Close Annotations", &[]),
                         tx.tx("Soft-Wrap", &[]),
                         tx.tx("Configure Soft Wraps…", &[]),
                         tx.tx("Appearance", &[]),
@@ -4903,6 +4914,32 @@ impl EditorPane {
                     )
                 };
                 menu
+                    // vcs.gutter (index.ts:239, order 10): the gutter menu's
+                    // Git group - the annotate toggle over vcs.annotate. TS
+                    // swaps the label once the annotations view shows; the
+                    // port's annotation lane is always-on for repository
+                    // files, so the row opens the blame popup at the caret
+                    // (AnnotateWithBlame's funnel) and reads Close
+                    // Annotations while it is up.
+                    .when(blame_available, |menu| {
+                        menu.item(
+                            PopupMenuItem::new(if blame_popup_open { close_annotations } else { annotate_label })
+                                .on_click({
+                                    let weak = weak.clone();
+                                    move |_, _window, cx| {
+                                        weak.update(cx, |pane, cx| {
+                                            if pane.blame_popup_open() {
+                                                pane.close_blame_popup(cx);
+                                            } else {
+                                                pane.open_blame_popup(cx);
+                                            }
+                                        })
+                                        .ok();
+                                    }
+                                }),
+                        )
+                    })
+                    .separator()
                     // Soft-Wrap: the pane-local toggle the toolbar's action runs
                     // (gutterMenu.ts reads model.softWrapOn, the pane owns it).
                     .item(PopupMenuItem::new(soft_wrap_label).checked(soft_wrap).on_click({

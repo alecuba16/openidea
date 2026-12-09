@@ -1071,9 +1071,24 @@ impl BranchPopupOverlay {
     /// The Create form (branchMenu.ts:231 New Branch…, or the row's New
     /// Branch from '{name}'… with `source` set): name suggestion seeded
     /// from the source row (create_form), checkout default on.
+    /// `suggested` overrides the seeded name (github.issue.createBranch's
+    /// issueBranchName slug, issues/input.ts:118).
     pub fn open_create_form(&mut self, source: Option<&BranchPopupRow>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_create_form_with(source, None, window, cx)
+    }
+
+    /// The Create form with an explicit name suggestion
+    /// (`open_create_form`'s issue-branch shape).
+    pub fn open_create_form_with(
+        &mut self,
+        source: Option<&BranchPopupRow>,
+        suggested: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let current = self.branches.iter().find(|r| r.current && !r.remote);
         let (name, checkout) = create_form(source, current);
+        let name = suggested.unwrap_or(name);
         let source = source.map(|r| r.name.clone());
         let name_input = cx.new(|cx| {
             let mut state =

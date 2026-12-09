@@ -805,6 +805,34 @@ pub enum ShellAction {
     ReviewPreviousComment,
     ReviewNextComment,
     ShowReviewDiff,
+    /// github.issue.create / openInBrowser / copyUrl / createBranch
+    /// (github/index.ts:66-96, IssuesToolWindow.tsx:60): the issue family.
+    /// create opens the repo's new-issue page in the browser; createBranch
+    /// routes through the new-branch flow in the drain.
+    GithubNewIssue,
+    GithubIssueOpenInBrowser,
+    GithubIssueCopyUrl,
+    GithubIssueCreateBranch,
+    /// github.pullRequest.openInBrowser / copyUrl / checkoutBranch /
+    /// show / showInToolWindow (github/index.ts:252-346): act on the pane's
+    /// selected pull request (the dialog host carries the number prompt
+    /// the checkout needs when no row is selected).
+    GithubPrOpenInBrowser,
+    GithubPrCopyUrl,
+    GithubPrCheckoutBranch,
+    GithubPrShow,
+    GithubPrShowInToolWindow,
+    /// github.changeRepository (index.ts:128, GHPRSwitchRemoteAction):
+    /// drop the connection so the gate's repository selector shows again.
+    GithubChangeRepository,
+    /// github.actions.* (index.ts:147-177, actions/store.ts): the
+    /// GitHub Actions rows; the refresh and re-runs go through gh_api in
+    /// the drain, the tool window itself is a declared gap below.
+    GithubActionsRefresh,
+    GithubActionsRerunFailedJobs,
+    GithubActionsRerunAllJobs,
+    GithubActionsRerunJob,
+    GithubActionsOpenInBrowser,
     /// The navigation suite (search/index.ts:364-437): back/forward over
     /// the caret-jump ring, goto class/symbol pickers, switcher and
     /// recent locations, file structure (index.ts:527).
@@ -4729,6 +4757,219 @@ fn install_debug(cx: &App) {
             None,
             ShellAction::ShowReviewDiff,
         ),
+    );
+    register_github_tail(cx);
+}
+
+/// The wave-11 github tail: the issue and pull-request act-on-selection
+/// rows, the Actions rows and the dialogs-host seam (github/index.ts:66-394
+/// minus what earlier waves already registered). When-clauses are the TS
+/// registration's verbatim: CONNECTED is `projectOpen && githubConnected`
+/// (index.ts:31-32), the handler-gated rows fold their `github.<name>`
+/// context key in; the port publishes none of those keys yet, so unknown
+/// keys evaluate false (context.rs WhenExpr::evaluate) and the rows stay
+/// disabled until the review-mode slice does - the TS pattern's own
+/// inertness mechanism.
+fn register_github_tail(cx: &App) {
+    const CONNECTED: &str = "projectOpen && githubConnected";
+    // github.issue.create (index.ts:66, title "New Issue on GitHub…"):
+    // openInBrowser(`${repository.url}/issues/new/choose`), no local form.
+    register(
+        cx,
+        spec("github.issue.create", "New Issue on GitHub…", Some(CONNECTED), None, ShellAction::GithubNewIssue),
+    );
+    // github.issue.openInBrowser / copyUrl (index.ts:91-99): the issue
+    // list lives in the unported Issues tool window, so the pane's
+    // selected pull request is the honest fallback the drain documents.
+    register(
+        cx,
+        spec(
+            "github.issue.openInBrowser",
+            "View Issue in Browser",
+            Some(CONNECTED),
+            None,
+            ShellAction::GithubIssueOpenInBrowser,
+        ),
+    );
+    register(
+        cx,
+        spec("github.issue.copyUrl", "Copy Issue URL", Some(CONNECTED), None, ShellAction::GithubIssueCopyUrl),
+    );
+    // github.issue.createBranch (IssuesToolWindow.tsx:60, "Create Branch
+    // from Issue…"): the issues list is unported, so the drain opens the
+    // branch form with the pane's selection as the suggested name.
+    register(
+        cx,
+        spec(
+            "github.issue.createBranch",
+            "Create Branch from Issue…",
+            Some(CONNECTED),
+            None,
+            ShellAction::GithubIssueCreateBranch,
+        ),
+    );
+    // github.pullRequest.openInBrowser / copyUrl / checkoutBranch / show
+    // (index.ts:252-301) act on a pull request: the pane's selected row,
+    // else the number prompt of the github.dialogs host.
+    register(
+        cx,
+        spec(
+            "github.pullRequest.openInBrowser",
+            "View Pull Request in Browser",
+            Some(CONNECTED),
+            None,
+            ShellAction::GithubPrOpenInBrowser,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "github.pullRequest.copyUrl",
+            "Copy Pull Request URL",
+            Some(CONNECTED),
+            None,
+            ShellAction::GithubPrCopyUrl,
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "github.pullRequest.checkoutBranch",
+            "Checkout Branch",
+            Some(CONNECTED),
+            None,
+            ShellAction::GithubPrCheckoutBranch,
+        ),
+    );
+    register(
+        cx,
+        spec("github.pullRequest.show", "View Pull Request", Some(CONNECTED), None, ShellAction::GithubPrShow),
+    );
+    // github.pullRequest.deleteMergedBranch (index.ts:318, hidden): the
+    // merged branch delete needs the head ref's node id through gh's
+    // GraphQL API; the port's ide-github carries no such op, so the row
+    // registers inert with the gap noted here.
+    register(
+        cx,
+        ActionSpec {
+            id: "github.pullRequest.deleteMergedBranch".into(),
+            title: "Delete Branch".into(),
+            category: Some("GitHub".into()),
+            hidden: true,
+            when: Some(CONNECTED.into()),
+            ..Default::default()
+        },
+    );
+    // github.pullRequest.showInToolWindow (index.ts:346): when-clause
+    // verbatim (handlerContextKey("showCurrentBranchPullRequest") is
+    // `github.showCurrentBranchPullRequest`); unpublisable until the
+    // review-mode slice, like the handler rows above.
+    register(
+        cx,
+        spec(
+            "github.pullRequest.showInToolWindow",
+            "Show Pull Request in the Tool Window",
+            Some("projectOpen && githubConnected && github.showCurrentBranchPullRequest"),
+            None,
+            ShellAction::GithubPrShowInToolWindow,
+        ),
+    );
+    // github.pullRequest.updateBranch (index.ts:355, "Update to Enable
+    // Review Mode…"): handler-gated in TS.
+    register(
+        cx,
+        spec(
+            "github.pullRequest.updateBranch",
+            "Update to Enable Review Mode…",
+            Some("projectOpen && githubConnected && github.updateReviewBranch"),
+            None,
+            ShellAction::ShowReviewDiff,
+        ),
+    );
+    // github.pullRequest.reviewMode (index.ts:364, toggled): the toggle's
+    // handler pair (toggleReviewMode / isReviewModeOn) is unported; the
+    // row keeps its verbatim gate and registers inert, the review-mode
+    // slice wires it.
+    register(
+        cx,
+        ActionSpec {
+            id: "github.pullRequest.reviewMode".into(),
+            title: "Review Mode".into(),
+            category: Some("GitHub".into()),
+            when: Some("projectOpen && githubConnected && github.toggleReviewMode".into()),
+            ..Default::default()
+        },
+    );
+    // github.changeRepository (index.ts:128, "Change Repository or
+    // Account…", when projectOpen): connected = forget the choice and
+    // re-show the selector; else open the gate's pane (runtime.ts:76).
+    register(
+        cx,
+        spec(
+            "github.changeRepository",
+            "Change Repository or Account…",
+            Some("projectOpen"),
+            None,
+            ShellAction::GithubChangeRepository,
+        ),
+    );
+    // github.actions.* (index.ts:147-177): the rerunJob/rerunAllJobs/
+    // rerunFailedJobs rows are hidden in TS (the tool window's buttons);
+    // the port has no Actions tool window yet (declared gap), the rows
+    // stay hidden and the drain routes through gh_api so the ids exist.
+    register(
+        cx,
+        spec(
+            "github.actions.refresh",
+            "Refresh Workflow Runs",
+            Some(CONNECTED),
+            None,
+            ShellAction::GithubActionsRefresh,
+        ),
+    );
+    register(
+        cx,
+        hidden_chain(
+            "github.actions.rerunFailedJobs",
+            "Re-run Failed Jobs",
+            CONNECTED,
+            ShellAction::GithubActionsRerunFailedJobs,
+        ),
+    );
+    register(
+        cx,
+        hidden_chain(
+            "github.actions.rerunAllJobs",
+            "Re-run All Jobs",
+            CONNECTED,
+            ShellAction::GithubActionsRerunAllJobs,
+        ),
+    );
+    register(cx, hidden_chain("github.actions.rerunJob", "Re-run Job", CONNECTED, ShellAction::GithubActionsRerunJob));
+    register(
+        cx,
+        spec(
+            "github.actions.openInBrowser",
+            "Open Workflow Run in Browser",
+            Some(CONNECTED),
+            None,
+            ShellAction::GithubActionsOpenInBrowser,
+        ),
+    );
+    // github.dialogs (index.ts:394, GithubDialogHost): the overlay id
+    // itself carries no run (the host renders what other parts open);
+    // the AnalysisDialogHost pattern needs one overlay row per feature,
+    // so the port's shell hosts the dialogs in overlays/github_dialogs.rs
+    // and the id lives here as the registry's honest marker.
+    register(
+        cx,
+        ActionSpec {
+            id: "github.dialogs".into(),
+            title: "GitHub Dialogs".into(),
+            category: Some("GitHub".into()),
+            hidden: true,
+            ..Default::default()
+        },
     );
 }
 

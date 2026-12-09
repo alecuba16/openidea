@@ -13510,5 +13510,8 @@
   "Stop Forwarding Port {from}": "停止转发端口 {from}",
   "Sending request #{index}…": "正在发送请求 #{index}…",
   "ERR": "错误",
-  "No response": "无响应"
+  "No response": "无响应",
+  "Checkout Pull Request": "签出拉取请求",
+  "GitHub Dialogs": "GitHub 对话框",
+  "GitHub Actions tool window is not available yet": "GitHub Actions 工具窗口尚不可用"
 }

@@ -8453,5 +8453,19 @@
   "Show Raw": "Show Raw",
   "Binary response": "Binary response",
   "unknown type": "unknown type",
-  "Cannot send the request": "Cannot send the request"
+  "Cannot send the request": "Cannot send the request",
+  "View Pull Request": "View Pull Request",
+  "View Pull Request in Browser": "View Pull Request in Browser",
+  "Copy Pull Request URL": "Copy Pull Request URL",
+  "Show Pull Request in the Tool Window": "Show Pull Request in the Tool Window",
+  "Update to Enable Review Mode…": "Update to Enable Review Mode…",
+  "Review Mode": "Review Mode",
+  "Change Repository or Account…": "Change Repository or Account…",
+  "Checkout Pull Request": "Checkout Pull Request",
+  "GitHub Dialogs": "GitHub Dialogs",
+  "Merge commit message:": "Merge commit message:",
+  "Pull request number:": "Pull request number:",
+  "Merge commit message": "Merge commit message",
+  "Pull request number": "Pull request number",
+  "GitHub Actions tool window is not available yet": "GitHub Actions tool window is not available yet"
 }
