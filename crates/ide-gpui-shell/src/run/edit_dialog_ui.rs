@@ -21,6 +21,7 @@ use gpui_kit::{
     Window, div, px,
 };
 use ide_gpui::platform::i18n;
+use ide_run::BuildPolicy;
 use ide_run::RunConfig;
 
 use super::config_types::{self, FieldControl};
@@ -119,6 +120,10 @@ pub struct EditConfigsDialog {
     /// The before-launch add popup (BeforeLaunchTasks' add dialog), with
     /// the common kinds the shell's editor manages.
     before_open: bool,
+    /// The Modify options popup (`modifyOpen`, ConfigForm.tsx:244).
+    modify_open: bool,
+    /// The cwd macros popup (`CwdMacroButton`'s menu).
+    macros_open: bool,
     /// Per-config form input entities, keyed by config id then param key
     /// (plus the fixed fields name/folder/command).
     inputs: BTreeMap<String, BTreeMap<String, Entity<InputState>>>,
@@ -153,6 +158,8 @@ impl EditConfigsDialog {
             import_sources: Vec::new(),
             env_rows: None,
             before_open: false,
+            modify_open: false,
+            macros_open: false,
             inputs: BTreeMap::new(),
             focus_handle: cx.focus_handle(),
             sidebar_scroll: ScrollHandle::new(),
@@ -197,6 +204,14 @@ impl EditConfigsDialog {
                     "folder" => config.extras.folder.clone().unwrap_or_default(),
                     "command" => config.command.clone(),
                     "arguments" => config_types::format_args(&config.args),
+                    "cwd" => config.cwd.as_ref().map(|p| p.0.display().to_string()).unwrap_or_default(),
+                    "env_files" => config.extras.env_files.join(";"),
+                    "stdin_file" => config.extras.stdin_file.clone().unwrap_or_default(),
+                    "output_file" => config.extras.output_file.clone().unwrap_or_default(),
+                    "debug_adapter" => config.debug_adapter.clone().unwrap_or_default(),
+                    "build_policy" => config.extras.build_policy.map(|p| p.key().to_owned()).unwrap_or_default(),
+                    "store_project" => (!config.extras.local).to_string(),
+                    "run_on" => "__default".to_owned(),
                     _ => String::new(),
                 };
                 make(&v, cx, window)
@@ -277,6 +292,27 @@ impl EditConfigsDialog {
             config.command = value("command", cx);
             config.args = config_types::parse_args(&value("arguments", cx));
         }
+        // The common extras the form owns (`Modify options` rows,
+        // ConfigForm.tsx:725-780): cwd, env files, stdin, output, debug
+        // adapter and the project/workspace storage checkbox.
+        let cwd = value("cwd", cx);
+        config.cwd = (!cwd.trim().is_empty()).then(|| ide_core::IpcPath::from(cwd.trim().to_owned()));
+        let env_files = value("env_files", cx);
+        config.extras.env_files =
+            env_files.split(';').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+        let stdin_file = value("stdin_file", cx);
+        config.extras.stdin_file = (!stdin_file.trim().is_empty()).then(|| stdin_file.trim().to_owned());
+        let output_file = value("output_file", cx);
+        config.extras.output_file = (!output_file.trim().is_empty()).then(|| output_file.trim().to_owned());
+        let debug_adapter = value("debug_adapter", cx);
+        config.debug_adapter = (!debug_adapter.trim().is_empty()).then(|| debug_adapter.trim().to_owned());
+        let build_policy = value("build_policy", cx);
+        config.extras.build_policy = BuildPolicy::from_key(&build_policy);
+        // The Storage checkbox (`Store as project file`, ConfigForm
+        // .tsx:511): checked stores the shared `run.toml`, unchecked the
+        // workspace-local `run.local.toml`.
+        let store_project = value("store_project", cx);
+        config.extras.local = store_project != "true";
         if let Some(at) = self.configs.iter().position(|c| c.id == config.id) {
             self.configs[at] = config;
         }
@@ -1323,29 +1359,33 @@ impl EditConfigsDialog {
             let command_label = tx.tx("Command", &[]);
             let arguments_label = tx.tx("Arguments", &[]);
             let cwd_label = tx.tx("Working directory", &[]);
+            let name_label = tx.tx("Name", &[]);
+            let folder_label = tx.tx("Folder", &[]);
+            let name_error = errors.name.map(|e| tx.tx(e, &[]));
+            let command_error = errors.command.map(|e| tx.tx(e, &[]));
+            let env_files_label = tx.tx("Paths to \".env\" files", &[]);
+            let stdin_label = tx.tx("Redirect input from", &[]);
+            let output_label = tx.tx("Save console output to file", &[]);
+            let visible: Option<Vec<(&config_types::TypeField, String, bool)>> = config_types::type_for(&config.kind)
+                .map(|t| {
+                    t.fields
+                        .iter()
+                        .filter(|f| f.is_visible(&config.extras.params))
+                        .map(|f| {
+                            (
+                                f,
+                                if f.required { format!("{} *", tx.tx(f.label, &[])) } else { tx.tx(f.label, &[]) },
+                                errors.missing.contains(&f.key),
+                            )
+                        })
+                        .collect()
+                });
             form = form
-                .child(field(
-                    "name",
-                    tx.tx("Name", &[]),
-                    entry.get("name").cloned(),
-                    errors.name.map(|e| tx.tx(e, &[])),
-                ))
-                .child(field("folder", tx.tx("Folder", &[]), entry.get("folder").cloned(), None));
-            if let Some(t) = config_types::type_for(&config.kind) {
-                // Resolve every visible field's label first: the select
-                // renderer needs `cx` mutably, and `tx` borrows it.
-                let visible: Vec<(&config_types::TypeField, String, bool)> = t
-                    .fields
-                    .iter()
-                    .filter(|f| f.is_visible(&config.extras.params))
-                    .map(|f| {
-                        (
-                            f,
-                            if f.required { format!("{} *", tx.tx(f.label, &[])) } else { tx.tx(f.label, &[]) },
-                            errors.missing.contains(&f.key),
-                        )
-                    })
-                    .collect();
+                .child(field("name", name_label, entry.get("name").cloned(), name_error))
+                .child(self.store_project_field(cx))
+                .child(self.modify_options_field(cx))
+                .child(field("folder", folder_label, entry.get("folder").cloned(), None));
+            if let Some(visible) = visible {
                 for (f, label, missing) in visible {
                     match f.control {
                         FieldControl::Select => {
@@ -1456,19 +1496,390 @@ impl EditConfigsDialog {
             } else {
                 // Unlisted kinds keep their explicit command line.
                 form = form
-                    .child(field(
-                        "command",
-                        command_label,
-                        entry.get("command").cloned(),
-                        errors.command.map(|e| tx.tx(e, &[])),
-                    ))
+                    .child(field("command", command_label, entry.get("command").cloned(), command_error))
                     .child(field("arguments", arguments_label, entry.get("arguments").cloned(), None));
             }
+            // The labels below were resolved before the `self.*` renderers
+            // above took `cx` mutably.
             form = form.child(field("cwd", cwd_label, entry.get("cwd").cloned(), None));
+            // The cwd macros button (`CwdMacroButton`, ConfigForm
+            // .tsx:298-345): inserts `$PROJECT_DIR$`-style macros at the
+            // caret. The port's launch path does not expand them yet
+            // (`withExpandedCwd` runs on the TS side), so this inserts
+            // the stored form only; the backend gap is tracked
+            // separately.
+            form = form.child(self.cwd_macro_button(cx));
+            form = form.child(self.run_on_field(cx));
+            form = form
+                .child(field("env_files", env_files_label, entry.get("env_files").cloned(), None))
+                .child(field("stdin_file", stdin_label, entry.get("stdin_file").cloned(), None))
+                .child(field("output_file", output_label, entry.get("output_file").cloned(), None))
+                .child(self.build_policy_field(cx));
+            form = form.child(self.debug_adapter_field(cx));
             form = form.child(self.env_field(cx));
             form = form.child(self.before_launch_section(cx));
         }
         div().id("edit-dialog-form-panel").flex_1().flex().flex_col().overflow_y_scroll().child(form)
+    }
+
+    /// The Storage checkbox (`Store as project file`, ConfigForm
+    /// .tsx:511-512): checked stores the config in the shared
+    /// `.openidea/run.toml`, unchecked in the workspace-local
+    /// `.openidea/run.local.toml` (`extras.local`).
+    fn store_project_field(&mut self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        let theme = self.theme.clone();
+        let spacing = crate::theme::IslandsTheme::SPACING;
+        let typography = crate::theme::IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let checked = self.selected_config().map(|c| !c.extras.local).unwrap_or(true);
+        div()
+            .id("edit-dialog-store-project")
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .h(px(28.0))
+            .role(Role::Button)
+            .tab_index(0)
+            .on_click(cx.listener(|this, _e: &gpui_kit::ClickEvent, window, cx| {
+                this.toggle_checkbox("store_project", window, cx);
+            }))
+            .child(
+                div()
+                    .id("edit-dialog-store-project-check")
+                    .size(px(14.0))
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(if checked { theme.accent() } else { theme.palette.border })
+                    .when(checked, |b| b.bg(theme.accent())),
+            )
+            .child(
+                Label::new(tx.tx("Store as project file", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_secondary()),
+            )
+    }
+
+    /// The `Run on` select (`targetOptions`, ConfigForm.tsx:466-467,
+    /// 534): only the default target and the local machine are listed;
+    /// the Settings run targets (SSH hosts) are not queried in this
+    /// shell yet, so an SSH-configured target cannot be chosen.
+    fn run_on_field(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tx = i18n::text_catalogs(cx);
+        static RUN_TARGETS: &[(&str, &str)] = &[("__default", "Default run target"), ("", "Local machine")];
+        let label = tx.tx("Run on", &[]);
+        let state = self.input_for("run_on");
+        let open = self.select_open == Some("run_on");
+        self.select_field("run_on", label, RUN_TARGETS, open, state, cx)
+    }
+
+    /// The Java `Build` select (`BUILD_POLICY_OPTIONS`, ConfigForm.tsx
+    /// :227-231): how a JVM launch builds the project before starting.
+    fn build_policy_field(&mut self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        static BUILD_POLICIES: &[(&str, &str)] = &[
+            ("automatic", "Automatic (incremental)"),
+            ("make", "Build (Make)"),
+            ("rebuild", "Rebuild"),
+            ("noBuild", "No build"),
+            ("makeAndContinueOnErrors", "Build, no error check"),
+        ];
+        let applies = self.selected_config().map(|c| c.kind == "maven" || c.kind == "gradle").unwrap_or(false);
+        if !applies {
+            return div().id("edit-dialog-build-policy-hidden").into_any_element();
+        }
+        let tx = i18n::text_catalogs(cx);
+        let label = tx.tx("Build", &[]);
+        let state = self.input_for("build_policy");
+        let open = self.select_open == Some("build_policy");
+        self.select_field("build_policy", label, BUILD_POLICIES, open, state, cx).into_any_element()
+    }
+
+    /// The `Debug adapter` select (`adapterOptions`, ConfigForm.tsx
+    /// :451-458): None plus the bundled adapters.
+    fn debug_adapter_field(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        static DEBUG_ADAPTERS: &[(&str, &str)] = &[
+            ("", "None"),
+            ("netcoredbg", "netcoredbg (.NET)"),
+            ("java-debug", "java-debug (Java)"),
+            ("kotlin-debug-adapter", "kotlin-lsp or kotlin-debug-adapter (Kotlin)"),
+            ("debugpy", "debugpy (Python)"),
+            ("js-debug", "js-debug (Node.js / TypeScript)"),
+            ("delve", "Delve (Go)"),
+            ("codelldb", "CodeLLDB (Rust, C, C++)"),
+            ("lldb-dap", "lldb-dap (C, C++, Swift)"),
+            ("gdb", "GDB (C, C++)"),
+            ("php-debug", "php-debug (PHP)"),
+            ("rdbg", "rdbg (Ruby)"),
+            ("bun-dap", "bun-dap (Bun)"),
+        ];
+        let tx = i18n::text_catalogs(cx);
+        let label = tx.tx("Debug adapter", &[]);
+        let state = self.input_for("debug_adapter");
+        let open = self.select_open == Some("debug_adapter");
+        self.select_field("debug_adapter", label, DEBUG_ADAPTERS, open, state, cx)
+    }
+
+    /// The input entity for `key` of the selected config, if it exists
+    /// (`sync_form_inputs` fills it).
+    fn input_for(&self, key: &str) -> Option<Entity<InputState>> {
+        self.selected_config().and_then(|c| self.inputs.get(&c.id)).and_then(|m| m.get(key)).cloned()
+    }
+
+    /// The Modify options row (`Modify options` trigger, ConfigForm
+    /// .tsx:557-571): opens the flag checklist. The value options TS
+    /// adds through this menu (env files, stdin, output, before launch,
+    /// build policy) are already rendered by the form in the port.
+    fn modify_options_field(&mut self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        let theme = self.theme.clone();
+        let spacing = crate::theme::IslandsTheme::SPACING;
+        let typography = crate::theme::IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let mut row = div().id("edit-dialog-modify-options").relative().flex().justify_end().gap(px(spacing.half));
+        if self.modify_open {
+            // Resolve every option label first: the rows' click
+            // listeners need `cx` mutably, and `tx` borrows it.
+            let options: Vec<(&'static str, String)> = [
+                ("allow_parallel", "Allow multiple instances"),
+                ("emulate_terminal", "Emulate terminal in output console"),
+                ("include_system_env", "System environment variables are not passed"),
+                ("output_file", "Save console output to file"),
+                ("show_on_stdout", "Show console when a message is printed to stdout"),
+                ("show_on_stderr", "Show console when a message is printed to stderr"),
+                ("open_tool_window", "Open run/debug tool window when started"),
+                ("focus_tool_window", "Focus run/debug tool window when started"),
+            ]
+            .into_iter()
+            .map(|(key, label)| (key, tx.tx(label, &[])))
+            .collect();
+            let mut list = div()
+                .id("edit-dialog-modify-options-list")
+                .absolute()
+                .top(px(20.0))
+                .right(px(0.0))
+                .w(px(280.0))
+                .flex()
+                .flex_col()
+                .bg(theme.palette.bg_popup)
+                .border_1()
+                .border_color(theme.palette.border_popup)
+                .rounded(px(crate::theme::IslandsTheme::RADIUS.popup))
+                .shadow_lg();
+            for (key, label) in options {
+                let checked = self.run_extra_flag(key);
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("edit-dialog-modify-{key}")))
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing.one))
+                        .h(px(super::pane::ROW_HEIGHT))
+                        .px(px(spacing.one))
+                        .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                        .on_click(cx.listener(move |this, _e: &gpui_kit::ClickEvent, window, cx| {
+                            this.toggle_run_extra(key, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("edit-dialog-modify-check-{key}")))
+                                .size(px(12.0))
+                                .rounded(px(3.0))
+                                .border_1()
+                                .border_color(if checked { theme.accent() } else { theme.palette.border })
+                                .when(checked, |b| b.bg(theme.accent())),
+                        )
+                        .child(
+                            Label::new(label)
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_secondary()),
+                        ),
+                );
+            }
+            row = row.child(list);
+        }
+        row.child(
+            div()
+                .id("edit-dialog-modify-options-trigger")
+                .role(Role::Button)
+                .tab_index(0)
+                .h(px(22.0))
+                .px(px(spacing.two))
+                .flex()
+                .items_center()
+                .gap(px(spacing.half))
+                .rounded(px(crate::theme::IslandsTheme::RADIUS.toolbar_button))
+                .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                .on_click(cx.listener(|this, _e: &gpui_kit::ClickEvent, _window, cx| {
+                    this.modify_open = !this.modify_open;
+                    cx.notify();
+                }))
+                .child(
+                    Label::new(tx.tx("Modify options", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                )
+                .child(
+                    Label::new(if self.modify_open { "▾" } else { "▸" })
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                ),
+        )
+    }
+
+    /// The flag's current value on the selected config.
+    fn run_extra_flag(&self, key: &str) -> bool {
+        self.selected_config()
+            .map(|c| match key {
+                "allow_parallel" => c.allow_parallel,
+                "emulate_terminal" => c.extras.emulate_terminal,
+                "include_system_env" => c.extras.include_system_env,
+                "output_file" => c.extras.output_file.is_some(),
+                "show_on_stdout" => c.extras.show_on_stdout,
+                "show_on_stderr" => c.extras.show_on_stderr,
+                "open_tool_window" => c.extras.open_tool_window.unwrap_or(true),
+                "focus_tool_window" => c.extras.focus_tool_window,
+                _ => false,
+            })
+            .unwrap_or(false)
+    }
+
+    /// Flips one of the Modify options' flags on the selected config
+    /// (`toggleOption`, ConfigForm.tsx:417-428).
+    fn toggle_run_extra(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = self.selected_config().map(|c| self.configs.iter().position(|x| x.id == c.id)).flatten() {
+            let config = &mut self.configs[at];
+            match key {
+                "allow_parallel" => config.allow_parallel = !config.allow_parallel,
+                "emulate_terminal" => config.extras.emulate_terminal = !config.extras.emulate_terminal,
+                "include_system_env" => config.extras.include_system_env = !config.extras.include_system_env,
+                "show_on_stdout" => config.extras.show_on_stdout = !config.extras.show_on_stdout,
+                "show_on_stderr" => config.extras.show_on_stderr = !config.extras.show_on_stderr,
+                "open_tool_window" => {
+                    let on = !(config.extras.open_tool_window.unwrap_or(true));
+                    config.extras.open_tool_window = Some(on);
+                }
+                "focus_tool_window" => config.extras.focus_tool_window = !config.extras.focus_tool_window,
+                _ => {}
+            }
+            // Keep the form's inputs in step with the flipped flag.
+            self.sync_form_inputs(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The cwd macros row (`CwdMacroButton`, ConfigForm.tsx:298-345):
+    /// a small button opening the macro list; picking appends the macro
+    /// to the working directory input. The stored macros are expanded
+    /// on the TS side at launch (`withExpandedCwd`); the port's backend
+    /// launch path does not expand them yet.
+    fn cwd_macro_button(&mut self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        let theme = self.theme.clone();
+        let spacing = crate::theme::IslandsTheme::SPACING;
+        let typography = crate::theme::IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let mut col = div().id("edit-dialog-cwd-macros").relative().flex().justify_end().gap(px(spacing.half));
+        if self.macros_open {
+            let mut list = div()
+                .id("edit-dialog-cwd-macros-list")
+                .absolute()
+                .top(px(20.0))
+                .right(px(0.0))
+                .w(px(220.0))
+                .flex()
+                .flex_col()
+                .bg(theme.palette.bg_popup)
+                .border_1()
+                .border_color(theme.palette.border_popup)
+                .rounded(px(crate::theme::IslandsTheme::RADIUS.popup))
+                .shadow_lg();
+            // Resolve every hint label first: the row's click listener
+            // needs `cx` mutably, and `tx` borrows it.
+            let macros: Vec<(String, String, String)> = [
+                ("PROJECT_DIR", "Project root"),
+                ("ContentRoot", "Content root"),
+                ("MODULE_DIR", "Module directory"),
+                ("MODULE_WORKING_DIR", "Module working directory"),
+                ("USER_HOME", "User home directory"),
+            ]
+            .into_iter()
+            .map(|(name, hint)| {
+                let shown = format!("${name}$");
+                let hint = tx.tx(hint, &[]);
+                (name.to_owned(), shown, hint)
+            })
+            .collect();
+            for (name, insert, hint) in macros {
+                let insert_label = insert.clone();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("edit-dialog-cwd-macro-{name}")))
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .h(px(super::pane::ROW_HEIGHT))
+                        .px(px(spacing.one))
+                        .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                        .on_click(cx.listener(move |this, _e: &gpui_kit::ClickEvent, window, cx| {
+                            this.insert_cwd_macro(insert.clone(), window, cx);
+                        }))
+                        .child(
+                            Label::new(insert_label)
+                                .font_family(typography.font_mono)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_secondary()),
+                        )
+                        .child(
+                            Label::new(hint)
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_muted()),
+                        ),
+                );
+            }
+            col = col.child(list);
+        }
+        col.child(
+            div()
+                .id("edit-dialog-cwd-macros-trigger")
+                .role(Role::Button)
+                .tab_index(0)
+                .h(px(22.0))
+                .px(px(spacing.two))
+                .flex()
+                .items_center()
+                .rounded(px(crate::theme::IslandsTheme::RADIUS.toolbar_button))
+                .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                .on_click(cx.listener(|this, _e: &gpui_kit::ClickEvent, _window, cx| {
+                    this.macros_open = !this.macros_open;
+                    cx.notify();
+                }))
+                .child(
+                    Label::new(tx.tx("Insert Macro…", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                ),
+        )
+    }
+
+    /// Appends `$NAME$` to the working directory input (the stored
+    /// form; `CwdMacroButton`'s caret insertion keeps the port's
+    /// append-only simplicity).
+    fn insert_cwd_macro(&mut self, macro_text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(state) = self.input_for("cwd") {
+            let current = state.read(cx).value().to_string();
+            let next = format!("{current}{macro_text}");
+            state.update(cx, |state, cx| state.set_value(next, window, cx));
+        }
+        self.macros_open = false;
+        self.commit_selected_form(cx);
+        cx.notify();
     }
 
     /// The env field: a button opening the env editor
@@ -1783,7 +2194,7 @@ impl EditConfigsDialog {
             .border_color(theme.palette.border)
             .child(self.button(
                 "edit-dialog-add",
-                tx.tx("Add", &[]),
+                tx.tx("Add New Configuration", &[]),
                 false,
                 true,
                 cx.listener(|this, _e, window, cx| {
@@ -1798,7 +2209,7 @@ impl EditConfigsDialog {
                 tx.tx(
                     match &self.selection {
                         Some(Selection::Folder { .. }) => "Remove Folder",
-                        _ => "Remove",
+                        _ => "Remove Configuration",
                     },
                     &[],
                 ),
@@ -1808,14 +2219,14 @@ impl EditConfigsDialog {
             ))
             .child(self.button(
                 "edit-dialog-copy",
-                tx.tx("Copy", &[]),
+                tx.tx("Copy Configuration", &[]),
                 false,
                 has_config,
                 cx.listener(|this, _e, window, cx| this.duplicate_selected(window, cx)),
             ))
             .child(self.button(
                 "edit-dialog-new-folder",
-                tx.tx("Create Folder", &[]),
+                tx.tx("Create New Folder", &[]),
                 false,
                 has_config,
                 cx.listener(|this, _e, window, cx| this.new_folder(window, cx)),

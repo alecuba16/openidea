@@ -95,6 +95,19 @@ impl BuildPolicy {
             Self::MakeAndContinueOnErrors => "makeAndContinueOnErrors",
         }
     }
+
+    /// The policy a `key` spelling names; `"automatic"` and unknown
+    /// keys are `None` (the dialog's default keeps the project's own
+    /// build behaviour).
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "make" => Some(Self::Make),
+            "rebuild" => Some(Self::Rebuild),
+            "noBuild" => Some(Self::NoBuild),
+            "makeAndContinueOnErrors" => Some(Self::MakeAndContinueOnErrors),
+            _ => None,
+        }
+    }
 }
 
 /// A step run before a configuration launches; a failing step aborts the launch.
@@ -437,6 +450,22 @@ pub fn import_configs(
 /// Path of the user run configuration file for `root`.
 pub fn user_configs_path(root: &Path) -> PathBuf {
     config::config_path(root)
+}
+
+#[cfg(test)]
+mod build_policy_tests {
+    use super::BuildPolicy;
+
+    #[test]
+    fn from_key_round_trips_key() {
+        for policy in
+            [BuildPolicy::Make, BuildPolicy::Rebuild, BuildPolicy::NoBuild, BuildPolicy::MakeAndContinueOnErrors]
+        {
+            assert_eq!(BuildPolicy::from_key(policy.key()), Some(policy));
+        }
+        assert_eq!(BuildPolicy::from_key("automatic"), None);
+        assert_eq!(BuildPolicy::from_key("nope"), None);
+    }
 }
 
 #[cfg(test)]

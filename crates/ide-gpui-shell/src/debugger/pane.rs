@@ -419,8 +419,8 @@ impl DebugPane {
         let repl_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Evaluate in the debug console", &[]))
         });
-        let watch_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Add to Watches", &[])));
+        let watch_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Evaluate expression", &[])));
         let var_edit_input = cx.new(|cx| InputState::new(window, cx));
         let memory_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -2152,6 +2152,16 @@ impl DebugPane {
                         .text_size(px(typography.fs_code))
                         .h(px(24.0)),
                 )
+                .child(memory_tool_button(
+                    cx,
+                    &theme,
+                    "debug-memory-go",
+                    "Go to Address",
+                    entry.is_none(),
+                    |pane, window, cx| {
+                        pane.submit_memory_address(window, cx);
+                    },
+                ))
                 .child(memory_tool_button(
                     cx,
                     &theme,
