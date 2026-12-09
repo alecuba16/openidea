@@ -21,7 +21,7 @@ Wave-6 folds three censuses:
 | W6-3 | t-rex       | uiw63  | Structure depth (expand/collapse, View Options, inherited) + stripe badges (99+ cap, setting, chip shape, model wiring) | landed   |
 | W6-4 | tiger       | uiw64  | package.json Run/Debug gutters (npmGutter/runGutter port)                                                               | landed   |
 | W6-5 | turkey      | uiw65  | SE scope tabs Classes/Endpoints/Actions + non-project toggle + Right Split/Project Files nuances                        | landed   |
-| W6-6 | (staggered) | uiw6a  | Run/debug tabs deepening (per-tab console buffers, memory/disasm, stack-trace tabs)                                     | building |
+| W6-6 | (staggered) | uiw6a  | Run/debug tabs deepening (per-tab console buffers, memory/disasm, stack-trace tabs)                                     | landed   |
 | W6-7 | whale       | uiw67  | Strip context menus (terminal Rename Session, Find/Usages per-tab, ConfigChooser row)                                   | landed   |
 | W6-8 | (staggered) | uiw68  | Editor tab menu completion (Open In rows, Git submenu, Copy Reference, Rename File dialog via fs_rename)                | building |
 | W6-9 | turtle      | uiw69  | Tree/TODO/DB bridges (SelectOpened, notices, properties dialog, TODO Changes feed)                                      | landed   |
@@ -58,12 +58,21 @@ W6-8 extends; run/debug deepening waits for W6-4's gutter work).
   (Move to Editor disabled honestly), Find/Usages per-tab close/pin menus,
   ConfigChooser Run/Debug/Pin row menu, NewTab toggle. en.json +3 keys
   (Edit…, Pin, Unpin; zh pre-existing from TS catalog).
+- W6-6 `bf669ae6c` merged `959a9e221`: per-tab console buffers keyed by
+  tab id, memory/disassembly view tabs over debug_read_memory/
+  debug_disassemble, Analyze Stack Trace dialog + stack-trace tabs.
+  en.json +7 keys (zh pre-existing, values match TS zh exactly).
+- Coordinator fixes on the merged tip: `253d06759` BadgeValue signature
+  reconcile (squid's Maven stripe wrappers vs t-rex's badge machinery),
+  `01a50d3aa` badge_count 3-arg rows call after turtle's W6-9 signature
+  change (textual auto-merge casualty).
 
 ## Locale ledger
 
 Base at dispatch: EN 7820, ZH 13384 (verified at af9ce9c65 after dedupe).
 At 1727b2a97: EN 7841, ZH 13387, 0 duplicate keys in both files.
 At ed277d00a (after W6-1/3/5/7 batch): EN 7879, ZH 13387, 0 dups.
+At 959a9e221 (after W6-6): EN 7886, ZH 13387, 0 dups.
 Unions on merge; dedupe check after every landing (the c89005180 precedent:
 keep effective last-wins values).
 
