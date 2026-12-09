@@ -11997,6 +11997,22 @@ impl Shell {
                 return;
             }
             let [left, right] = [paths[0].clone(), paths[1].clone()];
+            // The stored "Compare by" wins (loadMode,
+            // DirectoryCompare.tsx:66-70): the settings store stands in for
+            // the reference's localStorage MODE_KEY.
+            let mode = {
+                let spell =
+                    ide_host::ops::project::settings_get(&host, WindowRegistry::MAIN).vcs.diff.directory_compare_mode;
+                [
+                    ide_vfs::DirectoryCompareMode::Content,
+                    ide_vfs::DirectoryCompareMode::Text,
+                    ide_vfs::DirectoryCompareMode::Size,
+                    ide_vfs::DirectoryCompareMode::SizeAndTimestamp,
+                ]
+                .into_iter()
+                .find(|m| ide_gpui_shell::diff::directory_compare::mode_setting(*m) == spell)
+                .unwrap_or(ide_vfs::DirectoryCompareMode::Content)
+            };
             let request = ipc::next_request_id();
             let channel = ide_host::ops::Channel::new(|_p: ide_vfs::DirectoryCompareProgress| {});
             let result = ide_host::ops::fs::fs_compare_directories(
@@ -12004,13 +12020,13 @@ impl Shell {
                 WindowRegistry::MAIN,
                 left.clone(),
                 right.clone(),
-                ide_vfs::DirectoryCompareMode::Content,
+                mode,
                 request,
                 channel,
             )
             .await;
             let _ = this.update_in(cx, |shell: &mut Shell, window, cx| match result {
-                Ok(entries) => shell.open_directory_compare(left, right, entries, window, cx),
+                Ok(entries) => shell.open_directory_compare(left, right, entries, mode, window, cx),
                 Err(e) => {
                     ide_gpui_shell::notifications::notify(
                         ide_gpui_shell::notifications::NotificationLevel::Error,
@@ -12071,12 +12087,15 @@ impl Shell {
         left: PathBuf,
         right: PathBuf,
         entries: Vec<ide_vfs::DirectoryCompareEntry>,
+        mode: ide_vfs::DirectoryCompareMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.directory_compare = None;
         let overlay = cx.new(|cx| {
-            ide_gpui_shell::diff::directory_compare::DirectoryCompareOverlay::new(left, right, entries, window, cx)
+            ide_gpui_shell::diff::directory_compare::DirectoryCompareOverlay::new(
+                left, right, entries, mode, window, cx,
+            )
         });
         cx.subscribe_in(&overlay, window, |shell, _, event, window, cx| {
             shell.on_directory_compare_event(event.clone(), window, cx);
@@ -12084,6 +12103,17 @@ impl Shell {
         .detach();
         self.directory_compare = Some(overlay);
         cx.notify();
+    }
+
+    /// The refresh right after a synchronize (synchronize's then-branch,
+    /// :529-531): re-run the compare with the overlay's mode.
+    fn rerun_directory_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::diff::directory_compare::DirectoryCompareEvent;
+        let mode = match self.directory_compare.as_ref() {
+            Some(overlay) => overlay.read(cx).mode(),
+            None => ide_gpui_shell::diff::directory_compare::DirectoryCompareOverlay::stored_mode(cx),
+        };
+        self.on_directory_compare_event(DirectoryCompareEvent::Rerun { mode }, window, cx);
     }
 
     /// The overlay's events: Closed drops it, OpenDiff opens the clicked
@@ -12095,18 +12125,167 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         use ide_gpui_shell::diff::directory_compare::DirectoryCompareEvent;
-        let (left, right, path) = match (event, self.directory_compare.as_ref()) {
+        let match_result = match (event, self.directory_compare.as_ref()) {
             (DirectoryCompareEvent::Closed, _) => {
                 self.directory_compare = None;
                 cx.notify();
                 return;
             }
+            // The mode select's Confirm (saveMode + refresh,
+            // DirectoryCompare.tsx:610-618): persist the spelling, then the
+            // re-run swaps the overlay's entries in place (refresh keeps the
+            // same window open, :399-407).
+            (DirectoryCompareEvent::Rerun { mode }, Some(overlay)) => {
+                let (left, right) = {
+                    let o = overlay.read(cx);
+                    (o.left_path().to_path_buf(), o.right_path().to_path_buf())
+                };
+                overlay.update(cx, |o, cx| {
+                    o.set_operating(true, cx);
+                });
+                let host = ipc::host(cx);
+                let runtime = host.runtime.clone();
+                enum CmpMsg {
+                    Progress(ide_vfs::DirectoryCompareProgress),
+                    Done(ide_core::IdeResult<Vec<ide_vfs::DirectoryCompareEntry>>),
+                }
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<CmpMsg>();
+                let progress_tx = tx.clone();
+                let channel = ide_host::ops::Channel::new(move |p: ide_vfs::DirectoryCompareProgress| {
+                    let _ = progress_tx.send(CmpMsg::Progress(p));
+                });
+                let request = ipc::next_request_id();
+                let (l, r, m) = (left.clone(), right.clone(), mode);
+                runtime.spawn(async move {
+                    let result = ide_host::ops::fs::fs_compare_directories(
+                        &host,
+                        WindowRegistry::MAIN,
+                        l,
+                        r,
+                        m,
+                        request,
+                        channel,
+                    )
+                    .await;
+                    let _ = tx.send(CmpMsg::Done(result));
+                });
+                let mode_key = ide_gpui_shell::diff::directory_compare::MODE_SETTING_KEY.to_string();
+                let mode_raw = ide_gpui_shell::diff::directory_compare::mode_setting(mode).to_string();
+                let host_for_set = ipc::host(cx);
+                let _ = ide_host::ops::project::settings_set(
+                    &host_for_set,
+                    WindowRegistry::MAIN,
+                    ide_workspace::settings::SettingsScope::Global,
+                    mode_key,
+                    serde_json::to_string(&mode_raw).unwrap_or_default(),
+                );
+                cx.spawn_in(window, async move |this, cx| {
+                    while let Some(msg) = rx.recv().await {
+                        let _ = this.update_in(cx, |shell, _window, cx| match msg {
+                            CmpMsg::Progress(p) => {
+                                if let Some(o) = shell.directory_compare.as_ref() {
+                                    o.update(cx, |o, cx| o.compare_progress(p, cx));
+                                }
+                            }
+                            CmpMsg::Done(Ok(entries)) => {
+                                if let Some(o) = shell.directory_compare.as_ref() {
+                                    o.update(cx, |o, cx| o.compare_landed(entries, cx));
+                                }
+                            }
+                            CmpMsg::Done(Err(e)) => {
+                                if let Some(o) = shell.directory_compare.as_ref() {
+                                    o.update(cx, |o, cx| o.set_operating(false, cx));
+                                }
+                                ide_gpui_shell::notifications::notify(
+                                    ide_gpui_shell::notifications::NotificationLevel::Error,
+                                    &e.to_string(),
+                                    None,
+                                );
+                                shell.refresh_notifications(cx);
+                            }
+                        });
+                    }
+                })
+                .detach();
+                cx.notify();
+                return;
+            }
+            (DirectoryCompareEvent::Rerun { .. }, None) => return,
+            // Synchronize's confirmed batch (synchronize, :492-532): run the
+            // operations, report failures, then the shell re-runs the
+            // compare so the table reflects what just landed.
+            (DirectoryCompareEvent::Synchronize { operations }, Some(overlay)) => {
+                let (left, right) = {
+                    let o = overlay.read(cx);
+                    (o.left_path().to_path_buf(), o.right_path().to_path_buf())
+                };
+                overlay.update(cx, |o, cx| {
+                    o.set_operating(true, cx);
+                });
+                let host = ipc::host(cx);
+                let runtime = host.runtime.clone();
+                enum SyncMsg {
+                    Done(ide_core::IdeResult<Vec<ide_vfs::DirectorySyncFailure>>),
+                }
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SyncMsg>();
+                let channel = ide_host::ops::Channel::new(|_p: ide_vfs::DirectorySyncProgress| {});
+                let request = ipc::next_request_id();
+                let (l, r, ops) = (left.clone(), right.clone(), operations);
+                runtime.spawn(async move {
+                    let result = ide_host::ops::fs::fs_synchronize_directories(
+                        &host,
+                        WindowRegistry::MAIN,
+                        l,
+                        r,
+                        ops,
+                        request,
+                        channel,
+                    )
+                    .await;
+                    let _ = tx.send(SyncMsg::Done(result));
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Some(SyncMsg::Done(result)) = rx.recv().await {
+                        let _ = this.update_in(cx, |shell, window, cx| {
+                            if let Some(o) = shell.directory_compare.as_ref() {
+                                o.update(cx, |o, cx| o.sync_landed(cx));
+                            }
+                            match result {
+                                Ok(failures) => {
+                                    if let Some(f) = failures.first() {
+                                        ide_gpui_shell::notifications::notify(
+                                            ide_gpui_shell::notifications::NotificationLevel::Error,
+                                            &f.path,
+                                            None,
+                                        );
+                                    }
+                                }
+                                Err(e) => {
+                                    ide_gpui_shell::notifications::notify(
+                                        ide_gpui_shell::notifications::NotificationLevel::Error,
+                                        &e.to_string(),
+                                        None,
+                                    );
+                                }
+                            }
+                            shell.refresh_notifications(cx);
+                            // The refresh right after synchronize (:529-531).
+                            shell.rerun_directory_compare(window, cx);
+                        });
+                    }
+                })
+                .detach();
+                cx.notify();
+                return;
+            }
+            (DirectoryCompareEvent::Synchronize { .. }, None) => return,
             (DirectoryCompareEvent::OpenDiff { path }, Some(overlay)) => {
                 let overlay = overlay.read(cx);
                 (overlay.left_path().to_path_buf(), overlay.right_path().to_path_buf(), path)
             }
             (DirectoryCompareEvent::OpenDiff { .. }, None) => return,
         };
+        let (left, right, path) = match_result;
         // imageDiffKind (imageDiffInput.ts:11): an image row opens the
         // image diff view instead of the text compare.
         {

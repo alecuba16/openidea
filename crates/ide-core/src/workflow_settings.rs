@@ -57,6 +57,11 @@ pub struct DiffViewerSettings {
     /// Synchronize Scrolling, side-by-side panes scroll together
     /// (diffOptions.ts:21); on by default (diffOptions.ts:45).
     pub sync_scroll: bool,
+    /// Directory Compare's "Compare by" (`content` | `text` | `size` |
+    /// `sizeAndTimestamp`, DirectoryCompare.tsx:59-63); the reference keeps
+    /// it client-side (localStorage openidea.directoryCompare.mode,
+    /// MODE_KEY :65-70), default content.
+    pub directory_compare_mode: String,
 }
 
 impl Default for DiffViewerSettings {
@@ -67,6 +72,7 @@ impl Default for DiffViewerSettings {
             highlight: "words".into(),
             collapse_fragments: true,
             sync_scroll: true,
+            directory_compare_mode: "content".into(),
         }
     }
 }
