@@ -2743,12 +2743,71 @@ impl DebugPane {
         }
         // The class table (MemoryView.tsx:233-281) with the footer.
         if let Some(snapshot) = snapshot {
-            let entry = self.model.memory_table(id);
-            let query = super::memory::query_for(&entry.query, snapshot.source, false);
-            let rows = super::memory::visible_rows(&snapshot.rows, &query, None);
+            let sort = {
+                let entry = self.model.memory_table(id);
+                entry.query.sort
+            };
             let columns = super::memory::columns_of(snapshot.source, false);
-            let mut table = div().id("debug-jvm-memory-rows").flex_1().min_h_0().overflow_y_scroll();
+            // The column headers (MemoryView.tsx:236-251): real buttons
+            // cycling the sort, the active one visually sorted. The
+            // reference also sets aria-sort per column; the port has no
+            // aria-sort, the sorted styling is the only signal.
+            let mut header = div()
+                .id("debug-jvm-memory-header")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(IslandsTheme::SPACING.two))
+                .px(px(IslandsTheme::SPACING.two))
+                .h(px(22.0))
+                .border_b_1()
+                .border_color(theme.palette.border);
+            for (column_index, column) in columns.iter().enumerate() {
+                let column = *column;
+                let (label, _numeric) = super::memory::column_label(column);
+                let (button_id, width) = match column {
+                    super::memory::SortKey::Name => ("debug-jvm-memory-sort-name", 0.0),
+                    super::memory::SortKey::Instances => ("debug-jvm-memory-sort-instances", 72.0),
+                    super::memory::SortKey::DeltaInstances => ("debug-jvm-memory-sort-delta", 72.0),
+                    super::memory::SortKey::Bytes => ("debug-jvm-memory-sort-bytes", 110.0),
+                    super::memory::SortKey::Retained => ("debug-jvm-memory-sort-retained", 110.0),
+                };
+                let active = sort == column;
+                let cell = memory_tool_button(cx, &theme, button_id, label, false, move |pane, _window, cx| {
+                    // sortBy (MemoryView.tsx:151-152): the same key flips
+                    // the order; another key sorts ascending, except the
+                    // name column.
+                    let entry = pane.model.memory_table(id);
+                    if entry.query.sort == column {
+                        entry.query.desc = !entry.query.desc;
+                    } else {
+                        entry.query.sort = column;
+                        entry.query.desc = column != super::memory::SortKey::Name;
+                    }
+                    cx.notify();
+                });
+                let (cell, slot) = if width > 0.0 {
+                    (
+                        cell,
+                        div()
+                            .id(("debug-jvm-memory-head", column_index))
+                            .flex()
+                            .flex_none()
+                            .min_w(px(width))
+                            .justify_end(),
+                    )
+                } else {
+                    (cell, div().id(("debug-jvm-memory-head", column_index)).flex().flex_1().min_w(px(80.0)))
+                };
+                header = header.child(slot.when(active, |c| c.bg(theme.palette.bg_tree_hover)).child(cell));
+            }
+            let mut table = div().id("debug-jvm-memory-rows").flex_1().min_h_0().overflow_y_scroll().child(header);
             let sizes = snapshot.source != ide_dap::JvmMemorySource::Debugger;
+            let query = {
+                let entry = self.model.memory_table(id);
+                super::memory::query_for(&entry.query, snapshot.source, false)
+            };
+            let rows = super::memory::visible_rows(&snapshot.rows, &query, None);
             for (row_index, row) in rows.iter().enumerate() {
                 let name = row.name.clone();
                 let show = lists_instances && paused;
@@ -2768,30 +2827,35 @@ impl DebugPane {
                         ),
                     )
                     .child(
-                        Label::new(super::memory::format_count(row.instances))
-                            .font_family(typography.font_mono)
-                            .text_size(px(typography.fs_code))
-                            .text_color(theme.ink_secondary()),
+                        div().id("debug-jvm-memory-count").flex().flex_none().min_w(px(72.0)).justify_end().child(
+                            Label::new(super::memory::format_count(row.instances))
+                                .font_family(typography.font_mono)
+                                .text_size(px(typography.fs_code))
+                                .text_color(theme.ink_secondary()),
+                        ),
                     )
                     .child(
-                        Label::new(super::memory::format_delta(row.delta_instances))
-                            .font_family(typography.font_mono)
-                            .text_size(px(typography.fs_code))
-                            .text_color(if row.delta_instances == Some(0) {
-                                theme.ink_faint()
-                            } else {
-                                theme.ink_secondary()
-                            }),
+                        div().id("debug-jvm-memory-delta").flex().flex_none().min_w(px(72.0)).justify_end().child(
+                            Label::new(super::memory::format_delta(row.delta_instances))
+                                .font_family(typography.font_mono)
+                                .text_size(px(typography.fs_code))
+                                .text_color(if row.delta_instances == Some(0) {
+                                    theme.ink_faint()
+                                } else {
+                                    theme.ink_secondary()
+                                }),
+                        ),
                     );
                 if sizes {
                     line = line.child(
-                        Label::new(super::memory::format_bytes(row.bytes))
-                            .font_family(typography.font_mono)
-                            .text_size(px(typography.fs_code))
-                            .text_color(theme.ink_secondary()),
+                        div().id("debug-jvm-memory-bytes").flex().flex_none().min_w(px(110.0)).justify_end().child(
+                            Label::new(super::memory::format_bytes(row.bytes))
+                                .font_family(typography.font_mono)
+                                .text_size(px(typography.fs_code))
+                                .text_color(theme.ink_secondary()),
+                        ),
                     );
                 }
-                let _ = columns;
                 if show {
                     line = line.child(memory_tool_button(
                         cx,

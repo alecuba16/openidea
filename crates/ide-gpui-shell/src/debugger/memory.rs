@@ -165,6 +165,19 @@ pub fn columns_of(source: JvmMemorySource, retained: bool) -> Vec<SortKey> {
     columns
 }
 
+/// `COLUMNS` (MemoryView.tsx:28-34): each sort column's verbatim label
+/// and whether it is numeric (right-aligned).
+#[must_use]
+pub fn column_label(key: SortKey) -> (&'static str, bool) {
+    match key {
+        SortKey::Name => ("Class", false),
+        SortKey::Instances => ("Count", true),
+        SortKey::DeltaInstances => ("Diff", true),
+        SortKey::Bytes => ("Shallow Size", true),
+        SortKey::Retained => ("Retained Size", true),
+    }
+}
+
 /// `queryFor` (rows.ts:23-25): a sort the table has no column for
 /// falls back to the count.
 pub fn query_for(q: &RowQuery, source: JvmMemorySource, retained: bool) -> RowQuery {
@@ -781,5 +794,43 @@ mod tests {
             assert!(!key.is_empty());
             assert_eq!(param.is_some(), key.contains("{v}"), "{reason:?}");
         }
+    }
+
+    /// The header buttons' sort cycle (MemoryView.tsx:151-152): the
+    /// same key flips the order; another key sorts ascending except the
+    /// name column.
+    fn sort_by(q: &mut RowQuery, key: SortKey) {
+        if q.sort == key {
+            q.desc = !q.desc;
+        } else {
+            q.sort = key;
+            q.desc = key != SortKey::Name;
+        }
+    }
+
+    #[test]
+    fn header_sort_cycles_like_the_reference() {
+        let mut q = RowQuery::default();
+        assert_eq!(q.sort, SortKey::Bytes);
+        sort_by(&mut q, SortKey::Bytes);
+        assert_eq!((q.sort, q.desc), (SortKey::Bytes, false));
+        sort_by(&mut q, SortKey::Bytes);
+        assert_eq!((q.sort, q.desc), (SortKey::Bytes, true));
+        sort_by(&mut q, SortKey::Name);
+        assert_eq!((q.sort, q.desc), (SortKey::Name, false));
+        sort_by(&mut q, SortKey::Instances);
+        assert_eq!((q.sort, q.desc), (SortKey::Instances, true));
+        // A sort the table has no column for falls back (rows.ts:23-25).
+        let q = query_for(&RowQuery::default(), JvmMemorySource::Debugger, false);
+        assert_eq!(q.sort, SortKey::Instances);
+    }
+
+    #[test]
+    fn column_labels_match_the_reference() {
+        assert_eq!(column_label(SortKey::Name).0, "Class");
+        assert_eq!(column_label(SortKey::Instances).0, "Count");
+        assert_eq!(column_label(SortKey::DeltaInstances).0, "Diff");
+        assert_eq!(column_label(SortKey::Bytes).0, "Shallow Size");
+        assert_eq!(column_label(SortKey::Retained).0, "Retained Size");
     }
 }
