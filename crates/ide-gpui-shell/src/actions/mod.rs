@@ -87,6 +87,7 @@ pub enum ShellAction {
     MarkdownPreviewIncreaseFontSize,
     /// markdown.preview.decreaseFontSize: one zoom step down.
     MarkdownPreviewDecreaseFontSize,
+    MarkdownExtractEmbeddedImages,
     /// navigate.navigationBar (core/actions.ts:1790): the breadcrumbs
     /// popup (NavBarPopup.tsx) over the editor's location chain.
     OpenNavBarPopup,
@@ -6955,14 +6956,16 @@ fn install_f1_registry(cx: &App) {
     );
     // markdown.extractEmbeddedImages (extractImages.ts:11, menu group
     // viewers/index.ts:212-218): base64-embedded image extraction with
-    // a confirm dialog; no extraction dialog exists in the port, the
-    // registration keeps the row with the honest gap.
+    // a confirm dialog; canExtractImages gates it to real editable
+    // files (the TS's isTauri/virtual/readOnly checks).
     register(
         cx,
-        hidden_spec_when(
+        hidden_spec_gated_action(
             "markdown.extractEmbeddedImages",
             "Extract Embedded Images…",
             "textEditorActive && !editorReadOnly",
+            "textEditorActive && !editorReadOnly",
+            ShellAction::MarkdownExtractEmbeddedImages,
         ),
     );
     // markdown.preview.*FontSize (previewFontActions.ts:7-21): the
