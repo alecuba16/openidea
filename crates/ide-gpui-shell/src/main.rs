@@ -24689,6 +24689,51 @@ impl Shell {
                     self.open_kind_tab(TabKind::PrTimeline { number }, window, cx);
                 }
             }
+            // github.pullRequest.submitReview (index.ts:329,
+            // runtime.ts:93): the target PR is the active timeline tab,
+            // else the pane's selection (whose tab mounts first). The port
+            // has no showSubmitReview popup: a comment review submits
+            // straight from the timeline's composer body. GAP vs TS
+            // (details/SubmitReviewPopup.tsx): the popup's event chooser
+            // (approve / request changes / comment) and its body field are
+            // not ported; review.rs's run_action rows carry the other
+            // events.
+            A::SubmitPrReview => {
+                use ide_github::ReviewEvent;
+                let number = if let ShellState::Ready { tabs, .. } = &self.state {
+                    tabs.entries()
+                        .iter()
+                        .find(|entry| entry.active)
+                        .and_then(|entry| TabKind::from_path(&entry.path))
+                        .and_then(|kind| match kind {
+                            TabKind::PrTimeline { number } => Some(number),
+                            _ => None,
+                        })
+                } else {
+                    None
+                };
+                let number = match number {
+                    Some(number) => Some(number),
+                    None => {
+                        if let ShellState::Ready { github, .. } = &self.state {
+                            github.read(cx).selected_pr()
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some(number) = number {
+                    self.open_kind_tab(TabKind::PrTimeline { number }, window, cx);
+                    if let ShellState::Ready { timelines, .. } = &self.state {
+                        if let Some(editor) = timelines.get(&number).cloned() {
+                            editor.update(cx, |editor, cx| {
+                                let body = editor.composer_body(cx);
+                                editor.submit_review(ReviewEvent::Comment, &body, cx)
+                            });
+                        }
+                    }
+                }
+            }
             // github.createPullRequest (open.ts:47 openCreatePullRequest):
             // show the Pull Requests window; the New Pull Request tab is the
             // pane's create tab - the port mounts the CreatePanel tab with

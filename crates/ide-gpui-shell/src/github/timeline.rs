@@ -447,6 +447,11 @@ impl TimelineEditor {
         self._task = Some(task);
     }
 
+    /// The composer's text (the drain's submitReview body).
+    pub fn composer_body(&self, cx: &Context<Self>) -> String {
+        self.composer.read(cx).value().to_string()
+    }
+
     /// The composer's submit: a plain comment (`gh_pr_comment`,
     /// ops/github.rs:155; CommentEditor's `Comment` submitLabel,
     /// TimelineEditor.tsx:131).
