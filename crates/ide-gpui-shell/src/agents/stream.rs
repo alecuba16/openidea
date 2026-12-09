@@ -23,7 +23,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::accesskit::Role;
-use gpui_kit::gpui::{AnyElement, KeyDownEvent, ScrollHandle, SharedString, prelude::FluentBuilder};
+use gpui_kit::gpui::{AnyElement, KeyDownEvent, MouseDownEvent, ScrollHandle, SharedString, prelude::FluentBuilder};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
@@ -682,6 +682,11 @@ pub struct SessionStream {
     /// The context-usage chip's snapshot (ContextMeter's report state),
     /// fetched through `agent_context_usage`.
     usage: Option<(u32, u32)>,
+    /// The meter's popover (ContextMeter.tsx:137's Popup): the fetched
+    /// breakdown report and its anchor; open while `Some`.
+    usage_report: Option<ide_agent::AgentContextUsage>,
+    usage_popover_at: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    _usage: Option<Task<()>>,
     /// The tail cap (`shown`, Stream.tsx:338).
     shown: usize,
     /// The live `!` command request ids (store.ts:1889 `shellRuns`): Stop
@@ -730,6 +735,9 @@ impl SessionStream {
             draft: ComposerDraft::empty(),
             composer,
             usage: None,
+            usage_report: None,
+            usage_popover_at: None,
+            _usage: None,
             shown: ENTRY_BATCH,
             shell_requests: Vec::new(),
             queue: Arc::default(),
@@ -1060,6 +1068,22 @@ impl SessionStream {
         self.draft = draft;
     }
 
+    /// The attach surface (Composer.tsx:990 attachOutside): a file sent
+    /// without an `@` mention rides the draft as a chip.
+    pub fn attach_file(&mut self, path: &str, rel: &str, cx: &mut Context<Self>) {
+        if self.draft.files.iter().any(|f| f.path == path) {
+            return;
+        }
+        self.draft.files.push(composer::FileRef { path: path.to_owned(), rel: rel.to_owned(), attached: true });
+        cx.notify();
+    }
+
+    /// The chip's remove button (Composer.tsx:2002).
+    pub fn remove_attachment(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.draft.files.retain(|f| f.path != path);
+        cx.notify();
+    }
+
     /// The composer input element (the kit's InputState).
     pub fn composer(&self) -> &Entity<InputState> {
         &self.composer
@@ -1141,9 +1165,45 @@ impl SessionStream {
         let runtime = host.runtime.clone();
         let task = self.input.task.clone();
         self.usage = None;
-        runtime.spawn(async move {
-            let _ = ide_host::ops::agent::agent_context_usage(&host, WindowRegistry::MAIN, task).await;
-        });
+        self._usage = Some(cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(
+                    async move { ide_host::ops::agent::agent_context_usage(&host, WindowRegistry::MAIN, task).await },
+                )
+                .await
+                .ok()
+                .and_then(|r| r.ok());
+            this.update(cx, |pane, cx| {
+                pane.usage = result.as_ref().map(|r| (r.total_tokens, r.max_tokens));
+                if pane.usage_popover_at.is_some() {
+                    pane.usage_report = result;
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// The meter's popover (ContextMeter.tsx:87: click opens, click closes):
+    /// the report loads behind it, the breakdown rides the fetched
+    /// `agent_context_usage` (SessionInfoDetails' effect, :190).
+    pub fn toggle_context_popover(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.usage_popover_at.is_some() {
+            self.usage_popover_at = None;
+            self.usage_report = None;
+            cx.notify();
+            return;
+        }
+        self.usage_popover_at = Some(position);
+        self.usage_report = None;
+        self.refresh_context_usage(cx);
+        let _ = window;
+        cx.notify();
     }
 
     /// The open question form of a needsInput task: the last unanswered
@@ -1732,7 +1792,9 @@ impl Render for SessionStream {
             .flex_col()
             .when(self.find_open, |el| el.child(self.render_find_bar(cx)))
             .child(div().id("stream-body-wrap").flex_1().min_h_0().flex().child(body).children(rail))
+            .when_some(self.render_attachments(cx), |el, chips| el.child(chips))
             .child(self.render_composer(cx))
+            .when_some(self.render_context_popover(cx), |el, popover| el.child(popover))
             .child(Scrollbar::vertical(&self.scroll).id("stream-scrollbar-thumb").styles(|styles| {
                 styles
                     .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
@@ -1759,11 +1821,15 @@ impl SessionStream {
             .px(px(spacing.two))
             .py(px(spacing.one));
         // The context-usage chip (ContextMeter.tsx:60): the label rides
-        // `composer::context_meter` over the usage snapshot.
+        // `composer::context_meter` over the usage snapshot; the click opens
+        // the breakdown popover (ContextMeter.tsx:87).
         if let Some((label, _percent)) = composer::context_meter(self.usage, None) {
             row = row.child(
                 div()
                     .id("context-usage-chip")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(tx.tx("Session Info", &[]))
                     .flex_none()
                     .h(px(20.0))
                     .px(px(spacing.one))
@@ -1771,6 +1837,14 @@ impl SessionStream {
                     .items_center()
                     .rounded(px(IslandsTheme::RADIUS.control))
                     .bg(theme.palette.bg_tree_hover)
+                    .hover(|s| s.bg(theme.palette.bg_tab_hover))
+                    .on_click(cx.listener(|pane, e: &ClickEvent, window, cx| {
+                        pane.toggle_context_popover(
+                            gpui_kit::Point { x: e.position().x, y: e.position().y },
+                            window,
+                            cx,
+                        );
+                    }))
                     .child(
                         Label::new(tx.tx("Context window", &[]))
                             .font_family(typography.font_ui)
@@ -1837,6 +1911,188 @@ impl SessionStream {
                 ),
         )
         .into_any_element()
+    }
+
+    /// The attached-file chips row (Composer.tsx:1994-2007): one chip per
+    /// attached FileRef with a remove button; image attachments stay
+    /// deferred (composerImages.ts, the draft's `images` stay empty:
+    /// the kit's `img` needs an image pick/paste surface the shell has
+    /// not ported, so no image chip renders here).
+    fn render_attachments(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let attached: Vec<&composer::FileRef> = self.draft.files.iter().filter(|f| f.attached).collect();
+        if attached.is_empty() {
+            return None;
+        }
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let mut row = div()
+            .id("session-attachments")
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .py(px(spacing.half));
+        for (idx, file) in attached.iter().enumerate() {
+            let path = file.path.clone();
+            row = row.child(
+                div()
+                    .id(("session-attachment", idx as u64))
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.half))
+                    .h(px(22.0))
+                    .px(px(spacing.one))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .bg(theme.palette.bg_tree_hover)
+                    .child(
+                        Label::new(file.rel.clone())
+                            .text_size(px(typography.fs_tiny))
+                            .font_family(typography.font_ui)
+                            .text_color(theme.ink_secondary()),
+                    )
+                    .child(
+                        div()
+                            .id(("session-attachment-remove", idx as u64))
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .aria_label(tx.tx("Remove File", &[]))
+                            .flex()
+                            .items_center()
+                            .text_color(theme.ink_faint())
+                            .hover(|s| s.text_color(theme.ink()))
+                            .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                                pane.remove_attachment(&path, cx);
+                            }))
+                            .child(Label::new("✕").text_size(px(typography.fs_tiny)).font_family(typography.font_ui)),
+                    ),
+            );
+        }
+        Some(row.into_any_element())
+    }
+
+    /// The meter's popover (ContextMeter.tsx:137-158 + SessionInfoDetails
+    /// :232): the model line, the usage share, the System / User Context
+    /// breakdown rows with their shares, and the auto-compact state.
+    fn render_context_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.usage_popover_at?;
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let small = |text: String| {
+            Label::new(text)
+                .text_size(px(typography.fs_small))
+                .font_family(typography.font_ui)
+                .text_color(theme.ink_secondary())
+        };
+        let mut panel = div()
+            .id("context-popover")
+            .absolute()
+            .top(at.y - px(8.0))
+            .right(px(spacing.two))
+            .w(px(280.0))
+            .rounded(px(IslandsTheme::RADIUS.control))
+            .bg(theme.palette.bg_island)
+            .border(px(1.0))
+            .border_color(theme.palette.border)
+            .p(px(spacing.two))
+            .flex()
+            .flex_col()
+            .gap(px(spacing.half))
+            .on_mouse_down_out(cx.listener(|pane, _e: &MouseDownEvent, _w, cx| {
+                pane.usage_popover_at = None;
+                pane.usage_report = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("context-popover-header")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(small(tx.tx("Session Info", &[])))
+                    .child(
+                        div()
+                            .id("context-popover-close")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .aria_label(tx.tx("Close", &[]))
+                            .on_click(cx.listener(|pane, _e: &ClickEvent, _w, cx| {
+                                pane.usage_popover_at = None;
+                                pane.usage_report = None;
+                                cx.notify();
+                            }))
+                            .child(
+                                Label::new("✕")
+                                    .text_size(px(typography.fs_small))
+                                    .font_family(typography.font_ui)
+                                    .text_color(theme.ink_faint()),
+                            ),
+                    ),
+            );
+        match (&self.usage_report, self.usage) {
+            (Some(report), _) => {
+                if !report.model.is_empty() {
+                    panel = panel.child(small(report.model.clone()));
+                }
+                if let Some((label, _)) = composer::context_meter(Some((report.total_tokens, report.max_tokens)), None)
+                {
+                    panel = panel.child(small(tx.tx("Context window", &[]) + " " + &label));
+                }
+                let grouped = composer::group_context_categories(&report.categories);
+                for (title, items) in [("System", &grouped.system), ("User Context", &grouped.user_context)] {
+                    if items.is_empty() {
+                        continue;
+                    }
+                    panel = panel.child(small(tx.tx(title, &[])));
+                    for category in items.iter() {
+                        panel = panel.child(
+                            div()
+                                .id(SharedString::from(format!("context-popover-row-{}", category.name)))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(small(tx.tx(&category.name, &[])))
+                                .child(
+                                    Label::new(format!(
+                                        "{} · {}",
+                                        composer::tokens(category.tokens),
+                                        composer::context_share_label(category.tokens, report.max_tokens)
+                                    ))
+                                    .text_size(px(typography.fs_small))
+                                    .font_family(typography.font_ui)
+                                    .text_color(theme.ink_faint()),
+                                ),
+                        );
+                    }
+                }
+                // ContextMeter.tsx:317-326: the auto-compact state.
+                match (report.is_auto_compact_enabled, report.auto_compact_threshold) {
+                    (Some(true), Some(threshold)) => {
+                        panel = panel
+                            .child(small(tx.tx("Auto-compact at {count} tokens", &[("count", &threshold.to_string())])))
+                    }
+                    (Some(false), _) => panel = panel.child(small(tx.tx("Auto-compact is off", &[]))),
+                    _ => {}
+                }
+                if let Some(reserved) = report.reserved_tokens.filter(|t| *t > 0) {
+                    // ContextMeter.tsx:273-287: the legend label plus the
+                    // "{tokens} tokens" tooltip as its count.
+                    panel = panel.child(small(
+                        tx.tx("Reserved for response", &[])
+                            + " · "
+                            + &tx.tx("{tokens} tokens", &[("tokens", &reserved.to_string())]),
+                    ));
+                }
+            }
+            (None, Some(_)) => panel = panel.child(small(tx.tx("Loading context details…", &[]))),
+            (None, None) => panel = panel.child(small(tx.tx("Context details unavailable", &[]))),
+        }
+        Some(panel.into_any_element())
     }
 
     /// The find bar (FindBar.tsx:98): the query input with its match count,

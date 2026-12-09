@@ -1025,7 +1025,7 @@ mod tests {
     }
 }
 
-use ide_agent::{AgentConfigOption, AgentContextUsage};
+use ide_agent::{AgentConfigOption, AgentContextCategory, AgentContextUsage};
 
 /// `nextValue`, composerModel.ts:799: the value after `current` in
 /// `option.values`, wrapping to the head; `None` when there is nothing to
@@ -1099,6 +1099,70 @@ pub fn context_meter(usage: Option<(u32, u32)>, report: Option<&AgentContextUsag
         None => usage?,
     };
     usage_label(used, size)
+}
+
+/// `groupContextCategories`, composerModel.ts:863: the breakdown rows split
+/// into System / User Context (the report's `group` wins, then the known
+/// names), free and deferred rows and the autocompact buffer skipped.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupedCategories {
+    pub system: Vec<AgentContextCategory>,
+    pub user_context: Vec<AgentContextCategory>,
+    /// The `Autocompact buffer` row's tokens.
+    pub buffer_tokens: u32,
+}
+
+/// composerModel.ts:838's known system rows.
+const SYSTEM_CATEGORY_NAMES: [&str; 9] = [
+    "System prompt",
+    "Custom instructions",
+    "Tool Definitions",
+    "System tools",
+    "System tools (deferred)",
+    "MCP tools",
+    "MCP tools (deferred)",
+    "MCP server instructions",
+    "Custom agents",
+];
+
+/// `contextShareLabel`, composerModel.ts:899.
+pub fn context_share_label(used: u32, max: u32) -> String {
+    if max == 0 || used == 0 {
+        return "0.0%".to_owned();
+    }
+    let pct = used as f64 / max as f64 * 100.0;
+    if pct < 0.05 {
+        return "<0.1%".to_owned();
+    }
+    format!("{pct:.1}%")
+}
+
+/// composerModel.ts:863 `groupContextCategories`.
+pub fn group_context_categories(categories: &[AgentContextCategory]) -> GroupedCategories {
+    let mut out = GroupedCategories::default();
+    for c in categories {
+        if c.tokens == 0
+            || c.kind.as_deref() == Some("free")
+            || c.kind.as_deref() == Some("deferred")
+            || c.name == "Free space"
+            || c.name.ends_with(" (deferred)")
+        {
+            continue;
+        }
+        if c.name == "Autocompact buffer" {
+            out.buffer_tokens += c.tokens;
+            continue;
+        }
+        let group = c.group.clone().unwrap_or_else(|| {
+            if SYSTEM_CATEGORY_NAMES.contains(&c.name.as_str()) { "System" } else { "User Context" }.to_owned()
+        });
+        if group == "System" {
+            out.system.push(c.clone());
+        } else {
+            out.user_context.push(c.clone());
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1197,5 +1261,36 @@ mod send_tests {
         };
         assert_eq!(context_meter(Some((10, 100)), Some(&report)).unwrap().1, 50);
         assert_eq!(context_meter(None, None), None);
+    }
+
+    // composerModel.ts:863 groupContextCategories + :899 contextShareLabel.
+    #[test]
+    fn context_groups_split_and_skip_free_rows() {
+        let cat = |name: &str, tokens: u32, kind: Option<&str>| AgentContextCategory {
+            name: name.to_owned(),
+            tokens,
+            kind: kind.map(str::to_owned),
+            group: None,
+        };
+        let grouped = group_context_categories(&[
+            cat("System prompt", 100, None),
+            cat("Messages", 200, None),
+            cat("Free space", 900, None),
+            cat("MCP tools (deferred)", 50, None),
+            cat("Autocompact buffer", 30, None),
+            cat("Custom agents", 10, Some("free")),
+        ]);
+        assert_eq!(grouped.system.len(), 1);
+        assert_eq!(grouped.system[0].name, "System prompt");
+        assert_eq!(grouped.user_context.len(), 1);
+        assert_eq!(grouped.user_context[0].name, "Messages");
+        assert_eq!(grouped.buffer_tokens, 30);
+        // The report's own group wins over the known names.
+        let mut overridden = cat("Messages", 5, None);
+        overridden.group = Some("System".to_owned());
+        assert_eq!(group_context_categories(&[overridden]).system.len(), 1);
+        assert_eq!(context_share_label(0, 0), "0.0%");
+        assert_eq!(context_share_label(1, 10_000), "<0.1%");
+        assert_eq!(context_share_label(2_000, 10_000), "20.0%");
     }
 }

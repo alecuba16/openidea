@@ -16,6 +16,10 @@
 //! `ipc::host(cx).runtime` (agents/list.rs fetch() shape).
 
 use super::composer::{ComposerDraft, can_send, shell_command, to_prompt};
+use super::pickers::{
+    next_auto_memory_override, next_mcp_overrides, next_skill_overrides, resolve_session_mcp, resolve_session_memory,
+    resolve_session_skills,
+};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
@@ -26,11 +30,16 @@ use gpui_kit::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use ide_agent::{AgentConfigChoice, AgentContextUsage, AgentProvider, AgentTask, Isolation, NewAgentTask};
+use ide_agent::{
+    AgentConfigChoice, AgentContextUsage, AgentMemoryOverrides, AgentProvider, AgentSkillState, AgentTask, Isolation,
+    McpExternalSource, McpServer, NewAgentTask,
+};
+use ide_core::settings::{AgentSkillMode, AutoMemoryMode};
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::Host;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// `HOME_KIND`, model.ts:10.
@@ -50,6 +59,18 @@ pub enum HomeEvent {
     /// `agents.addAgent` (NewTaskTitleItem.tsx:35, providerOptions' More
     /// agents… row): Settings › Agents › Registry.
     OpenAgentSettings,
+    /// The pickers' settings links (SessionPicker.tsx:113 openSettings):
+    /// the family's Settings › Agents page.
+    OpenPickerSettings(crate::settings::model::PageId),
+}
+
+/// The three session pickers (HomeEditor.tsx:405-427's McpPicker /
+/// SkillsPicker / MemoryPicker families).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerFamily {
+    Mcp,
+    Skills,
+    Memory,
 }
 
 /// The New Task page's model: the providers, the pickers' selections, the
@@ -78,6 +99,12 @@ pub struct HomeModel {
     /// The create call's state.
     pub starting: bool,
     pub create_error: Option<String>,
+    /// `draft.mcpOverrides` (HomeEditor.tsx:359): per-session MCP toggles.
+    pub mcp_overrides: BTreeMap<String, bool>,
+    /// `draft.skillOverrides`: per-session skill modes.
+    pub skill_overrides: BTreeMap<String, AgentSkillMode>,
+    /// `draft.memoryOverrides`: the per-session auto-memory override.
+    pub memory_overrides: Option<AgentMemoryOverrides>,
 }
 
 /// One Choose Agent menu row (providerOptions.ts): the provider id, its
@@ -201,9 +228,9 @@ impl HomeModel {
             isolation: Isolation::Local,
             base: None,
             worktree_path: None,
-            mcp_overrides: Default::default(),
-            skill_overrides: Default::default(),
-            memory_overrides: None,
+            mcp_overrides: self.mcp_overrides.clone(),
+            skill_overrides: self.skill_overrides.clone(),
+            memory_overrides: self.memory_overrides.clone().filter(|m| !m.is_empty()),
             idle: shell_command(&self.draft).is_some(),
             ephemeral: false,
         })
@@ -263,6 +290,13 @@ pub struct HomePane {
     /// Select), the popup entity plus its anchor point.
     agent_menu: Option<Entity<PopupMenu>>,
     agent_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The open session picker (SessionPicker's Popup; one at a time), its
+    /// family and anchor point.
+    picker: Option<Entity<PopupMenu>>,
+    picker_family: Option<PickerFamily>,
+    picker_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The picker's catalog fetch (one flight per open).
+    _pickers: Option<Task<()>>,
 }
 
 /// Convenience constructor; the editor-kind registration (HOME_KIND) is
@@ -297,6 +331,10 @@ impl HomePane {
             _create: None,
             agent_menu: None,
             agent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            picker: None,
+            picker_family: None,
+            picker_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            _pickers: None,
         };
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|pane, cx| {
             pane.theme = ide_gpui::platform::theme::theme(cx).clone();
@@ -562,6 +600,238 @@ impl HomePane {
         cx.notify();
     }
 
+    /// The session picker's catalog fetch (one flight per open): the family's
+    /// rows plus the trigger's counts (McpPicker's `resolved`, SkillsPicker's,
+    /// MemoryPicker's).
+    fn open_picker(
+        &mut self,
+        family: PickerFamily,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picker.is_some() {
+            self.close_picker(cx);
+            return;
+        }
+        self.agent_menu = None;
+        self.picker_at = position;
+        self.picker_family = Some(family);
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let provider = self.model.provider().map(|p| p.id.clone());
+        cx.notify();
+        self._pickers = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = runtime
+                .spawn(load_picker_catalog(host, family, provider))
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update_in(cx, |pane, window, cx| {
+                pane.build_picker(family, result, window, cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Builds the family's PopupMenu (SessionPicker's popup: one toggle row
+    /// per item, Reset when overrides exist, the settings link last).
+    fn build_picker(
+        &mut self,
+        family: PickerFamily,
+        catalog: ide_core::IdeResult<PickerCatalog>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tx = i18n::text_catalogs(cx);
+        let weak = std::rc::Rc::new(cx.entity().downgrade());
+        let settings_page = match family {
+            PickerFamily::Mcp => crate::settings::model::PageId::McpServer,
+            PickerFamily::Skills => crate::settings::model::PageId::AgentsSkills,
+            PickerFamily::Memory => crate::settings::model::PageId::AgentsMemory,
+        };
+        let settings_label = tx
+            .tx(
+                match family {
+                    PickerFamily::Mcp => "MCP Connections…",
+                    PickerFamily::Skills => "Skills…",
+                    PickerFamily::Memory => "Memory…",
+                },
+                &[],
+            )
+            .to_string();
+        let mut rows = self.picker_menu_rows(family, &catalog, tx, &weak);
+        if has_picker_overrides(family, &self.model) {
+            let weak_reset = weak.clone();
+            rows.push(PopupMenuItem::separator());
+            rows.push(PopupMenuItem::new(tx.tx("Reset", &[])).on_click(move |_, _window, cx: &mut App| {
+                weak_reset.update(cx, |pane, cx| pane.reset_picker(family, cx)).ok();
+            }));
+        }
+        let weak_settings = weak.clone();
+        rows.push(PopupMenuItem::separator());
+        rows.push(PopupMenuItem::new(settings_label).on_click(move |_, _window, cx: &mut App| {
+            weak_settings
+                .update(cx, |pane, cx| {
+                    pane.close_picker(cx);
+                    cx.emit(HomeEvent::OpenPickerSettings(settings_page));
+                })
+                .ok();
+        }));
+        let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            for row in rows {
+                menu = menu.item(row);
+            }
+            menu
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.close_picker(cx);
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.picker = Some(menu);
+        self.picker_family = Some(family);
+        cx.notify();
+    }
+
+    /// One toggle row per catalog item (PickerToggle, SessionPicker.tsx:228:
+    /// a click writes the family's override field and closes; PopupMenu rows
+    /// are fixed at build, so the next open shows the new state).
+    fn picker_menu_rows(
+        &self,
+        family: PickerFamily,
+        catalog: &ide_core::IdeResult<PickerCatalog>,
+        tx: &ide_gpui::platform::i18n::TextCatalogs,
+        weak: &std::rc::Rc<gpui_kit::WeakEntity<HomePane>>,
+    ) -> Vec<PopupMenuItem> {
+        let Ok(catalog) = catalog else {
+            return vec![PopupMenuItem::label(tx.tx("Context details unavailable", &[]))];
+        };
+        let mut rows = Vec::new();
+        match family {
+            PickerFamily::Mcp => {
+                let resolved = resolve_session_mcp(
+                    &catalog.mcp_servers,
+                    &catalog.mcp_sources,
+                    catalog.ide_mcp_enabled,
+                    self.model.provider().map(|p| p.id.as_str()).unwrap_or(""),
+                    &self.model.mcp_overrides,
+                );
+                rows.push(PopupMenuItem::label(tx.tx("Session MCP Servers", &[])));
+                for item in resolved.rows {
+                    if item.locked {
+                        rows.push(PopupMenuItem::new(item.name.clone()).disabled(true));
+                        continue;
+                    }
+                    let name = item.name.clone();
+                    let default_enabled = item.default_enabled;
+                    let weak_row = weak.clone();
+                    rows.push(PopupMenuItem::new(item.name.clone()).checked(item.enabled).on_click(
+                        move |_, _window, cx: &mut App| {
+                            weak_row
+                                .update(cx, |pane, cx| {
+                                    let enabled =
+                                        pane.model.mcp_overrides.get(&name).copied().unwrap_or(default_enabled);
+                                    pane.model.mcp_overrides =
+                                        next_mcp_overrides(&pane.model.mcp_overrides, &name, default_enabled, !enabled);
+                                    pane.close_picker(cx);
+                                })
+                                .ok();
+                        },
+                    ));
+                }
+            }
+            PickerFamily::Skills => {
+                let items = resolve_session_skills(&catalog.skills, &self.model.skill_overrides);
+                rows.push(PopupMenuItem::label(tx.tx("Session Skills", &[])));
+                for item in items {
+                    if item.locked {
+                        rows.push(PopupMenuItem::new(item.name.clone()).disabled(true));
+                        continue;
+                    }
+                    let name = item.name.clone();
+                    let default_mode = item.default_mode;
+                    let enabled = item.mode != AgentSkillMode::Off;
+                    let weak_row = weak.clone();
+                    rows.push(PopupMenuItem::new(item.name.clone()).checked(enabled).on_click(
+                        move |_, _window, cx: &mut App| {
+                            weak_row
+                                .update(cx, |pane, cx| {
+                                    pane.model.skill_overrides = next_skill_overrides(
+                                        &pane.model.skill_overrides,
+                                        &name,
+                                        default_mode,
+                                        !enabled,
+                                    );
+                                    pane.close_picker(cx);
+                                })
+                                .ok();
+                        },
+                    ));
+                }
+            }
+            PickerFamily::Memory => {
+                let resolved = resolve_session_memory(
+                    &catalog.memory,
+                    self.model.provider().map(|p| p.id.as_str()).unwrap_or(""),
+                    self.model.memory_overrides.as_ref(),
+                );
+                rows.push(PopupMenuItem::label(tx.tx("Session Memory", &[])));
+                if resolved.supports_session_auto_control {
+                    for mode in [
+                        &AutoMemoryMode::Inherit,
+                        &AutoMemoryMode::ReadWrite,
+                        &AutoMemoryMode::ReadOnly,
+                        &AutoMemoryMode::Off,
+                    ]
+                    .into_iter()
+                    .filter(|m| resolved.supported_modes.contains(*m) || **m == AutoMemoryMode::Inherit)
+                    {
+                        let next = *mode;
+                        let default = resolved.default_auto_memory;
+                        let weak_row = weak.clone();
+                        rows.push(
+                            PopupMenuItem::new(
+                                tx.tx(super::memory::auto_memory_mode_label(next, &resolved.supported_modes), &[]),
+                            )
+                            .checked(resolved.auto_memory == next)
+                            .on_click(move |_, _window, cx: &mut App| {
+                                weak_row
+                                    .update(cx, |pane, cx| {
+                                        pane.model.memory_overrides = Some(next_auto_memory_override(default, next));
+                                        pane.close_picker(cx);
+                                    })
+                                    .ok();
+                            }),
+                        );
+                    }
+                } else {
+                    // MemoryPicker's footer: the agent loads instruction files
+                    // itself (memoryModel.ts:250 nativeConfigOnly).
+                    rows.push(PopupMenuItem::label(tx.tx("Instruction files are loaded directly by this agent.", &[])));
+                }
+            }
+        }
+        rows
+    }
+
+    /// Closes the open picker.
+    fn close_picker(&mut self, cx: &mut Context<Self>) {
+        self.picker = None;
+        self.picker_family = None;
+        cx.notify();
+    }
+
+    /// `onReset` (SessionPicker.tsx:157): clears the family's overrides.
+    fn reset_picker(&mut self, family: PickerFamily, cx: &mut Context<Self>) {
+        match family {
+            PickerFamily::Mcp => self.model.mcp_overrides.clear(),
+            PickerFamily::Skills => self.model.skill_overrides.clear(),
+            PickerFamily::Memory => self.model.memory_overrides = None,
+        }
+        cx.notify();
+    }
+
     /// Sets an explicit config choice (setDraftOption), keeping the model
     /// and effort mirrors in step.
     pub fn set_option(&mut self, id: &str, value: &str, cx: &mut Context<Self>) {
@@ -603,6 +873,54 @@ impl HomePane {
                     .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| pane.start(cx)))
             })
             .child(Label::new(tx.tx(label, &[])).text_size(px(typography.fs_small)).font_family(typography.font_ui))
+            .into_any_element()
+    }
+
+    /// The three picker trigger chips (SessionPicker.tsx:128's trigger with
+    /// the `countLabel`): MCP / Skills with their active counts, Memory with
+    /// its file count (the counts need the catalog, fetched with the first
+    /// open; the chip shows the brand until then).
+    fn render_picker_chip(&self, family: PickerFamily, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let label = match family {
+            PickerFamily::Mcp => "MCP servers",
+            PickerFamily::Skills => "Skills",
+            PickerFamily::Memory => "Memory",
+        };
+        let id = match family {
+            PickerFamily::Mcp => "home-picker-mcp",
+            PickerFamily::Skills => "home-picker-skills",
+            PickerFamily::Memory => "home-picker-memory",
+        };
+        div()
+            .id(id)
+            .role(Role::Button)
+            .tab_index(0)
+            .aria_label(tx.tx(label, &[]))
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.half))
+            .h(px(24.0))
+            .px(px(IslandsTheme::SPACING.two))
+            .rounded(px(IslandsTheme::RADIUS.control))
+            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+            .on_click(cx.listener(move |pane, e: &ClickEvent, window, cx| {
+                pane.open_picker(family, gpui_kit::Point { x: e.position().x, y: e.position().y }, window, cx);
+            }))
+            .child(
+                Label::new(tx.tx(label, &[]))
+                    .text_size(px(typography.fs_small))
+                    .font_family(typography.font_ui)
+                    .text_color(theme.ink_secondary()),
+            )
+            .child(
+                Label::new("▾")
+                    .text_size(px(typography.fs_small))
+                    .font_family(typography.font_ui)
+                    .text_color(theme.ink_faint()),
+            )
             .into_any_element()
     }
 
@@ -737,6 +1055,79 @@ impl HomePane {
         )
     }
 
+    /// `prefill`'s attach side (openHome's prefill surface, Composer.tsx:990
+    /// attachOutside): a file sent without an `@` mention, kept as a chip.
+    pub fn attach_file(&mut self, path: &str, rel: &str, cx: &mut Context<Self>) {
+        if self.model.draft.files.iter().any(|f| f.path == path) {
+            return;
+        }
+        self.model.draft.files.push(super::composer::FileRef {
+            path: path.to_owned(),
+            rel: rel.to_owned(),
+            attached: true,
+        });
+        cx.notify();
+    }
+
+    /// The chip's remove button (Composer.tsx:2002): the file leaves the
+    /// draft by path.
+    pub fn remove_attachment(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.model.draft.files.retain(|f| f.path != path);
+        cx.notify();
+    }
+
+    /// The attached-file chips row (Composer.tsx:1994-2007's `context`
+    /// row): one chip per attached FileRef with a remove button. Image
+    /// attachments stay deferred (composerImages.ts, the draft's `images`
+    /// are always empty); the kit has `img` but the image attach surface
+    /// (pick, paste, drop) is not ported, so no image chip renders here.
+    fn render_attachments(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let attached: Vec<&super::composer::FileRef> = self.model.draft.files.iter().filter(|f| f.attached).collect();
+        if attached.is_empty() {
+            return None;
+        }
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let mut row = div().id("home-attachments").flex().flex_wrap().gap(px(IslandsTheme::SPACING.one));
+        for (idx, file) in attached.iter().enumerate() {
+            let path = file.path.clone();
+            row = row.child(
+                div()
+                    .id(("home-attachment", idx as u64))
+                    .flex()
+                    .items_center()
+                    .gap(px(IslandsTheme::SPACING.half))
+                    .h(px(22.0))
+                    .px(px(IslandsTheme::SPACING.one))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .bg(theme.palette.bg_tree_hover)
+                    .child(
+                        Label::new(file.rel.clone())
+                            .text_size(px(typography.fs_tiny))
+                            .font_family(typography.font_ui)
+                            .text_color(theme.ink_secondary()),
+                    )
+                    .child(
+                        div()
+                            .id(("home-attachment-remove", idx as u64))
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .aria_label(tx.tx("Remove File", &[]))
+                            .flex()
+                            .items_center()
+                            .text_color(theme.ink_faint())
+                            .hover(|s| s.text_color(theme.ink()))
+                            .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                                pane.remove_attachment(&path, cx);
+                            }))
+                            .child(Label::new("✕").text_size(px(typography.fs_tiny)).font_family(typography.font_ui)),
+                    ),
+            );
+        }
+        Some(row.into_any_element())
+    }
+
     /// The notes row (HomeEditor.tsx:402-425): the model warning, the
     /// probe error, the create error.
     fn render_notes(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -786,6 +1177,43 @@ impl HomePane {
     }
 }
 
+/// Whether the family has session overrides (SessionPicker's overrideDot).
+fn has_picker_overrides(family: PickerFamily, model: &HomeModel) -> bool {
+    match family {
+        PickerFamily::Mcp => !model.mcp_overrides.is_empty(),
+        PickerFamily::Skills => !model.skill_overrides.is_empty(),
+        PickerFamily::Memory => model.memory_overrides.as_ref().is_some_and(|m| !m.is_empty()),
+    }
+}
+
+/// One picker family's catalog: the three lists the pickers resolve against
+/// (McpPicker's servers + sources + the IDE flag, SkillsPicker's skills,
+/// MemoryPicker's catalog).
+struct PickerCatalog {
+    mcp_servers: Vec<McpServer>,
+    mcp_sources: Vec<McpExternalSource>,
+    /// The IDE's own MCP server switch (project setting `mcpServer.enabled`).
+    ide_mcp_enabled: bool,
+    skills: Vec<AgentSkillState>,
+    memory: ide_agent::AgentMemoryCatalog,
+}
+
+/// The family's catalog load (agents/list.rs fetch()'s host-runtime hop:
+/// `agent_mcp_list`, `agent_skills_list`, `agent_memory_list`, plus the
+/// effective settings for the IDE flag).
+async fn load_picker_catalog(
+    host: Arc<Host>,
+    _family: PickerFamily,
+    provider: Option<String>,
+) -> ide_core::IdeResult<PickerCatalog> {
+    let _ = provider;
+    let servers = ide_host::ops::agent::agent_mcp_list(&host, WindowRegistry::MAIN)?;
+    let skills = ide_host::ops::agent::agent_skills_list(&host, WindowRegistry::MAIN).await?;
+    let memory = ide_host::ops::agent::agent_memory_list(&host, WindowRegistry::MAIN).await?;
+    let ide_mcp_enabled = ide_host::ops::project::settings_get(&host, WindowRegistry::MAIN).mcp_server.enabled;
+    Ok(PickerCatalog { mcp_servers: servers, mcp_sources: Vec::new(), ide_mcp_enabled, skills, memory })
+}
+
 async fn load_providers(host: Arc<Host>) -> ide_core::IdeResult<Vec<AgentProvider>> {
     ide_host::ops::agent::agent_providers(&host, WindowRegistry::MAIN).await
 }
@@ -832,6 +1260,13 @@ impl Render for HomePane {
                 chips.push(self.render_option_chip(option, idx, cx));
             }
         }
+        // The three session pickers (HomeEditor.tsx:417-427: after the
+        // config chips, before the meter).
+        if self.model.provider().is_some() {
+            chips.push(self.render_picker_chip(PickerFamily::Mcp, cx));
+            chips.push(self.render_picker_chip(PickerFamily::Skills, cx));
+            chips.push(self.render_picker_chip(PickerFamily::Memory, cx));
+        }
         if let Some(usage) = self.render_usage(cx) {
             chips.push(usage);
         }
@@ -855,6 +1290,7 @@ impl Render for HomePane {
                     .flex()
                     .flex_col()
                     .gap(px(spacing.one))
+                    .when_some(self.render_attachments(cx), |el, chips| el.child(chips))
                     .child(Textarea::new(&self.input))
                     .child(
                         div()
@@ -871,6 +1307,10 @@ impl Render for HomePane {
             .when_some(self.agent_menu.clone(), |el, menu| {
                 let at = self.agent_menu_at;
                 el.child(div().id("home-agent-menu").absolute().top(at.y).left(at.x).child(menu))
+            })
+            .when_some(self.picker.clone(), |el, menu| {
+                let at = self.picker_at;
+                el.child(div().id("home-picker-menu").absolute().top(at.y).left(at.x).child(menu))
             })
     }
 }

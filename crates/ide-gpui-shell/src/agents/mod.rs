@@ -13,6 +13,7 @@ pub mod list;
 pub mod mcp;
 pub mod memory;
 pub mod model;
+pub mod pickers;
 pub mod plugins_market;
 pub mod registry;
 pub mod rollback;
