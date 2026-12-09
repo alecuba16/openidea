@@ -71,6 +71,19 @@ pub enum ShellAction {
     /// editor.pasteFromHistory (clipboardHistory's Paste from History,
     /// ⇧⌘V): the ring dialog over the focused editor.
     OpenPasteHistory,
+    /// markdown.editorOnly (viewers/index.ts:106): the markdown tab's
+    /// Editor Only layout mode.
+    MarkdownEditorOnly,
+    /// markdown.editorAndPreview: Editor and Preview.
+    MarkdownEditorAndPreview,
+    /// markdown.previewOnly: Preview Only (the editor pane hides, its
+    /// caret keeps driving the preview).
+    MarkdownPreviewOnly,
+    /// markdown.preview.increaseFontSize (previewFontActions.ts:16):
+    /// one zoom step up on the focused preview.
+    MarkdownPreviewIncreaseFontSize,
+    /// markdown.preview.decreaseFontSize: one zoom step down.
+    MarkdownPreviewDecreaseFontSize,
     /// navigate.navigationBar (core/actions.ts:1790): the breadcrumbs
     /// popup (NavBarPopup.tsx) over the editor's location chain.
     OpenNavBarPopup,
@@ -6776,33 +6789,60 @@ fn install_f1_registry(cx: &App) {
         },
     );
     // markdown.editorOnly / editorAndPreview / previewOnly (viewers/index.ts:101-107
-    // mode helper): the markdown preview split; no preview surface in the
-    // port.
-    for (id, title) in [
-        ("markdown.editorOnly", "Editor Only"),
-        ("markdown.editorAndPreview", "Editor and Preview"),
-        ("markdown.previewOnly", "Preview Only"),
-    ] {
-        register(cx, hidden_spec_when(id, title, "textEditorActive"));
-    }
-    // markdown.preview.*FontSize (previewFontActions.ts:7-21): the focused
-    // preview's zoom keys; markdownPreviewFocus never publishes.
+    // mode helper): the markdown preview split, viewers/markdown.rs. The
+    // pane mounts per markdown tab; the mode setter flips the layout
+    // (layoutModes.ts set: byTab + the last-chosen fallback).
     register(
         cx,
-        hidden_spec_gated(
-            "markdown.preview.increaseFontSize",
-            "Increase Preview Font Size",
-            "markdownPreviewFocus",
-            "markdownPreviewFocus",
+        spec("markdown.editorOnly", "Editor Only", Some("textEditorActive"), None, ShellAction::MarkdownEditorOnly),
+    );
+    register(
+        cx,
+        spec(
+            "markdown.editorAndPreview",
+            "Editor and Preview",
+            Some("textEditorActive"),
+            None,
+            ShellAction::MarkdownEditorAndPreview,
         ),
     );
     register(
         cx,
-        hidden_spec_gated(
+        spec("markdown.previewOnly", "Preview Only", Some("textEditorActive"), None, ShellAction::MarkdownPreviewOnly),
+    );
+    // markdown.extractEmbeddedImages (extractImages.ts:11, menu group
+    // viewers/index.ts:212-218): base64-embedded image extraction with
+    // a confirm dialog; no extraction dialog exists in the port, the
+    // registration keeps the row with the honest gap.
+    register(
+        cx,
+        hidden_spec_when(
+            "markdown.extractEmbeddedImages",
+            "Extract Embedded Images…",
+            "textEditorActive && !editorReadOnly",
+        ),
+    );
+    // markdown.preview.*FontSize (previewFontActions.ts:7-21): the
+    // focused preview's zoom keys; markdownPreviewFocus publishes while
+    // the markdown pane holds focus (main.rs publish_context_keys).
+    register(
+        cx,
+        hidden_spec_gated_action(
+            "markdown.preview.increaseFontSize",
+            "Increase Preview Font Size",
+            "markdownPreviewFocus",
+            "markdownPreviewFocus",
+            ShellAction::MarkdownPreviewIncreaseFontSize,
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_gated_action(
             "markdown.preview.decreaseFontSize",
             "Decrease Preview Font Size",
             "markdownPreviewFocus",
             "markdownPreviewFocus",
+            ShellAction::MarkdownPreviewDecreaseFontSize,
         ),
     );
     // navigate.superMethod (navigation/index.ts:312 via editorAction,

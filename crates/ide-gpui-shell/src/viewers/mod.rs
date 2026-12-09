@@ -5,12 +5,14 @@
 //! provider orders (viewers.image 10, viewers.media 20, viewers.hex 50)
 //! encode. The layout-mode family (Editor / Editor and Preview / Preview
 //! Only) of Markdown, SVG and reStructuredText keeps its registered action
-//! rows; the split-preview surfaces themselves are a later slice, the gap
-//! is stated at each registration site.
+//! rows; Markdown now mounts its split-preview surface (viewers/markdown.rs,
+//! the native TextView render), SVG and RST stay editor-only with the gap
+//! stated at each registration site.
 
 pub mod hex;
 pub mod image;
 pub mod kinds;
+pub mod markdown;
 pub mod rst;
 
 pub use kinds::*;
