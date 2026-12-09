@@ -6,13 +6,16 @@
 //! `ide-host::ops::http`; the editor gutter run action (http.runRequest)
 //! opens this window with the run's result.
 
+use crate::console_find::{self as consolefind, ConsoleFind, FindBarHandlers, FindBarSnapshot, FindRow, FindToggle};
 use crate::notifications;
 use crate::theme::IslandsTheme;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::gpui::App;
+use gpui_kit::gpui::{App, Focusable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, ParentElement, Render, Task, Window, div, px,
+    ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, ParentElement, Render, Task, Window,
+    div, px,
 };
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
@@ -295,7 +298,21 @@ pub struct HttpClientPane {
     raw: bool,
     focus_handle: FocusHandle,
     pending: Option<Task<()>>,
+    /// HttpClientView.tsx:66-67's find state (findOpen, query,
+    /// findOptions, active): the response find bar, "Find in response".
+    find: ConsoleFind,
+    /// The bar's query field (findInput; created lazily with a window).
+    find_input: Entity<InputState>,
+    /// One tab stop shared by the bar's icon buttons and its tab-bar
+    /// toggle (header_button's focus pattern).
+    find_button_focus: FocusHandle,
+    /// The formatted body the current render shows (the `body` memo
+    /// :66), the find scan's haystack; refreshed per render.
+    find_body: String,
 }
+
+/// HttpClientView.tsx:218's label: what the bar searches.
+const HTTP_FIND_LABEL: &str = "Find in response";
 
 /// store.ts:31 Running.
 #[derive(Clone, Debug)]
@@ -310,7 +327,18 @@ pub struct Running {
 const EXCHANGE_LIMIT: usize = 4;
 
 impl HttpClientPane {
-    pub fn new(host: Arc<Host>, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<Host>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // HttpClientView.tsx:70's findInput: the bar's query field; a
+        // Change re-scans through set_find_query (changeQuery).
+        let find_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx(HTTP_FIND_LABEL, &[])));
+        cx.subscribe(&find_input, |pane, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let query = pane.find_input.read(cx).value().to_string();
+                pane.set_find_query(query, cx);
+            }
+        })
+        .detach();
         let mut pane = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             host,
@@ -322,6 +350,10 @@ impl HttpClientPane {
             raw: false,
             focus_handle: cx.focus_handle(),
             pending: None,
+            find: ConsoleFind::default(),
+            find_input,
+            find_button_focus: cx.focus_handle(),
+            find_body: String::new(),
         };
         pane.refresh_history(cx);
         pane
@@ -761,7 +793,8 @@ impl Render for HttpClientPane {
                 )
                 .into_any_element()
         } else if let Some(ex) = exchange {
-            self.render_exchange(&ex, &theme, &typography, tx, &weak)
+            let tx = i18n::text_catalogs(cx);
+            self.render_exchange(&ex, &theme, &typography, tx, &weak, &*cx)
         } else if self.selected.is_some() {
             div()
                 .id("http-loading")
@@ -788,18 +821,145 @@ impl Render for HttpClientPane {
         };
 
         let focus = self.focus_handle.clone();
+        let weak_find = weak.clone();
         div().id("http-client-view").track_focus(&focus).flex_1().flex_col().min_h_0().child(toolbar).child(
             div()
                 .flex_1()
                 .flex_row()
                 .min_h_0()
                 .child(list)
-                .child(div().flex_1().flex_col().min_h_0().border_l_1().border_color(theme.hairline()).child(detail)),
+                .child(div().flex_1().flex_col().min_h_0().border_l_1().border_color(theme.hairline()).child(detail))
+                // The view root's ⌘F (:85-89): opens the bar (Escape in
+                // the bar's field closes it, find.rs owns that arm).
+                .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers.platform && event.keystroke.key.eq_ignore_ascii_case("f") {
+                        window.prevent_default();
+                        let _ = weak_find.update(cx, |pane, cx| pane.toggle_find(window, cx));
+                    }
+                }),
         )
     }
 }
 
 impl HttpClientPane {
+    // ----- HttpClientView.tsx's find in response -----
+
+    /// searchable (:71): the bar runs only on the body tab with a body
+    /// present (the TS's findOpen && tab === "body" && body != null).
+    fn find_searchable(&self) -> bool {
+        self.find.open && self.tab == ExchangeTab::Body
+    }
+
+    /// The searchable rows (the lazy `lines` split, :75-79: only Find
+    /// reads the body line by line, the split happens per render).
+    fn find_rows<'t>(&self, body: &'t str) -> Vec<FindRow<'t>> {
+        body.lines().enumerate().map(|(id, text)| FindRow { id: id as u64, text, continues: false }).collect()
+    }
+
+    /// The current scan (the `found` memo, :79-81) over the formatted
+    /// body the view shows (raw or pretty, the `body` memo :66).
+    fn find_result(&self) -> consolefind::FindResult {
+        if !self.find_searchable() {
+            return consolefind::FindResult::default();
+        }
+        let rows = self.find_rows(&self.find_body);
+        consolefind::find_in_lines(&rows, &self.find.query, self.find.options)
+    }
+
+    /// openFind (:93): focus the query field once the bar mounts.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.open();
+        let focus = self.find_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// closeFind (:99): the pane takes the focus back.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.close();
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// changeQuery (:105).
+    fn set_find_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.find.set_query(query);
+        cx.notify();
+    }
+
+    /// The tab-bar Find… toggle (:180-183) and ⌘F both land here.
+    fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.open {
+            self.close_find(window, cx);
+        } else {
+            self.open_find(window, cx);
+        }
+    }
+
+    /// The bar's close without a Window (the shared bar's closures only
+    /// get an App).
+    fn reclose_find(&mut self, cx: &mut Context<Self>) {
+        self.find.close();
+        cx.notify();
+    }
+
+    /// The find bar itself (ConsoleFindBar's row, :198-218), when open.
+    fn find_bar(&mut self, cx: &Context<Self>) -> Option<gpui_kit::gpui::AnyElement> {
+        if !self.find.open {
+            return None;
+        }
+        let found = self.find_result();
+        let snapshot = FindBarSnapshot {
+            options: self.find.options,
+            count: found.matches.len(),
+            active: self.find.active_index(found.matches.len()),
+            overflow: found.overflow,
+            invalid: found.invalid,
+        };
+        let theme = self.theme.clone();
+        let tx = i18n::text_catalogs(cx);
+        let input = self.find_input.clone();
+        let button_focus = self.find_button_focus.clone();
+        let weak = cx.weak_entity();
+        Some(consolefind::render_find_bar(
+            "http-find-bar",
+            HTTP_FIND_LABEL,
+            &input,
+            &button_focus,
+            &snapshot,
+            FindBarHandlers {
+                on_toggle: {
+                    let weak = weak.clone();
+                    std::rc::Rc::new(move |which: FindToggle, cx: &mut App| {
+                        let _ = weak.update(cx, |pane, cx| {
+                            pane.find.toggle(which);
+                            cx.notify();
+                        });
+                    })
+                },
+                on_step: {
+                    let weak = weak.clone();
+                    std::rc::Rc::new(move |delta: i32, cx: &mut App| {
+                        let _ = weak.update(cx, |pane, cx| {
+                            let count = pane.find_result().matches.len();
+                            pane.find.step(delta, count);
+                            cx.notify();
+                        });
+                    })
+                },
+                on_close: {
+                    let weak = weak.clone();
+                    std::rc::Rc::new(move |cx: &mut App| {
+                        let _ = weak.update(cx, |pane, cx| pane.reclose_find(cx));
+                    })
+                },
+            },
+            &theme,
+            &tx,
+            cx,
+        ))
+    }
+
     /// ExchangeView (HttpClientView.tsx:58): status line, tabs, body.
     fn render_exchange(
         &mut self,
@@ -808,6 +968,7 @@ impl HttpClientPane {
         typography: &crate::theme::Typography,
         tx: &ide_gpui::platform::i18n::TextCatalogs,
         weak: &gpui_kit::WeakEntity<Self>,
+        cx: &Context<Self>,
     ) -> gpui_kit::gpui::AnyElement {
         let spacing = IslandsTheme::SPACING;
         let r = ex.response.as_ref();
@@ -956,7 +1117,37 @@ impl HttpClientPane {
                             .child(Label::new(title.to_string()).text_size(px(typography.fs_small))),
                     )
                 },
-            );
+            )
+            // The Find… toggle (HttpClientView.tsx:178-183): only on the
+            // body tab with a body present, pressed while the bar is
+            // open. ⌘F is the pane's keydown arm below.
+            .when(self.tab == ExchangeTab::Body && r.is_some_and(|r| r.body.is_some()), |s| {
+                let weak2 = weak.clone();
+                let pressed = self.find.open;
+                let title = tx.tx("Find…", &[]);
+                let find_focus = self.find_button_focus.clone();
+                s.child(
+                    div()
+                        .id("http-find-toggle")
+                        .role(gpui_kit::gpui::Role::Button)
+                        .tab_index(0)
+                        .track_focus(&find_focus)
+                        .aria_label(title.to_string())
+                        .flex()
+                        .items_center()
+                        .h(px(ROW_HEIGHT))
+                        .px(px(spacing.one))
+                        .rounded(px(IslandsTheme::RADIUS.small))
+                        .when(pressed, |s| s.bg(theme.palette.bg_tree_hover))
+                        .text_color(if pressed { theme.ink() } else { theme.ink_muted() })
+                        .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                        .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            let _ = weak2.update(cx, |pane, cx| pane.toggle_find(window, cx));
+                        })
+                        .child(Label::new(title.to_string()).text_size(px(typography.fs_small))),
+                )
+            });
 
         // The tab body (HttpClientView.tsx:222).
         let body: gpui_kit::gpui::AnyElement = match self.tab {
@@ -978,6 +1169,18 @@ impl HttpClientPane {
                     (Some(r), None) => return Self::binary_placeholder(Some(r), theme, typography, tx),
                     (None, _) => Some(ex.entry.error.clone().unwrap_or_default()),
                 };
+                let text = text.unwrap_or_default();
+                // The find scan's haystack (the `body` memo :66) and the
+                // marks over its lines (the `highlighted` pre :232:
+                // matched slices in --bg-search-match, the current one in
+                // --bg-search-match-current, HttpClient.module.css
+                // :225-231).
+                self.find_body = text.clone();
+                let found = self.find_result();
+                let active = self.find.active_index(found.matches.len());
+                let rows = self.find_rows(&text);
+                let marks_by_line = consolefind::marks_by_row(&found.matches, active, &rows);
+                let palette = ide_gpui::platform::theme::theme(cx).palette.clone();
                 div()
                     .id("http-body")
                     .flex_1()
@@ -987,13 +1190,53 @@ impl HttpClientPane {
                     .role(gpui_kit::gpui::Role::GenericContainer)
                     .aria_label(tx.tx("Response body", &[]))
                     .px(px(spacing.two))
-                    .children(text.unwrap_or_default().lines().map(|line| {
-                        div().flex().flex_none().child(
-                            Label::new(line.to_string())
-                                .font_family(typography.font_mono)
-                                .text_size(px(typography.fs_small))
-                                .text_color(theme.palette.fg_strong),
-                        )
+                    .children(text.lines().enumerate().map(|(line, text)| {
+                        let marks = marks_by_line.get(&line).map(|v| v.as_slice()).unwrap_or(&[]);
+                        if marks.is_empty() {
+                            return div().flex().flex_none().child(
+                                Label::new(text.to_string())
+                                    .font_family(typography.font_mono)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.palette.fg_strong),
+                            );
+                        }
+                        // highlighted() (:252-275): the line split into
+                        // plain and marked slices, each mark a pill in the
+                        // search-match tokens.
+                        let chars: Vec<char> = text.chars().collect();
+                        let mut row = div().flex().flex_none();
+                        let mut at = 0;
+                        for mark in marks {
+                            let (start, end) = (mark.start.min(chars.len()), mark.end.min(chars.len()));
+                            if start > at {
+                                row = row.child(
+                                    Label::new(chars[at..start].iter().collect::<String>())
+                                        .font_family(typography.font_mono)
+                                        .text_size(px(typography.fs_small))
+                                        .text_color(theme.palette.fg_strong),
+                                );
+                            }
+                            let bg =
+                                if mark.current { palette.bg_search_match_current } else { palette.bg_search_match };
+                            row = row.child(
+                                div().rounded(px(2.0)).bg(bg).child(
+                                    Label::new(chars[start..end].iter().collect::<String>())
+                                        .font_family(typography.font_mono)
+                                        .text_size(px(typography.fs_small))
+                                        .text_color(palette.fg_search_match),
+                                ),
+                            );
+                            at = end.max(at);
+                        }
+                        if at < chars.len() {
+                            row = row.child(
+                                Label::new(chars[at..].iter().collect::<String>())
+                                    .font_family(typography.font_mono)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.palette.fg_strong),
+                            );
+                        }
+                        row
                     }))
                     .into_any_element()
             }
@@ -1059,9 +1302,13 @@ impl HttpClientPane {
             .flex_1()
             .flex_col()
             .min_h_0()
+            // The bar mounts under the tab row when searchable
+            // (HttpClientView.tsx:196-197: `{searchable && <ConsoleFindBar …>}`
+            // sits between the tabs and the body).
             .child(status_line)
             .children(redirect_block)
             .child(tab_bar)
+            .children(self.find_bar(cx))
             .child(body)
             .into_any_element()
     }

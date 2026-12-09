@@ -2289,7 +2289,7 @@ impl Shell {
         let graphql: Entity<ide_gpui_shell::graphql::GraphQLPane> =
             cx.new(|cx| ide_gpui_shell::graphql::GraphQLPane::new(ide_gpui::platform::ipc::host(cx), cx));
         let http: Entity<ide_gpui_shell::http::HttpClientPane> =
-            cx.new(|cx| ide_gpui_shell::http::HttpClientPane::new(ide_gpui::platform::ipc::host(cx), cx));
+            cx.new(|cx| ide_gpui_shell::http::HttpClientPane::new(ide_gpui::platform::ipc::host(cx), window, cx));
         let plots: Entity<ide_gpui_shell::plots_pane::PlotsPane> =
             cx.new(|cx| ide_gpui_shell::plots_pane::PlotsPane::new(ide_gpui::platform::ipc::host(cx), window, cx));
         // plots/index.ts:11's onIdeEvent("plotAdded"): a figure lands in

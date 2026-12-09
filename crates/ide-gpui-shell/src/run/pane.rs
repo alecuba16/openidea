@@ -32,10 +32,12 @@
 
 use super::console::{ConsoleLine, ConsoleModel, LineKind, SpanStyle};
 use super::session::{RunSession, RunState, close_stdin, send_stdin, start_run, stop_run};
+use crate::console_find::{self as consolefind, ConsoleFind, FindBarHandlers, FindBarSnapshot, FindRow, FindToggle};
 use crate::tabbable;
 use crate::terminal::AnsiSlot;
 use crate::theme::IslandsTheme;
 use gpui_kit::Div;
+use gpui_kit::Focusable as _;
 use gpui_kit::base::FocusTrapElement;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
@@ -154,7 +156,20 @@ pub struct RunPane {
     /// attempt inside the window stays closed, so a held Ctrl+Alt+R cannot
     /// flicker the popup open/closed on key repeats.
     picker_last_closed: Option<std::time::Instant>,
+    /// ConsoleView.tsx:43-45's find state (findOpen, query, findOptions,
+    /// active): one shared bar over the active tab's output.
+    find: ConsoleFind,
+    /// The bar's query field (the findInput ref; created lazily with a
+    /// window like stdin_input).
+    find_input: Entity<InputState>,
+    /// One tab stop shared by the bar's icon buttons (the stdin row's
+    /// focus-handle pattern).
+    find_button_focus: FocusHandle,
 }
+
+/// The run find bar's label: the TS passes none, ConsoleFindBar's
+/// default "Find in console" (ConsoleView.tsx:806's bare render).
+const RUN_FIND_LABEL: &str = "Find in console";
 
 /// One run session tab (RunView.tsx's sessionItems: :530-548): the
 /// config's name for the label, the live state for the running dot;
@@ -335,6 +350,17 @@ impl RunPane {
             }
         })
         .detach();
+        // ConsoleView.tsx:46's findInput: the bar's query field; a Change
+        // re-scans through set_find_query (changeQuery).
+        let find_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx(RUN_FIND_LABEL, &[])));
+        cx.subscribe(&find_input, |pane, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let query = pane.find_input.read(cx).value().to_string();
+                pane.set_find_query(query, cx);
+            }
+        })
+        .detach();
         Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             sessions: std::collections::BTreeMap::new(),
@@ -367,6 +393,9 @@ impl RunPane {
             scroll: ScrollHandle::new(),
             picker_scroll: ScrollHandle::new(),
             picker_last_closed: None,
+            find: ConsoleFind::default(),
+            find_input,
+            find_button_focus: tabbable(cx),
         }
     }
 
@@ -1003,6 +1032,138 @@ impl RunPane {
         }
     }
 
+    // ----- ConsoleView.tsx's find (⌘F) -----
+
+    /// The searchable rows for the active tab's output (the `lines` the
+    /// TS feeds findInCutLines: the whole buffer, cut rows and all —
+    /// search the whole buffer, not just the rendered tail, :465).
+    fn find_rows(&self, _cx: &App) -> Vec<FindRow<'_>> {
+        match self.active_tab_ref() {
+            Some(tab) => match &tab.paused {
+                Some(frozen) => {
+                    frozen.iter().map(|l| FindRow { id: l.id, text: &l.text, continues: l.continues }).collect()
+                }
+                None => tab
+                    .console
+                    .lines()
+                    .iter()
+                    .map(|l| FindRow { id: l.id, text: &l.text, continues: l.continues })
+                    .collect(),
+            },
+            None => Vec::new(),
+        }
+    }
+
+    /// The current scan (the `found` memo, findInCutLines over the rows).
+    fn find_result(&self, _cx: &App) -> consolefind::FindResult {
+        if !self.find.open {
+            return consolefind::FindResult::default();
+        }
+        consolefind::find_in_cut_lines(&self.find_rows(_cx), &self.find.query, self.find.options)
+    }
+
+    /// openFind (:502): opens the bar over the active tab's output and
+    /// drops follow (:506 onFollowChange(false)); the pane has no per-row
+    /// virtualizer, so the find-anchor (the viewport's first line) and
+    /// the selected-text seeding are a gap — the walk starts at the top.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.open();
+        self.follow = false;
+        let focus = self.find_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// closeFind (:515): the bar goes, focus returns to the console.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.close();
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// changeQuery (:519).
+    fn set_find_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.find.set_query(query);
+        cx.notify();
+    }
+
+    /// The toolbar's Find… (RunView.tsx:409): one toggle button; ⌘F is
+    /// the console's own keydown arm (the pane root handles it below),
+    /// and the context menu's Find… row rides the same method.
+    fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.open {
+            self.close_find(window, cx);
+        } else {
+            self.open_find(window, cx);
+        }
+    }
+
+    /// The find bar itself (ConsoleFindBar's row), when open.
+    fn find_bar(&mut self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        if !self.find.open {
+            return None;
+        }
+        let found = self.find_result(cx);
+        let snapshot = FindBarSnapshot {
+            options: self.find.options,
+            count: found.matches.len(),
+            active: self.find.active_index(found.matches.len()),
+            overflow: found.overflow,
+            invalid: found.invalid,
+        };
+        let theme = self.theme.clone();
+        let tx = i18n::text_catalogs(cx);
+        let input = self.find_input.clone();
+        let button_focus = self.find_button_focus.clone();
+        let weak = cx.weak_entity();
+        Some(consolefind::render_find_bar(
+            "run-find-bar",
+            RUN_FIND_LABEL,
+            &input,
+            &button_focus,
+            &snapshot,
+            FindBarHandlers {
+                on_toggle: {
+                    let weak = weak.clone();
+                    std::rc::Rc::new(move |which: FindToggle, cx: &mut App| {
+                        let _ = weak.update(cx, |pane, cx| {
+                            pane.find.toggle(which);
+                            cx.notify();
+                        });
+                    })
+                },
+                on_step: {
+                    let weak = weak.clone();
+                    std::rc::Rc::new(move |delta: i32, cx: &mut App| {
+                        let _ = weak.update(cx, |pane, cx| {
+                            let count = pane.find_result(cx).matches.len();
+                            pane.find.step(delta, count);
+                            cx.notify();
+                        });
+                    })
+                },
+                on_close: {
+                    let weak = weak.clone();
+                    std::rc::Rc::new(move |cx: &mut App| {
+                        let _ = weak.update(cx, |pane, cx| pane.reclose_find(cx));
+                    })
+                },
+            },
+            &theme,
+            &tx,
+            cx,
+        ))
+    }
+
+    /// The bar's close without a Window (the shared bar's closures only
+    /// get an App): the TS moves the caret back to the console
+    /// (:521 scrollRef.current?.focus()); the port's console is not a
+    /// tab stop, so the pane root takes the focus back.
+    fn reclose_find(&mut self, cx: &mut Context<Self>) {
+        self.find.close();
+        cx.notify();
+    }
+
     fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -1314,6 +1475,41 @@ impl RunPane {
                                 })
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_small)),
+                            ),
+                    )
+                    // Find… (RunView.tsx:409-413): opens the console find
+                    // bar, a checked-state toggle while it is open. ⌘F is
+                    // the console's own keydown arm (on_key_down on the
+                    // pane root below), the toolbar button is the port's
+                    // seam for it.
+                    .child(
+                        div()
+                            .id("run-find")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .track_focus(&self.find_button_focus.clone())
+                            .aria_label(i18n::text_catalogs(cx).tx("Find…", &[]))
+                            .flex()
+                            .items_center()
+                            .h(px(H_CONTROL))
+                            .px(px(IslandsTheme::SPACING.two))
+                            .rounded(px(radius.control))
+                            .when(self.find.open, |b| b.text_color(theme.ink()).bg(theme.palette.bg_tree_hover))
+                            .when(!self.find.open, |b| b.text_color(theme.ink_muted()))
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                            .on_click(cx.listener(|pane, _e: &gpui_kit::ClickEvent, window, cx| {
+                                pane.toggle_find(window, cx);
+                            }))
+                            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                                if key_activates(event) {
+                                    pane.toggle_find(window, cx);
+                                }
+                            }))
+                            .child(
+                                Label::new(i18n::text_catalogs(cx).tx("Find…", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small)),
                             ),
                     ),
             )
@@ -1687,6 +1883,23 @@ impl RunPane {
     fn body(&mut self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
+        // The find marks (marksByRow): the rendered rows painted with
+        // their matches while the bar is open, resolved by line id — the
+        // scan walks the whole buffer, only painted rows carry marks.
+        // Every console branch below shares them (trace tabs included,
+        // stackTrace.tsx:194 renders the same ConsoleView).
+        let marks_by_row: std::collections::BTreeMap<u64, Vec<consolefind::RowMark>> = if self.find.open {
+            let found = self.find_result(cx);
+            let active = self.find.active_index(found.matches.len());
+            let rows = self.find_rows(cx);
+            consolefind::marks_by_row(&found.matches, active, &rows)
+                .into_iter()
+                .map(|(row, marks)| (rows.get(row).map(|r| r.id).unwrap_or(0), marks))
+                .collect()
+        } else {
+            std::collections::BTreeMap::new()
+        };
+        let palette = ide_gpui::platform::theme::theme(cx).palette.clone();
         // A trace tab's console (StackTracePanel, stackTrace.tsx:194):
         // the pasted lines as the console view, no follow.
         if let Some(trace) = self.active_tab.and_then(|id| self.traces.iter().find(|t| t.id == id)) {
@@ -1699,7 +1912,14 @@ impl RunPane {
                 .track_scroll(&self.scroll)
                 .bg(theme.island());
             for line in &lines {
-                list = list.child(self.render_line(line));
+                list = list.child(self.render_line(line, marks_by_row.get(&line.id).map(|v| v.as_slice())));
+                if let Some(overlay) = self.render_line_marks(
+                    line,
+                    marks_by_row.get(&line.id).map(|v| v.as_slice()).unwrap_or(&[]),
+                    &palette,
+                ) {
+                    list = list.child(overlay);
+                }
             }
             return div()
                 .id("run-trace-wrap")
@@ -1736,7 +1956,15 @@ impl RunPane {
             .track_scroll(&self.scroll)
             .bg(theme.island());
         for line in frozen.as_deref().unwrap_or(&tail) {
-            list = list.child(self.render_line(line));
+            list = list.child(self.render_line(line, marks_by_row.get(&line.id).map(|v| v.as_slice())));
+            if let Some(overlay) =
+                self.render_line_marks(line, marks_by_row.get(&line.id).map(|v| v.as_slice()).unwrap_or(&[]), &palette)
+            {
+                // The overlay paints above the row's own text: the marks
+                // row is the same text repainted, laid over the spans
+                // (absolute, so the row's height is unchanged).
+                list = list.child(overlay);
+            }
         }
         // Relative wrapper so the overlay scrollbar hangs off the console's
         // box, not the pane: the overlay's layout bounds must equal the
@@ -1776,7 +2004,11 @@ impl RunPane {
 
     /// One console line as a row of span runs, each colored and weighted by
     /// its SGR style (ConsoleView.tsx renders `line.spans` the same way).
-    fn render_line(&self, line: &ConsoleLine) -> gpui_kit::AnyElement {
+    /// The find marks, when the bar is open, repaint the matched char
+    /// ranges in the search-match tokens (the TS `mark`/`markCurrent`
+    /// classes: --bg-search-match / --bg-search-match-current with
+    /// --fg-search-match, ConsoleView.tsx:105-125).
+    fn render_line(&self, line: &ConsoleLine, _marks: Option<&[consolefind::RowMark]>) -> gpui_kit::AnyElement {
         let typography = IslandsTheme::TYPOGRAPHY;
         let mut row = div().id(("run-line", line.id)).flex().items_baseline().px(px(IslandsTheme::SPACING.one));
         // ConsoleView.tsx:915-916: a row cut at MAX_LINE_LENGTH continues
@@ -1809,6 +2041,56 @@ impl RunPane {
         }
         row.into_any_element()
     }
+
+    /// The find marks' overlay on one line (ConsoleView.tsx's Line marks
+    /// arm, kept simple per the lane brief: the line's plain text with
+    /// the marked slices repainted in the search-match tokens —
+    /// --bg-search-match / --bg-search-match-current with
+    /// --fg-search-match — appended after the styled runs).
+    fn render_line_marks(
+        &self,
+        line: &ConsoleLine,
+        marks: &[consolefind::RowMark],
+        palette: &ide_gpui::platform::theme::Palette,
+    ) -> Option<gpui_kit::AnyElement> {
+        if marks.is_empty() {
+            return None;
+        }
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let chars: Vec<char> = line.text.chars().collect();
+        let mut overlay = div().flex().items_baseline();
+        let mut at = 0;
+        for mark in marks {
+            let (start, end) = (mark.start.min(chars.len()), mark.end.min(chars.len()));
+            if start > at {
+                overlay = overlay.child(
+                    Label::new(chars[at..start].iter().collect::<String>())
+                        .font_family(typography.font_mono)
+                        .text_size(px(typography.fs_code))
+                        .text_color(gpui_kit::Hsla::transparent_black()),
+                );
+            }
+            let bg = if mark.current { palette.bg_search_match_current } else { palette.bg_search_match };
+            overlay = overlay.child(
+                div().rounded(px(2.0)).bg(bg).child(
+                    Label::new(chars[start..end].iter().collect::<String>())
+                        .font_family(typography.font_mono)
+                        .text_size(px(typography.fs_code))
+                        .text_color(palette.fg_search_match),
+                ),
+            );
+            at = end.max(at);
+        }
+        if at < chars.len() {
+            overlay = overlay.child(
+                Label::new(chars[at..].iter().collect::<String>())
+                    .font_family(typography.font_mono)
+                    .text_size(px(typography.fs_code))
+                    .text_color(gpui_kit::Hsla::transparent_black()),
+            );
+        }
+        Some(overlay.into_any_element())
+    }
 }
 
 /// Not a user-facing message: the pane's idle marker, `note` renders its
@@ -1835,7 +2117,17 @@ impl Render for RunPane {
             .flex_col()
             .relative()
             .bg(theme.island())
+            // ConsoleView.tsx:709's keydown: ⌘F opens the find bar from
+            // anywhere in the console (the pane root owns the key here).
+            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                let k = &event.keystroke;
+                if k.modifiers.platform && !k.modifiers.alt && !k.modifiers.shift && k.key.eq_ignore_ascii_case("f") {
+                    pane.open_find(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(self.toolbar(cx))
+            .children(self.find_bar(cx))
             .child(self.body(cx));
         if takes_input {
             pane = pane.child(self.stdin_row(cx));

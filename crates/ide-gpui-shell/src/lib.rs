@@ -5,6 +5,7 @@ pub mod analysis;
 pub mod bookmarks;
 pub mod build_tools;
 pub mod build_window;
+pub mod console_find;
 pub mod coverage;
 pub mod database;
 pub mod debugger;
