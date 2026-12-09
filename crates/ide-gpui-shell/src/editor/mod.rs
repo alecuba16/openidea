@@ -5690,6 +5690,7 @@ impl Render for EditorPane {
                                     refactor,
                                     generate,
                                     local_history,
+                                    python_console_selection,
                                 ) = {
                                     let tx = i18n::text_catalogs(cx);
                                     (
@@ -5706,6 +5707,7 @@ impl Render for EditorPane {
                                         tx.tx("Refactor", &[]),
                                         tx.tx("Generate…", &[]),
                                         tx.tx("Local History", &[]),
+                                        tx.tx("Execute Selection in Python Console", &[]),
                                     )
                                 };
                                 // controller.ts:1023-1071: Cut / Copy / Paste ride
@@ -5933,6 +5935,18 @@ impl Render for EditorPane {
                                         )
                                     }
                                 })
+                                // pythonConsole.editor (python-console/index.ts:49,
+                                // order 45): the Python row, Python documents
+                                // only (TS's editorLangId gate).
+                                .when(
+                                    doc_language.as_deref() == Some("python"),
+                                    |menu| {
+                                        menu.separator().item(PopupMenuItem::new(python_console_selection).on_click({
+                                            let run = run.clone();
+                                            move |_, _, cx| run(cx, "python.console.executeSelection")
+                                        }))
+                                    },
+                                )
                             }
                         }),
                 )

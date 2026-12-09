@@ -36,6 +36,7 @@ ide-search = { path = "../ide-search" }
 ide-terminal = { path = "../ide-terminal" }
 ide-vcs = { path = "../ide-vcs" }
 ide-github = { path = "../ide-github" }
+ide-analysis = { path = "../ide-analysis" }
 regex.workspace = true
 ide-tools = { path = "../ide-tools" }
 serde.workspace = true
@@ -55,5 +56,5 @@ smallvec = "1"
 
 [dev-dependencies]
 tempfile.workspace = true
-
 gpui-kit = { workspace = true, features = ["syntect"] }
+

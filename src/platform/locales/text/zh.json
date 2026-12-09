@@ -13500,5 +13500,6 @@
   "Add Server Group": "添加服务器组",
   "Names or wildcards separated by ;, e.g. .git;*.pyc. Matching files and folders are never transferred.": "以 ; 分隔的名称或通配符，例如 .git;*.pyc。匹配的文件和文件夹永远不会被传输。",
   "Settings › Appearance": "设置 › 外观",
-  "{count} changed pixels": "已更改 {count} 个像素"
+  "{count} changed pixels": "已更改 {count} 个像素",
+  "Build completed successfully": "构建成功完成"
 }

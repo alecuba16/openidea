@@ -91,6 +91,12 @@ pub fn run_slot() -> StripeSlot {
     StripeSlot { id: "run", label: "Run" }
 }
 
+/// The bottom stripe's Build slot (build/index.ts:62 order 6, between
+/// Run's 5 and the rest): badge when the last build failed.
+pub fn build_slot() -> StripeSlot {
+    StripeSlot { id: "build", label: "Build" }
+}
+
 pub fn debug_slot() -> StripeSlot {
     StripeSlot { id: "debug", label: "Debug" }
 }
@@ -521,12 +527,13 @@ pub fn bottom_stripe(
     on_activate: impl Fn(&str, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> Stateful<Div> {
     let on_activate = Rc::new(on_activate);
-    let entries = [run_slot(), debug_slot(), problems_slot(), todo_slot(), git_slot(), services_slot()]
+    let entries = [run_slot(), build_slot(), debug_slot(), problems_slot(), todo_slot(), git_slot(), services_slot()]
         .into_iter()
         .map(|slot| {
             let id = slot.id;
             let badge = match id {
                 "run" => badges.run.clone(),
+                "build" => badges.build.clone(),
                 "debug" => badges.debug.clone(),
                 "problems" => badges.problems.clone(),
                 "todo" => badges.todo.clone(),
@@ -549,6 +556,9 @@ pub fn bottom_stripe(
 #[derive(Default)]
 pub struct BottomStripeBadges {
     pub run: Option<BadgeValue>,
+    /// The Build window's error count (build/index.ts:56 useErrorBadge:
+    /// the failed run's error messages, null otherwise).
+    pub build: Option<BadgeValue>,
     pub debug: Option<BadgeValue>,
     pub problems: Option<BadgeValue>,
     pub todo: Option<BadgeValue>,

@@ -11,6 +11,7 @@ use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, KeyDownEvent,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, WindowOptions, div, px,
 };
+use ide_build::compile::BuildKind;
 use ide_core::event::DebugEvent;
 use ide_core::{DebugSessionId, IdeEvent};
 use ide_dap::StepKind;
@@ -637,6 +638,17 @@ pub(crate) enum ShellState {
         vcs: Entity<VcsToolWindow>,
         problems: Entity<ProblemsToolWindow>,
         todo: Entity<TodoToolWindow>,
+        /// The Python Console pane (python-console/index.ts:20), the
+        /// active-editor feeding execute_selection.
+        python_console: Entity<ide_gpui_shell::python_console::PythonConsolePane>,
+        /// The Python Packages pane (python-packages/index.ts:11).
+        python_packages: Entity<ide_gpui_shell::python_packages::PythonPackagesPane>,
+        /// The Build pane (build/index.ts:62's window over build_window).
+        build: Entity<ide_gpui_shell::build_window::BuildPane>,
+        /// The Inspection Results pane (analysis/index.ts:38).
+        inspection: Entity<ide_gpui_shell::analysis::InspectionPane>,
+        /// The Duplicates pane (analysis/index.ts:49).
+        duplicates: Entity<ide_gpui_shell::analysis::DuplicatesPane>,
         history: Entity<HistoryToolWindow>,
         /// The Git window's Compare tab entity when one comparison is open
         /// (compareTool.tsx's closable tab family holds many; the shell
@@ -795,6 +807,21 @@ pub(crate) enum BottomWindow {
     Debug,
     Todo,
     Usages,
+    /// The Python Console (python-console/index.ts:20 id "pythonConsole",
+    /// anchor bottom, order 27).
+    PythonConsole,
+    /// The Python Packages window (python-packages/index.ts, anchor
+    /// bottom, order 28).
+    PythonPackages,
+    /// The Build window (build/index.ts:62 id "build", anchor bottom,
+    /// order 6).
+    Build,
+    /// The Inspection Results window (analysis/index.ts:38 id
+    /// "inspection", anchor bottom, order 36).
+    Inspection,
+    /// The Duplicates window (analysis/index.ts:49 id "duplicates",
+    /// anchor bottom, order 37).
+    Duplicates,
 }
 
 /// Which dock an island frames (D1's pane chrome): the Hide and
@@ -846,6 +873,11 @@ impl BottomWindow {
             Self::Debug => "debug",
             Self::Todo => "todo",
             Self::Usages => "usages",
+            Self::PythonConsole => "pythonConsole",
+            Self::PythonPackages => "pythonPackages",
+            Self::Build => "build",
+            Self::Inspection => "inspection",
+            Self::Duplicates => "duplicates",
         }
         .to_string()
     }
@@ -1430,6 +1462,49 @@ impl Shell {
             shell.open_editor_at(path.clone(), *line, *col, window, cx);
         })
         .detach();
+        // The W10-D panes: Python Console, Python Packages, Build,
+        // Inspection Results and Duplicates, all bottom-anchor windows
+        // alive whenever the project is Ready like the Problems pane.
+        let python_console: Entity<ide_gpui_shell::python_console::PythonConsolePane> =
+            cx.new(|cx| ide_gpui_shell::python_console::PythonConsolePane::new(window, cx));
+        let python_packages: Entity<ide_gpui_shell::python_packages::PythonPackagesPane> =
+            cx.new(|cx| ide_gpui_shell::python_packages::PythonPackagesPane::new(window, cx));
+        // The packages pane lists the active interpreter's packages
+        // (python-packages' useProject + interpreter subscription), so the
+        // boot interpreter status feeds it like refresh_interpreter_status
+        // feeds the statusbar widget.
+        python_packages.update(cx, |_, cx| cx.notify());
+        let build: Entity<ide_gpui_shell::build_window::BuildPane> =
+            cx.new(|cx| ide_gpui_shell::build_window::BuildPane::new(window, cx));
+        cx.subscribe_in(
+            &build,
+            window,
+            move |shell, _, event: &ide_gpui_shell::build_window::BuildPaneEvent, window, cx| {
+                match event {
+                    // build.running / build.lastStatus (store.ts's context
+                    // publishes) reach the shell as stripes + when keys; the
+                    // shell republishes on the next render pass.
+                    ide_gpui_shell::build_window::BuildPaneEvent::RunningChanged(_) => cx.notify(),
+                    ide_gpui_shell::build_window::BuildPaneEvent::LastStatus(_) => cx.notify(),
+                }
+                let _ = (shell, window);
+            },
+        )
+        .detach();
+        let inspection: Entity<ide_gpui_shell::analysis::InspectionPane> =
+            cx.new(|cx| ide_gpui_shell::analysis::InspectionPane::new(window, cx));
+        cx.subscribe_in(
+            &inspection,
+            window,
+            move |shell, _, event: &ide_gpui_shell::analysis::InspectionPaneEvent, _window, cx| {
+                let ide_gpui_shell::analysis::InspectionPaneEvent::Running(_) = event;
+                let _ = shell;
+                cx.notify();
+            },
+        )
+        .detach();
+        let duplicates: Entity<ide_gpui_shell::analysis::DuplicatesPane> =
+            cx.new(|cx| ide_gpui_shell::analysis::DuplicatesPane::new(window, cx));
         // useChangedPaths (TodoView.tsx:231-235): the Changes tab filters to
         // the VCS change set, so every vcs refresh cycle feeds the loaded
         // rows' paths + rel forms (the changelist lookup keys) into the
@@ -1850,6 +1925,11 @@ impl Shell {
             vcs,
             problems,
             todo,
+            python_console,
+            python_packages,
+            build,
+            inspection,
+            duplicates,
             history,
             compare: None,
             structure,
@@ -2126,6 +2206,17 @@ impl Shell {
         // githubConnected (state.ts:530-532): the repo's gate is ready - the
         // same read the TS `View Timeline` when-clause gates on.
         live.set("githubConnected", ide_gpui::platform::context::ContextValue::Bool(github_connected));
+        // The Build store's context keys (build/index.ts's WHEN :33 over
+        // store.ts's publishes): running and the last status string, so
+        // the build.* when-clauses gate like TS.
+        let (build_running, build_last_status) = match &self.state {
+            ShellState::Ready { build, .. } => {
+                (build.read(cx).is_running(), build.read(cx).status().map(|s| format!("{s:?}")).unwrap_or_default())
+            }
+            _ => (false, String::new()),
+        };
+        live.set("build.running", ide_gpui::platform::context::ContextValue::Bool(build_running));
+        live.set("build.lastStatus", ide_gpui::platform::context::ContextValue::Str(build_last_status));
         // The dotted run.* gates (actions/mod.rs hidden_spec_when): the run
         // pane's session reads, so run.updateApplication / flutter reload /
         // rerunFailed / dumpThreads stop being never-set keys.
@@ -2205,7 +2296,22 @@ impl Shell {
     /// Whether the dock's pane subtree holds focus: the pane root or any of
     /// its controls (isFocusWithinToolWindow, store.ts:607-612).
     fn bottom_window_focused(&self, window_id: BottomWindow, window: &Window, cx: &App) -> bool {
-        let ShellState::Ready { find, run, services, terminal, problems, todo, history, debug, .. } = &self.state
+        let ShellState::Ready {
+            find,
+            run,
+            services,
+            terminal,
+            problems,
+            todo,
+            python_console,
+            python_packages,
+            build,
+            inspection,
+            duplicates,
+            history,
+            debug,
+            ..
+        } = &self.state
         else {
             return false;
         };
@@ -2216,6 +2322,11 @@ impl Shell {
             BottomWindow::Terminal => terminal.read(cx).is_focused(window, cx),
             BottomWindow::Problems => problems.read(cx).is_focused(window, cx),
             BottomWindow::Todo => todo.read(cx).is_focused(window, cx),
+            BottomWindow::PythonConsole => python_console.read(cx).focus_handle().contains_focused(window, cx),
+            BottomWindow::PythonPackages => python_packages.read(cx).focus_handle().contains_focused(window, cx),
+            BottomWindow::Build => build.read(cx).focus_handle().contains_focused(window, cx),
+            BottomWindow::Inspection => inspection.read(cx).focus_handle().contains_focused(window, cx),
+            BottomWindow::Duplicates => duplicates.read(cx).focus_handle().contains_focused(window, cx),
             BottomWindow::Usages => shell_usages_focused(self, window, cx),
             BottomWindow::Git => history.read(cx).is_focused(window, cx),
             BottomWindow::Debug => debug.read(cx).is_focused(window, cx),
@@ -2231,7 +2342,22 @@ impl Shell {
     /// already models; Problems/History expose no autofocus and no
     /// non-button focusable either, so they fall to the body/root too.
     fn focus_bottom_window(&mut self, window_id: BottomWindow, window: &mut Window, cx: &mut Context<Self>) {
-        let ShellState::Ready { find, run, services, terminal, problems, todo, history, debug, .. } = &self.state
+        let ShellState::Ready {
+            find,
+            run,
+            services,
+            terminal,
+            problems,
+            todo,
+            python_console,
+            python_packages,
+            build,
+            inspection,
+            duplicates,
+            history,
+            debug,
+            ..
+        } = &self.state
         else {
             return;
         };
@@ -2242,6 +2368,11 @@ impl Shell {
             BottomWindow::Terminal => terminal.read(cx).focus_handle(),
             BottomWindow::Problems => problems.read(cx).focus_handle(),
             BottomWindow::Todo => todo.read(cx).focus_handle(),
+            BottomWindow::PythonConsole => python_console.read(cx).focus_handle(),
+            BottomWindow::PythonPackages => python_packages.read(cx).focus_handle(),
+            BottomWindow::Build => build.read(cx).focus_handle(),
+            BottomWindow::Inspection => inspection.read(cx).focus_handle(),
+            BottomWindow::Duplicates => duplicates.read(cx).focus_handle(),
             BottomWindow::Usages => shell_usages_focus_handle(self, cx),
             BottomWindow::Git => history.read(cx).focus_handle(),
             BottomWindow::Debug => debug.read(cx).focus_handle(),
@@ -2370,11 +2501,15 @@ impl Shell {
         if !self.badges_enabled(cx) {
             return stripes::BottomStripeBadges::default();
         }
-        let ShellState::Ready { run, services, problems, todo, vcs, .. } = &self.state else {
+        let ShellState::Ready { run, services, problems, todo, vcs, build, .. } = &self.state else {
             return stripes::BottomStripeBadges::default();
         };
         stripes::BottomStripeBadges {
             run: run.read(cx).live_tab_count().map(stripes::BadgeValue::Number),
+            // useErrorBadge (build/index.ts:56): the failed run's error
+            // message count, absent otherwise.
+            build: (build.read(cx).status() == Some(ide_gpui_shell::build_window::BuildStatus::Failed))
+                .then_some(stripes::BadgeValue::Number(build.read(cx).error_count())),
             services: services.read(cx).running_count(cx).map(stripes::BadgeValue::Number),
             debug: self.debug_badge(cx),
             problems: {
@@ -17572,6 +17707,97 @@ impl Shell {
             }
             A::ActivateProblems => self.activate_bottom_window(BottomWindow::Problems, window, cx),
             A::ActivateTodo => self.activate_bottom_window(BottomWindow::Todo, window, cx),
+            // python.console.show (python-console/index.ts:26): the
+            // console window shown without taking focus (TS show's true is
+            // the stripe's onUse activation; the action's run wants it
+            // visible, the activate pattern's show+focus matches).
+            A::ActivatePythonConsole => self.show_bottom_window(BottomWindow::PythonConsole, window, cx),
+            // python.packages.show (python-packages/index.ts).
+            A::ActivatePythonPackages => self.show_bottom_window(BottomWindow::PythonPackages, window, cx),
+            // python.console.executeSelection (python-console/index.ts:34):
+            // the editor's selection run in the console; the window shows
+            // without focus steal (TS show(ID, false)).
+            A::PythonConsoleExecuteSelection => {
+                let Some(pane) = self.ready_editor() else { return };
+                let is_python = pane.read(cx).doc_meta().is_some_and(|(lang, _, _, _)| lang.0 == "python");
+                let Some(kit) = pane.read(cx).kit_editor().cloned() else { return };
+                if !is_python {
+                    return;
+                }
+                let code = kit.read(cx).selected_text().to_string();
+                if code.trim().is_empty() {
+                    return;
+                }
+                if let ShellState::Ready { python_console, .. } = &self.state {
+                    self.bottom_window = Some(BottomWindow::PythonConsole);
+                    cx.notify();
+                    python_console.update(cx, |pane, cx| pane.execute_selection(&code, window, cx));
+                }
+            }
+            // build.* (build/index.ts:81/:101/:115/:130/:143): the pane's
+            // run; the window shows without stealing focus (activate
+            // false in TS is the caller's choice, the default true).
+            A::BuildProject | A::BuildModule | A::CompileFile | A::RebuildProject | A::BuildArtifacts => {
+                if let ShellState::Ready { build, .. } = &self.state {
+                    self.bottom_window = Some(BottomWindow::Build);
+                    cx.notify();
+                    let editor_file = self.ready_editor().and_then(|pane| {
+                        let path = pane.read(cx).path().to_path_buf();
+                        path.to_str().map(str::to_owned)
+                    });
+                    build.update(cx, |pane, cx| match action {
+                        A::BuildProject => pane.start_build(BuildKind::Build, None, None, cx),
+                        A::BuildModule => {
+                            pane.start_build(BuildKind::Build, editor_file.clone(), None, cx);
+                        }
+                        A::CompileFile => {
+                            let Some(file) = editor_file else { return };
+                            if file.to_lowercase().ends_with(".java") {
+                                pane.start_compile_file(file, cx);
+                            }
+                        }
+                        A::RebuildProject => pane.start_build(BuildKind::Rebuild, None, None, cx),
+                        A::BuildArtifacts => {
+                            pane.start_build(BuildKind::Artifacts, editor_file.clone(), None, cx);
+                        }
+                        _ => {}
+                    });
+                }
+            }
+            // analyze.inspectCode / inspectFile (analysis/index.ts:65/:71):
+            // the pane's run, project scope for the former, the active file
+            // for the latter; the window shows without focus steal.
+            A::AnalyzeInspectCode | A::AnalyzeInspectFile => {
+                if let ShellState::Ready { inspection, .. } = &self.state {
+                    self.bottom_window = Some(BottomWindow::Inspection);
+                    cx.notify();
+                    let editor_file = self.ready_editor().and_then(|pane| {
+                        let path = pane.read(cx).path().to_path_buf();
+                        path.to_str().map(str::to_owned)
+                    });
+                    inspection.update(cx, |pane, cx| {
+                        let choice = match action {
+                            A::AnalyzeInspectFile => {
+                                ide_gpui_shell::analysis::ScopeChoice::File { file: editor_file.clone() }
+                            }
+                            _ => ide_gpui_shell::analysis::ScopeChoice::Project,
+                        };
+                        pane.run(choice, editor_file.as_deref(), cx);
+                    });
+                }
+            }
+            // analyze.locateDuplicates (analysis/index.ts:94): the
+            // Duplicates window's run, project scope like TS's default
+            // dialog scope.
+            A::AnalyzeLocateDuplicates => {
+                if let ShellState::Ready { duplicates, .. } = &self.state {
+                    self.bottom_window = Some(BottomWindow::Duplicates);
+                    cx.notify();
+                    duplicates.update(cx, |pane, cx| {
+                        pane.run(ide_gpui_shell::analysis::ScopeChoice::Project, None, cx);
+                    });
+                }
+            }
             A::ActivateStructure => self.activate_structure(window, cx),
             // Structure's toolbar pair and View Options toggles route to the
             // pane's own state (StructureView.tsx:166-167/49-91).
@@ -20936,6 +21162,11 @@ impl Render for Shell {
                 vcs,
                 problems,
                 todo,
+                python_console,
+                python_packages,
+                build,
+                inspection,
+                duplicates,
                 history,
                 compare,
                 structure,
@@ -21178,6 +21409,11 @@ impl Render for Shell {
                         BottomWindow::Terminal => terminal.clone().into_any_element(),
                         BottomWindow::Problems => problems.clone().into_any_element(),
                         BottomWindow::Todo => todo.clone().into_any_element(),
+                        BottomWindow::PythonConsole => python_console.clone().into_any_element(),
+                        BottomWindow::PythonPackages => python_packages.clone().into_any_element(),
+                        BottomWindow::Build => build.clone().into_any_element(),
+                        BottomWindow::Inspection => inspection.clone().into_any_element(),
+                        BottomWindow::Duplicates => duplicates.clone().into_any_element(),
                         BottomWindow::Usages => shell_usages_element(self, cx),
                         BottomWindow::Git => self.git_window_element(vcs.clone(), history.clone(), compare.clone(), cx),
                         BottomWindow::Debug => debug.clone().into_any_element(),
@@ -21208,10 +21444,15 @@ impl Render for Shell {
                         &stripe_focus,
                         self.bottom_window.as_ref().and_then(|w| match w {
                             BottomWindow::Run => Some("run"),
+                            BottomWindow::Build => Some("build"),
                             BottomWindow::Services => Some("services"),
                             BottomWindow::Debug => Some("debug"),
                             BottomWindow::Problems => Some("problems"),
                             BottomWindow::Todo => Some("todo"),
+                            BottomWindow::PythonConsole => Some("pythonConsole"),
+                            BottomWindow::PythonPackages => Some("pythonPackages"),
+                            BottomWindow::Inspection => Some("inspection"),
+                            BottomWindow::Duplicates => Some("duplicates"),
                             BottomWindow::Git => Some("git"),
                             _ => None,
                         }),
@@ -21221,10 +21462,15 @@ impl Render for Shell {
                             move |id, window, cx| {
                                 let target = match id {
                                     "run" => BottomWindow::Run,
+                                    "build" => BottomWindow::Build,
                                     "services" => BottomWindow::Services,
                                     "debug" => BottomWindow::Debug,
                                     "problems" => BottomWindow::Problems,
                                     "todo" => BottomWindow::Todo,
+                                    "pythonConsole" => BottomWindow::PythonConsole,
+                                    "pythonPackages" => BottomWindow::PythonPackages,
+                                    "inspection" => BottomWindow::Inspection,
+                                    "duplicates" => BottomWindow::Duplicates,
                                     _ => BottomWindow::Git,
                                 };
                                 shell.update(cx, |shell, cx| shell.activate_bottom_window(target, window, cx));

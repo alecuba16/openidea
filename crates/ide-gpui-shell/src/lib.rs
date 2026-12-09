@@ -1,8 +1,10 @@
 // GPUI shell entry point; implementation starts this round.
 pub mod actions;
 pub mod agents;
+pub mod analysis;
 pub mod bookmarks;
 pub mod build_tools;
+pub mod build_window;
 pub mod database;
 pub mod debugger;
 pub mod diff;
@@ -22,6 +24,8 @@ pub mod notifications;
 pub mod overlays;
 pub mod problems;
 pub mod project_trust;
+pub mod python_console;
+pub mod python_packages;
 pub mod run;
 pub mod run_anything;
 pub mod run_entries;
