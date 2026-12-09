@@ -38,6 +38,7 @@ async fn idle_task(host: &Arc<Host>, window: &str, title: &str) -> ide_agent::Ag
             memory_overrides: None,
             idle: true,
             ephemeral: false,
+            swarm: false,
         },
     )
     .await

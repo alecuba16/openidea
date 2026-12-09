@@ -208,6 +208,10 @@ pub struct AgentTask {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
     pub prompt_suggestions: Box<Vec<String>>,
+    /// The task's seat in a swarm, when it has one (TS model.rs:218).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub swarm: Option<Box<crate::swarm::AgentTaskSwarm>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -907,6 +911,9 @@ pub struct NewAgentTask {
     /// restart, and the agent keeps no session history of its own for it.
     #[serde(default)]
     pub ephemeral: bool,
+    /// Creates a swarm coordinator instead of a plain task (TS model.rs:950).
+    #[serde(default)]
+    pub swarm: bool,
 }
 
 /// A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
@@ -1050,6 +1057,19 @@ pub enum AgentEvent {
     },
     /// The installed or configured agent providers changed.
     Providers,
+    /// A swarm was created or its roster, plan or state changed (TS model.rs:1074).
+    Swarm {
+        swarm: Box<crate::swarm::AgentSwarm>,
+    },
+    /// A post was added to swarm `swarm`'s board (TS model.rs:1078).
+    SwarmPost {
+        swarm: String,
+        post: crate::swarm::SwarmPost,
+    },
+    /// Swarm `swarm` was deleted with its coordinator (TS model.rs:1083).
+    SwarmRemoved {
+        swarm: String,
+    },
     /// The task needs attention once (finished turn, explicit input, or failure).
     Attention {
         task: String,
