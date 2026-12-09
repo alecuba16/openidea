@@ -98,6 +98,26 @@ pub enum PageId {
     BuildRun,
     /// Build, Execution, Deployment › Run Targets (runTargets.ts:11).
     BuildRunTargets,
+    /// Build, Execution, Deployment › Gradle (execution.tsx:269).
+    BuildGradle,
+    /// Build, Execution, Deployment › Maven (execution.tsx:295).
+    BuildMaven,
+    /// Build, Execution, Deployment › Deployment (deployment.ts:14).
+    BuildDeployment,
+    /// Build, Execution, Deployment › Deployment › Options (deployment.ts:65).
+    BuildDeploymentOptions,
+    /// Tools › Actions on Save (tools.tsx:915).
+    ToolsActionsOnSave,
+    /// Tools › External Diff Tools (tools.tsx:931).
+    ToolsExternalDiff,
+    /// Tools › External Tools (tools.tsx:1095).
+    ToolsExternalTools,
+    /// Tools › Download Mirrors (tools.tsx:1122).
+    ToolsDownloadSources,
+    /// Tools › Remote Development (remoteDevelopment.tsx:137).
+    ToolsRemoteDevelopment,
+    /// Tools › SSH Configurations (ssh.ts:9).
+    ToolsSshConfigurations,
     /// Settings › Version Control › Shelf (vcs.tsx:1326).
     VcsShelf,
     /// Settings › Version Control › Issue Navigation (vcs.tsx:1344).
@@ -160,6 +180,16 @@ impl PageId {
             Self::BuildPythonDebugger => "Python Debugger",
             Self::BuildRun => "Run/Debug",
             Self::BuildRunTargets => "Run Targets",
+            Self::BuildGradle => "Gradle",
+            Self::BuildMaven => "Maven",
+            Self::BuildDeployment => "Deployment",
+            Self::BuildDeploymentOptions => "Options",
+            Self::ToolsActionsOnSave => "Actions on Save",
+            Self::ToolsExternalDiff => "External Diff Tools",
+            Self::ToolsExternalTools => "External Tools",
+            Self::ToolsDownloadSources => "Download Mirrors",
+            Self::ToolsRemoteDevelopment => "Remote Development",
+            Self::ToolsSshConfigurations => "SSH Configurations",
             Self::VcsShelf => "Shelf",
             Self::VcsIssueNavigation => "Issue Navigation",
             Self::VcsMappings => "Directory Mappings",
@@ -184,6 +214,10 @@ impl PageId {
                 | Self::BuildCmake
                 | Self::BuildToolchains
                 | Self::BuildRunTargets
+                | Self::BuildDeployment
+                | Self::BuildDeploymentOptions
+                | Self::ToolsExternalTools
+                | Self::ToolsSshConfigurations
                 | Self::VcsIssueNavigation
                 | Self::VcsMappings
         )
@@ -243,6 +277,19 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::BuildPythonDebugger, "Python Debugger"),
         (PageId::BuildRun, "Run/Debug"),
         (PageId::BuildRunTargets, "Run Targets"),
+        // The TS Build group's Gradle / Maven (order 356.5 / 358, after
+        // Toolchains) and Deployment (order 365) with its Options subpage.
+        (PageId::BuildGradle, "Gradle"),
+        (PageId::BuildMaven, "Maven"),
+        (PageId::BuildDeployment, "Deployment"),
+        (PageId::BuildDeploymentOptions, "Options"),
+        // The Tools group's pages (tools.tsx orders 590-605).
+        (PageId::ToolsActionsOnSave, "Actions on Save"),
+        (PageId::ToolsDownloadSources, "Download Mirrors"),
+        (PageId::ToolsExternalTools, "External Tools"),
+        (PageId::ToolsExternalDiff, "External Diff Tools"),
+        (PageId::ToolsRemoteDevelopment, "Remote Development"),
+        (PageId::ToolsSshConfigurations, "SSH Configurations"),
         (PageId::VcsShelf, "Shelf"),
         (PageId::VcsIssueNavigation, "Issue Navigation"),
         (PageId::VcsMappings, "Directory Mappings"),
@@ -354,6 +401,68 @@ pub fn search_labels(page: PageId) -> Vec<&'static str> {
             vec!["issue", "tracker", "jira", "youtrack", "link", "Issue ID", "Issue Link", "regex", "Add JIRA Pattern"]
         }
         PageId::VcsMappings => vec!["root", "repository", "vcs root", "Directory", "VCS", "Git"],
+        // The list-editor pages' own labels (their TS keywords lists).
+        PageId::ToolsExternalTools => vec![
+            "program",
+            "arguments",
+            "macro",
+            "working directory",
+            "command",
+            "Name",
+            "Group",
+            "Description",
+            "Synchronize files after execution",
+            "Open console for tool output",
+            "No external tools. Click + to add one.",
+        ],
+        PageId::ToolsSshConfigurations => vec![
+            "ssh",
+            "remote",
+            "host",
+            "server",
+            "key pair",
+            "private key",
+            "password",
+            "known_hosts",
+            "agent",
+            "Host",
+            "Port",
+            "User name",
+            "Authentication type",
+            "Private key file",
+            "Save password",
+            "Save passphrase",
+            "Test Connection",
+        ],
+        PageId::BuildDeployment => vec![
+            "local",
+            "mounted",
+            "sftp",
+            "ftp",
+            "ftps",
+            "ssh",
+            "server",
+            "upload",
+            "remote host",
+            "mappings",
+            "web server",
+            "deploy",
+            "Connection",
+            "Mappings",
+            "Excluded Paths",
+            "Root path",
+            "Web server URL",
+            "SSH configuration",
+            "Passive mode",
+            "Use as Default",
+            "Server Group",
+            "Local path",
+            "Deployment path",
+            "Web path",
+        ],
+        PageId::BuildDeploymentOptions => {
+            vec!["deployment", "upload", "exclude", "timestamps", "automatic upload", "sftp"]
+        }
         _ => active_page_rows(page).iter().map(|row| row.label).collect(),
     }
 }
@@ -716,6 +825,43 @@ impl SettingsRow {
             "run.pinTabs" => bool_text(settings.run.pin_tabs),
             "run.terminationTimeoutMs" => settings.run.termination_timeout_ms.to_string(),
             "vcs.shelf.removeApplied" => bool_text(settings.vcs.shelf.remove_applied),
+            "languages.java.gradle.userHome" => settings.languages.java.gradle.user_home.clone(),
+            "languages.java.gradle.runUsing" => match settings.languages.java.gradle.run_using {
+                ide_core::settings::GradleRunUsing::Gradle => "gradle".into(),
+                ide_core::settings::GradleRunUsing::Ide => "ide".into(),
+            },
+            "languages.java.gradle.distribution" => match settings.languages.java.gradle.distribution {
+                ide_core::settings::GradleDistribution::Wrapper => "wrapper".into(),
+                ide_core::settings::GradleDistribution::Local => "local".into(),
+            },
+            "languages.java.gradle.home" => settings.languages.java.gradle.home.clone(),
+            "languages.java.gradle.jvm" => settings.languages.java.gradle.jvm.clone(),
+            "languages.java.maven.updateSnapshots" => bool_text(settings.languages.java.maven.update_snapshots),
+            "languages.java.maven.threads" => settings.languages.java.maven.threads.clone(),
+            "languages.java.maven.home" => settings.languages.java.maven.home.clone(),
+            "languages.java.maven.userSettings" => settings.languages.java.maven.user_settings.clone(),
+            "languages.java.maven.localRepository" => settings.languages.java.maven.local_repository.clone(),
+            "languages.java.maven.toolchains" => settings.languages.java.maven.toolchains.clone(),
+            "languages.java.maven.downloadSources" => bool_text(settings.languages.java.maven.download_sources),
+            "languages.java.maven.delegateBuild" => bool_text(settings.languages.java.maven.delegate_build),
+            "languages.java.maven.runTestsUsing" => match settings.languages.java.maven.run_tests_using {
+                ide_core::settings::MavenRunTestsUsing::Ide => "ide".into(),
+                ide_core::settings::MavenRunTestsUsing::Maven => "maven".into(),
+            },
+            "languages.java.maven.runnerJre" => settings.languages.java.maven.runner_jre.clone(),
+            "languages.java.maven.activeProfiles" => settings.languages.java.maven.active_profiles.clone(),
+            "languages.java.maven.daemon" => bool_text(settings.languages.java.maven.daemon),
+            "languages.java.maven.mvndHome" => settings.languages.java.maven.mvnd_home.clone(),
+            "actionsOnSave.optimizeImports" => bool_text(settings.actions_on_save.optimize_imports),
+            "actionsOnSave.rearrange" => bool_text(settings.actions_on_save.rearrange),
+            "actionsOnSave.cleanup" => bool_text(settings.actions_on_save.cleanup),
+            "externalDiff.enabled" => bool_text(settings.external_diff.enabled),
+            "externalDiff.path" => settings.external_diff.path.clone(),
+            "externalDiff.parameters" => settings.external_diff.parameters.clone(),
+            "toolDownloads.githubMirror" => settings.tool_downloads.github_mirror.clone(),
+            "toolDownloads.configuredRegistriesOnly" => bool_text(settings.tool_downloads.configured_registries_only),
+            "remoteDevelopment.idleTimeoutMinutes" => settings.remote_development.idle_timeout_minutes.to_string(),
+            "general.closeRemoteWindow" => settings.general.close_remote_window.clone(),
             "editor.encodings.global" => settings.editor.encodings.global.clone(),
             "editor.encodings.project" => settings.editor.encodings.project.clone(),
             "editor.encodings.properties" => settings.editor.encodings.properties.clone(),
@@ -2807,8 +2953,18 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
         PageId::BuildDebuggerStepping => build_debugger_stepping_rows(),
         PageId::BuildPythonDebugger => build_python_debugger_rows(),
         PageId::BuildRun => build_run_rows(),
+        PageId::BuildGradle => build_gradle_rows(),
+        PageId::BuildMaven => build_maven_rows(),
+        PageId::ToolsActionsOnSave => tools_actions_on_save_rows(),
+        PageId::ToolsExternalDiff => tools_external_diff_rows(),
+        PageId::ToolsDownloadSources => tools_download_sources_rows(),
+        PageId::ToolsRemoteDevelopment => tools_remote_development_rows(),
         PageId::FileColors | PageId::ScopesPage => vec![],
         PageId::BuildCmake | PageId::BuildToolchains | PageId::BuildRunTargets => vec![],
+        PageId::BuildDeployment
+        | PageId::BuildDeploymentOptions
+        | PageId::ToolsExternalTools
+        | PageId::ToolsSshConfigurations => vec![],
         PageId::VcsIssueNavigation | PageId::VcsMappings => vec![],
         PageId::AgentsMemory
         | PageId::AgentsSkills
@@ -3183,6 +3339,261 @@ pub fn mcp_server_rows() -> Vec<SettingsRow> {
     ]
 }
 
+/// The Gradle page rows (LanguagePages.tsx GradlePage). The JVM row is
+/// `SdkRow` in the TS page; the row model carries the same key as text (a
+/// JDK home), which is what the field holds. Project scope per execution.tsx.
+pub const GRADLE_DISTRIBUTIONS: &[&str] = &["wrapper", "local"];
+pub const GRADLE_RUN_USING: &[&str] = &["gradle", "ide"];
+
+pub fn build_gradle_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "languages.java.gradle.userHome",
+            label: "Gradle user home",
+            hint: "Sets GRADLE_USER_HOME. Empty uses Gradle's default.",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.gradle.runUsing",
+            label: "Build and run using",
+            hint: "who builds and launches an Application main class",
+            kind: RowKind::Enum(GRADLE_RUN_USING),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.gradle.distribution",
+            label: "Distribution",
+            hint: "wrapper, else the pinned toolchain and Gradle on PATH",
+            kind: RowKind::Enum(GRADLE_DISTRIBUTIONS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.gradle.home",
+            label: "Gradle home",
+            hint: "used only for the local distribution",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.gradle.jvm",
+            label: "Gradle JVM",
+            hint: "JDK home; empty = Project JDK",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The Maven page rows (LanguagePages.tsx MavenPage), the row-shaped slice:
+/// lists this row model cannot edit (linked / unlinked POMs,
+/// ignoredCompileGoals) stay out. Project scope per execution.tsx.
+pub const MAVEN_RUN_TESTS_USING: &[&str] = &["ide", "maven"];
+
+pub fn build_maven_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "languages.java.maven.updateSnapshots",
+            label: "Always update snapshots",
+            hint: "check remote repositories for newer SNAPSHOT dependencies (-U)",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.maven.threads",
+            label: "Thread count",
+            hint: "passed as -T: a number (4) or a core multiplier (2C, 2.5C)",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.maven.home",
+            label: "Maven home path",
+            hint: "used instead of the project's mvnw; bypassed while mvnd is on",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.maven.userSettings",
+            label: "User settings file",
+            hint: "passed as -s (mirrors, servers, proxies)",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.maven.localRepository",
+            label: "Local repository",
+            hint: "passed as -Dmaven.repo.local",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.maven.toolchains",
+            label: "Toolchains file",
+            hint: "passed as -t; selects the JDKs Maven compiles with",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.maven.downloadSources",
+            label: "Automatically download sources",
+            hint: "the Java language server fetches -sources.jar of dependencies on import",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.maven.delegateBuild",
+            label: "Delegate IDE build/run actions to Maven",
+            hint: "Run and Debug build Maven modules with Maven instead of the language server",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.maven.runTestsUsing",
+            label: "Run tests using",
+            hint: "OpenIDEA's JUnit runner or Maven Surefire",
+            kind: RowKind::Enum(MAVEN_RUN_TESTS_USING),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.maven.runnerJre",
+            label: "JRE",
+            hint: "JDK home; empty = Project JDK",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.maven.activeProfiles",
+            label: "Active profiles",
+            hint: "comma-separated profiles (-P); !id excludes one",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.maven.daemon",
+            label: "Use Maven Daemon (mvnd)",
+            hint: "builds, sync and run configurations run through mvnd for speed",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.java.maven.mvndHome",
+            label: "Maven Daemon home path",
+            hint: "empty = $MVND_HOME, else mvnd on PATH",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The Actions on Save rows (tools.tsx SAVE_ACTIONS), Project scope per
+/// tools.tsx `projectScope: true`. The Activated-on column is constant
+/// ("Save or Save All"), so the rows carry the toggles.
+pub fn tools_actions_on_save_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "editor.formatOnSave",
+            label: "Reformat code",
+            hint: "formats the whole file with the language server's formatter",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "actionsOnSave.optimizeImports",
+            label: "Optimize imports",
+            hint: "uses the language server or a tool such as Ruff to organize imports",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "actionsOnSave.rearrange",
+            label: "Rearrange code",
+            hint: "moves class members into arrangement order (Python, TypeScript, JavaScript)",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "actionsOnSave.cleanup",
+            label: "Run code cleanup",
+            hint: "applies the language server's fix-all action (source.fixAll)",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The External Diff Tools rows (tools.tsx tools.externalDiff), Global scope.
+pub fn tools_external_diff_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "externalDiff.enabled",
+            label: "Use external diff tool",
+            hint: "diff viewers offer Show Diff in External Tool",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "externalDiff.path",
+            label: "Path to executable",
+            hint: "",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "externalDiff.parameters",
+            label: "Parameters",
+            hint: "%1 the left file, %2 the right file, %3 the diff's title",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+    ]
+}
+
+/// The Download Mirrors rows (tools.tsx tools.downloadSources), Global
+/// scope (MirrorPrefixRow stages global explicitly).
+pub fn tools_download_sources_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "toolDownloads.githubMirror",
+            label: "Mirror prefix for GitHub downloads",
+            hint: "prefixes tried in order before the official host; empty keeps official downloads",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "toolDownloads.configuredRegistriesOnly",
+            label: "Use only the configured package registries",
+            hint: "never retry against the public npm registry; fetch nothing from Maven Central, npm, PyPI or crates.io",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+    ]
+}
+
+/// The Remote Development rows (remoteDevelopment.tsx), Global scope: the
+/// idle timeout is the user setting on the remote host the TS IdleTimeout
+/// writes, and closeRemoteWindow lives in GeneralSettings.
+pub const CLOSE_REMOTE_WINDOW_MODES: &[&str] = &["ask", "keep", "stop"];
+
+pub fn tools_remote_development_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "remoteDevelopment.idleTimeoutMinutes",
+            label: "Stop backend when idle",
+            hint: "minutes without windows or activity before the backend stops; 0 = never",
+            kind: RowKind::Number(0.0, 65535.0),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "general.closeRemoteWindow",
+            label: "When closing a remote window",
+            hint: "ask, keep the backend running or stop it",
+            kind: RowKind::Enum(CLOSE_REMOTE_WINDOW_MODES),
+            scope: SettingsScope::Global,
+        },
+    ]
+}
+
 /// The Python page rows (languages.tsx:68-94's `python.interpreter`, the
 /// row-shaped slice of PythonInterpreterPage). Every key is consumed by
 /// the host: the interpreter by ops/sdk.rs and run, testRunner by run,
@@ -3350,8 +3761,8 @@ mod tests {
         let all = page_list();
         assert_eq!(
             all.len(),
-            53,
-            "Appearance, Behavior, Keymap, Editor with its 14 depth pages, File Types, Version Control, Terminal, Database, MCP Server, the four language pages, the five agents pages, File Colors, Scopes, the four VCS subpages, the nine build pages and File Encodings"
+            63,
+            "Appearance, Behavior, Keymap, Editor with its 14 depth pages, File Types, Version Control, Terminal, Database, MCP Server, the four language pages, the five agents pages, File Colors, Scopes, the four VCS subpages, the nine build pages, Gradle, Maven, Deployment with Options, the six Tools pages and File Encodings"
         );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::Behavior, "Behavior"));
@@ -3378,6 +3789,21 @@ mod tests {
         assert_eq!(all[24], (PageId::Java, "Java"));
         assert_eq!(all[25], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
         assert_eq!(all[26], (PageId::Go, "Go"));
+        assert_eq!(all[32], (PageId::FileColors, "File Colors"));
+        assert_eq!(all[33], (PageId::ScopesPage, "Scopes"));
+        assert_eq!(all[43], (PageId::BuildRunTargets, "Run Targets"));
+        assert_eq!(all[44], (PageId::BuildGradle, "Gradle"));
+        assert_eq!(all[45], (PageId::BuildMaven, "Maven"));
+        assert_eq!(all[46], (PageId::BuildDeployment, "Deployment"));
+        assert_eq!(all[47], (PageId::BuildDeploymentOptions, "Options"));
+        assert_eq!(all[48], (PageId::ToolsActionsOnSave, "Actions on Save"));
+        assert_eq!(all[49], (PageId::ToolsDownloadSources, "Download Mirrors"));
+        assert_eq!(all[50], (PageId::ToolsExternalTools, "External Tools"));
+        assert_eq!(all[51], (PageId::ToolsExternalDiff, "External Diff Tools"));
+        assert_eq!(all[52], (PageId::ToolsRemoteDevelopment, "Remote Development"));
+        assert_eq!(all[53], (PageId::ToolsSshConfigurations, "SSH Configurations"));
+        assert_eq!(all[54], (PageId::VcsShelf, "Shelf"));
+        assert_eq!(all[62], (PageId::VcsSvn, "Subversion"));
         assert_eq!(all[27], (PageId::AgentsMemory, "Agent Memory"));
         assert_eq!(all[28], (PageId::AgentsSkills, "Agent Skills"));
         assert_eq!(all[29], (PageId::AgentsAutomations, "Automations"));
