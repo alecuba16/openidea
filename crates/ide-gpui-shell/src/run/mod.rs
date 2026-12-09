@@ -10,6 +10,7 @@ pub mod docker_log;
 pub mod edit_dialog;
 pub mod edit_dialog_ui;
 pub mod pane;
+pub mod service_import;
 pub mod services;
 pub mod session;
 pub mod template_types;

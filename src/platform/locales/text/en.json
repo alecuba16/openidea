@@ -8453,5 +8453,7 @@
   "Show Raw": "Show Raw",
   "Binary response": "Binary response",
   "unknown type": "unknown type",
-  "Cannot send the request": "Cannot send the request"
+  "Cannot send the request": "Cannot send the request",
+  "No deployment server configured": "No deployment server configured",
+  "No sbt build in this project": "No sbt build in this project"
 }

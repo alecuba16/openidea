@@ -271,6 +271,11 @@ struct Shell {
     interpreter_paths_dialog: Option<Entity<ide_gpui_shell::interpreters::InterpreterPathsOverlay>>,
     /// DownloadJdkDialog.tsx's overlay (java.downloadJdk).
     download_jdk_dialog: Option<Entity<ide_gpui_shell::interpreters::DownloadJdkOverlay>>,
+    /// run.serviceImport's host (serviceImport.tsx pickServices): the
+    /// dialog over the kind's configurations; Done picks.
+    service_import_dialog: Option<Entity<ide_gpui_shell::run::service_import::ServiceImportDialog>>,
+    /// The kind the open service-import dialog picks for.
+    service_import_kind: Option<String>,
     /// NavBarPopup.tsx's popup (navigate.navigationBar).
     nav_bar_popup: Option<Entity<ide_gpui_shell::overlays::nav_bar::NavBarPopup>>,
     /// The log paths filter (PathFilterDialog.tsx LogPathsEditor), one
@@ -486,6 +491,12 @@ struct Shell {
     /// "maven"); mounted once, shown/hidden by right_window.
     maven: Option<Entity<ide_gpui_shell::build_tools::BuildToolWindow>>,
     gradle: Option<Entity<ide_gpui_shell::build_tools::BuildToolWindow>>,
+    /// The sbt tool window (right slot, build-tools/index.ts:176's
+    /// "sbt"); mounted once, shown/hidden by right_window.
+    sbt: Option<Entity<ide_gpui_shell::build_tools::sbt::SbtToolWindow>>,
+    /// The Remote Host tool window (right slot, deployment/index.ts:86's
+    /// "remotehost"); mounted once, shown/hidden by right_window.
+    remote_host: Option<Entity<ide_gpui_shell::deployment::RemoteHostPane>>,
     /// The bottom-right balloon layer (Notifications.tsx Balloons, H4):
     /// mounted once, refreshed by the "notify" event drain.
     balloon_stack: Option<Entity<ide_gpui_shell::notifications::BalloonStack>>,
@@ -747,6 +758,8 @@ enum RightWindow {
     Notifications,
     Maven,
     Gradle,
+    Sbt,
+    RemoteHost,
     Endpoints,
 }
 
@@ -760,6 +773,8 @@ impl RightWindow {
             Self::Notifications => "notifications",
             Self::Maven => "maven",
             Self::Gradle => "gradle",
+            Self::Sbt => "sbt",
+            Self::RemoteHost => "remotehost",
             Self::Endpoints => "endpoints",
         }
         .to_string()
@@ -880,6 +895,8 @@ impl DockKind {
             Self::Right(RightWindow::Notifications) => "right-notifications",
             Self::Right(RightWindow::Maven) => "right-maven",
             Self::Right(RightWindow::Gradle) => "right-gradle",
+            Self::Right(RightWindow::Sbt) => "right-sbt",
+            Self::Right(RightWindow::RemoteHost) => "right-remotehost",
             Self::Bottom(_) => "bottom",
         }
     }
@@ -1504,6 +1521,50 @@ impl Shell {
         )
         .detach();
         self.gradle = Some(gradle_pane);
+        // The sbt tool window (build-tools/index.ts:176): the same
+        // Launch/OpenFile event family as the Maven window.
+        let sbt_pane: Entity<ide_gpui_shell::build_tools::sbt::SbtToolWindow> =
+            cx.new(|cx| ide_gpui_shell::build_tools::sbt::SbtToolWindow::new(window, cx));
+        cx.subscribe_in(
+            &sbt_pane,
+            window,
+            |shell, _, event: &ide_gpui_shell::build_tools::BuildToolEvent, window, cx| {
+                shell.drain_build_tool_event(event, window, cx);
+            },
+        )
+        .detach();
+        self.sbt = Some(sbt_pane);
+        // The Remote Host tool window (deployment/index.ts:86): a
+        // remote file opens through remote_open's local editing copy.
+        let remote_host_pane: Entity<ide_gpui_shell::deployment::RemoteHostPane> =
+            cx.new(|cx| ide_gpui_shell::deployment::RemoteHostPane::new(window, cx));
+        cx.subscribe_in(
+            &remote_host_pane,
+            window,
+            |_shell, _, event: &ide_gpui_shell::deployment::RemoteHostEvent, window, cx| match event {
+                ide_gpui_shell::deployment::RemoteHostEvent::OpenRemote { connection, path } => {
+                    let host = ipc::host(cx).clone();
+                    let runtime = host.runtime.clone();
+                    let connection = connection.clone();
+                    let path = path.clone();
+                    let fetch = cx.spawn_in(window, async move |this, cx| {
+                        let host = host;
+                        let local = runtime
+                            .spawn(async move { ide_host::ops::deploy::remote_open(&host, connection, path).await })
+                            .await
+                            .unwrap_or_else(|_| Err(ide_core::IdeError::internal("remote open join failed")));
+                        if let Ok(local) = local {
+                            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                                shell.open_editor(local.0, window, cx);
+                            });
+                        }
+                    });
+                    fetch.detach();
+                }
+            },
+        )
+        .detach();
+        self.remote_host = Some(remote_host_pane);
         // The Bookmarks tool window over the same shared list the panes
         // toggle (search/index.ts:260's "bookmarks"; a row jumps).
         let bookmarks_store = self.bookmarks.clone();
@@ -2683,6 +2744,14 @@ impl Shell {
                 Some(pane) => pane.read(cx).focus_handle(),
                 None => return,
             },
+            (RightWindow::Sbt, _) => match self.sbt.as_ref() {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
+            (RightWindow::RemoteHost, _) => match self.remote_host.as_ref() {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
             (RightWindow::Endpoints, _) => return,
             (RightWindow::Agents, _) => return,
         };
@@ -3773,6 +3842,106 @@ impl Shell {
         cx.notify();
     }
 
+    /// run.serviceImport (serviceImport.tsx pickServices): the picker
+    /// over the kind's configurations; Done(Some) adds the picked rows,
+    /// Done(None) is the cancel.
+    fn open_service_import(
+        &mut self,
+        kind: String,
+        configs: Vec<ide_run::RunConfig>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::run::service_import::{ServiceImportDialog, ServiceImportEvent};
+        if self.service_import_dialog.is_some() {
+            return;
+        }
+        let shown: std::collections::BTreeSet<String> = configs.iter().map(|c| c.id.clone()).collect();
+        let dialog = cx.new(|cx| ServiceImportDialog::new(&kind, configs, shown, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &ServiceImportEvent, window, cx| match event {
+            ServiceImportEvent::Done(picked) => {
+                shell.service_import_dialog = None;
+                let Some(kind) = shell.service_import_kind.take() else { return };
+                if let Some(picked) = picked
+                    && let ShellState::Ready { services, run, .. } = &shell.state
+                {
+                    let all = run.read(cx).config_list();
+                    let configs: Vec<ide_run::RunConfig> =
+                        all.into_iter().filter(|c| c.kind == kind && picked.contains(&c.id)).collect();
+                    services.update(cx, |pane, cx| pane.add_selected_type(&configs, cx));
+                }
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.service_import_kind = Some(kind);
+        self.service_import_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// The dotnet.* family's arms (dotnet/index.ts:60-282): build /
+    /// restore / clean / format stream into the Build pane over the
+    /// host's dotnet ops (the arg plumbing from the menu rows has no
+    /// port yet, so the target is the editor's file when it is a .NET
+    /// project/solution); the rest name their gap honestly.
+    fn run_dotnet_action(&mut self, arm: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let dotnet_target = self.ready_editor().and_then(|pane| {
+            let path = pane.read(cx).path().to_path_buf();
+            let lower = path.to_string_lossy().to_ascii_lowercase();
+            let ok = lower.ends_with(".csproj")
+                || lower.ends_with(".fsproj")
+                || lower.ends_with(".vbproj")
+                || lower.ends_with(".sln");
+            ok.then(|| path.to_string_lossy().to_string())
+        });
+        match arm {
+            "build" | "restore" | "clean" => {
+                let Some(file) = dotnet_target else {
+                    self.build_tool_notice("dotnet: no .NET project or solution in focus", window, cx);
+                    return;
+                };
+                let command = match arm {
+                    "build" => ide_build::compile::DotnetCommand::Build,
+                    "restore" => ide_build::compile::DotnetCommand::Restore,
+                    _ => ide_build::compile::DotnetCommand::Clean,
+                };
+                if let ShellState::Ready { build, .. } = &self.state {
+                    self.bottom_window = Some(BottomWindow::Build);
+                    cx.notify();
+                    let build = build.clone();
+                    build.update(cx, |pane, cx| pane.start_dotnet(command, file, cx));
+                }
+            }
+            "format" | "formatVerify" => {
+                let Some(file) = dotnet_target else {
+                    self.build_tool_notice("dotnet: no .NET project or solution in focus", window, cx);
+                    return;
+                };
+                if let ShellState::Ready { build, .. } = &self.state {
+                    self.bottom_window = Some(BottomWindow::Build);
+                    cx.notify();
+                    let build = build.clone();
+                    build.update(cx, |pane, cx| pane.start_dotnet_format(file, arm == "formatVerify", cx));
+                }
+            }
+            // dotnet.reload/cancel/publish/audit/packages/checkUpdates/
+            // discover/test/installTrx: the NuGet window model, the
+            // publish dialog and the test discovery have no shell
+            // surface yet, the notice names the op.
+            "reload" => self.build_tool_notice("dotnet.reload", window, cx),
+            "cancel" => self.build_tool_notice("dotnet.cancel", window, cx),
+            "publish" => self.build_tool_notice("dotnet.publish", window, cx),
+            "audit" => self.build_tool_notice("dotnet.audit", window, cx),
+            "packages" => self.build_tool_notice("dotnet.packages", window, cx),
+            "checkUpdates" => self.build_tool_notice("dotnet.checkUpdates", window, cx),
+            "discover" => self.build_tool_notice("dotnet.discover", window, cx),
+            "test" => self.build_tool_notice("dotnet.test", window, cx),
+            "installTrx" => self.build_tool_notice("dotnet.installTrx", window, cx),
+            _ => {}
+        }
+    }
+
     /// The maven.* family's arms (build-tools/index.ts:349-481): the pane
     /// owns reload/cancel/toggles/expand, the shell routes activation,
     /// goal prompts and settings to their surfaces; the ids with no
@@ -3782,6 +3951,14 @@ impl Shell {
         match id {
             "maven.show" => self.activate_right_window_on(RightWindow::Maven, window, cx),
             "gradle.show" => self.activate_right_window_on(RightWindow::Gradle, window, cx),
+            "sbt.show" => self.activate_right_window_on(RightWindow::Sbt, window, cx),
+            "deployment.browseRemoteHost" => {
+                self.activate_right_window_on(RightWindow::RemoteHost, window, cx);
+                if let Some(pane) = self.remote_host.clone() {
+                    pane.update(cx, |pane, cx| pane.reload(cx));
+                }
+                return;
+            }
             _ => {}
         }
         let pane = match id.split_once('.') {
@@ -3790,6 +3967,29 @@ impl Shell {
             _ => None,
         };
         let Some(pane) = pane else { return };
+        let sbt_pane = match id.split_once('.') {
+            Some(("sbt", _)) => self.sbt.clone(),
+            _ => None,
+        };
+        if let Some(sbt_pane) = sbt_pane {
+            match id {
+                // sbt.reload (index.ts:571): the pane's loadModel again.
+                "sbt.reload" => sbt_pane.update(cx, |pane, cx| pane.sync(cx)),
+                // sbt.expandAll / sbt.collapseAll (index.ts:581-590).
+                "sbt.expandAll" => sbt_pane.update(cx, |pane, cx| pane.expand_all(cx)),
+                "sbt.collapseAll" => sbt_pane.update(cx, |pane, cx| pane.collapse_all(cx)),
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        // The dotnet.* family (dotnet/index.ts:60-282): the ops run on
+        // the host (ide_host::ops::dotnet), the pane surface is the
+        // NuGet tool window's; every arm without one names the gap.
+        if let Some(arm) = id.strip_prefix("dotnet.") {
+            self.run_dotnet_action(arm, window, cx);
+            return;
+        }
         match id {
             "maven.reload" => pane.update(cx, |pane, cx| pane.sync(cx)),
             "gradle.reload" => pane.update(cx, |pane, cx| pane.sync(cx)),
@@ -3806,6 +4006,9 @@ impl Shell {
             "maven.addProjects" | "maven.unlinkProjects" => {
                 self.build_tool_notice("build.addProjects/unlinkProjects", window, cx)
             }
+            // maven.importExternal (index.ts:364): the module directory
+            // picker has no port surface yet.
+            "maven.importExternal" => self.build_tool_notice("maven.importExternal", window, cx),
             "gradle.linkProjects" | "gradle.unlinkProjects" => {
                 self.build_tool_notice("build.linkProjects/unlinkProjects", window, cx)
             }
@@ -18024,7 +18227,17 @@ impl Shell {
             A::ServicesAddType => {
                 let ShellState::Ready { services, run, .. } = &self.state else { return };
                 let configs = run.read(cx).config_list();
-                services.update(cx, |pane, cx| pane.add_selected_type(&configs, cx));
+                // pickForKind (services.tsx:254): one configuration of the
+                // kind adds directly, more open run.serviceImport's
+                // picker over them.
+                let kind = services.read(cx).target_kind();
+                let Some(kind) = kind else { return };
+                let of_kind: Vec<ide_run::RunConfig> = configs.iter().filter(|c| c.kind == kind).cloned().collect();
+                if of_kind.len() <= 1 {
+                    services.update(cx, |pane, cx| pane.add_selected_type(&configs, cx));
+                    return;
+                }
+                self.open_service_import(kind, of_kind, window, cx);
             }
             A::ServicesHideConfig => {
                 let ShellState::Ready { services, .. } = &self.state else { return };
@@ -21632,6 +21845,16 @@ impl Render for Shell {
                             .as_ref()
                             .map(|pane| pane.clone().into_any_element())
                             .unwrap_or_else(|| div().into_any_element()),
+                        RightWindow::Sbt => self
+                            .sbt
+                            .as_ref()
+                            .map(|pane| pane.clone().into_any_element())
+                            .unwrap_or_else(|| div().into_any_element()),
+                        RightWindow::RemoteHost => self
+                            .remote_host
+                            .as_ref()
+                            .map(|pane| pane.clone().into_any_element())
+                            .unwrap_or_else(|| div().into_any_element()),
                         RightWindow::Endpoints => {
                             let ShellState::Ready { endpoints, .. } = &self.state else { unreachable!() };
                             endpoints.clone().into_any_element()
@@ -21644,6 +21867,8 @@ impl Render for Shell {
                                 RightWindow::Notifications => "Notifications",
                                 RightWindow::Maven => "Maven",
                                 RightWindow::Gradle => "Gradle",
+                                RightWindow::Sbt => "sbt",
+                                RightWindow::RemoteHost => "Remote Host",
                                 RightWindow::Endpoints => "Endpoints",
                             }
                             .into(),
@@ -21674,7 +21899,7 @@ impl Render for Shell {
                     }))
                     .child(editor_island)
                     .children(right_island)
-                    .child(stripes::right_stripe_with_build_tools(
+                    .child(stripes::right_stripe_with_sbt_and_remote(
                         theme.clone(),
                         &stripe_focus,
                         self.right_window == Some(RightWindow::Agents),
@@ -21721,6 +21946,24 @@ impl Render for Shell {
                             move |window, cx| {
                                 shell.update(cx, |shell, cx| {
                                     shell.activate_right_window_on(RightWindow::Gradle, window, cx)
+                                });
+                            }
+                        },
+                        self.right_window == Some(RightWindow::Sbt),
+                        {
+                            let shell = cx.entity();
+                            move |window, cx| {
+                                shell.update(cx, |shell, cx| {
+                                    shell.activate_right_window_on(RightWindow::Sbt, window, cx)
+                                });
+                            }
+                        },
+                        self.right_window == Some(RightWindow::RemoteHost),
+                        {
+                            let shell = cx.entity();
+                            move |window, cx| {
+                                shell.update(cx, |shell, cx| {
+                                    shell.activate_right_window_on(RightWindow::RemoteHost, window, cx)
                                 });
                             }
                         },
@@ -22218,6 +22461,11 @@ impl Render for Shell {
             )
             .children(
                 self.download_jdk_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.service_import_dialog
                     .clone()
                     .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
@@ -23160,6 +23408,8 @@ fn main() {
                         right_window: None,
                         maven: None,
             gradle: None,
+            sbt: None,
+            remote_host: None,
                         maximized_dock: None,
                         chrome_hide_focus: cx.focus_handle(),
                         chrome_maximize_focus: cx.focus_handle(),
@@ -23220,6 +23470,8 @@ fn main() {
                         add_interpreter_dialog: None,
                         interpreter_paths_dialog: None,
                         download_jdk_dialog: None,
+                        service_import_dialog: None,
+                        service_import_kind: None,
                         nav_bar_popup: None,
                         review_dialog: None,
                         new_popup: None,
@@ -24121,6 +24373,8 @@ mod tests {
             state: ShellState::Opening,
             maven: None,
             gradle: None,
+            sbt: None,
+            remote_host: None,
             goto_dialog: None,
             refactor_dialog: None,
             usages: None,
@@ -24166,6 +24420,8 @@ mod tests {
             add_interpreter_dialog: None,
             interpreter_paths_dialog: None,
             download_jdk_dialog: None,
+            service_import_dialog: None,
+            service_import_kind: None,
             nav_bar_popup: None,
             review_dialog: None,
             new_popup: None,

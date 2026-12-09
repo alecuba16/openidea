@@ -13510,5 +13510,6 @@
   "Stop Forwarding Port {from}": "停止转发端口 {from}",
   "Sending request #{index}…": "正在发送请求 #{index}…",
   "ERR": "错误",
-  "No response": "无响应"
+  "No response": "无响应",
+  "No sbt build in this project": "No sbt build in this project"
 }
