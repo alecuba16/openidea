@@ -52,6 +52,8 @@ pub mod tree;
 pub mod uitest;
 pub mod usages;
 pub mod vcs;
+pub mod viewers;
+pub mod web;
 pub mod welcome;
 pub mod workbench;
 pub mod zoom;

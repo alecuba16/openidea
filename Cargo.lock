@@ -6679,6 +6679,7 @@ name = "ide-gpui-shell"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "dunce",
  "gpui-kit",
  "ide-agent",
@@ -6706,10 +6707,12 @@ dependencies = [
  "ide-tools",
  "ide-vcs",
  "ide-vfs",
+ "ide-web",
  "ide-workspace",
  "image",
  "jiff 0.2.38",
  "lsp-types",
+ "parking_lot 0.12.5",
  "regex",
  "serde",
  "serde_json",
@@ -7491,6 +7494,7 @@ dependencies = [
  "qoi",
  "ravif",
  "rayon",
+ "rgb",
  "tiff",
  "zune-core",
  "zune-jpeg",
