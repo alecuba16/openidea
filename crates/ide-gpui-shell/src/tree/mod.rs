@@ -4,10 +4,13 @@
 //! the project's exclude globs, single selection, keyboard navigation.
 
 use crate::theme::IslandsTheme;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::gpui::Anchor;
 use gpui_kit::gpui::{AnyElement, IntoElement, ScrollHandle, prelude::FluentBuilder, relative};
 use gpui_kit::{
     ClickEvent, Context, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
@@ -27,6 +30,106 @@ use std::sync::Arc;
 /// not HostHandle::list_dir's legacy semantics.
 async fn list_dir(host: &ide_host::Host, path: PathBuf) -> ide_core::IdeResult<Vec<ide_vfs::FileEntry>> {
     ide_host::ops::fs::fs_read_dir(host, WindowRegistry::MAIN, path).await
+}
+
+/// The pane switcher's modes (store.ts:126-134 BuiltinViewMode). Unity and
+/// Unreal panes exist only in projects of that engine; "scope" shows a
+/// named user scope (Settings › Scopes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ViewMode {
+    Unity,
+    Unreal,
+    Project,
+    ProjectFiles,
+    OpenFiles,
+    ChangedFiles,
+    Scratches,
+    Scope(String),
+}
+
+impl ViewMode {
+    /// The title's label (useProjectTitleMenu's label): the active mode's
+    /// VIEW_MODES label, the scope's name, or the "Project" fallback.
+    fn label(&self, tx: &ide_gpui::platform::i18n::TextCatalogs) -> String {
+        match self {
+            ViewMode::Scope(name) => name.clone(),
+            ViewMode::Unity => tx.tx("Unity", &[]),
+            ViewMode::Unreal => tx.tx("Unreal", &[]),
+            ViewMode::Project => tx.tx("Project", &[]),
+            ViewMode::ProjectFiles => tx.tx("Project Files", &[]),
+            ViewMode::OpenFiles => tx.tx("Open Files", &[]),
+            ViewMode::ChangedFiles => tx.tx("All Changed Files", &[]),
+            ViewMode::Scratches => tx.tx("Scratches and Consoles", &[]),
+        }
+    }
+
+    /// VIEW_MODES (store.ts:139-146): the builtin rows in menu order, with
+    /// the engine panes filtered by availability (HeaderActions.tsx:31).
+    fn builtin_rows(unity: bool, unreal: bool) -> Vec<(Self, &'static str)> {
+        let mut rows = Vec::new();
+        if unity {
+            rows.push((Self::Unity, "Unity"));
+        }
+        if unreal {
+            rows.push((Self::Unreal, "Unreal"));
+        }
+        rows.extend([
+            (Self::Project, "Project"),
+            (Self::ProjectFiles, "Project Files"),
+            (Self::OpenFiles, "Open Files"),
+            (Self::ChangedFiles, "All Changed Files"),
+            (Self::Scratches, "Scratches and Consoles"),
+        ]);
+        rows
+    }
+
+    /// isFilteredMode (store.ts:148): the mode lists just some files,
+    /// expanded as they appear.
+    pub fn is_filtered(&self) -> bool {
+        matches!(self, Self::OpenFiles | Self::ChangedFiles | Self::Scope(_))
+    }
+}
+
+/// The flat file list of a filtered pane (buildPathsModel roots=the project
+/// root): every ancestor dir between root and file, expanded by default.
+fn paths_rows(root: &Path, root_name: &str, paths: &[PathBuf]) -> Vec<Row> {
+    let mut rows = vec![Row {
+        path: root.to_path_buf(),
+        name: root_name.to_string(),
+        is_dir: true,
+        depth: 0,
+        size: 0,
+        mtime_ms: 0.,
+    }];
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        if path == root {
+            continue;
+        }
+        let mut cur = path.parent().map(Path::to_path_buf);
+        while let Some(dir) = cur.filter(|d| *d != root && d.starts_with(root)) {
+            if !dirs.contains(&dir) {
+                dirs.push(dir.clone());
+            }
+            cur = dir.parent().map(Path::to_path_buf);
+        }
+        files.push(path.clone());
+    }
+    dirs.sort();
+    files.sort();
+    let depth_of = |p: &Path| p.strip_prefix(root).map(|rel| rel.components().count()).unwrap_or(1);
+    for dir in dirs {
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let depth = depth_of(&dir);
+        rows.push(Row { path: dir, name, is_dir: true, depth, size: 0, mtime_ms: 0. });
+    }
+    for file in files {
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let depth = depth_of(&file);
+        rows.push(Row { path: file, name, is_dir: false, depth, size: 0, mtime_ms: 0. });
+    }
+    rows
 }
 
 /// Row height: one text line plus comfortable click target, DESIGN.md row rhythm.
@@ -574,6 +677,24 @@ pub struct ProjectTree {
     libs_request: Option<ide_core::RequestId>,
     /// The refresh drain task folding batches and the final result.
     libs_drain: Option<gpui_kit::gpui::Task<()>>,
+    /// The pane switcher's active mode (store.ts mode); the engine panes
+    /// stay available only in engine projects (HeaderActions.tsx:31).
+    pub mode: ViewMode,
+    /// Whether the project is a Unity / Unreal project (ProjectInfo.unity /
+    /// .unreal), for the pane menu's availability filter.
+    unity: bool,
+    unreal: bool,
+    /// The files of the filtered panes (store.ts openFiles / changedFiles /
+    /// scopeFiles), fed by the shell; Scratches lists the host's scratch dir.
+    open_files: Vec<PathBuf>,
+    changed_files: Vec<PathBuf>,
+    /// The scope pane's files, from the scope pattern match.
+    scope_files: Vec<PathBuf>,
+    /// The user scopes (Settings › Scopes, scopes.ts userScopes): name and
+    /// pattern, appended to the pane menu after a separator. The shell feeds
+    /// them (a settings read is not free at menu build).
+    user_scopes: Vec<(String, String)>,
+    scratch_rows: Vec<Row>,
 }
 
 /// One in-flight file op the tree collects input for.
@@ -692,6 +813,10 @@ pub struct ProjectSnapshot {
     pub name: String,
     pub root: PathBuf,
     pub trusted: bool,
+    /// ProjectInfo.unity/unreal: the engine panes exist only when set
+    /// (useProjectTitleMenu's filter).
+    pub unity: bool,
+    pub unreal: bool,
 }
 
 impl ProjectTree {
@@ -716,6 +841,14 @@ impl ProjectTree {
             libs_seq: 0,
             libs_request: None,
             libs_drain: None,
+            mode: ViewMode::Project,
+            unity: false,
+            unreal: false,
+            open_files: Vec::new(),
+            changed_files: Vec::new(),
+            scope_files: Vec::new(),
+            user_scopes: Vec::new(),
+            scratch_rows: Vec::new(),
         };
         let root = tree.model.root().to_path_buf();
         // Repaint when the global Theme swaps (the React CSS-variable swap).
@@ -927,6 +1060,123 @@ impl ProjectTree {
         self.options.sort_by = key;
         cx.emit(ProjectTreeEvent::OptionChanged);
         cx.notify();
+    }
+
+    /// The pane switcher rows (useProjectTitleMenu items): the builtin modes
+    /// the project qualifies for, then the user scopes (HeaderActions.tsx
+    /// :33-55). Plugin panes (projectViewPanes) have no contribution surface
+    /// in the port, so none append; the gap rides the absent pane registry.
+    pub fn pane_menu_rows(&self) -> Vec<(ViewMode, String)> {
+        ViewMode::builtin_rows(self.unity, self.unreal)
+            .into_iter()
+            .map(|(mode, label)| (mode, label.to_string()))
+            .collect()
+    }
+
+    /// A pane menu pick (setViewMode / setScopeView, store.ts:634/:885): the
+    /// engine panes guard again here, the expansion set resets (setViewMode
+    /// clears selected), and a scope mode fetches the scope's files.
+    pub fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        if mode == self.mode {
+            return;
+        }
+        if matches!(mode, ViewMode::Unity) && !self.unity {
+            return;
+        }
+        if matches!(mode, ViewMode::Unreal) && !self.unreal {
+            return;
+        }
+        self.mode = mode.clone();
+        self.selected = None;
+        self.model.collapse_all();
+        if let ViewMode::Scope(name) = &mode {
+            self.fetch_scope_files(name.clone(), cx);
+        }
+        if matches!(mode, ViewMode::Scratches) {
+            self.fetch_scratch_rows(cx);
+        }
+        cx.emit(ProjectTreeEvent::OptionChanged);
+        cx.notify();
+    }
+
+    /// The engine availability the pane menu filters by (ProjectInfo.unity /
+    /// .unreal); the shell seeds it from project open.
+    pub fn set_engine_project(&mut self, unity: bool, unreal: bool, cx: &mut Context<Self>) {
+        self.unity = unity;
+        self.unreal = unreal;
+        cx.notify();
+    }
+
+    /// setOpenFiles (store.ts:869): the editor tabs' file paths. Previews and
+    /// kind tabs are not files (openEditorPaths keeps editor documents).
+    pub fn set_open_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.open_files = paths;
+        cx.notify();
+    }
+
+    /// setChangedFiles (index.ts:244 localChangedPaths): VCS change-list
+    /// files still on disk; the shell feeds the VCS rows' paths.
+    pub fn set_changed_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.changed_files = paths;
+        cx.notify();
+    }
+
+    /// The user scopes (scopes.ts userScopes): (name, pattern), in settings
+    /// order; the pane menu appends them after the built-in modes.
+    pub fn set_user_scopes(&mut self, scopes: Vec<(String, String)>, cx: &mut Context<Self>) {
+        self.user_scopes = scopes;
+        cx.notify();
+    }
+
+    /// scopeFiles (index.ts:261): the scope's pattern match, host-side. The
+    /// limit mirrors TS's SCOPE_FILES_LIMIT.
+    fn fetch_scope_files(&mut self, pattern: String, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let result = ide_host::ops::nav::scope_files(&host, WindowRegistry::MAIN, pattern, 500).await;
+            this.update(cx, |tree, cx| {
+                if let Ok(found) = result {
+                    tree.scope_files = found.paths.into_iter().map(Into::into).collect();
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Scratches lists the host's scratch dir (fs_scratches_dir), the
+    /// contributed root the TS tree mounts for the mode.
+    fn fetch_scratch_rows(&mut self, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let result = ide_host::ops::fs::fs_scratches_dir(&host).map(PathBuf::from);
+            let rows = match result {
+                Ok(dir) => list_dir(&host, dir.clone()).await.map(|entries| {
+                    entries
+                        .iter()
+                        .map(|e| Row {
+                            path: e.path.as_ref().to_path_buf(),
+                            name: e.name.clone(),
+                            is_dir: false,
+                            depth: 1,
+                            size: e.size,
+                            mtime_ms: e.mtime_ms,
+                        })
+                        .collect::<Vec<_>>()
+                }),
+                Err(e) => Err(e),
+            };
+            this.update(cx, |tree, cx| {
+                match rows {
+                    Ok(rows) => tree.scratch_rows = rows,
+                    Err(_) => tree.scratch_rows.clear(),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Collapse All (store.ts collapseAll): empty the expansion set.
@@ -1979,15 +2229,30 @@ impl ProjectTree {
         let always_select = self.options.autoscroll_from_source;
         let has_selection = self.selected.is_some();
         let weak = cx.entity().downgrade();
+        // The pane switcher title (HeaderActions.tsx useProjectTitleMenu): the
+        // active mode's label, a chevron, the modes as a checked menu.
+        let title = self.mode_label(tx);
+        let title_button = Button::new("tree-pane-title")
+            .label(title)
+            .icon(IconName::ChevronDown)
+            .accessibility_label(tx.tx("Project", &[]))
+            .tooltip(tx.tx("Project", &[]))
+            .xsmall()
+            .ghost()
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, {
+                let weak = weak.clone();
+                move |menu, _window, cx| Self::build_pane_menu(weak.clone(), menu, cx)
+            });
         let mut row = div()
             .id("tree-header")
             .flex()
             .items_center()
-            .justify_end()
+            .justify_between()
             .gap(px(spacing.half))
             .px(px(spacing.two))
             .h(px(spacing.three))
-            .flex_none();
+            .flex_none()
+            .child(div().id("tree-pane-title-slot").flex().items_center().min_w_0().child(title_button));
         if !always_select {
             let weak = weak.clone();
             row = row.child(Self::header_button_static(
@@ -2173,6 +2438,51 @@ impl ProjectTree {
             }
         })
     }
+
+    /// The pane switcher menu (useProjectTitleMenu items): the builtin modes
+    /// filtered by engine availability, each checked against the live mode,
+    /// then the user scopes after a separator (HeaderActions.tsx:34-55).
+    /// Plugin panes have no port contribution surface; the gap rides the
+    /// absent pane registry.
+    fn build_pane_menu(
+        weak: gpui_kit::WeakEntity<ProjectTree>,
+        menu: PopupMenu,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let modes = weak.update(cx, |tree, _| tree.pane_menu_rows()).unwrap_or_default();
+        let scopes = weak.update(cx, |tree, _| tree.user_scopes.clone()).unwrap_or_default();
+        let active = weak.update(cx, |tree, _| tree.mode.clone()).unwrap_or(ViewMode::Project);
+        let tx = i18n::text_catalogs(cx);
+        let mut menu = menu;
+        for (mode, label) in modes {
+            let checked = mode == active;
+            let weak = weak.clone();
+            menu = menu.item(PopupMenuItem::new(tx.tx(&label, &[])).checked(checked).on_click(
+                move |_, _, cx: &mut gpui_kit::App| {
+                    weak.update(cx, |tree, cx| tree.set_view_mode(mode.clone(), cx)).ok();
+                },
+            ));
+        }
+        if !scopes.is_empty() {
+            menu = menu.separator();
+            for (scope_name, _pattern) in scopes {
+                let checked = active == ViewMode::Scope(scope_name.clone());
+                let weak = weak.clone();
+                menu = menu.item(PopupMenuItem::new(scope_name.clone()).checked(checked).on_click(
+                    move |_, _, cx: &mut gpui_kit::App| {
+                        weak.update(cx, |tree, cx| tree.set_view_mode(ViewMode::Scope(scope_name.clone()), cx)).ok();
+                    },
+                ));
+            }
+        }
+        menu
+    }
+
+    /// The title's label (useProjectTitleMenu's label): the active mode's
+    /// VIEW_MODES label, the scope's name, or the "Project" fallback.
+    fn mode_label(&self, tx: &ide_gpui::platform::i18n::TextCatalogs) -> String {
+        self.mode.label(tx)
+    }
 }
 
 impl Render for ProjectTree {
@@ -2182,6 +2492,12 @@ impl Render for ProjectTree {
         let typography = IslandsTheme::TYPOGRAPHY;
         let focused = self.focus_handle.contains_focused(window, cx);
         let root_loading = self.loading.contains(self.model.root());
+        let root_name = self
+            .model
+            .root()
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.model.root.to_string_lossy().into_owned());
 
         // Transient rows: a loading row under every expanded dir whose
         // listing is in flight, an error row under every dir whose listing
@@ -2229,7 +2545,20 @@ impl Render for ProjectTree {
                 )
                 .into_any_element()
         } else {
-            let filtered = self.speed.filter(&self.model.visible_rows());
+            // Filtered panes (HeaderActions.tsx isFilteredMode) render their
+            // own flat model: buildPathsModel over the pane's file feed, or
+            // the scratches listing. The tree model serves only the
+            // Project and Project Files panes.
+            let pane_rows: Vec<Row> = match &self.mode {
+                ViewMode::OpenFiles => paths_rows(self.model.root(), &root_name, &self.open_files),
+                ViewMode::ChangedFiles => paths_rows(self.model.root(), &root_name, &self.changed_files),
+                ViewMode::Scope(_) => paths_rows(self.model.root(), &root_name, &self.scope_files),
+                ViewMode::Scratches => self.scratch_rows.clone(),
+                ViewMode::Project | ViewMode::ProjectFiles | ViewMode::Unity | ViewMode::Unreal => {
+                    self.model.visible_rows()
+                }
+            };
+            let filtered = self.speed.filter(&pane_rows);
             if filtered.is_empty() && self.speed.is_active() {
                 // Every visible row lost the match: the honest state, no fake
                 // rows (the query chip still shows what was typed).
@@ -2654,5 +2983,60 @@ mod tests {
         let from = root.join("src/old.rs");
         let to = from.parent().unwrap().join("new.rs");
         assert_eq!(to, root.join("src/new.rs"));
+    }
+
+    #[test]
+    fn builtin_rows_filter_engine_panes_by_availability() {
+        // HeaderActions.tsx:31: no engine, only the five plain modes.
+        let plain = ViewMode::builtin_rows(false, false);
+        assert_eq!(
+            plain.iter().map(|(_, label)| *label).collect::<Vec<_>>(),
+            ["Project", "Project Files", "Open Files", "All Changed Files", "Scratches and Consoles"]
+        );
+        // Engine panes lead the menu when available.
+        let engines = ViewMode::builtin_rows(true, true);
+        assert!(matches!(engines[0], (ViewMode::Unity, _)));
+        assert!(matches!(engines[1], (ViewMode::Unreal, _)));
+        assert_eq!(engines.len(), plain.len() + 2);
+        assert_eq!(ViewMode::builtin_rows(true, false).len(), plain.len() + 1);
+    }
+
+    #[test]
+    fn filtered_modes_match_the_ts_set() {
+        // isFilteredMode (HeaderActions.tsx:7): open, changed, scope.
+        assert!(!ViewMode::Project.is_filtered());
+        assert!(!ViewMode::ProjectFiles.is_filtered());
+        assert!(ViewMode::OpenFiles.is_filtered());
+        assert!(ViewMode::ChangedFiles.is_filtered());
+        assert!(ViewMode::Scope("s".into()).is_filtered());
+    }
+
+    #[test]
+    fn mode_label_is_the_scope_name_or_mode_text() {
+        // useProjectTitleMenu's label: scope name, else mode label, else
+        // the "Project" fallback (an empty catalog returns the key).
+        let tx = ide_gpui::platform::i18n::TextCatalogs::for_tests();
+        assert_eq!(ViewMode::Scope("Tests".into()).label(&tx), "Tests");
+        assert_eq!(ViewMode::OpenFiles.label(&tx), "Open Files");
+        assert_eq!(ViewMode::Project.label(&tx), "Project");
+    }
+
+    #[test]
+    fn paths_rows_builds_ancestor_dirs_and_depths() {
+        // buildPathsModel (model.ts): root row, one row per ancestor dir,
+        // the files under them, depth by component count.
+        let root = PathBuf::from("/proj");
+        let rows = paths_rows(&root, "proj", &[root.join("src/a/x.rs"), root.join("src/b/y.rs"), root.join("z.rs")]);
+        assert_eq!(
+            rows[0],
+            Row { path: root.clone(), name: "proj".into(), is_dir: true, depth: 0, size: 0, mtime_ms: 0.0 }
+        );
+        let names: Vec<&str> = rows[1..].iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["src", "a", "b", "x.rs", "y.rs", "z.rs"]);
+        let src = rows.iter().find(|r| r.name == "src").unwrap();
+        assert_eq!(src.depth, 1);
+        let x = rows.iter().find(|r| r.name == "x.rs").unwrap();
+        assert_eq!(x.depth, 3);
+        assert!(x.path.ends_with("src/a/x.rs"));
     }
 }

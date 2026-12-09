@@ -347,6 +347,9 @@ fn diff_source_of(row: Option<&FileRow>) -> Option<DiffSource> {
 /// the editor like the tree's and find window's OpenFile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VcsToolWindowEvent {
+    /// The refresh cycle folded its rows in: the tree's All Changed Files
+    /// pane re-reads them (HeaderActions.tsx changedFiles feed).
+    RowsChanged,
     OpenFile(PathBuf),
     /// The row has a staged side (CommitView.tsx:278 openNode → openVcsDiff,
     /// the commit tool window opens the diff on Enter/double-click): the
@@ -838,6 +841,7 @@ impl VcsToolWindow {
                     _ => 0,
                 };
                 vcs.row_focus_handles = (0..rows).map(|_| cx.focus_handle()).collect();
+                cx.emit(VcsToolWindowEvent::RowsChanged);
                 cx.notify();
             });
         });
