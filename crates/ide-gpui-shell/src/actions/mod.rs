@@ -6363,6 +6363,10 @@ fn install_f1_registry(cx: &App) {
     // agents.sendToAgent (agents/index.ts:515): the @-reference pickup; no
     // agent-message surface exists in the shell to reference into.
     register(cx, hidden_spec_when("agents.sendToAgent", "Send to Agent", "projectOpen"));
+    // agents.copyAgentReference (agents/index.ts, controller.ts:1061-1066):
+    // the selection's path+lines reference for an agent; the same
+    // missing agent-message surface, the editor menu's row runs it.
+    register(cx, hidden_spec_when("agents.copyAgentReference", "Copy Agent Reference", "projectOpen"));
     // agents.taskSwitcher (taskActions.ts:379): the task-switcher overlay;
     // the port has no overlay chooser (only one agent task context).
     register(cx, hidden_spec("agents.taskSwitcher", "Task Switcher"));

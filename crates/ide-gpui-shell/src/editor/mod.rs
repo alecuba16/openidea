@@ -5738,6 +5738,7 @@ impl Render for EditorPane {
                     PaneState::Ready { doc, .. } => Some(doc.language.to_string()),
                     _ => None,
                 };
+                let menu_doc_path = self.path.clone();
                 pane.child(
                     div()
                         .flex_1()
@@ -5836,8 +5837,15 @@ impl Render for EditorPane {
                             let editor = menu_editor.clone();
                             let read_only = menu_read_only;
                             let doc_language = menu_doc_language;
+                            let doc_path = menu_doc_path.clone();
                             move |menu, window, cx| {
                                 let has_selection = editor.read_with(cx, |state, _| state.is_copyable());
+                                // The virtual arm (controller.ts:1141-1146): a
+                                // scratch buffer shows Copy Reference only, the
+                                // file-bound tail rows stay out. The port has no
+                                // virtual documents yet, so the file check is the
+                                // path's alone.
+                                let doc_is_file = doc_path.is_file();
                                 let focus = editor.read(cx).focus_handle(cx).clone();
                                 // All labels resolve up front: text_catalogs holds
                                 // an immutable cx borrow, the submenu builders take
@@ -5859,6 +5867,12 @@ impl Render for EditorPane {
                                     python_console_selection,
                                     debug_evaluate,
                                     reload_changed_classes,
+                                    send_to_agent,
+                                    split_right,
+                                    open_in,
+                                    git,
+                                    compare_with,
+                                    compare_with_clipboard,
                                 ) = {
                                     let tx = i18n::text_catalogs(cx);
                                     (
@@ -5878,6 +5892,12 @@ impl Render for EditorPane {
                                         tx.tx("Execute Selection in Python Console", &[]),
                                         tx.tx("Evaluate Expression…", &[]),
                                         tx.tx("Reload Changed Classes", &[]),
+                                        tx.tx("Send to Agent", &[]),
+                                        tx.tx("Split Right", &[]),
+                                        tx.tx("Open In", &[]),
+                                        tx.tx("Git", &[]),
+                                        tx.tx("Compare With…", &[]),
+                                        tx.tx("Compare with Clipboard", &[]),
                                     )
                                 };
                                 // controller.ts:1023-1071: Cut / Copy / Paste ride
@@ -5937,6 +5957,14 @@ impl Render for EditorPane {
                                             .item(PopupMenuItem::new(tx.tx("Copy Reference", &[])).on_click({
                                                 let run = run.clone();
                                                 move |_, _, cx| run(cx, "editor.copyReference")
+                                            }))
+                                            // Copy Agent Reference (controller.ts:1061-1066,
+                                            // agents.copyAgentReference): inert here, the
+                                            // registration has no shell arm (no agent
+                                            // message surface to reference into).
+                                            .item(PopupMenuItem::new(tx.tx("Copy Agent Reference", &[])).on_click({
+                                                let run = run.clone();
+                                                move |_, _, cx| run(cx, "agents.copyAgentReference")
                                             }));
                                         if has_selection {
                                             menu = menu.item(
@@ -6009,6 +6037,18 @@ impl Render for EditorPane {
                                             let run = run.clone();
                                             move |_, _, cx| run(cx, "navigate.superMethod")
                                         }))
+                                        // Related Symbol… / Test (controller.ts:1093-1094):
+                                        // registered inert (editor/mod.rs's wave-12 note,
+                                        // hidden_spec registrations), the host ops
+                                        // behind them are port gaps.
+                                        .item(PopupMenuItem::new(tx.tx("Related Symbol…", &[])).on_click({
+                                            let run = run.clone();
+                                            move |_, _, cx| run(cx, "navigate.relatedSymbol")
+                                        }))
+                                        .item(PopupMenuItem::new(tx.tx("Test", &[])).on_click({
+                                            let run = run.clone();
+                                            move |_, _, cx| run(cx, "navigate.gotoTest")
+                                        }))
                                         .separator()
                                         .item(PopupMenuItem::new(tx.tx("Call Hierarchy", &[])).on_click({
                                             let run = run.clone();
@@ -6041,11 +6081,22 @@ impl Render for EditorPane {
                                             let run = run.clone();
                                             move |_, _, cx| run(cx, "code.unfoldAll")
                                         }))
+                                        .item(PopupMenuItem::new(tx.tx("Collapse All", &[])).on_click({
+                                            let run = run.clone();
+                                            move |_, _, cx| run(cx, "code.foldAll")
+                                        }))
+                                        // Fold Selection / Remove Region (controller.ts:1109,
+                                        // code.foldSelection): the hidden spec keeps the
+                                        // preset chord resolvable, the row runs the same
+                                        // inert registration.
+                                        .separator()
                                         .item(
-                                            PopupMenuItem::new(tx.tx("Collapse All", &[])).on_click({
-                                                let run = run.clone();
-                                                move |_, _, cx| run(cx, "code.foldAll")
-                                            }),
+                                            PopupMenuItem::new(tx.tx("Fold Selection / Remove Region", &[])).on_click(
+                                                {
+                                                    let run = run.clone();
+                                                    move |_, _, cx| run(cx, "code.foldSelection")
+                                                },
+                                            ),
                                         )
                                     }
                                 })
@@ -6137,6 +6188,160 @@ impl Render for EditorPane {
                                         }))
                                     },
                                 )
+                                // Send to Agent (agents.send group, agents/index.ts:280-295,
+                                // order 80; controller.ts:1136's group slot): inert
+                                // registration, no agent-message surface to send into.
+                                .separator()
+                                .item(PopupMenuItem::new(send_to_agent).on_click({
+                                    let run = run.clone();
+                                    move |_, _, cx| run(cx, "agents.sendToAgent")
+                                }))
+                                // The non-virtual tail block (controller.ts:1147-1171):
+                                // every file-bound row a scratch buffer cannot offer.
+                                .when(doc_is_file, |menu| {
+                                    menu.separator()
+                                        // Split Right (controller.ts:2752-2756):
+                                        // the registered editor.splitRight, the
+                                        // splits surface runs it.
+                                        .item(PopupMenuItem::new(split_right).on_click({
+                                            let run = run.clone();
+                                            move |_, _, cx| run(cx, "editor.splitRight")
+                                        }))
+                                        // Open In (controller.ts:2844-2865): the
+                                        // reveal rows; Finder is macOS's
+                                        // fileManagerName, the platform string
+                                        // (fileManager.ts:34).
+                                        .submenu(open_in, window, cx, {
+                                            let path = doc_path.clone();
+                                            move |menu, _, cx| {
+                                                let tx = i18n::text_catalogs(cx);
+                                                menu.item(PopupMenuItem::new(tx.tx("Project View", &[])).on_click({
+                                                    let path = path.clone();
+                                                    move |_, _, _cx| {
+                                                        crate::actions::push(crate::actions::ShellAction::TabMenu(
+                                                            crate::actions::TabMenuAction::RevealInProjectView(
+                                                                path.clone(),
+                                                            ),
+                                                        ))
+                                                    }
+                                                }))
+                                                .item(PopupMenuItem::new(tx.tx("Finder", &[])).on_click({
+                                                    let path = path.clone();
+                                                    move |_, _, _cx| {
+                                                        crate::actions::push(crate::actions::ShellAction::TabMenu(
+                                                            crate::actions::TabMenuAction::RevealInFileManager(
+                                                                path.clone(),
+                                                            ),
+                                                        ))
+                                                    }
+                                                }))
+                                                .item(
+                                                    PopupMenuItem::new(tx.tx("Associated Application", &[])).on_click(
+                                                        {
+                                                            let path = path.clone();
+                                                            move |_, _, _cx| {
+                                                                crate::actions::push(
+                                                                crate::actions::ShellAction::TabMenu(
+                                                                    crate::actions::TabMenuAction::OpenInAssociatedApp(
+                                                                        path.clone(),
+                                                                    ),
+                                                                ),
+                                                            )
+                                                            }
+                                                        },
+                                                    ),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new(tx.tx("Terminal", &[])).on_click({
+                                                        let path = path.clone();
+                                                        move |_, _, _cx| {
+                                                            crate::actions::push(crate::actions::ShellAction::TabMenu(
+                                                                crate::actions::TabMenuAction::OpenInTerminal(
+                                                                    path.clone(),
+                                                                ),
+                                                            ))
+                                                        }
+                                                    }),
+                                                )
+                                            }
+                                        })
+                                        // Git (controller.ts:1153-1154, vcsMenuLabel +
+                                        // gitMenuItems): the tab menu's honest
+                                        // per-file slice, the rows the shell runs.
+                                        .submenu(git, window, cx, {
+                                            let path = doc_path.clone();
+                                            move |menu, _, cx| {
+                                                let tx = i18n::text_catalogs(cx);
+                                                menu.item(
+                                                    PopupMenuItem::new(tx.tx("Annotate with Git Blame", &[])).on_click(
+                                                        {
+                                                            let path = path.clone();
+                                                            move |_, _, _cx| {
+                                                                crate::actions::push(
+                                                                    crate::actions::ShellAction::TabMenu(
+                                                                        crate::actions::TabMenuAction::Git(
+                                                                            path.clone(),
+                                                                        ),
+                                                                    ),
+                                                                )
+                                                            }
+                                                        },
+                                                    ),
+                                                )
+                                                .item(PopupMenuItem::new(tx.tx("Compare with Branch…", &[])).on_click(
+                                                    {
+                                                        let path = path.clone();
+                                                        move |_, _, _cx| {
+                                                            crate::actions::push(crate::actions::ShellAction::TabMenu(
+                                                                crate::actions::TabMenuAction::GitCompareWithBranch(
+                                                                    path.clone(),
+                                                                ),
+                                                            ))
+                                                        }
+                                                    },
+                                                ))
+                                                .item(PopupMenuItem::new(tx.tx("Branches…", &[])).on_click({
+                                                    let path = path.clone();
+                                                    move |_, _, _cx| {
+                                                        crate::actions::push(crate::actions::ShellAction::TabMenu(
+                                                            crate::actions::TabMenuAction::GitBranches(path.clone()),
+                                                        ))
+                                                    }
+                                                }))
+                                                .item(
+                                                    PopupMenuItem::new(tx.tx("Show History", &[])).on_click({
+                                                        let path = path.clone();
+                                                        move |_, _, _cx| {
+                                                            crate::actions::push(crate::actions::ShellAction::TabMenu(
+                                                                crate::actions::TabMenuAction::Git(path.clone()),
+                                                            ))
+                                                        }
+                                                    }),
+                                                )
+                                            }
+                                        })
+                                        // Compare With… / Compare with Clipboard
+                                        // (controller.ts:1161-1167): the
+                                        // registered diff actions, the tree
+                                        // selection rides the doc path.
+                                        .separator()
+                                        .item(PopupMenuItem::new(compare_with).on_click({
+                                            let path = doc_path.clone();
+                                            move |_, _, _cx| {
+                                                crate::actions::push(crate::actions::ShellAction::TabMenu(
+                                                    crate::actions::TabMenuAction::CompareWith(path.clone()),
+                                                ))
+                                            }
+                                        }))
+                                        .item(PopupMenuItem::new(compare_with_clipboard).on_click({
+                                            let path = doc_path.clone();
+                                            move |_, _, _cx| {
+                                                crate::actions::push(crate::actions::ShellAction::TabMenu(
+                                                    crate::actions::TabMenuAction::CompareWithClipboard(path.clone()),
+                                                ))
+                                            }
+                                        }))
+                                })
                             }
                         }),
                 )
