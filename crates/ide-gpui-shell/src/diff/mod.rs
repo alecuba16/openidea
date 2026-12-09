@@ -1311,7 +1311,7 @@ impl DiffView {
     }
 
     /// The stage button of one row's hunk, the reference's hunk gutter
-    /// action (HunkPopup.tsx "Stage hunk", stagingRange.ts), one click one
+    /// action (DiffEditor.tsx "Stage Change (git add hunk)", stagingRange.ts), one click one
     /// hunk via vcs_stage_hunks.
     fn stage_button(&self, hunk: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
@@ -1334,7 +1334,7 @@ impl DiffView {
                 ))
             })
             .child(
-                Label::new(tx(cx, "Stage hunk", &[]))
+                Label::new(tx(cx, "Stage Change (git add hunk)", &[]))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_tiny))
                     .text_color(theme.ink_muted()),
@@ -1342,7 +1342,7 @@ impl DiffView {
     }
 
     /// The staged side's counterpart (HunkPopup.tsx's minus button,
-    /// "Unstage hunk" title): one click one hunk via unstage_hunk.
+    /// "Unstage Change" title (DiffEditor.tsx:996): one click one hunk via unstage_hunk.
     fn unstage_button(&self, hunk: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -1364,7 +1364,7 @@ impl DiffView {
                 ))
             })
             .child(
-                Label::new(tx(cx, "Unstage hunk", &[]))
+                Label::new(tx(cx, "Unstage Change", &[]))
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_tiny))
                     .text_color(theme.ink_muted()),
@@ -2011,8 +2011,8 @@ impl Render for DiffView {
             // The layout toggles, the reference toolbar's two pressed-state
             // buttons "Side-by-side Viewer" / "Unified Viewer"
             // (DiffEditor.tsx:1946-1962).
-            .child(mode_button("Side-by-side", DiffMode::Split, self.mode, theme.clone(), typography, cx))
-            .child(mode_button("Unified", DiffMode::Unified, self.mode, theme.clone(), typography, cx))
+            .child(mode_button("Side-by-side Viewer", DiffMode::Split, self.mode, theme.clone(), typography, cx))
+            .child(mode_button("Unified Viewer", DiffMode::Unified, self.mode, theme.clone(), typography, cx))
             // Swap Sides, the reference toolbar's swap action
             // (diff.swapSides, DiffEditor.tsx:1730-1734).
             .child(

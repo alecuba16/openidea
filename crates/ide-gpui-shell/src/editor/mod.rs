@@ -25,6 +25,7 @@ pub mod merge;
 pub mod merge_toolbar;
 pub mod motions;
 pub mod multi_cursor;
+pub mod quick_definition;
 pub mod rainbow;
 pub mod refactor_dialogs;
 pub mod save_all;
@@ -678,6 +679,11 @@ pub enum EditorPaneEvent {
     DefinitionChooserRequested {
         targets: Vec<goto_definition::GotoTarget>,
     },
+    /// code.quickDefinition: the shell opens the Quick Definition popup
+    /// with the sliced targets (hover.ts quickDefinition).
+    QuickDefinitionPopupRequested {
+        targets: Vec<quick_definition::QuickDefinitionTarget>,
+    },
     /// editor.highlightingLevel: the shell opens the PopupHector overlay
     /// with the pane's current level.
     HighlightingLevelMenuRequested,
@@ -885,6 +891,8 @@ pub struct EditorPane {
     _save: Option<Task<()>>,
     /// Same for the in-flight lsp_goto.
     _goto: Option<Task<()>>,
+    /// Same for the quick-definition file reads (fs_read_texts).
+    _quick_definition_read: Option<Task<()>>,
     /// Same for the diagnostics drain task.
     _diagnostics: Option<Task<()>>,
     /// Same for the semantic lspRefresh drain task.
@@ -1327,6 +1335,7 @@ impl EditorPane {
             _load: Some(load),
             _save: None,
             _goto: None,
+            _quick_definition_read: None,
             _diagnostics: Some(diagnostics),
             _events: Some(events),
             _semantic_events: Some(semantic_events),
@@ -5336,6 +5345,88 @@ impl EditorPane {
                         col: target.col,
                     });
                 }
+            });
+        });
+        self._goto = Some(goto);
+    }
+
+    /// code.quickDefinition / code.quickTypeDefinition (hover.ts
+    /// quickDefinition): the goto ask, then each target file's text read
+    /// and sliced into QuickDefinitionTargets, and the popup event to the
+    /// shell. Zero targets stay quiet, same as quickDefinition's hint-less
+    /// sibling in navigation.ts.
+    pub fn request_quick_definition(
+        &mut self,
+        kind: ide_lsp::types::GotoKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ctx = match &self.state {
+            PaneState::Ready { doc, .. } => Some((doc.id, self.cursor)),
+            _ => None,
+        };
+        let Some((doc_id, cursor)) = ctx else { return };
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let goto = cx.spawn_in(window, async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::lsp::lsp_goto(
+                        &host,
+                        WindowRegistry::MAIN,
+                        doc_id,
+                        ide_core::text::Pos::new(cursor.line, cursor.character),
+                        kind,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
+            let _ = this.update_in(cx, move |pane, _window, cx| {
+                let Ok(locations) = result else { return };
+                let targets = goto_definition::choose_targets(locations, &pane.path);
+                if targets.is_empty() {
+                    return;
+                }
+                // hover.ts definitionTarget: one file read per target,
+                // sliced by quick_definition_span. The host runtime owns
+                // the reads (fs ops run through it, like every pane ask).
+                let paths: Vec<std::path::PathBuf> = targets.iter().map(|t| t.path.clone()).collect();
+                let host = pane.host.clone();
+                let read = pane
+                    .runtime
+                    .clone()
+                    .spawn(async move { ide_host::ops::fs::fs_read_texts(&host, WindowRegistry::MAIN, paths).await });
+                pane._quick_definition_read = Some(cx.spawn_in(_window, async move |this, cx| {
+                    let texts = read.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
+                    let _ = this.update_in(cx, move |pane, _window, cx| {
+                        let Ok(texts) = texts else { return };
+                        let mut quick = Vec::new();
+                        for (target, text) in targets.iter().zip(texts.into_iter()) {
+                            let Some(text) = text else { continue };
+                            let lines: Vec<&str> = text.split('\n').collect();
+                            let (first, last) =
+                                quick_definition::quick_definition_span(target.line, lines.len() as u32);
+                            let line_text = lines.get(target.line as usize).copied().unwrap_or("");
+                            let slice = lines
+                                .get(first as usize..=(last as usize))
+                                .map(|slice| slice.join("\n"))
+                                .unwrap_or_default();
+                            quick.push(quick_definition::QuickDefinitionTarget {
+                                path: target.path.clone(),
+                                line: target.line,
+                                col: target.col,
+                                text: slice,
+                                name: quick_definition::quick_definition_name(line_text, target.col, &target.path),
+                            });
+                        }
+                        // Unreadable files drop out, hover.ts's null filter.
+                        if !quick.is_empty() {
+                            cx.emit(EditorPaneEvent::QuickDefinitionPopupRequested { targets: quick });
+                        }
+                        pane._quick_definition_read = None;
+                    });
+                }));
             });
         });
         self._goto = Some(goto);

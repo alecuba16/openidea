@@ -53,6 +53,7 @@ use ide_gpui_shell::editor::doc_history::{DocHistory, DocViewEvent, DocViewOverl
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
 use ide_gpui_shell::editor::highlighting_level::{HighlightingLevelMenu, HighlightingLevelMenuEvent};
+use ide_gpui_shell::editor::quick_definition::{QuickDefinitionEvent, QuickDefinitionPopup};
 use ide_gpui_shell::editor::refactor_dialogs::{
     ChangeSignatureDialog, ExtractInterfaceDialog, ExtractRefactorDialog, HierarchyRefactorDialog, JavaMoveDialog,
     PythonMoveDialog, RefactorDialog, RefactorDialogKind, RefactorEvent, RefactorId, RefactorThisEvent,
@@ -147,6 +148,9 @@ struct Shell {
     /// The definitions chooser, cmd+b with several targets (navigation.ts's
     /// chooser popup); overlay like goto_dialog so it renders above all.
     definition_chooser: Option<Entity<DefinitionChooser>>,
+    /// The Quick Definition popup, Alt+Space (hover.ts quickDefinition);
+    /// overlay like definition_chooser so it renders above all.
+    quick_definition: Option<Entity<QuickDefinitionPopup>>,
     /// The highlighting-level chooser, cmd+alt+shift+h (PopupHector);
     /// overlay like definition_chooser so it renders above all.
     highlighting_level_menu: Option<Entity<HighlightingLevelMenu>>,
@@ -3337,6 +3341,10 @@ impl Shell {
             EditorPaneEvent::DefinitionChooserRequested { targets } => {
                 shell.open_definition_chooser(targets.clone(), window, cx);
             }
+            // code.quickDefinition: the popup overlay with the sliced targets.
+            EditorPaneEvent::QuickDefinitionPopupRequested { targets } => {
+                shell.open_quick_definition_popup(targets.clone(), window, cx);
+            }
             // editor.highlightingLevel: the PopupHector overlay with the
             // pane's current level.
             EditorPaneEvent::HighlightingLevelMenuRequested => {
@@ -3696,6 +3704,44 @@ impl Shell {
         .detach();
         chooser.update(cx, |chooser, cx| chooser.focus(window, cx));
         self.definition_chooser = Some(chooser);
+        cx.notify();
+    }
+
+    /// Alt+Space: the Quick Definition popup over the sliced targets.
+    /// OpenCurrent navigates like the single-target goto path, both
+    /// variants close and refocus the editor.
+    fn open_quick_definition_popup(
+        &mut self,
+        targets: Vec<ide_gpui_shell::editor::quick_definition::QuickDefinitionTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if targets.is_empty() {
+            return;
+        }
+        let popup = cx.new(|cx| QuickDefinitionPopup::new(targets, window, cx));
+        cx.subscribe_in(&popup, window, |shell, popup, event: &QuickDefinitionEvent, window, cx| match event {
+            QuickDefinitionEvent::OpenCurrent => {
+                let target = popup.read(cx).current().clone();
+                shell.nav_history.record(ide_gpui_shell::navigation::CaretLocation {
+                    path: target.path.clone(),
+                    line: target.line,
+                    col: target.col,
+                });
+                shell.open_editor_at(target.path, target.line, target.col, window, cx);
+                shell.quick_definition = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            QuickDefinitionEvent::Closed => {
+                shell.quick_definition = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        popup.update(cx, |popup, cx| popup.focus(window, cx));
+        self.quick_definition = Some(popup);
         cx.notify();
     }
 
@@ -17548,6 +17594,7 @@ impl Shell {
             "gotoLine" => self.goto_dialog.is_some(),
             "refactorDialog" => self.refactor_dialog.is_some(),
             "definitionChooser" => self.definition_chooser.is_some(),
+            "quickDefinition" => self.quick_definition.is_some(),
             "highlightingLevelMenu" => self.highlighting_level_menu.is_some(),
             "settings" => self.settings_window.is_some(),
             "settingsDialog" => self.settings_dialog.is_some(),
@@ -22093,6 +22140,11 @@ impl Shell {
                     pane.update(cx, |pane, cx| pane.request_goto_kind(kind, window, cx));
                 }
             }
+            A::RequestQuickDefinition(kind) => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.request_quick_definition(kind, window, cx));
+                }
+            }
             A::RequestSourceDefinition => {
                 if let Some(pane) = self.ready_editor() {
                     pane.update(cx, |pane, cx| pane.request_source_definition(window, cx));
@@ -23937,6 +23989,12 @@ impl Render for Shell {
                         cx.stop_propagation();
                         return;
                     }
+                    if shell.quick_definition.is_some() {
+                        shell.quick_definition = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     if shell.goto_dialog.is_some() {
                         shell.goto_dialog = None;
                         shell.focus_editor_after_overlay(window, cx);
@@ -24254,6 +24312,9 @@ impl Render for Shell {
                 self.definition_chooser
                     .clone()
                     .map(|chooser| div().absolute().top_0().left_0().size_full().child(chooser)),
+            )
+            .children(
+                self.quick_definition.clone().map(|popup| div().absolute().top_0().left_0().size_full().child(popup)),
             )
             .children(
                 self.hierarchy_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
@@ -25117,7 +25178,7 @@ fn main() {
             hierarchy_window: None,
             documentation_window: None,
             database_output_window: None,
-                        definition_chooser: None,
+                        definition_chooser: None, quick_definition: None,
                         highlighting_level_menu: None,
                         settings_window: None,
                         settings_dialog: None,
@@ -26102,6 +26163,7 @@ mod tests {
             documentation_window: None,
             database_output_window: None,
             definition_chooser: None,
+            quick_definition: None,
             highlighting_level_menu: None,
             settings_window: None,
             settings_dialog: None,
