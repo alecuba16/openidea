@@ -1941,7 +1941,6 @@ fn install_dotnet(cx: &App) {
     for (id, title) in [
         ("dotnet.solution.addProject", "Add Existing Project to Solution"),
         ("dotnet.solution.removeProject", "Remove Project from Solution"),
-        ("dotnet.project.editFile", "Edit Project File"),
         ("dotnet.project.addReference", "Add Project Reference"),
         ("dotnet.project.removeReference", "Remove Project Reference"),
         ("dotnet.select", "Select .NET Project"),
@@ -1953,6 +1952,19 @@ fn install_dotnet(cx: &App) {
     ] {
         register(cx, hidden_spec(id, title));
     }
+    // dotnet.project.editFile (dotnet/index.ts:132): the TS row is hidden
+    // and opens the arg's project file in the editor. The port has no arg
+    // plumbing, so the drain resolves the target itself (the tree's or the
+    // editor's .NET project file, run_dotnet_action's editFile arm) and
+    // opens it; the row stays hidden like its TS registration.
+    let edit_file_id = "dotnet.project.editFile";
+    register(
+        cx,
+        ActionSpec {
+            run: Some(Box::new(move |_| push(ShellAction::BuildToolAction { id: edit_file_id.to_string() }))),
+            ..hidden_spec("dotnet.project.editFile", "Edit Project File")
+        },
+    );
     register(
         cx,
         spec(

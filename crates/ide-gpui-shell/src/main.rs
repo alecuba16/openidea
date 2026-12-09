@@ -5609,19 +5609,40 @@ impl Shell {
     }
 
     /// The dotnet.* family's arms (dotnet/index.ts:60-282): build /
-    /// restore / clean / format stream into the Build pane over the
-    /// host's dotnet ops (the arg plumbing from the menu rows has no
-    /// port yet, so the target is the editor's file when it is a .NET
-    /// project/solution); the rest name their gap honestly.
+    /// restore / clean / format / publish stream into the Build pane over
+    /// the host's dotnet ops (the arg plumbing from the menu rows has no
+    /// port yet, so the target is the editor's or the tree's .NET
+    /// project/solution); tests resolve through run_dotnet_resolve and run
+    /// in the Run pane; editFile opens the editor; the rest name their
+    /// gap honestly.
     fn run_dotnet_action(&mut self, arm: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let dotnet_target = self.ready_editor().and_then(|pane| {
+        // contextTarget (store.ts:70): an explicit arg, else the Project
+        // view's selected `.csproj`/`.sln` (contextDotnetTarget's first
+        // picked row, target.ts:36), else the active editor's file.
+        let dotnet_target = if let Some(pane) = self.ready_editor() {
             let path = pane.read(cx).path().to_path_buf();
             let lower = path.to_string_lossy().to_ascii_lowercase();
-            let ok = lower.ends_with(".csproj")
+            (lower.ends_with(".csproj")
                 || lower.ends_with(".fsproj")
                 || lower.ends_with(".vbproj")
-                || lower.ends_with(".sln");
-            ok.then(|| path.to_string_lossy().to_string())
+                || lower.ends_with(".sln"))
+            .then(|| path.to_path_buf())
+        } else {
+            None
+        };
+        let dotnet_target = dotnet_target.or_else(|| {
+            if let ShellState::Ready { tree, .. } = &self.state {
+                let path = tree.read(cx).selected()?.to_path_buf();
+                let lower = path.to_string_lossy().to_ascii_lowercase();
+                (lower.ends_with(".csproj")
+                    || lower.ends_with(".fsproj")
+                    || lower.ends_with(".vbproj")
+                    || lower.ends_with(".sln")
+                    || lower.ends_with(".slnx"))
+                .then(|| path)
+            } else {
+                None
+            }
         });
         match arm {
             "build" | "restore" | "clean" => {
@@ -5629,6 +5650,7 @@ impl Shell {
                     self.build_tool_notice("dotnet: no .NET project or solution in focus", window, cx);
                     return;
                 };
+                let file = file.to_string_lossy().to_string();
                 let command = match arm {
                     "build" => ide_build::compile::DotnetCommand::Build,
                     "restore" => ide_build::compile::DotnetCommand::Restore,
@@ -5646,6 +5668,7 @@ impl Shell {
                     self.build_tool_notice("dotnet: no .NET project or solution in focus", window, cx);
                     return;
                 };
+                let file = file.to_string_lossy().to_string();
                 if let ShellState::Ready { build, .. } = &self.state {
                     self.bottom_window = Some(BottomWindow::Build);
                     cx.notify();
@@ -5662,6 +5685,7 @@ impl Shell {
                     self.build_tool_notice("dotnet: no .NET project or solution in focus", window, cx);
                     return;
                 };
+                let file = file.to_string_lossy().to_string();
                 if let ShellState::Ready { build, .. } = &self.state {
                     self.bottom_window = Some(BottomWindow::Build);
                     cx.notify();
@@ -5669,18 +5693,140 @@ impl Shell {
                     build.update(cx, |pane, cx| pane.start_dotnet_publish(file, cx));
                 }
             }
-            // dotnet.reload/cancel/audit/packages/checkUpdates/
-            // discover/test/installTrx: the NuGet window model and the
-            // test discovery have no shell surface yet, the notice names
-            // the op.
-            "reload" => self.build_tool_notice("dotnet.reload", window, cx),
-            "cancel" => self.build_tool_notice("dotnet.cancel", window, cx),
+            // dotnet.reload (store.ts:152 reloadDotnet): the .NET
+            // workspace rescan behind the NuGet model. The port has no
+            // dotnet workspace model to refill (the NuGet pane stays on
+            // its empty state), so the honest live counterpart is the
+            // run store's config re-detection: reload_unit_tests' call
+            // already drives the configs the panes read.
+            "reload" => self.load_unit_tests(self.unit_tests_window.clone(), cx),
+            // dotnet.cancel (store.ts:148 cancelDotnet aborts the store's
+            // in-flight dotnet run): the port's only in-flight dotnet
+            // work is the Build pane's streamed plan (build_dotnet_
+            // command/format/publish all take a RequestId), so Cancel
+            // stops it, exactly what the pane's own Cancel row does.
+            "cancel" => {
+                if let ShellState::Ready { build, .. } = &self.state {
+                    build.update(cx, |pane, cx| pane.stop_build(cx));
+                }
+            }
+            // dotnet.discover (index.ts:292, unitTests.ts:87 discover):
+            // the test projects' discovery. The host has no
+            // runDotnetDiscoverTests op, but the detected configs carry
+            // the same whole-project rows (detect/dotnet.rs:108), so the
+            // Unit Tests pane's reload is the live equivalent.
+            "discover" => {
+                self.ensure_bottom_pane(BottomWindow::UnitTests, window, cx);
+                let Some(pane) = self.unit_tests_window.clone() else { return };
+                pane.update(cx, |pane, cx| pane.set_loading(cx));
+                self.load_unit_tests(Some(pane), cx);
+            }
+            // dotnet.test (index.ts:299, store.ts:380 runTests): the
+            // focused .NET project's whole test run. The config mirrors
+            // runTests' shape (kind dotnet-test, the project param, the
+            // msbuild-resolved command args), resolved on the host
+            // through run_dotnet_resolve and started in the Run pane.
+            "test" => {
+                let Some(file) = dotnet_target.filter(|p| {
+                    let lower = p.to_string_lossy().to_ascii_lowercase();
+                    lower.ends_with(".csproj") || lower.ends_with(".fsproj") || lower.ends_with(".vbproj")
+                }) else {
+                    self.build_tool_notice("dotnet: no .NET project or solution in focus", window, cx);
+                    return;
+                };
+                let Ok(project) = ide_gpui::platform::ipc::host(cx).project(WindowRegistry::MAIN) else { return };
+                let Some(rel) = file.strip_prefix(&project.root).ok() else { return };
+                let rel = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+                let mut config = ide_run::RunConfig {
+                    id: format!("dotnet:{rel}:tests"),
+                    name: format!("dotnet test ({rel})"),
+                    kind: "dotnet-test".into(),
+                    command: "dotnet".into(),
+                    args: vec!["test".into(), rel.clone()],
+                    cwd: file.parent().map(|p| p.to_path_buf().into()),
+                    env: BTreeMap::new(),
+                    detected: true,
+                    is_test: true,
+                    debug_adapter: Some("netcoredbg".into()),
+                    allow_parallel: false,
+                    extras: Default::default(),
+                };
+                config.extras.params.insert("project".into(), rel);
+                let host = ide_gpui::platform::ipc::host(cx);
+                let Some(run) =
+                    (if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None })
+                else {
+                    return;
+                };
+                self.show_bottom_window(BottomWindow::Run, window, cx);
+                cx.spawn_in(window, async move |this, cx| {
+                    let inner = host.clone();
+                    let resolved = host
+                        .runtime
+                        .spawn(async move {
+                            ide_host::ops::run::run_dotnet_resolve(&inner, WindowRegistry::MAIN, config, false).await
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+                    let _ = this.update_in(cx, |shell, window, cx| match resolved {
+                        Ok(config) => run.update(cx, |run, cx| run.run_temporary(config, window, cx)),
+                        Err(e) => {
+                            ide_gpui_shell::notifications::notify(
+                                NotificationLevel::Error,
+                                &ide_gpui::platform::i18n::text_catalogs(cx).tx("Run .NET Tests", &[]),
+                                Some(e.to_string()),
+                            );
+                            shell.refresh_notifications(cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            // dotnet.project.editFile (index.ts:132, TS run opens the arg
+            // project in the editor): the port has no arg plumbing, so
+            // the target is the same contextTarget resolution as build,
+            // and only a .NET project file opens (the TS row's menu arg
+            // is always one).
+            "project.editFile" => {
+                let Some(file) = dotnet_target.filter(|p| {
+                    let lower = p.to_string_lossy().to_ascii_lowercase();
+                    lower.ends_with(".csproj") || lower.ends_with(".fsproj") || lower.ends_with(".vbproj")
+                }) else {
+                    return;
+                };
+                self.open_editor(file, window, cx);
+            }
+            // dotnet.installTrx (store.ts:411 installTrx ->
+            // changePackage("Microsoft.Testing.Extensions.TrxReport", "")):
+            // `dotnet add package` of the TRX reporter on the focused
+            // project, a transient RunConfig in the Run pane (the BL35
+            // package-action pattern). The TS restores first to read
+            // the platform version (store.ts:305-315); the port has no
+            // NuGet package model, so the add runs without the restore.
+            "installTrx" => {
+                let Some(file) = dotnet_target.filter(|p| {
+                    let lower = p.to_string_lossy().to_ascii_lowercase();
+                    lower.ends_with(".csproj") || lower.ends_with(".fsproj") || lower.ends_with(".vbproj")
+                }) else {
+                    self.build_tool_notice("dotnet: no .NET project or solution in focus", window, cx);
+                    return;
+                };
+                let config = ide_gpui_shell::package_actions::dotnet_add_package_config(
+                    &file,
+                    "Microsoft.Testing.Extensions.TrxReport",
+                    None,
+                );
+                let Some(run) =
+                    (if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None })
+                else {
+                    return;
+                };
+                self.show_bottom_window(BottomWindow::Run, window, cx);
+                run.update(cx, |run, cx| run.run_temporary(config, window, cx));
+            }
             "audit" => self.build_tool_notice("dotnet.audit", window, cx),
             "packages" => self.build_tool_notice("dotnet.packages", window, cx),
             "checkUpdates" => self.build_tool_notice("dotnet.checkUpdates", window, cx),
-            "discover" => self.build_tool_notice("dotnet.discover", window, cx),
-            "test" => self.build_tool_notice("dotnet.test", window, cx),
-            "installTrx" => self.build_tool_notice("dotnet.installTrx", window, cx),
             _ => {}
         }
     }

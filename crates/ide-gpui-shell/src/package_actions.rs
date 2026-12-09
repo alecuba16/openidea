@@ -38,6 +38,31 @@ pub fn npm_install_config(dir: &Path, pm: &str) -> RunConfig {
     }
 }
 
+/// `dotnet add package` (dotnet/store.ts:317 changePackage's add arm):
+/// `dotnet add <file> package <id> [--version v]` on the project file,
+/// TS installTrx's TrxReport add (store.ts:411).
+pub fn dotnet_add_package_config(file: &Path, id: &str, version: Option<&str>) -> RunConfig {
+    let mut args = vec!["add".to_owned(), file.to_string_lossy().into_owned(), "package".to_owned(), id.to_owned()];
+    if let Some(version) = version.filter(|v| !v.is_empty()) {
+        args.push("--version".to_owned());
+        args.push(version.to_owned());
+    }
+    RunConfig {
+        id: format!("dotnet:{}:package:{id}", file.display()),
+        name: format!("dotnet add package {id}"),
+        kind: "dotnet".into(),
+        command: "dotnet".into(),
+        args,
+        cwd: file.parent().map(|p| p.to_path_buf().into()),
+        env: BTreeMap::new(),
+        detected: true,
+        is_test: false,
+        debug_adapter: None,
+        allow_parallel: false,
+        extras: Default::default(),
+    }
+}
+
 /// `goModuleCommand` (goActions.ts:22): `go mod tidy|download` for a
 /// `go.mod`, `go work sync|use` for a `go.work`. `use` takes the
 /// module directory after `--` (goActions.ts:27).
@@ -350,6 +375,28 @@ mod tests {
             allow_parallel: false,
             extras: Default::default(),
         }
+    }
+
+    #[test]
+    fn dotnet_add_package_config_carries_the_add_args() {
+        // store.ts:317 changePackage's add arm: `dotnet add <file> package id`.
+        let config =
+            dotnet_add_package_config(Path::new("/p/Tests.csproj"), "Microsoft.Testing.Extensions.TrxReport", None);
+        assert_eq!(config.command, "dotnet");
+        assert_eq!(
+            config.args,
+            vec![
+                "add".to_string(),
+                "/p/Tests.csproj".to_string(),
+                "package".to_string(),
+                "Microsoft.Testing.Extensions.TrxReport".to_string()
+            ]
+        );
+        assert_eq!(config.cwd.as_deref(), Some(Path::new("/p")));
+        // A version appends --version v (changePackage's pinned add).
+        let pinned = dotnet_add_package_config(Path::new("/p/T.csproj"), "Serilog", Some("4.0.0"));
+        assert_eq!(pinned.args.last().unwrap(), "4.0.0");
+        assert!(pinned.args.contains(&"--version".to_string()));
     }
 
     #[test]

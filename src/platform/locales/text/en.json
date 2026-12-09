@@ -315,6 +315,7 @@
   "No methods to override": "No methods to override",
   "Task Actions": "Task Actions",
   "Edit Task": "Edit Task",
+  "Edit Project File": "Edit Project File",
   "Run Maven Goal": "Run Maven Goal",
   "Run Gradle Task": "Run Gradle Task",
   "Maven project (working directory)": "Maven project (working directory)",
