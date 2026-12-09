@@ -19,6 +19,7 @@ use ide_gpui::platform::window::WindowRegistry;
 use ide_vfs::{EntryKind, FileEntry};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The tree's listing: the fs_read_dir op, the same command the TS
 /// project-tree uses (project-tree/fs.ts:31, store.ts:776). VERIFY-1 ruling:
@@ -71,6 +72,10 @@ const EXPAND_ALL_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width=
 /// lucide chevrons-up-up: Collapse All (collapse-all).
 const COLLAPSE_ALL_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 20-5-5-5 5"/><path d="m17 4-5 5-5-5"/></svg>"#;
 
+/// lucide library: the External Libraries section node (index.ts icon
+/// "library"), like every tree glyph embedded as SVG data.
+const LIBRARY_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></svg>"#;
+
 /// A dir row is a directory entry, a symlink to one counts too (`folderKind.ts`).
 pub fn is_dir_entry(entry: &FileEntry) -> bool {
     match entry.kind {
@@ -91,12 +96,26 @@ pub struct Row {
 
 /// Pure tree model: cached listings, expanded set, visible-row math. Window-free
 /// so ordering and keyboard logic test without a GPUI context.
+///
+/// Marker path of the External Libraries section (librariesRoot's
+/// `externalLibraries` id, index.ts:192; pseudo-path so it never collides
+/// with a real file).
+pub const LIBRARIES_SECTION: &str = "/!externalLibraries";
+
+/// The section's pseudo-path for one group.
+fn library_group_path(index: usize) -> PathBuf {
+    PathBuf::from(format!("{LIBRARIES_SECTION}/{index}"))
+}
+
 #[derive(Debug, Default)]
 pub struct TreeModel {
     root: PathBuf,
     expanded: HashSet<PathBuf>,
     /// Children per dir already listed; `None`-less: absent key = not loaded yet.
     children: HashMap<PathBuf, Vec<FileEntry>>,
+    /// External Libraries (libraries/index.ts): the shown groups; when
+    /// non-empty the rows gain the section below the project root.
+    libraries: crate::libraries::LibraryState,
 }
 
 impl TreeModel {
@@ -148,6 +167,12 @@ impl TreeModel {
         self.expanded.clear();
     }
 
+    /// Whether `path` belongs to the External Libraries section (a group
+    /// pseudo-path or one of its roots / entries).
+    pub fn in_libraries(&self, path: &Path) -> bool {
+        path.starts_with(LIBRARIES_SECTION)
+    }
+
     /// revealPath's expandParents (selectIn.ts / actions.ts): every ancestor
     /// of `path` below the root, deepest last, so the walk can expand them
     /// down to the row itself.
@@ -196,7 +221,72 @@ impl TreeModel {
             }
         }
         walk(self, &self.root, 1, &mut rows);
+        self.push_library_rows(&mut rows);
         rows
+    }
+
+    /// The External Libraries rows below the project rows (index.ts:189
+    /// librariesRoot: the section node, its groups, each group's roots).
+    /// Group and root paths come back out later by index / prefix.
+    fn push_library_rows(&self, rows: &mut Vec<Row>) {
+        if self.libraries.is_empty() {
+            return;
+        }
+        rows.push(Row {
+            path: PathBuf::from(LIBRARIES_SECTION),
+            name: "External Libraries".to_string(),
+            is_dir: true,
+            depth: 0,
+        });
+        if !self.expanded.contains(Path::new(LIBRARIES_SECTION)) {
+            return;
+        }
+        for (index, group) in crate::libraries::sorted_groups(self.libraries.groups()).iter().enumerate() {
+            let group_path = library_group_path(index);
+            rows.push(Row {
+                path: group_path.clone(),
+                name: crate::libraries::LibraryState::group_label(group),
+                is_dir: true,
+                depth: 1,
+            });
+            if !self.expanded.contains(&group_path) {
+                continue;
+            }
+            for root in &group.roots {
+                rows.push(Row {
+                    path: root.path.as_ref().to_path_buf(),
+                    name: root.name.clone(),
+                    is_dir: true,
+                    depth: 2,
+                });
+                if self.expanded.contains(root.path.as_ref()) {
+                    self.walk_library_children(root.path.as_ref(), 3, rows);
+                }
+            }
+        }
+    }
+
+    /// A library root's listed children (the same children cache the
+    /// project rows use; archive roots list through the vfs's
+    /// `<archive>!/<entry>` paths).
+    fn walk_library_children(&self, dir: &Path, depth: usize, rows: &mut Vec<Row>) {
+        let Some(entries) = self.children.get(dir) else { return };
+        for entry in entries {
+            let is_dir = is_dir_entry(entry);
+            rows.push(Row { path: entry.path.as_ref().to_path_buf(), name: entry.name.clone(), is_dir, depth });
+            if is_dir && self.expanded.contains(entry.path.as_ref()) {
+                self.walk_library_children(entry.path.as_ref(), depth + 1, rows);
+            }
+        }
+    }
+
+    /// The library state, for the pane's refresh folding.
+    pub fn libraries_mut(&mut self) -> &mut crate::libraries::LibraryState {
+        &mut self.libraries
+    }
+
+    pub fn libraries(&self) -> &crate::libraries::LibraryState {
+        &self.libraries
     }
 
     fn index_of(&self, rows: &[Row], path: &Path) -> Option<usize> {
@@ -398,6 +488,17 @@ pub struct ProjectTree {
     pending_text: String,
     /// The view options the header's ⋮ menu toggles (store.ts options).
     pub options: TreeOptions,
+    /// The libraries refresh subscriptions (libraries/index.ts activate).
+    _libs_fs: Option<ipc::Subscription>,
+    _libs_roots: Option<ipc::Subscription>,
+    /// The refresh wake task: debounce + refresh.
+    _libs_wake: Option<gpui_kit::gpui::Task<()>>,
+    /// The refresh sequence (index.ts `seq`); stale callbacks drop.
+    libs_seq: u64,
+    /// The in-flight refresh's request id, for cancel_request.
+    libs_request: Option<ide_core::RequestId>,
+    /// The refresh drain task folding batches and the final result.
+    libs_drain: Option<gpui_kit::gpui::Task<()>>,
 }
 
 /// One in-flight file op the tree collects input for.
@@ -521,6 +622,12 @@ impl ProjectTree {
             pending: None,
             pending_text: String::new(),
             options: TreeOptions::default(),
+            _libs_fs: None,
+            _libs_roots: None,
+            _libs_wake: None,
+            libs_seq: 0,
+            libs_request: None,
+            libs_drain: None,
         };
         let root = tree.model.root().to_path_buf();
         // Repaint when the global Theme swaps (the React CSS-variable swap).
@@ -530,6 +637,8 @@ impl ProjectTree {
         })
         .detach();
         tree.fetch(root, cx);
+        tree.listen_libraries(cx);
+        tree.refresh_libraries(cx);
         tree
     }
 
@@ -544,6 +653,93 @@ impl ProjectTree {
     pub fn rescan_root(&mut self, cx: &mut Context<Self>) {
         let root = self.model.root().to_path_buf();
         self.fetch(root, cx);
+    }
+
+    /// fsChanged / projectRootsChanged drive the libraries refresh with a
+    /// 500ms debounce (libraries/index.ts:381-391 MANIFEST_REFRESH_DELAY).
+    fn listen_libraries(&mut self, cx: &mut Context<Self>) {
+        // The uitest harness constructs the tree without the IPC globals;
+        // without a host there are no events to hear either.
+        if !cx.has_global::<ipc::EventBus>() {
+            return;
+        }
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let fs_notify = notify.clone();
+        let bus = cx.global::<ipc::EventBus>();
+        self._libs_fs = Some(bus.subscribe(
+            WindowRegistry::MAIN,
+            "fsChanged",
+            Arc::new(move |event: &ide_core::IdeEvent| {
+                if let ide_core::IdeEvent::FsChanged { created, removed, .. } = event {
+                    let mut changed: Vec<String> =
+                        created.iter().chain(removed).map(|p| p.to_string_lossy().into_owned()).collect();
+                    changed.dedup();
+                    if crate::libraries::touches_manifest(&changed) {
+                        fs_notify.notify_one();
+                    }
+                }
+            }),
+        ));
+        let roots_notify = notify.clone();
+        self._libs_roots = Some(bus.subscribe(
+            WindowRegistry::MAIN,
+            "projectRootsChanged",
+            Arc::new(move |_: &ide_core::IdeEvent| roots_notify.notify_one()),
+        ));
+        self._libs_wake = Some(cx.spawn(async move |this, cx| {
+            loop {
+                notify.notified().await;
+                // The reference's 500ms debounce before refresh.
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                let _ = this.update(cx, |tree, cx| tree.refresh_libraries(cx));
+            }
+        }));
+    }
+
+    /// refresh (libraries/index.ts:306): a new sequence, the previous
+    /// request cancelled, the streamed batches and the final list folding
+    /// into the library state. Runs on the host runtime like every listing.
+    pub fn refresh_libraries(&mut self, cx: &mut Context<Self>) {
+        self.libs_seq += 1;
+        let seq = self.libs_seq;
+        if let Some(prev) = self.libs_request.take() {
+            ipc::host(cx).cancel_request(prev);
+        }
+        let request = ipc::next_request_id();
+        self.libs_request = Some(request);
+        enum LibMsg {
+            Batch(Vec<ide_sdk::libraries::LibraryGroup>),
+            Done(ide_core::IdeResult<Vec<ide_sdk::libraries::LibraryGroup>>),
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<LibMsg>();
+        let batch_tx = tx.clone();
+        let channel = ide_host::ops::Channel::new(move |groups: Vec<ide_sdk::libraries::LibraryGroup>| {
+            let _ = batch_tx.send(LibMsg::Batch(groups));
+        });
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        runtime.spawn(async move {
+            let result = ide_host::ops::sdk::sdk_project_libraries(&host, WindowRegistry::MAIN, request, channel).await;
+            let _ = tx.send(LibMsg::Done(result));
+        });
+        self.libs_drain = Some(cx.spawn(async move |this, cx| {
+            while let Some(msg) = rx.recv().await {
+                let _ = this.update(cx, |tree, cx| {
+                    if tree.libs_seq != seq {
+                        return;
+                    }
+                    match msg {
+                        LibMsg::Batch(groups) => tree.model.libraries_mut().on_batch(groups),
+                        LibMsg::Done(Ok(groups)) => {
+                            tree.model.libraries_mut().on_result(groups);
+                            tree.libs_request = None;
+                        }
+                        LibMsg::Done(Err(_)) => tree.model.libraries_mut().on_error(),
+                    }
+                    cx.notify();
+                });
+            }
+        }));
     }
 
     /// The tree's model root (the project root), for the shell's scope math.
@@ -761,6 +957,21 @@ impl ProjectTree {
         let rows = self.model.visible_rows();
         let row = rows.iter().find(|r| r.path == path);
         let is_dir = row.is_some_and(|r| r.is_dir);
+        // The section and group pseudo-paths (libraries/index.ts): toggle
+        // expansion only; real root dirs below them run the normal flow.
+        if self.model.in_libraries(path) {
+            if let Some(row) = row
+                && row.depth <= 1
+            {
+                if self.model.is_expanded(path) {
+                    self.model.collapse(path);
+                } else {
+                    self.model.expand(path.to_path_buf());
+                }
+                cx.notify();
+            }
+            return;
+        }
         if is_dir {
             if self.model.is_expanded(path) {
                 self.model.collapse(path);
@@ -1358,10 +1569,20 @@ impl ProjectTree {
         } else {
             div().flex_none()
         };
-        let kind_icon = Icon::default()
-            .data(if row.is_dir { FOLDER_SVG } else { FILE_SVG })
-            .with_size(px(ICON_SIZE))
-            .text_color(theme.ink_muted());
+        let kind_icon = if self.model.in_libraries(&row.path) {
+            // The libraries section's rows: the library / archive glyph
+            // (index.ts:74 GROUP_ICONS; one stand-in icon like the file
+            // rows, per-languages glyphs are out of scope).
+            Icon::default()
+                .data(if row.depth == 0 { LIBRARY_SVG } else { FOLDER_SVG })
+                .with_size(px(ICON_SIZE))
+                .text_color(theme.ink_muted())
+        } else {
+            Icon::default()
+                .data(if row.is_dir { FOLDER_SVG } else { FILE_SVG })
+                .with_size(px(ICON_SIZE))
+                .text_color(theme.ink_muted())
+        };
         div()
             .id(("row", idx))
             .h(px(ROW_HEIGHT))

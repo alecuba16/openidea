@@ -179,6 +179,9 @@ pub enum ShellAction {
     /// Services tool window, the run provider's tree over the run
     /// configurations (run/services.tsx).
     ActivateServices,
+    ActivatePorts,
+    ActivateGraphQL,
+    ActivateHttpClient,
     /// run.services.runAll (services.tsx:707): Run All on the Services
     /// tree's selected group.
     ServicesRunAll,
@@ -5951,6 +5954,11 @@ fn install_f1_registry(cx: &App) {
     // from the tool-window table like the family in install_toolwindows,
     // toolwindows/actions.ts:193).
     register(cx, spec("toolwindow.services", "Services", None, None, ShellAction::ActivateServices));
+    // toolwindow.remote.ports (the Ports tool window's registration id,
+    // remote-dev/index.ts:41, the same table family).
+    register(cx, spec("toolwindow.remote.ports", "Ports", None, None, ShellAction::ActivatePorts));
+    register(cx, spec("toolwindow.graphql", "GraphQL", None, None, ShellAction::ActivateGraphQL));
+    register(cx, spec("toolwindow.httpClient", "HTTP Client", None, None, ShellAction::ActivateHttpClient));
     // toolwindow.hideAll (toolwindows/actions.ts:230): the port's docks are
     // single-slot, hiding them all is the honest equivalent.
     register(cx, spec("toolwindow.hideAll", "Hide All Tool Windows", None, None, ShellAction::HideAllToolWindows));

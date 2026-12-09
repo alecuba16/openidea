@@ -13501,5 +13501,14 @@
   "Names or wildcards separated by ;, e.g. .git;*.pyc. Matching files and folders are never transferred.": "以 ; 分隔的名称或通配符，例如 .git;*.pyc。匹配的文件和文件夹永远不会被传输。",
   "Settings › Appearance": "设置 › 外观",
   "{count} changed pixels": "已更改 {count} 个像素",
-  "Build completed successfully": "构建成功完成"
+  "Build completed successfully": "构建成功完成",
+  "Build Stage '{stage}'": "构建阶段 '{stage}'",
+  "Compose Up '{name}'": "Compose 启动 '{name}'",
+  "Compose Up (All Services)": "Compose 启动（全部服务）",
+  "Open {address} in Browser": "在浏览器中打开 {address}",
+  "Copy {address}": "复制 {address}",
+  "Stop Forwarding Port {from}": "停止转发端口 {from}",
+  "Sending request #{index}…": "正在发送请求 #{index}…",
+  "ERR": "错误",
+  "No response": "无响应"
 }

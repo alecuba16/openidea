@@ -715,6 +715,7 @@ pub enum EditorPaneEvent {
         kind: crate::run_gutter::TargetKind,
         name: String,
         line: usize,
+        last: bool,
         debug: bool,
     },
     /// runGutter.ts's showTargetMenu (targetMenuItems): a right-click on
@@ -724,6 +725,7 @@ pub enum EditorPaneEvent {
         kind: crate::run_gutter::TargetKind,
         name: String,
         line: usize,
+        last: bool,
         at: gpui_kit::Point<gpui_kit::Pixels>,
     },
     /// The entry gutter's click (launchSettingsGutter's profile row,
@@ -3358,13 +3360,27 @@ impl EditorPane {
             hit.row?
         };
         let mark = self.run_target_marks.borrow().iter().find(|mark| mark.row == row).cloned()?;
-        let target = crate::run_gutter::RunTarget { line: mark.row, kind: mark.kind, name: mark.name };
+        let target = crate::run_gutter::RunTarget { line: mark.row, kind: mark.kind, name: mark.name, last: mark.last };
         let tx = i18n::text_catalogs(cx);
-        Some(format!(
-            "{} '{}'",
-            tx.tx(crate::run_gutter::target_title(&target), &[]),
-            crate::run_gutter::target_label(&target)
-        ))
+        // Docker titles are whole sentences (compose.ts targetTitle); the
+        // language ones quote the target's label (runGutter.ts's hover).
+        Some(match target.kind {
+            crate::run_gutter::TargetKind::DockerBuild { stage: Some(stage) } if !target.last => {
+                tx.tx("Build Stage '{stage}'", &[("stage", &stage)]).to_string()
+            }
+            crate::run_gutter::TargetKind::DockerBuild { .. } => {
+                let base = target.name.rsplit('/').next().unwrap_or(&target.name);
+                tx.tx("Run '{name}'", &[("name", base)]).to_string()
+            }
+            crate::run_gutter::TargetKind::DockerComposeAll => tx.tx("Compose Up (All Services)", &[]).to_string(),
+            crate::run_gutter::TargetKind::DockerComposeService => {
+                tx.tx("Compose Up '{name}'", &[("name", &target.name)]).to_string()
+            }
+            _ => {
+                let title = crate::run_gutter::target_title(&target);
+                format!("{} '{}'", tx.tx(&title, &[]), crate::run_gutter::target_label(&target))
+            }
+        })
     }
 
     /// The entry gutter's hover title (entryGutter's `title` callback):
@@ -3542,7 +3558,13 @@ impl EditorPane {
             && let Some(mark) = self.run_target_marks.borrow().iter().find(|mark| mark.row == row).cloned()
         {
             let debug = event.modifiers.alt;
-            cx.emit(EditorPaneEvent::RunTargetRunRequested { kind: mark.kind, name: mark.name, line: mark.row, debug });
+            cx.emit(EditorPaneEvent::RunTargetRunRequested {
+                kind: mark.kind,
+                name: mark.name,
+                line: mark.row,
+                last: mark.last,
+                debug,
+            });
             return;
         }
         // runGutter.ts's showTargetMenu (targetMenuItems): a plain
@@ -3557,6 +3579,7 @@ impl EditorPane {
                 kind: mark.kind,
                 name: mark.name,
                 line: mark.row,
+                last: mark.last,
                 at: event.position,
             });
             return;

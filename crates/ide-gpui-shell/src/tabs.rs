@@ -32,6 +32,10 @@ pub enum TabKind {
     /// A terminal moved to the editor (terminal.moveToEditor,
     /// index.ts:192): the session id is the tab's data.
     Terminal { id: String },
+    /// A Docker container's log (`dockerLog`, logEditor.tsx:33): the
+    /// connection id, container id and name are the tab's data (the TS
+    /// editor input's `key` and `data` folded into one key).
+    DockerLog { conn: String, container: String, name: String },
 }
 
 impl TabKind {
@@ -43,6 +47,7 @@ impl TabKind {
     pub const AGENT_CHANGES_SCHEME: &'static str = "agentchanges://";
     pub const AGENT_HOME_SCHEME: &'static str = "agenthome://new";
     pub const TERMINAL_SCHEME: &'static str = "terminal:";
+    pub const DOCKER_LOG_SCHEME: &'static str = "dockerlog://";
 
     /// The kind a tab key encodes. `sessionKey` is `agent:{task}`
     /// (agents/model.ts:36) but that collides with the tab-key grammar
@@ -83,6 +88,11 @@ impl TabKind {
         {
             return Some(TabKind::Terminal { id: id.to_owned() });
         }
+        if let Some(data) = s.strip_prefix(Self::DOCKER_LOG_SCHEME)
+            && let Some(kind) = decode_docker_log(data)
+        {
+            return Some(kind);
+        }
         None
     }
 
@@ -106,6 +116,9 @@ impl TabKind {
             TabKind::AgentChanges { task } => Some(PathBuf::from(format!("{}{task}", Self::AGENT_CHANGES_SCHEME))),
             TabKind::AgentHome => Some(PathBuf::from(Self::AGENT_HOME_SCHEME)),
             TabKind::Terminal { id } => Some(PathBuf::from(format!("{}{id}", Self::TERMINAL_SCHEME))),
+            TabKind::DockerLog { conn, container, name } => {
+                Some(PathBuf::from(format!("{}{}", Self::DOCKER_LOG_SCHEME, encode_docker_log(conn, container, name))))
+            }
         }
     }
 }
@@ -130,6 +143,21 @@ fn decode_branch_comparison(data: &str) -> Option<TabKind> {
         current_name: current_name?,
         current_rev: current_rev?,
     })
+}
+
+/// The docker-log tab's data grammar: connection, container id, name
+/// joined with the unit separator, `%`-escaped per field (the branch
+/// comparison's escape discipline).
+fn encode_docker_log(conn: &str, container: &str, name: &str) -> String {
+    [conn, container, name].map(|field| field.replace('%', "%25").replace('\u{1f}', "%1F")).join("\u{1f}")
+}
+
+/// `encode_docker_log`'s inverse; None when the data does not carry all
+/// three fields.
+fn decode_docker_log(data: &str) -> Option<TabKind> {
+    let fields: Vec<Option<String>> = data.split('\u{1f}').map(unescape_field).collect();
+    let [conn, container, name] = <[Option<String>; 3]>::try_from(fields).ok()?;
+    Some(TabKind::DockerLog { conn: conn?, container: container?, name: name? })
 }
 
 /// A field's `%25`/`%1F` unescape, one pass left-to-right.
@@ -163,6 +191,12 @@ pub fn tab_label(entry: &TabEntry) -> String {
         // moveToEditor's tab title: "Terminal {id}" (TerminalEditor's
         // own header names the moved tab by its session).
         return format!("Terminal {id}");
+    }
+    if let Some(data) = s.strip_prefix(TabKind::DOCKER_LOG_SCHEME)
+        && let Some(TabKind::DockerLog { name, .. }) = decode_docker_log(data)
+    {
+        // dockerLogEditorTitle (logEditor.tsx:41): "{name} (Log)".
+        return format!("{name} (Log)");
     }
     if let Some(task) = s.strip_prefix(TabKind::AGENTS_SCHEME) {
         return if task.is_empty() { "Agent Task".to_owned() } else { task.to_owned() };

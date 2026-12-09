@@ -19,6 +19,7 @@ use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use ide_docker::DockerSnapshot;
 use ide_gpui::platform::i18n;
 use ide_run::RunConfig;
 use std::collections::BTreeMap;
@@ -28,6 +29,10 @@ use std::collections::BTreeSet;
 pub const TYPE_PREFIX: &str = "run:type:";
 /// services.tsx:68 `CONFIG_PREFIX`, a configuration's key.
 pub const CONFIG_PREFIX: &str = "run:config:";
+/// services.tsx:95 `DOCKER_PROVIDER_KINDS`: Docker run kinds whose
+/// containers show under the Docker provider, so their run groups stay
+/// out of the run side of the tree.
+pub const DOCKER_PROVIDER_KINDS: [&str; 3] = ["docker-compose", "docker-dockerfile", "docker-image"];
 
 /// configs.ts:118 `kindLabel` over the shell's registered types: the
 /// registered label, else the known table, else title case.
@@ -87,7 +92,7 @@ pub type Tx<'a> = &'a dyn Fn(&str, &[(&str, &str)]) -> String;
 pub fn run_service_items(configs: &[RunConfig], live: &BTreeMap<String, RunState>, t: Tx) -> Vec<ServiceItem> {
     let mut kinds: Vec<String> = Vec::new();
     for config in configs {
-        if !kinds.contains(&config.kind) {
+        if !kinds.contains(&config.kind) && !DOCKER_PROVIDER_KINDS.contains(&config.kind.as_str()) {
             kinds.push(config.kind.clone());
         }
     }
@@ -141,12 +146,17 @@ pub struct ServicesPane {
     /// lives there, services.tsx `show: false` on startRun).
     run: Entity<RunPane>,
     configs: Vec<RunConfig>,
+    /// The Docker provider's roots (docker.tsx `dockerItems`): the saved
+    /// connections and their latest snapshots, one root per connection.
+    docker_connections: Vec<ide_docker::DockerConnection>,
+    docker_snapshots: BTreeMap<String, DockerSnapshot>,
     selected: Option<String>,
     expanded: BTreeSet<String>,
     focus_handle: FocusHandle,
     run_focus_handle: FocusHandle,
     restart_focus_handle: FocusHandle,
     stop_focus_handle: FocusHandle,
+    docker_refresh: Option<gpui_kit::Task<()>>,
 }
 
 impl ServicesPane {
@@ -159,12 +169,15 @@ impl ServicesPane {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             run,
             configs: Vec::new(),
+            docker_connections: Vec::new(),
+            docker_snapshots: BTreeMap::new(),
             selected: None,
             expanded: BTreeSet::new(),
             focus_handle,
             run_focus_handle,
             restart_focus_handle,
             stop_focus_handle,
+            docker_refresh: None,
         }
     }
 
@@ -189,11 +202,63 @@ impl ServicesPane {
         self.run.read(cx).config_states()
     }
 
-    /// The tree rows (runServiceItems over the pane's state).
+    /// The tree rows (runServiceItems over the pane's state) plus the
+    /// Docker provider's roots (docker.tsx `dockerItems`, the provider
+    /// order after the run configurations).
     fn items(&self, cx: &App) -> Vec<ServiceItem> {
         let live = self.live(cx);
         let t = |key: &str, params: &[(&str, &str)]| i18n::text_catalogs(cx).tx(key, params);
-        run_service_items(&self.configs, &live, &t)
+        let mut items = run_service_items(&self.configs, &live, &t);
+        for connection in &self.docker_connections {
+            items.extend(super::docker::docker_items(
+                &connection.id,
+                &connection.name,
+                self.docker_snapshots.get(&connection.id),
+                &|key, params| t(key, params),
+            ));
+        }
+        items
+    }
+
+    /// Loads the saved Docker connections and each one's snapshot
+    /// (docker.tsx `watch`'s refresh; the settings arrive through
+    /// `docker_settings`, ops/docker.rs:335). Re-entrant: a running refresh
+    /// is not restarted.
+    pub fn refresh_docker(&mut self, cx: &mut Context<Self>) {
+        if self.docker_refresh.is_some() {
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let inner = host.clone();
+        let task = cx.spawn(async move |this, cx| {
+            // On the host runtime: the settings read and each snapshot hit the
+            // docker CLI, never the UI loop.
+            let result = runtime
+                .spawn(async move {
+                    let Ok(settings) = ide_host::ops::docker::docker_settings(&inner).await else { return None };
+                    let live: Vec<&ide_docker::DockerConnection> =
+                        settings.connections.iter().filter(|c| !c.disconnected).collect();
+                    let mut out = BTreeMap::new();
+                    for connection in &live {
+                        if let Ok(snap) =
+                            ide_host::ops::docker::docker_snapshot(&inner, connection.endpoint.clone()).await
+                        {
+                            out.insert(connection.id.clone(), snap);
+                        }
+                    }
+                    Some((settings.connections, out))
+                })
+                .await;
+            let Some(Some((connections, snapshots))) = result.ok() else { return };
+            let _ = this.update(cx, |pane, cx| {
+                pane.docker_connections = connections.iter().filter(|c| !c.disconnected).cloned().collect();
+                pane.docker_snapshots = snapshots;
+                pane.docker_refresh = None;
+                cx.notify();
+            });
+        });
+        self.docker_refresh = Some(task);
     }
 
     /// The stripe badge (useServicesBadge): the listed running count.
@@ -333,6 +398,57 @@ impl ServicesPane {
         self.selected = Some(key.to_string());
         cx.notify();
     }
+
+    /// Runs a container operation on the selected Docker container
+    /// (docker.tsx `actions`'s start/stop/restart over
+    /// `docker_container_op`, ops/docker.rs:91); the op runs on the host
+    /// runtime and the snapshot refreshes after it.
+    pub fn container_op(&mut self, op: ide_docker::ContainerOp, cx: &mut Context<Self>) {
+        let Some(key) = self.selected.clone() else { return };
+        let Some((conn, container)) = super::docker::container_of_key(&self.docker_snapshots, &key) else { return };
+        let Some(connection) = self.docker_connections.iter().find(|c| c.id == conn).cloned() else { return };
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let inner = host.clone();
+        let id = container.id.clone();
+        let endpoint = connection.endpoint.clone();
+        let _task = cx.spawn(async move |this, cx| {
+            let _ = runtime
+                .spawn(async move {
+                    let _ = ide_host::ops::docker::docker_container_op(&inner, endpoint, vec![id], op).await;
+                })
+                .await;
+            let _ = this.update(cx, |pane, cx| pane.refresh_docker(cx));
+        });
+    }
+
+    /// Whether the selected Docker row is a running container (the
+    /// toolbar's Stop enable over `isRunning`, model.ts:70).
+    pub fn selected_container_running(&self) -> bool {
+        let Some(key) = self.selected.as_deref() else { return false };
+        let Some((_, local)) = super::docker::parse_tree_key(key) else { return false };
+        let Some(id) = local.strip_prefix("container:") else { return false };
+        self.docker_snapshots
+            .values()
+            .flat_map(|s| s.containers.iter())
+            .any(|c| c.id == id && super::docker::is_running(c))
+    }
+
+    /// The connection's endpoint (`endpointOf`, store.ts): None when the
+    /// connection id is unknown.
+    pub fn docker_endpoint_of(&self, conn: &str) -> Option<ide_docker::DockerEndpoint> {
+        self.docker_connections.iter().find(|c| c.id == conn).map(|c| c.endpoint.clone())
+    }
+
+    /// Whether the connection's container reports running (the log pane's
+    /// live flag, logEditor.tsx:131), true when unknown so the stream tries.
+    pub fn docker_container_running(&self, conn: &str, id: &str) -> bool {
+        self.docker_snapshots
+            .get(conn)
+            .and_then(|s| s.containers.iter().find(|c| c.id == id))
+            .map(super::docker::is_running)
+            .unwrap_or(true)
+    }
 }
 
 fn tabbable(cx: &mut App) -> FocusHandle {
@@ -471,20 +587,31 @@ impl ServicesPane {
             })
     }
 
-    /// The tree body: groups under their kind label, children indented.
+    /// The tree body: groups under their kind label, children indented;
+    /// the Docker roots nest one level deeper (connection > group > node),
+    /// so rows recurse while expanded.
     fn tree(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let items = self.items(cx);
         let empty_text = i18n::text_catalogs(cx).tx("No configurations of this type", &[]);
         let mut rows: Vec<gpui_kit::AnyElement> = Vec::new();
-        for group in &items {
-            rows.push(self.row(group, 0, !group.children.is_empty(), cx).into_any_element());
-            if self.expanded.contains(&group.key) {
-                for child in &group.children {
-                    rows.push(self.row(child, 1, false, cx).into_any_element());
+        fn walk(
+            pane: &ServicesPane,
+            item: &ServiceItem,
+            depth: usize,
+            out: &mut Vec<gpui_kit::AnyElement>,
+            cx: &Context<ServicesPane>,
+        ) {
+            out.push(pane.row(item, depth, !item.children.is_empty(), cx).into_any_element());
+            if pane.expanded.contains(&item.key) {
+                for child in &item.children {
+                    walk(pane, child, depth + 1, out, cx);
                 }
             }
+        }
+        for item in &items {
+            walk(self, item, 0, &mut rows, cx);
         }
         let empty = items.is_empty().then(|| {
             div().id("services-empty").p(px(IslandsTheme::SPACING.two)).child(
