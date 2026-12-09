@@ -280,6 +280,33 @@ pub async fn fs_create_file_bytes(host: &Host, window: &str, path: PathBuf, data
     .await
 }
 
+/// Replaces a working file's text (Get from Revision, vcs/ops.ts:1185
+/// writeFileText over a closed file: save in the file's own encoding,
+/// a new file as UTF-8). Never truncates a dirty open document: dirty
+/// documents reload as a disk conflict (a Get first sweeps saves, like
+/// TS's saveAll), and clean buffers re-read through sync_after_disk_change.
+#[command(trust = always)]
+pub async fn fs_write_text(host: &Host, window: &str, path: PathBuf, text: String) -> IdeResult<()> {
+    let project = host.project(window).ok();
+    host.blocking(move || {
+        let (encoding, has_bom) = match ide_vfs::load_text(&path) {
+            Ok(loaded) if loaded.binary => {
+                return Err(IdeError::invalid(format!("{}: not text", path.display())));
+            }
+            Ok(loaded) => (loaded.encoding, loaded.has_bom),
+            Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => ("utf-8".to_string(), false),
+            Err(e) => return Err(e),
+        };
+        ide_vfs::save_text(&path, &text, &encoding, has_bom)?;
+        if let Some(p) = project {
+            p.documents.sync_after_disk_change();
+            p.vcs_changed();
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[command(trust = always)]
 pub fn fs_create_dir(path: PathBuf) -> IdeResult<()> {
     ide_vfs::create_dir(&path)
@@ -590,4 +617,5 @@ ide_command::domain!(
     fs_set_writable,
     fs_synchronize_directories,
     fs_undo_delete,
+    fs_write_text,
 );
