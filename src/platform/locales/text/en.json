@@ -8801,5 +8801,19 @@
   "Close Terminal Session": "Close Terminal Session",
   "New Bookmark List": "New Bookmark List",
   "Rename Bookmark List": "Rename Bookmark List",
-  "List name:": "List name:"
+  "List name:": "List name:",
+  "Pair Mobile Device": "Pair Mobile Device",
+  "Pair Mobile Device…": "Pair Mobile Device…",
+  "Pairing QR code": "Pairing QR code",
+  "Creating a pairing code": "Creating a pairing code",
+  "No paired devices": "No paired devices",
+  "Paired Devices": "Paired Devices",
+  "Paired {date}": "Paired {date}",
+  "The code expired.": "The code expired.",
+  "Copy Pairing Code": "Copy Pairing Code",
+  "New Code": "New Code",
+  "Open OpenIDEA on your phone and scan this code.": "Open OpenIDEA on your phone and scan this code.",
+  "The phone works with this computer's projects, agents, databases and repositories.": "The phone works with this computer's projects, agents, databases and repositories.",
+  "The code works once and expires in {time}.": "The code works once and expires in {time}.",
+  "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer.": "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer."
 }

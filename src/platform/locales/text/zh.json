@@ -13550,5 +13550,19 @@
   "outputs hidden": "个输出已隐藏",
   "outputs": "个输出",
   "Bookmarks list": "书签列表",
-  "List name:": "列表名称："
+  "List name:": "列表名称：",
+  "Pair Mobile Device": "配对手机",
+  "Pair Mobile Device…": "配对手机…",
+  "Pairing QR code": "配对二维码",
+  "Creating a pairing code": "正在生成配对码",
+  "No paired devices": "还没有配对的设备",
+  "Paired Devices": "已配对的设备",
+  "Paired {date}": "配对于 {date}",
+  "The code expired.": "配对码已过期。",
+  "Copy Pairing Code": "复制配对码",
+  "New Code": "新的配对码",
+  "Open OpenIDEA on your phone and scan this code.": "在手机上打开 OpenIDEA，扫描这个二维码。",
+  "The phone works with this computer's projects, agents, databases and repositories.": "手机使用的是这台电脑上的项目、智能体、数据库和仓库。",
+  "The code works once and expires in {time}.": "配对码只能使用一次，{time} 后过期。",
+  "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer.": "显示一个二维码，用手机上的 OpenIDEA 扫码即可配对；并列出已与这台电脑配对的手机。"
 }

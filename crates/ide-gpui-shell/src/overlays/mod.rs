@@ -20,6 +20,7 @@ pub mod mcp_confirm;
 pub mod multi_push;
 pub mod nav_bar;
 pub mod new_popup;
+pub mod pair_dialog;
 pub mod paste_history;
 pub mod path_filter;
 pub mod prompt;

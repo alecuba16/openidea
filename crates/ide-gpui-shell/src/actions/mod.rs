@@ -93,6 +93,9 @@ pub enum ShellAction {
     /// navigate.selectIn (project-tree/actions.ts:272): the Select In
     /// popup over the active editor's file (actions.ts:135).
     OpenSelectInPopup,
+    /// mobile.pair (mobile-pairing/index.ts:15-23): the Pair Mobile
+    /// Device dialog (PairDialog.tsx).
+    OpenPairDialog,
     /// python.addInterpreter (PythonStatus.tsx:290): the Add Python
     /// Interpreter dialog (AddInterpreterDialog.tsx).
     OpenAddInterpreterDialog,
@@ -6992,6 +6995,31 @@ fn install_f1_registry(cx: &App) {
     // navigate.selectIn (project-tree/actions.ts:272, OPEN :72): the
     // Select In popup over the active editor's file (actions.ts:135).
     register(cx, spec("navigate.selectIn", "Select In…", Some("projectOpen"), None, ShellAction::OpenSelectInPopup));
+    // mobile.pair (mobile-pairing/index.ts:15-23): Tools category, mobile
+    // icon, the pairing keywords verbatim.
+    register(
+        cx,
+        ActionSpec {
+            id: "mobile.pair".into(),
+            title: "Pair Mobile Device…".into(),
+            category: Some("Tools".into()),
+            description: Some(
+                "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer.".into(),
+            ),
+            icon: Some("mobile".into()),
+            keywords: vec![
+                "phone".into(),
+                "mobile".into(),
+                "ios".into(),
+                "android".into(),
+                "pair".into(),
+                "qr".into(),
+                "remote".into(),
+            ],
+            run: Some(Box::new(|_| push(ShellAction::OpenPairDialog))),
+            ..Default::default()
+        },
+    );
     // navigate.showFilePath (project-tree/actions.ts:520).
     register(cx, hidden_spec_when("navigate.showFilePath", "File Path", "projectOpen"));
     // navigate.searchText (search/index.ts:406): SE on the Text tab.
