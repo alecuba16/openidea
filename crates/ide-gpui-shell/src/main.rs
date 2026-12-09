@@ -24790,6 +24790,37 @@ impl Shell {
                 }
             }
             A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),
+            // php.languageLevelPopup (PhpStatus.tsx:168): the port has no
+            // status-widget popup surface, so the arm opens the PHP
+            // settings page (the TS fallback without a linked project,
+            // PhpStatus.tsx:175 executeAction("file.settings",
+            // "languages.php")).
+            A::OpenPhpSettings => self.open_settings_page(ide_gpui_shell::settings::model::PageId::Php, window, cx),
+            // php.selectLanguageLevel (PhpStatus.tsx:179): RunFn carries
+            // no arg (ide-gpui actions.rs:59), so the arm writes the Auto
+            // row's empty level (PhpStatus.tsx:186), the same settings_set
+            // Project-scope write the page's Enum row commits.
+            A::PhpSetLanguageLevelAuto => {
+                let host = ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let message = i18n::text_catalogs(cx).tx("Cannot select PHP language level", &[]);
+                runtime.spawn_blocking(move || {
+                    if let Err(e) = ide_host::ops::project::settings_set(
+                        &host,
+                        WindowRegistry::MAIN,
+                        ide_workspace::settings::SettingsScope::Project,
+                        "languages.php.languageLevel".to_string(),
+                        "\"\"".to_string(),
+                    ) {
+                        let body = e.to_string();
+                        ide_gpui_shell::notifications::notify(
+                            ide_gpui_shell::notifications::NotificationLevel::Error,
+                            &message,
+                            Some(body),
+                        );
+                    }
+                });
+            }
             // The Maven tool window's family (build-tools/index.ts:349-481
             // + BuildToolView.tsx toolbar/banner): the pane owns the model
             // and the toggles, the shell owns activation, launches, file

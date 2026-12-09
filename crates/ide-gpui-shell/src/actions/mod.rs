@@ -366,6 +366,17 @@ pub enum ShellAction {
     /// (terminal/index.ts:342/349): true split-and-move needs the same
     /// GroupLayout; registered inert with the gap named.
     /// terminal.unsplit (terminal/index.ts:356): inert for the same reason.
+    /// php.languageLevelPopup (settings/languages/PhpStatus.tsx:168):
+    /// the status widget's language-level popup; without a linked
+    /// project row the TS falls back to the Languages settings page
+    /// (executeAction("file.settings", "languages.php")), the arm opens
+    /// the port's PHP settings page.
+    OpenPhpSettings,
+    /// php.selectLanguageLevel (settings/languages/PhpStatus.tsx:179,
+    /// hidden): writes `languages.php.languageLevel` (Project scope); the
+    /// port has no arg context, so the arm clears the key (the TS "Auto"
+    /// row's empty-string write, PhpStatus.tsx:186).
+    PhpSetLanguageLevelAuto,
     ActivateNotifications,
     ActivateEndpoints,
     /// toolwindow.plots (plots/index.ts:4-11): the Plots tool window.
@@ -1562,6 +1573,22 @@ fn hidden_spec(id: &str, title: &str) -> ActionSpec {
         id: id.to_string(),
         title: title.to_string(),
         hidden: true,
+        run: Some(Box::new(|_| {})),
+        ..Default::default()
+    }
+}
+
+/// A visible, inert spec with a `when` clause verbatim from the TS
+/// registration: the id resolves in the registry (bindings, palette rows)
+/// but nothing runs; the registration site names the missing surface.
+/// Visible rows must not use the hidden_* forms (the TS row is not
+/// hidden), this is their inert counterpart.
+fn spec_noop(id: &str, title: &str, when: Option<&str>) -> ActionSpec {
+    ActionSpec {
+        id: id.to_string(),
+        title: title.to_string(),
+        when: when.map(str::to_string),
+        keymap: true,
         run: Some(Box::new(|_| {})),
         ..Default::default()
     }
@@ -7894,6 +7921,71 @@ fn install_f1_registry(cx: &App) {
     register(
         cx,
         hidden_spec_when("terminal.find", "Find in Terminal", "terminalFocus || activeToolWindow == 'terminal'"),
+    );
+    // terminal.newInEditor (terminal/index.ts:224, visible, keyWhen
+    // "!terminalFocus && activeToolWindow != 'terminal' && !popupOpen"):
+    // the reference opens a new terminal session as an editor tab; the
+    // port's single TerminalEditor slot only adopts a live pane session
+    // (TerminalMoveToEditor), there is no new-session-in-editor spawn
+    // seam (openNewTerminalInEditor, terminal/index.ts:234), so the row
+    // registers with its TS gate pair and stays inert.
+    register(
+        cx,
+        hidden_spec_gated(
+            "terminal.newInEditor",
+            "New Terminal Tab in Editor",
+            "projectOpen",
+            "!terminalFocus && activeToolWindow != 'terminal' && !popupOpen",
+        ),
+    );
+    // terminal.newPredefinedSession (terminal/index.ts:236, hidden): the
+    // arg shell path needs a spawn seam carrying `program`/`args` (newTab's
+    // options, terminal/index.ts:248); spawn_terminal
+    // (terminal/session.rs:76) takes no shell, so the row stays inert.
+    register(cx, hidden_spec_when("terminal.newPredefinedSession", "New Predefined Session", "projectOpen"));
+    // terminal.openAt (terminal/index.ts:253, hidden): the per-directory
+    // spawn seam (openNewTab(arg), terminal/index.ts:260) is missing; the
+    // port's tree row (main.rs open_in_terminal) only selects the folder
+    // and shows the pane.
+    register(cx, hidden_spec_when("terminal.openAt", "Open in Terminal", "projectOpen"));
+    // terminal.pluginSession (terminal/index.ts:262, hidden): the host op
+    // exists (ide-host plugin_terminal_session_spawn), the pane has no
+    // session-from-plugin seam, so the row stays inert.
+    register(cx, hidden_spec_when("terminal.pluginSession", "Open Plugin Terminal Session", "projectOpen"));
+    // terminal.runLines / terminal.runCommand (terminal/index.ts:275/:294,
+    // hidden): both need arg-context plumbing (RunFn carries no arg,
+    // ide-gpui actions.rs:59) plus a newTabRunning/newTab command session
+    // seam; inert.
+    register(cx, hidden_spec_when("terminal.runLines", "Run Lines in Terminal", "projectOpen"));
+    register(cx, hidden_spec_when("terminal.runCommand", "Run Command in Terminal", "projectOpen"));
+    // terminal.moveToToolWindow (terminal/index.ts:202, visible): the
+    // reference re-parents a CLI editor tab back into the tool window
+    // (moveEditorToTerminal, terminal/index.ts:211); the port's
+    // TerminalEditor exposes no reverse adoption seam (editor.rs has
+    // adopt/close only), so the row registers with the TS `when` and
+    // stays inert.
+    register(cx, spec_noop("terminal.moveToToolWindow", "Move to Terminal", Some("projectOpen")));
+    // php.languageLevelPopup / php.selectLanguageLevel
+    // (settings/languages/PhpStatus.tsx:168/:179, activatePhpStatus): the
+    // status widget's popup and its per-level write. The port has no PHP
+    // status widget popup surface (the widget's Menu over the BarButton,
+    // PhpStatus.tsx:139-151); popup opens the port's PHP settings page
+    // (the TS fallback without a linked project, PhpStatus.tsx:175),
+    // selectLanguageLevel clears `languages.php.languageLevel` (the Auto
+    // row's write; RunFn carries no arg, so a concrete level needs the
+    // arg-context overlay, ide-gpui actions.rs:59).
+    register(
+        cx,
+        spec("php.languageLevelPopup", "PHP Language Level", Some("projectOpen"), None, ShellAction::OpenPhpSettings),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "php.selectLanguageLevel",
+            "Select PHP Language Level",
+            "projectOpen",
+            ShellAction::PhpSetLanguageLevelAuto,
+        ),
     );
     // toolwindow.services (contributions.ts SERVICES_WINDOW, registered
     // from the tool-window table like the family in install_toolwindows,
