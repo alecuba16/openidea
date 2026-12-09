@@ -5755,6 +5755,15 @@ impl Shell {
             "gradle.linkProjects" | "gradle.unlinkProjects" => {
                 self.build_tool_notice("build.linkProjects/unlinkProjects", window, cx)
             }
+            // maven.addFileAsProject (unlinkedPom.ts:25-36, store.ts:360-364
+            // addPomAsProject -> setLinked(root, [pom], true)): the live wire
+            // over the port's settings chain. The host's maven model names
+            // the linked projects, so the arm resolves the pom (the active
+            // editor's file, else the tree selection) and moves it from
+            // unlinkedProjects to linkedProjects through settings_set, then
+            // reloads the pane. No candidate or nothing to change: silent,
+            // like the TS no-arg run.
+            "maven.addFileAsProject" => self.maven_add_file_as_project(window, cx),
             // openExecute (index.ts:95): the Execute popup over the pane's
             // model and history, no preselected project.
             "maven.executeGoal" | "gradle.executeTask" => self.open_build_execute(None, window, cx),
@@ -6240,6 +6249,94 @@ impl Shell {
             }
             _ => Ok(None),
         }
+    }
+
+    /// maven.addFileAsProject (unlinkedPom.ts:25-36, addPomAsProject /
+    /// store.ts:360-364 -> setLinked(root, [pom], true), store.ts:280-304):
+    /// the live wire over the port's settings chain. The candidate is the
+    /// active editor's pom.xml, else the tree selection (the TS row's
+    /// menu/banner context); the TS no-arg run does nothing, so a
+    /// no-candidate run stays silent. An unlinked pom leaves
+    /// unlinkedProjects; a pom the maven model (load_linked, the TS known
+    /// set) does not load joins linkedProjects, both through settings_set,
+    /// then the Maven pane reloads like loadModel (store.ts:305). A
+    /// workspace or a pom outside the open project never links (the TS
+    /// unlinkedPom guard, store.ts:340-349).
+    fn maven_add_file_as_project(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let path = if let Some(pane) = self.ready_editor() {
+            Some(pane.read(cx).path().to_path_buf())
+        } else if let ShellState::Ready { tree, .. } = &self.state {
+            tree.read(cx).selected().map(Path::to_path_buf)
+        } else {
+            None
+        };
+        let Some(path) = path.filter(|p| p.file_name().is_some_and(|n| n == "pom.xml")) else {
+            return;
+        };
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        cx.spawn_in(_window, async move |this, cx| {
+            let host = host.clone();
+            let changed = runtime
+                .spawn_blocking(move || {
+                    let Some(info) = ide_host::ops::project::project_current(&host, WindowRegistry::MAIN) else {
+                        return None;
+                    };
+                    if info.workspace.is_some() {
+                        return None;
+                    }
+                    let root = info.root.0.as_path();
+                    // store.ts:340-349 unlinkedPom keeps the pom
+                    // project-relative inside the open root; a pom outside
+                    // it never links.
+                    let Some(rel) = path.strip_prefix(root).ok() else { return None };
+                    let pom = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+                    let settings = ide_host::ops::project::settings_get(&host, WindowRegistry::MAIN);
+                    let maven = settings.languages.java.maven.clone();
+                    let mut unlinked = maven.unlinked_projects.clone();
+                    let mut linked = maven.linked_projects.clone();
+                    if let Some(at) = unlinked.iter().position(|p| p == &pom) {
+                        unlinked.remove(at);
+                    } else {
+                        // store.ts:292's known set: the model load_linked
+                        // builds (linked poms and their modules are in it).
+                        let known = ide_build::maven::load_linked(root, &maven)
+                            .projects
+                            .iter()
+                            .map(|p| p.pom.clone())
+                            .collect::<std::collections::BTreeSet<_>>();
+                        if !known.contains(&pom) && !linked.contains(&pom) {
+                            linked.push(pom.clone());
+                        }
+                    }
+                    if unlinked == maven.unlinked_projects && linked == maven.linked_projects {
+                        return None;
+                    }
+                    let set_list = |key: &str, list: &[String]| {
+                        let raw = serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
+                        let _ = ide_host::ops::project::settings_set(
+                            &host,
+                            WindowRegistry::MAIN,
+                            ide_workspace::settings::SettingsScope::Project,
+                            key.to_string(),
+                            raw,
+                        );
+                    };
+                    set_list("languages.java.maven.unlinkedProjects", &unlinked);
+                    set_list("languages.java.maven.linkedProjects", &linked);
+                    Some(())
+                })
+                .await
+                .unwrap_or(None);
+            if changed.is_some() {
+                let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                    if let Some(pane) = shell.maven.clone() {
+                        pane.update(cx, |pane, cx| pane.reload(cx));
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     /// NavBarPopup.tsx (navigate.navigationBar): the breadcrumbs popup

@@ -2250,6 +2250,23 @@ fn install_maven(cx: &App) {
             ShellAction::BuildToolAction { id: "maven.settings".into() },
         ),
     );
+    // maven.addFileAsProject (unlinkedPom.ts:25-36): hidden and arg-driven
+    // like agents.openTaskInEditor (the banner and the project view's menu
+    // row execute it with the pom's path; RunFn carries no arg, so the drain
+    // resolves the active editor's pom.xml, else the tree selection, and a
+    // no-candidate run is a silent no-op like the TS no-arg run). WHEN is
+    // the TS registration's clause verbatim (unlinkedPom.ts:31);
+    // workspaceOpen never publishes in the port, unknown keys evaluate
+    // false (context.rs WhenExpr), so the !workspaceOpen half passes.
+    register(
+        cx,
+        hidden_spec_when_action(
+            "maven.addFileAsProject",
+            "Add as Maven Project",
+            "projectOpen && !workspaceOpen",
+            ShellAction::BuildToolAction { id: "maven.addFileAsProject".into() },
+        ),
+    );
 }
 
 /// The gradle.* family (build-tools/index.ts:329-570): the ids the TS
@@ -2631,6 +2648,39 @@ fn install_navigate(cx: &App) {
     // find.showUsages ⌥⌘F7 :78, callHierarchy ⌃⌥H :29, typeHierarchy ⌃H :30).
     register(cx, spec("find.usages", "Find Usages", Some(EDITOR_WHEN), None, ShellAction::FindUsages));
     register(cx, spec("find.showUsages", "Show Usages", Some(EDITOR_WHEN), None, ShellAction::ShowUsages));
+    // navigate.nextOccurrence / navigate.prevOccurrence (toolwindows/
+    // actions.ts:290/:299, titles "Next Occurrence"/"Previous Occurrence",
+    // keywords usage/result/find verbatim, when projectOpen): the TS drain
+    // is goToOccurrence over registerOccurrenceNavigator contributions,
+    // which has zero production registrants in TS (only test files
+    // register it), so TS production always no-ops. Port parity: no
+    // occurrenceNavigator seam exists in the port tool windows, so the
+    // rows register inert; the presets.json bindings (f17/gpui rows
+    // navigate.nextOccurrence/prevOccurrence) resolve once registered.
+    for (id, title, icon) in [
+        ("navigate.nextOccurrence", "Next Occurrence", "arrow-down"),
+        ("navigate.prevOccurrence", "Previous Occurrence", "arrow-up"),
+    ] {
+        register(
+            cx,
+            ActionSpec {
+                id: id.into(),
+                title: title.into(),
+                category: Some("Navigate".into()),
+                icon: Some(icon.into()),
+                keywords: vec!["usage".into(), "result".into(), "find".into()],
+                when: Some("projectOpen".into()),
+                keymap: true,
+                ..Default::default()
+            },
+        );
+    }
+    // find.showUsageResults (code-insight/index.ts:191-198): hidden and
+    // arg-driven like agents.openTaskInEditor: TS no-arg runs do nothing;
+    // direct callers use the port's show_usage_results (usages/mod.rs:303,
+    // called from the structural flow at main.rs:5257). RunFn carries no
+    // arg, so the drain is a no-op.
+    register(cx, hidden_spec("find.showUsageResults", "Show Usage Results"));
     register(
         cx,
         spec("navigate.callHierarchy", "Call Hierarchy", Some(EDITOR_WHEN), None, ShellAction::OpenCallHierarchy),
