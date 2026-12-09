@@ -708,12 +708,16 @@ pub enum EditorPaneEvent {
     BlameAnnotateRevisionRequested,
     /// The hunk popup's Show Diff button (HunkPopup.tsx:234, actions.tsx's
     /// vcs.showDiff with a path+line arg): the shell opens the diff view
-    /// at the change's first line. A staging hunk's diffDialog
+    /// at the change's first line. `staged` is the popup's own hunk flag
+    /// (the TS picks the flow per `stage`), not the file row's - a file
+    /// with both staged and unstaged hunks opens the side the clicked
+    /// hunk belongs to. A staging hunk's diffDialog
     /// (stagingGutterDiffData) is a declared gap; the popup routes both
     /// arms through this event.
     HunkShowDiffRequested {
         path: PathBuf,
         line: u32,
+        staged: bool,
     },
     /// npmGutter.ts's marker click on a package.json script row: the pane
     /// resolved the script, the shell starts the run (the pane holds no run
@@ -3172,7 +3176,11 @@ impl EditorPane {
     pub fn line_diff_show_diff(&mut self, cx: &mut Context<Self>) {
         let Some(data) = self.line_diff_popup.clone() else { return };
         self.close_line_diff(cx);
-        cx.emit(EditorPaneEvent::HunkShowDiffRequested { path: self.path.clone(), line: data.hunk.start });
+        cx.emit(EditorPaneEvent::HunkShowDiffRequested {
+            path: self.path.clone(),
+            line: data.hunk.start,
+            staged: data.hunk.staging.as_ref().is_some_and(|s| s.staged),
+        });
     }
 
     /// HunkPopup's step buttons (gotoChange + openHunkPopup on the next

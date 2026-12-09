@@ -3488,17 +3488,17 @@ impl Shell {
             // file and the change's first line. A staging hunk's
             // diffDialog (stagingGutterDiffData) is a declared gap; the
             // popup routes both arms through this event.
-            EditorPaneEvent::HunkShowDiffRequested { path, line } => {
-                // vcs.showDiff with a path+line arg picks the file's side
-                // from the change tree (showDiffTargets): staged when the
-                // row has a staged kind, else the working diff.
-                let staged = matches!(&shell.state, ShellState::Ready { vcs, .. } if vcs
-                    .read(cx)
-                    .rows()
-                    .into_iter()
-                    .any(|row| row.path == *path && row.staged.is_some()));
-                shell.open_diff(ide_gpui_shell::diff::DiffSource { path: path.clone(), staged }, window, cx);
-                let _ = line; // TODO: the diff view has no initial-line target yet
+            EditorPaneEvent::HunkShowDiffRequested { path, line, staged } => {
+                // HunkPopup.tsx:234 gates the flow on the POPUP'S OWN hunk
+                // (stage ? showDiffForLines : showDiff): the side comes from
+                // the hunk's staged flag, not the file row's - a file with
+                // both staged and unstaged hunks opens the side the
+                // clicked hunk belongs to.
+                shell.open_diff(ide_gpui_shell::diff::DiffSource { path: path.clone(), staged: *staged }, window, cx);
+                // vcs.showDiff's line target (HunkPopup.tsx:235 passes
+                // hunk.start) is a gap: the diff view opens the file's side
+                // but cannot target the hunk's line yet.
+                let _ = line;
             }
             EditorPaneEvent::BookmarksChanged => {
                 if let Some(bookmarks) = &shell.bookmarks_window {
