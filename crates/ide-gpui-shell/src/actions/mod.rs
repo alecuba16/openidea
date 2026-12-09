@@ -1362,6 +1362,14 @@ pub enum ShellAction {
     EditorMoveSplitter {
         edge: SplitEdge,
     },
+    /// plugins.installFromDisk (index.ts:67): the path arg straight in,
+    /// or the prompt asks for one (the TS default is the OS file
+    /// dialog, the shell's primitive is a path prompt).
+    PluginsInstallFromDisk {
+        path: Option<PathBuf>,
+    },
+    /// plugins.reloadAll (index.ts:126): every installed plugin reloads.
+    PluginsReloadAll,
     /// view.toggleZenMode (zenMode.ts:61): distraction free + fullscreen
     /// together, or both off.
     ToggleZenMode,
@@ -3581,6 +3589,46 @@ fn install_editor_parity(cx: &App) {
     register(cx, hidden_spec_when("editor.maximizeSplitHeight", "Maximize Split Height", "editorSplit"));
     register(cx, hidden_spec_when("editor.maximizeSplitWidth", "Maximize Split Width", "editorSplit"));
     register(cx, hidden_spec_when("editor.focusPreviousSplitter", "Focus Last Active Splitter", "editorSplit"));
+    // Plugins tail (features/plugins/index.ts:59-131, views/logActions.ts,
+    // views/contentActions.ts). plugins.installFromDisk and
+    // plugins.reloadAll run real host ops; the rest are inert below
+    // with each gap named. installFromDisk's TS path arg cannot ride the
+    // registry (RunFn carries no action arg), so the drain asks for the
+    // path through the shell's prompt.
+    register(
+        cx,
+        spec(
+            "plugins.installFromDisk",
+            "Install Plugin from Disk…",
+            None,
+            None,
+            ShellAction::PluginsInstallFromDisk { path: None },
+        ),
+    );
+    register(cx, spec("plugins.reloadAll", "Reload Plugins", None, None, ShellAction::PluginsReloadAll));
+    // plugins.installFromMarket (index.ts:75, installAllFromMarket) and
+    // plugins.updateAll (:86, updateAllPlugins) are inert: the host has
+    // no market repository serving them (market.ts's `marketUrl` browses
+    // nothing; the plugins page documents the same gap).
+    register(cx, hidden_spec_when("plugins.installFromMarket", "Install Plugins from Marketplace", "projectOpen"));
+    register(cx, hidden_spec("plugins.updateAll", "Update All Plugins"));
+    // plugins.importIntellijTheme (index.ts:96) and
+    // plugins.importInstalledIntellijTheme (:108) are inert: no IntelliJ
+    // theme import pipeline exists in the port (intellijImport.ts scans
+    // JetBrains IDE installs, nothing here reads them).
+    register(cx, hidden_spec_when("plugins.importIntellijTheme", "Import IntelliJ Theme from File…", "projectOpen"));
+    register(
+        cx,
+        hidden_spec_when("plugins.importInstalledIntellijTheme", "Import Theme from JetBrains IDE…", "projectOpen"),
+    );
+    // plugins.log.toggleArgument (logActions.ts:43),
+    // plugins.content.find and plugins.content.action (contentActions.ts)
+    // are inert: the shell has no pluginLog or plugin content editor
+    // input kind to address (the registry's run closure carries no
+    // target key either).
+    register(cx, hidden_spec("plugins.log.toggleArgument", "Toggle Log Option"));
+    register(cx, hidden_spec("plugins.content.find", "Find in Editor"));
+    register(cx, hidden_spec("plugins.content.action", "Run Content Editor Action"));
     // Appearance toggles with no shell surface (actions.ts:920-1014, :1041/
     // :1055, :1198-1234): the kit editor exposes no gutter-icons,
     // breadcrumbs, code-vision, rendered-docs, semantic-highlight or

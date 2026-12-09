@@ -12893,6 +12893,102 @@ impl Shell {
     /// project.undoMove (actions.ts:441, fileRefactor.ts undoFileRefactoring
     /// on lastFileRefactoring): the backend's last move id back out through
     /// refactor_undo_file_move, then the tree rescans like RefactorEvent::Done.
+    /// plugins.reloadAll (index.ts:126, store.ts reloadPlugin over every
+    /// installed id): the host lists, then reloads each plugin.
+    fn plugins_reload_all(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = ide_gpui::platform::ipc::plugin_host(cx) else {
+            return;
+        };
+        let runtime = ide_gpui::platform::ipc::host(cx).runtime.clone();
+        let host = host.clone();
+        cx.spawn(async move |this, cx| {
+            let joined = runtime
+                .spawn(async move {
+                    let ids: Vec<String> = host.list(None).plugins.into_iter().map(|p| p.id).collect();
+                    ids.iter().map(|id| host.reload(id).map(|_| ())).collect::<Result<(), _>>()
+                })
+                .await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if let Err(message) = joined.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())) {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Error,
+                        &i18n::text_catalogs(cx).tx("Cannot reload plugins", &[]),
+                        Some(message),
+                    );
+                    shell.refresh_notifications(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// plugins.installFromDisk (index.ts:67, store.ts installFromDisk):
+    /// the shell's path prompt collects the source (the registry's run
+    /// closure carries no action arg), then preview_install's consent
+    /// summary folds into install_from_dir with everything granted, the
+    /// plugins page's own flow without the page.
+    fn plugins_install_from_disk(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        match path {
+            Some(path) => self.plugins_install_from_path(path, cx),
+            None => {
+                self.open_prompt(
+                    ide_gpui_shell::overlays::prompt::PromptSpec::value(
+                        ide_gpui::platform::i18n::text_catalogs(cx).tx("Install Plugin from Disk…", &[]).to_string(),
+                    ),
+                    |shell, result, _window, cx| {
+                        let path = PathBuf::from(result.value.trim());
+                        if !path.as_os_str().is_empty() {
+                            shell.plugins_install_from_path(path, cx);
+                        }
+                    },
+                    |_shell, _window, _cx| {},
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// The install itself: preview (the consent summary), then the install
+    /// with everything granted. Failures surface as notifications.
+    fn plugins_install_from_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(host) = ide_gpui::platform::ipc::plugin_host(cx) else {
+            return;
+        };
+        let runtime = ide_gpui::platform::ipc::host(cx).runtime.clone();
+        let host = host.clone();
+        cx.spawn(async move |this, cx| {
+            let joined = runtime
+                .spawn(async move {
+                    host.preview_install(&path)?;
+                    host.install_from_dir(&path, &ide_host::plugins::Consent::all()).map(|info| info.name)
+                })
+                .await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                match joined.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())) {
+                    Ok(name) => {
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Info,
+                            &i18n::text_catalogs(cx).tx("Installed {name}", &[("name", name.as_str())]),
+                            None,
+                        );
+                    }
+                    Err(message) => {
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Error,
+                            &i18n::text_catalogs(cx).tx("Install failed", &[]),
+                            Some(message),
+                        );
+                    }
+                }
+                shell.refresh_notifications(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn undo_file_move(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let host = ide_gpui::platform::ipc::host(cx);
         let Ok(project) = host.project(WindowRegistry::MAIN) else { return };
@@ -24219,6 +24315,10 @@ impl Shell {
             A::EditorSwapSplitter => self.editor_swap_splitter(cx),
             A::EditorRotateSplits { forward } => self.editor_rotate_splits(forward, cx),
             A::EditorMoveSplitter { edge } => self.editor_move_splitter(edge, window, cx),
+            // plugins.installFromDisk / plugins.reloadAll (index.ts:67,
+            // :126): the host ops behind the plugins page.
+            A::PluginsInstallFromDisk { path } => self.plugins_install_from_disk(path, window, cx),
+            A::PluginsReloadAll => self.plugins_reload_all(cx),
             // view.toggleZenMode (zenMode.ts:45-61): distraction-free
             // plus fullscreen in one toggle; leaving restores both.
             A::ToggleZenMode => {
