@@ -16,6 +16,7 @@ pub mod file_types_page;
 pub mod keymap_page;
 pub mod model;
 pub mod scopes_page;
+pub mod tools_pages;
 pub mod vcs_pages;
 
 use crate::tabbable;
@@ -35,6 +36,7 @@ use ide_gpui::platform::i18n;
 use ide_gpui::platform::key_adapter;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::project::{settings_get, settings_set};
+use ide_host::ops::{deploy, ssh};
 use ide_workspace::settings::SettingsScope;
 use model::{PageId, active_page_rows, encode_value, page_list, theme_mode_of};
 
@@ -104,6 +106,14 @@ pub struct SettingsWindow {
     vcs_issue_navigation_page: Option<gpui_kit::Entity<vcs_pages::IssueNavigationPage>>,
     /// The Directory Mappings page entity (vcs.tsx MappingsTable).
     vcs_mappings_page: Option<gpui_kit::Entity<vcs_pages::MappingsPage>>,
+    /// The External Tools page entity (tools.tsx ExternalToolsEditor).
+    tools_external_tools_page: Option<gpui_kit::Entity<tools_pages::ExternalToolsPage>>,
+    /// The SSH Configurations page entity (SshBody.tsx SshConfigsEditor).
+    tools_ssh_configs_page: Option<gpui_kit::Entity<tools_pages::SshConfigsPage>>,
+    /// The Deployment page entity (DeploymentBody.tsx).
+    build_deployment_page: Option<gpui_kit::Entity<tools_pages::DeploymentPage>>,
+    /// The Deployment Options page entity (deployment.ts Options).
+    build_deployment_options_page: Option<gpui_kit::Entity<tools_pages::DeploymentOptionsPage>>,
     focus_handle: FocusHandle,
     close_focus_handle: FocusHandle,
     /// The search field's input state (SettingsDialog.tsx:335 SearchField,
@@ -163,6 +173,10 @@ impl SettingsWindow {
             build_run_targets_page: None,
             vcs_issue_navigation_page: None,
             vcs_mappings_page: None,
+            tools_external_tools_page: None,
+            tools_ssh_configs_page: None,
+            build_deployment_page: None,
+            build_deployment_options_page: None,
             focus_handle: cx.focus_handle(),
             // The close button is a DOM control, a tab stop in the reference
             // (DialogButtons' Cancel, SettingsDialog.tsx:440); the page list
@@ -369,6 +383,53 @@ impl SettingsWindow {
             let page = cx.new(|cx| vcs_pages::MappingsPage::new(&settings, window, cx));
             cx.subscribe_in(&page, window, |this, _, event: &vcs_pages::VcsPageEvent, window, cx| {
                 this.commit_vcs_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        // The Tools / Deployment list pages mount their entities the same
+        // way; their commits ride the window's settings connection, and
+        // their test buttons ride the host's ssh / deploy ops.
+        self.tools_external_tools_page = if self.page == PageId::ToolsExternalTools {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| tools_pages::ExternalToolsPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &tools_pages::ToolsPageEvent, window, cx| {
+                this.commit_tools_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.tools_ssh_configs_page = if self.page == PageId::ToolsSshConfigurations {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| tools_pages::SshConfigsPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &tools_pages::ToolsPageEvent, window, cx| {
+                this.commit_tools_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.build_deployment_page = if self.page == PageId::BuildDeployment {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| tools_pages::DeploymentPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &tools_pages::ToolsPageEvent, window, cx| {
+                this.commit_tools_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.build_deployment_options_page = if self.page == PageId::BuildDeploymentOptions {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| tools_pages::DeploymentOptionsPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &tools_pages::ToolsPageEvent, window, cx| {
+                this.commit_tools_page(event, window, cx);
             })
             .detach();
             Some(page)
@@ -694,6 +755,133 @@ impl SettingsWindow {
                 })
                 .detach();
             }
+        }
+    }
+
+    /// Persists a Tools / Deployment page event. Commits ride `settings_set`
+    /// with the page's scope (externalTools / ssh.configs Global,
+    /// deployment.* Project, their TS `projectScope`); the test buttons
+    /// ride the host's ssh / deploy ops, which block, so on the runtime.
+    fn commit_tools_page(&mut self, event: &tools_pages::ToolsPageEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            tools_pages::ToolsPageEvent::Commit(scope, key, raw) => {
+                let scope = *scope;
+                let key = key.clone();
+                let raw = raw.clone();
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result = runtime.spawn_blocking(move || settings_set(&host, WindowRegistry::MAIN, scope, key, raw));
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                        match outcome {
+                            Ok(settings) => {
+                                this.settings = settings;
+                                this.error = None;
+                                this.footer_error = None;
+                            }
+                            Err(message) => this.error = Some(("externalTools", message)),
+                        }
+                        this.refresh_tools_pages(window, cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+            }
+            tools_pages::ToolsPageEvent::TestSsh(config, secret) => {
+                let config = config.clone();
+                let secret = secret.clone();
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result =
+                    runtime.spawn_blocking(move || host.runtime.block_on(ssh::ssh_test(&host, config, secret)));
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result
+                        .await
+                        .map_err(|e| (None, e.to_string()))
+                        .and_then(|r| r.map_err(|e| (Some(e.kind), e.message)));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _, cx| {
+                        if let Some(page) = this.tools_ssh_configs_page.clone() {
+                            page.update(cx, |page, cx| page.ssh_test_finished(outcome, cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            tools_pages::ToolsPageEvent::TrustSsh(id) => {
+                let id = id.clone();
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result = runtime.spawn_blocking(move || host.runtime.block_on(ssh::ssh_trust_host(&host, id)));
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result
+                        .await
+                        .map_err(|e| (None, e.to_string()))
+                        .and_then(|r| r.map_err(|e| (Some(e.kind), e.message)));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _, cx| {
+                        if let Some(page) = this.tools_ssh_configs_page.clone() {
+                            page.update(cx, |page, cx| {
+                                if outcome.is_ok() {
+                                    page.ssh_trust_finished(cx);
+                                } else {
+                                    let (kind, message) = outcome.err().unwrap_or((None, String::new()));
+                                    page.ssh_test_finished(Err((kind, message)), cx);
+                                }
+                            });
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            tools_pages::ToolsPageEvent::SetSshSecret(id, secret, save) => {
+                let id = id.clone();
+                let secret = secret.clone();
+                let save = *save;
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                runtime.spawn_blocking(move || ssh::ssh_set_secret(&host, WindowRegistry::MAIN, id, secret, save));
+            }
+            tools_pages::ToolsPageEvent::TestDeployment(connection, path, password) => {
+                let connection = connection.clone();
+                let path = path.clone();
+                let password = password.clone();
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result = runtime.spawn_blocking(move || {
+                    host.runtime.block_on(deploy::deploy_test_connection(&host, connection, path, password))
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.message));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _, cx| {
+                        if let Some(page) = this.build_deployment_page.clone() {
+                            page.update(cx, |page, cx| page.deploy_test_finished(outcome, cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Refreshes the mounted Tools / Deployment pages after the effective
+    /// settings come back from a commit.
+    fn refresh_tools_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        if let Some(page) = self.tools_external_tools_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(settings.clone(), window, cx));
+        }
+        if let Some(page) = self.tools_ssh_configs_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(settings.clone(), window, cx));
+        }
+        if let Some(page) = self.build_deployment_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(settings.clone(), window, cx));
+        }
+        if let Some(page) = self.build_deployment_options_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(settings, window, cx));
         }
     }
 
@@ -1292,7 +1480,11 @@ impl Render for SettingsWindow {
                                     .children(self.build_cmake_page.iter().cloned())
                                     .children(self.build_run_targets_page.iter().cloned())
                                     .children(self.vcs_issue_navigation_page.iter().cloned())
-                                    .children(self.vcs_mappings_page.iter().cloned()),
+                                    .children(self.vcs_mappings_page.iter().cloned())
+                                    .children(self.tools_external_tools_page.iter().cloned())
+                                    .children(self.tools_ssh_configs_page.iter().cloned())
+                                    .children(self.build_deployment_page.iter().cloned())
+                                    .children(self.build_deployment_options_page.iter().cloned()),
                             )
                             // Themed scrollbar over the content page, same
                             // global metrics (styles/global.css:280-299).

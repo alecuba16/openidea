@@ -169,12 +169,12 @@ pub fn moved<T: Clone>(list: &[T], index: usize, d: isize) -> Option<Vec<T>> {
 }
 
 /// A key event that activates a row (enter or space).
-fn key_activates(event: &KeyDownEvent) -> bool {
+pub(crate) fn key_activates(event: &KeyDownEvent) -> bool {
     matches!(event.keystroke.key.as_ref(), "enter" | "space")
 }
 
 /// One toolbar button: + / - / copy / up / down (IconButton rows).
-fn toolbar_button(
+pub(crate) fn toolbar_button(
     cx: &App,
     id: SharedString,
     label: &'static str,
@@ -207,7 +207,7 @@ fn toolbar_button(
 }
 
 /// One label + control row (Form.tsx Row): label fixed-width, control flexing.
-fn form_row(
+pub(crate) fn form_row(
     id: SharedString,
     label: &str,
     hint: Option<&str>,
@@ -250,7 +250,7 @@ fn form_row(
 }
 
 /// The small note under a list or form (Workflow.module.css .note).
-fn note(
+pub(crate) fn note(
     text: &str,
     theme: &crate::theme::IslandsTheme,
     tx: &ide_gpui::platform::i18n::TextCatalogs,
@@ -262,10 +262,10 @@ fn note(
         .text_color(theme.ink_faint())
 }
 
-const FIELD_HEIGHT: f32 = 28.0;
+pub(crate) const FIELD_HEIGHT: f32 = 28.0;
 
 /// A shared input helper: an InputState seeded with `value`.
-fn field_state(value: String, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+pub(crate) fn field_state(value: String, window: &mut Window, cx: &mut App) -> Entity<InputState> {
     cx.new(|cx| {
         let mut state = InputState::new(window, cx);
         state.set_value(value, window, cx);
