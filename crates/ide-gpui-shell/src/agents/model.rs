@@ -209,6 +209,14 @@ impl TaskStore {
         self.tasks.values()
     }
 
+    /// The shared snapshot of the live task records, mirrored by the
+    /// Agents pane's drain for the panes without their own subscription
+    /// (the Swarm pane's member states, Stream.tsx's task mirror's
+    /// honesty note; list.rs's drain owns the writes).
+    pub fn shared_snapshot(&self) -> BTreeMap<String, AgentTask> {
+        self.tasks.clone()
+    }
+
     pub fn task_count(&self) -> usize {
         self.tasks.len()
     }
@@ -334,6 +342,13 @@ impl TaskStore {
     }
 }
 
+/// The shared task snapshot the Swarm pane reads (the Agents pane's
+/// drain owns the writes; see [`TaskStore::shared_snapshot`]).
+pub fn shared_tasks() -> &'static std::sync::Mutex<BTreeMap<String, AgentTask>> {
+    static TASKS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, AgentTask>>> = std::sync::OnceLock::new();
+    TASKS.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
+}
+
 /// `agent_entries`'s op shape (ops/agent.rs:468) carried for B3's session
 /// stream; the bridge calls it, the store only remembers per-task entries
 /// once a session renders them (upsertEntry, model.ts:197).
@@ -393,6 +408,7 @@ pub fn test_task(id: &str, status: AgentStatus) -> AgentTask {
         unread: false,
         recovery_window_mins: None,
         automation: None,
+        swarm: None,
     }
 }
 

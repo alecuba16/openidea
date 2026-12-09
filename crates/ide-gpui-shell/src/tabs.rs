@@ -36,6 +36,9 @@ pub enum TabKind {
     /// connection id, container id and name are the tab's data (the TS
     /// editor input's `key` and `data` folded into one key).
     DockerLog { conn: String, container: String, name: String },
+    /// A swarm's board tab (`agent-swarm`, agents/model.ts:50): the
+    /// swarm id is the tab's data (index.ts:242's `data.swarmId`).
+    AgentSwarm { swarm: String },
 }
 
 impl TabKind {
@@ -48,6 +51,7 @@ impl TabKind {
     pub const AGENT_HOME_SCHEME: &'static str = "agenthome://new";
     pub const TERMINAL_SCHEME: &'static str = "terminal:";
     pub const DOCKER_LOG_SCHEME: &'static str = "dockerlog://";
+    pub const AGENT_SWARM_SCHEME: &'static str = "agentswarm://";
 
     /// The kind a tab key encodes. `sessionKey` is `agent:{task}`
     /// (agents/model.ts:36) but that collides with the tab-key grammar
@@ -93,6 +97,11 @@ impl TabKind {
         {
             return Some(kind);
         }
+        if let Some(swarm) = s.strip_prefix(Self::AGENT_SWARM_SCHEME)
+            && !swarm.is_empty()
+        {
+            return Some(TabKind::AgentSwarm { swarm: swarm.to_owned() });
+        }
         None
     }
 
@@ -119,6 +128,7 @@ impl TabKind {
             TabKind::DockerLog { conn, container, name } => {
                 Some(PathBuf::from(format!("{}{}", Self::DOCKER_LOG_SCHEME, encode_docker_log(conn, container, name))))
             }
+            TabKind::AgentSwarm { swarm } => Some(PathBuf::from(format!("{}{swarm}", Self::AGENT_SWARM_SCHEME))),
         }
     }
 }
@@ -235,6 +245,13 @@ pub fn tab_label(entry: &TabEntry) -> String {
     if s == TabKind::AGENT_HOME_SCHEME {
         // model.ts homeTitle: the tab reads "New Task".
         return "New Task".to_owned();
+    }
+    if let Some(swarm) = s.strip_prefix(TabKind::AGENT_SWARM_SCHEME) {
+        // index.ts:243-247: "Swarm · {title}" when the roster carries a
+        // title; the strip knows only the id, so the tab keeps the bare
+        // "Swarm" until the pane renders (the label resolves live in
+        // the pane's header).
+        return if swarm.is_empty() { "Swarm".to_owned() } else { format!("Swarm · {swarm}") };
     }
     entry
         .path

@@ -23,3 +23,5 @@ pub mod schedules;
 pub mod session;
 pub mod skills;
 pub mod stream;
+pub mod swarm;
+pub mod swarm_pane;

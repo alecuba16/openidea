@@ -24,11 +24,12 @@ use super::model::subagent_key;
 use super::pickers::{next_auto_memory_override, next_mcp_overrides, next_skill_overrides};
 use super::session::SessionInput;
 use crate::theme::IslandsTheme;
-use gpui_kit::component::Icon;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::gpui::{
     AnyElement, ExternalPaths, KeyDownEvent, MouseDownEvent, ScrollHandle, SharedString, prelude::FluentBuilder,
@@ -1915,6 +1916,12 @@ impl Render for SessionStream {
             .relative()
             .flex()
             .flex_col()
+            // SwarmReplyLink, Stream.tsx:1367-1379: the coordinator's
+            // session carries a "View Swarm" button. The TS pins it to
+            // the brief's reply row (:1121); the shell pins it to the
+            // stream head (the same executeAction("agents.openSwarm")
+            // hop, the row-anchor interaction not ported).
+            .when_some(self.swarm_link(cx), |el, link| el.child(link))
             .when(self.find_open, |el| el.child(self.render_find_bar(cx)))
             .child(div().id("stream-body-wrap").flex_1().min_h_0().flex().child(body).children(rail))
             .when_some(self.render_attachments(cx), |el, chips| el.child(chips))
@@ -1946,6 +1953,53 @@ impl SessionStream {
     /// The composer row (SessionComposer.tsx:719-733): the context-usage
     /// chip and the message input; Enter sends (Composer.tsx:1556
     /// sendKeyAction's plain-Enter arm).
+    /// SwarmReplyLink, Stream.tsx:1367-1379: the "View Swarm" button on
+    /// a coordinator's session. The member count is the roster's live
+    /// workers (Stream.tsx:935); the click executes agents.openSwarm with
+    /// the swarm id (Stream.tsx:1374's executeAction arg).
+    fn swarm_link(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let swarm = self.task().and_then(|t| t.swarm.as_ref())?;
+        if swarm.member != "coordinator" {
+            return None;
+        }
+        let members = super::swarm::shared_store()
+            .lock()
+            .unwrap()
+            .swarms
+            .get(&swarm.swarm_id)
+            .map(|s| s.members.iter().filter(|m| m.name != "coordinator" && !m.removed).count())
+            .unwrap_or(0);
+        let tx = i18n::text_catalogs(cx);
+        let label = if members == 1 {
+            tx.tx("View Swarm · 1 member", &[])
+        } else {
+            tx.tx("View Swarm · {count} members", &[("count", &members.to_string())])
+        };
+        let id = swarm.swarm_id.clone();
+        let mut keys_raw = ide_gpui::platform::context::ContextKeys::new();
+        keys_raw.insert("swarmId".to_owned(), ide_gpui::platform::context::ContextValue::Str(id));
+        let keys = std::sync::Arc::new(keys_raw);
+        Some(
+            div()
+                .id("stream-swarm-link")
+                .flex()
+                .flex_none()
+                .px(px(IslandsTheme::SPACING.two))
+                .pt(px(IslandsTheme::SPACING.one))
+                .child(Button::new("stream-swarm-link-button").label(label).small().on_click({
+                    move |_: &ClickEvent, window, cx| {
+                        let keys = keys.clone();
+                        window.spawn(cx, async move |cx| {
+                            let _ = cx.update(|_, cx| {
+                                ide_gpui::platform::actions::execute_action(cx, "agents.openSwarm", &*keys)
+                            });
+                        });
+                    }
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn render_composer(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;

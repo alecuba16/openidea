@@ -242,6 +242,7 @@ impl HomeModel {
             memory_overrides: self.memory_overrides.clone().filter(|m| !m.is_empty()),
             idle: shell_command(&self.draft).is_some(),
             ephemeral: false,
+            swarm: false,
         })
     }
 }
