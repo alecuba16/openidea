@@ -18,6 +18,7 @@ use super::composer::{
     self, AgentContext, Completion, ComposerDraft, ContextSourceInputs, SendPath, apply_completion, completion_at,
     context_sources, fenced, match_commands, match_context_sources, mention_of, utf16_to_byte,
 };
+use super::composer_images;
 use super::home::PickerFamily;
 use super::model::subagent_key;
 use super::pickers::{next_auto_memory_override, next_mcp_overrides, next_skill_overrides};
@@ -29,13 +30,15 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::accesskit::Role;
-use gpui_kit::gpui::{AnyElement, KeyDownEvent, MouseDownEvent, ScrollHandle, SharedString, prelude::FluentBuilder};
+use gpui_kit::gpui::{
+    AnyElement, ExternalPaths, KeyDownEvent, MouseDownEvent, ScrollHandle, SharedString, prelude::FluentBuilder,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageSource, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Task, Window, div, img, px,
 };
-use ide_agent::{AgentEntry, AgentEvent, AgentMemoryOverrides, AgentSkillMode, AgentTask, AgentToolStatus};
+use ide_agent::{AgentEntry, AgentEvent, AgentImage, AgentMemoryOverrides, AgentSkillMode, AgentTask, AgentToolStatus};
 use ide_core::settings::AutoMemoryMode;
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
@@ -686,6 +689,9 @@ pub struct SessionStream {
     /// The composer input element (the kit's InputState, the reference's
     /// CodeMirror field).
     composer: Entity<InputState>,
+    /// The strip's preview (ImageStrip.tsx:13 `open`): the attachment
+    /// index shown full-size, `None` closed.
+    preview: Option<usize>,
     /// The context-usage chip's snapshot (ContextMeter's report state),
     /// fetched through `agent_context_usage`.
     usage: Option<(u32, u32)>,
@@ -771,6 +777,58 @@ async fn load_picker_catalog(
 }
 
 impl SessionStream {
+    /// attachImages, Composer.tsx's images field append: pasted or
+    /// dropped images join the draft and the composer keeps its text.
+    pub fn attach_images(&mut self, images: Vec<AgentImage>, cx: &mut Context<Self>) {
+        if images.is_empty() {
+            return;
+        }
+        self.draft.images.extend(images);
+        cx.notify();
+    }
+
+    /// The strip's remove (ImageStrip.tsx:43 `onRemove`): drop one
+    /// attachment by position, as identical images can repeat and the
+    /// position is the identity.
+    pub fn remove_image(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.draft.images.len() {
+            self.draft.images.remove(index);
+            if self.preview == Some(index) {
+                self.preview = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// A paste over the composer input (Composer.tsx:4, the browser's
+    /// paste event): the clipboard's image entry attaches when the
+    /// payload has no text to insert. The vendored input only pastes
+    /// text, so an image-carrying clipboard reaches this listener while
+    /// the native paste path inserts nothing.
+    pub fn handle_paste(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if !event.keystroke.modifiers.platform || event.keystroke.key != "v" {
+            return;
+        }
+        let Some(clipboard) = cx.read_from_clipboard() else { return };
+        if clipboard.text().is_some_and(|t| !t.is_empty()) {
+            return;
+        }
+        let tx_image = i18n::text_catalogs(cx).tx("Image", &[]).to_owned();
+        if let Some(image) = composer_images::image_from_clipboard(&clipboard, &tx_image) {
+            self.attach_images(vec![image], cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// An OS file drop on the composer (Composer.tsx:1426's drag handler
+    /// keeping out-of-project files as attachments): image files attach,
+    /// the drop of anything else keeps its default behavior.
+    pub fn handle_drop(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        let images: Vec<AgentImage> =
+            composer_images::image_paths_in(paths).iter().filter_map(|p| composer_images::image_from_path(p)).collect();
+        self.attach_images(images, cx);
+    }
+
     pub fn new(input: SessionInput, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // The idle placeholder (SessionComposer.tsx:617's `!busy` arm);
         // the queued/steered variants land with S3's banners.
@@ -784,6 +842,7 @@ impl SessionStream {
             store: ConversationStore::new(),
             draft: ComposerDraft::empty(),
             composer: composer.clone(),
+            preview: None,
             usage: None,
             usage_report: None,
             usage_popover_at: None,
@@ -1859,6 +1918,7 @@ impl Render for SessionStream {
             .when(self.find_open, |el| el.child(self.render_find_bar(cx)))
             .child(div().id("stream-body-wrap").flex_1().min_h_0().flex().child(body).children(rail))
             .when_some(self.render_attachments(cx), |el, chips| el.child(chips))
+            .when_some(self.render_image_strip(cx), |el, strip| el.child(strip))
             .child(self.render_composer(cx))
             .when_some(self.render_context_popover(cx), |el, popover| el.child(popover))
             .when_some(self.completion.clone(), |el, menu| {
@@ -1873,6 +1933,7 @@ impl Render for SessionStream {
                 let at = self.add_menu_at;
                 el.child(div().id("session-add-menu").absolute().top(at.y).left(at.x).child(menu))
             })
+            .when_some(self.render_image_preview(cx), |el, overlay| el.child(overlay))
             .child(Scrollbar::vertical(&self.scroll).id("stream-scrollbar-thumb").styles(|styles| {
                 styles
                     .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
@@ -1989,6 +2050,8 @@ impl SessionStream {
                 .id("composer-input-wrap")
                 .flex_1()
                 .min_w_0()
+                .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _window, cx| pane.handle_paste(event, cx)))
+                .on_drop(cx.listener(|pane, paths: &ExternalPaths, _window, cx| pane.handle_drop(paths, cx)))
                 .child(Input::new(&self.composer).h(px(28.0)).cleanable(false)),
         )
         .child(
@@ -2011,16 +2074,199 @@ impl SessionStream {
                 }))
                 .child(
                     Label::new(tx.tx("Send", &[])).font_family(typography.font_ui).text_size(px(typography.fs_small)),
-                ),
+                )
+                // The attachment count (ImageStrip's badge over the send
+                // affordance): how many images ride the next prompt.
+                .when(!self.draft.images.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .id("composer-image-count")
+                            .flex()
+                            .items_center()
+                            .h(px(16.0))
+                            .px(px(spacing.half))
+                            .rounded(px(IslandsTheme::RADIUS.selection))
+                            .bg(gpui_kit::gpui::black().opacity(0.25))
+                            .child(
+                                Label::new(self.draft.images.len().to_string())
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_tiny))
+                                    .text_color(theme.island()),
+                            ),
+                    )
+                }),
         )
         .into_any_element()
     }
 
-    /// The attached-file chips row (Composer.tsx:1994-2007): one chip per
-    /// attached FileRef with a remove button; image attachments stay
-    /// deferred (composerImages.ts, the draft's `images` stay empty:
-    /// the kit's `img` needs an image pick/paste surface the shell has
-    /// not ported, so no image chip renders here).
+    /// The image strip (ImageStrip.tsx:11): one thumbnail per attachment,
+    /// the click opens the preview and the hover remove button drops it.
+    /// Undecodable attachments keep a labeled chip (the alt text slot).
+    fn render_image_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.draft.images.is_empty() {
+            return None;
+        }
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let thumbs = composer_images::thumbnails(&self.draft.images);
+        let mut row = div()
+            .id("session-image-strip")
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .py(px(spacing.half));
+        for (idx, (image, pixels)) in self.draft.images.iter().zip(thumbs).enumerate() {
+            let name = image.name.clone().unwrap_or_else(|| tx.tx("Image", &[]).to_string());
+            let thumb = match pixels {
+                Some(pixels) => img(ImageSource::Render(composer_images::render_of(&pixels)))
+                    .id(("session-image-thumb", idx as u64))
+                    .w(px(48.0))
+                    .h(px(48.0))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .into_any_element(),
+                None => div()
+                    .id(("session-image-placeholder", idx as u64))
+                    .w(px(48.0))
+                    .h(px(48.0))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .bg(theme.palette.bg_tree_hover)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Label::new(name.clone())
+                            .text_size(px(typography.fs_tiny))
+                            .font_family(typography.font_ui)
+                            .text_color(theme.ink_faint()),
+                    )
+                    .into_any_element(),
+            };
+            row = row.child(
+                div()
+                    .id(("session-image-item", idx as u64))
+                    .relative()
+                    .group("session-image-item")
+                    .child(
+                        div()
+                            .id(("session-image-button", idx as u64))
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .aria_label(name.clone())
+                            .overflow_hidden()
+                            .rounded(px(IslandsTheme::RADIUS.control))
+                            .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                                pane.preview = Some(idx);
+                                cx.notify();
+                            }))
+                            .child(thumb),
+                    )
+                    .child(
+                        div()
+                            .id(("session-image-remove", idx as u64))
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .aria_label(tx.tx("Remove Image", &[]))
+                            .absolute()
+                            .top(px(0.0))
+                            .right(px(0.0))
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(IslandsTheme::RADIUS.selection))
+                            .bg(theme.palette.bg_popup)
+                            .opacity(0.0)
+                            .group_hover("session-image-item", |s| s.opacity(1.0))
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                            .on_click(cx.listener(move |pane, _e: &ClickEvent, _w, cx| {
+                                pane.remove_image(idx, cx);
+                            }))
+                            .child(Icon::default().data(CLOSE_SVG).size(px(10.0)).text_color(theme.ink_muted())),
+                    ),
+            );
+        }
+        Some(row.into_any_element())
+    }
+
+    /// The preview overlay (ImagePreview.tsx:10): the attachment full-size
+    /// in a centered card, the backdrop click and Escape close it.
+    fn render_image_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let idx = self.preview?;
+        let image = self.draft.images.get(idx)?;
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let title = image.name.clone().unwrap_or_else(|| tx.tx("Image", &[]).to_string());
+        let pixels = composer_images::pixels_of(image);
+        let full = match pixels {
+            Some(pixels) => img(ImageSource::Render(composer_images::render_of(&pixels)))
+                .id("session-image-preview-full")
+                .max_w(px(900.0))
+                .max_h(px(560.0))
+                .into_any_element(),
+            None => div()
+                .id("session-image-preview-placeholder")
+                .child(
+                    Label::new(tx.tx("Couldn't copy the image", &[]))
+                        .text_size(px(typography.fs_small))
+                        .font_family(typography.font_ui)
+                        .text_color(theme.ink_muted()),
+                )
+                .into_any_element(),
+        };
+        Some(
+            div()
+                .id("session-image-preview-backdrop")
+                .absolute()
+                .size_full()
+                .top_0()
+                .left_0()
+                .bg(gpui_kit::gpui::black().opacity(0.5))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(|pane, _e: &MouseDownEvent, _w, cx| {
+                        pane.preview = None;
+                        cx.notify();
+                    }),
+                )
+                .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _w, cx| {
+                    if event.keystroke.key == "escape" {
+                        pane.preview = None;
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .id("session-image-preview-card")
+                        .max_w(px(900.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(spacing.one))
+                        .p(px(spacing.two))
+                        .rounded(px(IslandsTheme::RADIUS.popup))
+                        .bg(theme.palette.bg_popup)
+                        .child(
+                            Label::new(title)
+                                .text_size(px(typography.fs_small))
+                                .font_family(typography.font_ui)
+                                .text_color(theme.ink()),
+                        )
+                        .child(full),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_attachments(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let attached: Vec<&composer::FileRef> = self.draft.files.iter().filter(|f| f.attached).collect();
         if attached.is_empty() {

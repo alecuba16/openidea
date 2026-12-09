@@ -6,6 +6,7 @@ pub mod assets;
 pub mod automations;
 pub mod changes;
 pub mod composer;
+pub mod composer_images;
 pub mod custom;
 pub mod home;
 pub mod icons;

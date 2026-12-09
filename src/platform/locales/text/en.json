@@ -8585,5 +8585,6 @@
   "Run a configuration with coverage to see which lines its tests execute.": "Run a configuration with coverage to see which lines its tests execute.",
   "Import a report collected in CI from disk": "Import a report collected in CI from disk",
   "No profiler snapshots": "No profiler snapshots",
-  "Profile a run configuration to see where it spends its time.": "Profile a run configuration to see where it spends its time."
+  "Profile a run configuration to see where it spends its time.": "Profile a run configuration to see where it spends its time.",
+  "Remove Image": "Remove Image"
 }
