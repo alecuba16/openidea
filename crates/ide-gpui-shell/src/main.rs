@@ -1758,6 +1758,7 @@ impl Shell {
             );
             self._automations_events = Some(_automations_events);
         }
+        let (unity, unreal) = (snapshot.unity, snapshot.unreal);
         let tree: Entity<ProjectTree> = cx.new(|cx| ProjectTree::new(snapshot, cx));
         let notifications: Entity<NotificationsToolWindow> = cx.new(|cx| NotificationsToolWindow::new(window, cx));
         cx.subscribe_in(&notifications, window, |shell, _, event: &NotificationsEvent, _window, _cx| match event {
@@ -1913,6 +1914,10 @@ impl Shell {
         let find: Entity<FindToolWindow> = cx.new(|cx| FindToolWindow::new(window, cx));
         let vcs: Entity<VcsToolWindow> = cx.new(|cx| VcsToolWindow::new(window, cx));
         cx.subscribe_in(&vcs, window, move |shell, vcs, event, window, cx| match event {
+            VcsToolWindowEvent::RowsChanged => {
+                // The refresh's rows land in the tree's All Changed Files pane.
+                shell.sync_tree_panes(cx);
+            }
             VcsToolWindowEvent::OpenFile(path) => {
                 shell.open_editor(path.clone(), window, cx);
             }
@@ -2392,6 +2397,33 @@ impl Shell {
             }
         })
         .detach();
+        // The tree's engine panes (useProjectTitleMenu filters them by
+        // ProjectInfo.unity/unreal) seed here; user scopes come back async
+        // (settings_get blocks) and tabs / VCS rows sync in sync_tree_panes.
+        {
+            let tree = tree.clone();
+            tree.update(cx, |tree, cx| tree.set_engine_project(unity, unreal, cx));
+            let host = ide_gpui::platform::ipc::host(cx);
+            let runtime = host.runtime.clone();
+            let result = runtime.spawn_blocking(move || {
+                ide_host::ops::project::settings_get(&host, ide_gpui::platform::window::WindowRegistry::MAIN)
+                    .scopes
+                    .into_iter()
+                    .map(|s| (s.name, s.pattern))
+                    .collect::<Vec<_>>()
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                if let Ok(scopes) = result.await {
+                    this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                        if let ShellState::Ready { tree, .. } = &shell.state {
+                            tree.update(cx, |tree, cx| tree.set_user_scopes(scopes, cx));
+                        }
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
         cx.subscribe_in(&tree, window, move |shell, _, event, window, cx| match event {
             ProjectTreeEvent::OpenFile(path) => {
                 // The libraries section's pseudo-paths never open; real
@@ -15055,7 +15087,22 @@ impl Shell {
         // file that just opened owns the keystrokes; no pane open keeps
         // the tree focused.
         self.focus_editor_after_dock_hide(window, cx);
+        self.sync_tree_panes(cx);
         cx.notify();
+    }
+
+    /// HeaderActions.tsx's openFiles feed sync: the tree's Open Files pane
+    /// reads the live editor tabs, so every tabs-list mutation lands here
+    /// (open, close, the pin/side variants that drop entries).
+    fn sync_tree_panes(&mut self, cx: &mut Context<Self>) {
+        if let ShellState::Ready { tree, tabs, vcs, .. } = &self.state {
+            let open_files = tabs.entries().iter().map(|tab| tab.path.clone()).collect::<Vec<_>>();
+            let changed_files = vcs.read(cx).rows().into_iter().map(|row| row.path).collect::<Vec<_>>();
+            tree.update(cx, |tree, cx| {
+                tree.set_open_files(open_files, cx);
+                tree.set_changed_files(changed_files, cx);
+            });
+        }
     }
 
     /// The group a plain (active-group) open routes to (TabsState.activePane,
@@ -15110,6 +15157,7 @@ impl Shell {
                 }
             }
         }
+        self.sync_tree_panes(cx);
     }
 
     /// editor.closeOtherTabs from the tab menu (closeOthers, tabs.ts:289):
@@ -15133,6 +15181,7 @@ impl Shell {
         } else {
             cx.notify();
         }
+        self.sync_tree_panes(cx);
     }
 
     /// editor.closeAllTabs from the tab menu: everything closes (pinned
@@ -15151,6 +15200,7 @@ impl Shell {
         }
         self.refresh_status_document(cx);
         self.hovered_tab = None;
+        self.sync_tree_panes(cx);
         cx.notify();
     }
 
@@ -15164,6 +15214,7 @@ impl Shell {
             _ => return,
         };
         self.closed_tabs.record(closed);
+        self.sync_tree_panes(cx);
         cx.notify();
     }
 
@@ -25271,7 +25322,16 @@ async fn open_boot_project(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| root.to_string_lossy().into_owned());
-    Ok((ide_gpui_shell::tree::ProjectSnapshot { name, root, trusted }, status))
+    // Engine detection (ProjectInfo.unity/unreal) reads the disk; same pool
+    // as the trust status above.
+    let engines = host
+        .blocking(move || {
+            let info = ide_host::ops::project::info(&opened);
+            Ok((info.unity.is_some(), info.unreal.is_some()))
+        })
+        .await?;
+    let (unity, unreal) = engines;
+    Ok((ide_gpui_shell::tree::ProjectSnapshot { name, root, trusted, unity, unreal }, status))
 }
 
 fn main() {

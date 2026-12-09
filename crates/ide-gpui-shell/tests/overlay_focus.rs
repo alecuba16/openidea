@@ -152,7 +152,7 @@ fn open_harness(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<H
         let _ = handle;
         host
     };
-    let snapshot = ProjectSnapshot { name: "t".into(), root: base.clone(), trusted: true };
+    let snapshot = ProjectSnapshot { name: "t".into(), root: base.clone(), trusted: true, unity: false, unreal: false };
     std::fs::write(base.join("zeta.rs"), "fn main() {}").unwrap();
     std::fs::create_dir_all(base.join("alpha")).unwrap();
     let (window, harness) = cx.update(|cx| {
