@@ -17,6 +17,8 @@ pub mod keymap_page;
 pub mod model;
 pub mod scopes_page;
 pub mod system_pages;
+pub mod templates_builtins;
+pub mod templates_pages;
 pub mod tools_pages;
 pub mod trust_page;
 pub mod vcs_pages;
@@ -123,6 +125,12 @@ pub struct SettingsWindow {
     inspections_page: Option<gpui_kit::Entity<system_pages::InspectionsPage>>,
     /// The Settings › Editor › TODO page entity (TodoSettingsPage.tsx).
     todo_page: Option<gpui_kit::Entity<system_pages::TodoSettingsPage>>,
+    /// The Postfix Completion page entity (PostfixPage.tsx).
+    postfix_page: Option<gpui_kit::Entity<templates_pages::PostfixPage>>,
+    /// The File and Code Templates page entity (FileTemplatesPage.tsx).
+    file_templates_page: Option<gpui_kit::Entity<templates_pages::FileTemplatesPage>>,
+    /// The Live Templates page entity (LiveTemplatesPage.tsx).
+    live_templates_page: Option<gpui_kit::Entity<templates_pages::LiveTemplatesPage>>,
     /// The Project Trust page entity (project-trust index.tsx TrustSettings).
     trust_page: Option<gpui_kit::Entity<trust_page::TrustPage>>,
     /// The Language Servers page entity (LanguageServersPage.tsx).
@@ -200,6 +208,9 @@ impl SettingsWindow {
             interpreters_page: None,
             inspections_page: None,
             todo_page: None,
+            postfix_page: None,
+            file_templates_page: None,
+            live_templates_page: None,
             trust_page: None,
             languages_servers_page: None,
             tools_external_tools_page: None,
@@ -525,6 +536,24 @@ impl SettingsWindow {
         };
         self.todo_page = if self.page == PageId::EditorTodo {
             let page = cx.new(|cx| system_pages::TodoSettingsPage::new(window, cx));
+            Some(page)
+        } else {
+            None
+        };
+        self.postfix_page = if self.page == PageId::EditorGeneralPostfixCompletion {
+            let page = cx.new(|cx| templates_pages::PostfixPage::new(window, cx));
+            Some(page)
+        } else {
+            None
+        };
+        self.file_templates_page = if self.page == PageId::EditorFileTemplates {
+            let page = cx.new(|cx| templates_pages::FileTemplatesPage::new(window, cx));
+            Some(page)
+        } else {
+            None
+        };
+        self.live_templates_page = if self.page == PageId::EditorLiveTemplates {
+            let page = cx.new(|cx| templates_pages::LiveTemplatesPage::new(window, cx));
             Some(page)
         } else {
             None
@@ -2041,6 +2070,9 @@ impl Render for SettingsWindow {
                                     .children(self.interpreters_page.iter().cloned())
                                     .children(self.inspections_page.iter().cloned())
                                     .children(self.todo_page.iter().cloned())
+                                    .children(self.postfix_page.iter().cloned())
+                                    .children(self.file_templates_page.iter().cloned())
+                                    .children(self.live_templates_page.iter().cloned())
                                     .children(self.trust_page.iter().cloned())
                                     .children(self.languages_servers_page.iter().cloned())
                                     .children(self.tools_external_tools_page.iter().cloned())
