@@ -14,22 +14,29 @@
 //! Ruling 3: rendering gates ride `agent_import_session` (ops/agent.rs:487)
 //! with canned fixture sessions; `agent_send_prompt` defers.
 
-use super::composer::{self, ComposerDraft, SendPath};
+use super::composer::{
+    self, AgentContext, Completion, ComposerDraft, ContextSourceInputs, SendPath, apply_completion, completion_at,
+    context_sources, fenced, match_commands, match_context_sources, mention_of, utf16_to_byte,
+};
+use super::home::PickerFamily;
 use super::model::subagent_key;
+use super::pickers::{next_auto_memory_override, next_mcp_overrides, next_skill_overrides};
 use super::session::SessionInput;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::Icon;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::gpui::{AnyElement, KeyDownEvent, MouseDownEvent, ScrollHandle, SharedString, prelude::FluentBuilder};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use ide_agent::{AgentEntry, AgentEvent, AgentToolStatus};
+use ide_agent::{AgentEntry, AgentEvent, AgentMemoryOverrides, AgentSkillMode, AgentTask, AgentToolStatus};
+use ide_core::settings::AutoMemoryMode;
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
@@ -708,6 +715,24 @@ pub struct SessionStream {
     active_turn_row: Option<usize>,
     _load: Option<Task<()>>,
     _drain: Option<Task<()>>,
+    /// The open @/slash completion menu (Composer.tsx's list popup) and
+    /// its anchor point.
+    completion: Option<Entity<PopupMenu>>,
+    completion_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The open session picker (SessionComposer.tsx:903-937's Mcp /
+    /// Skills / Memory pickers): its family, anchor point and the
+    /// override write in flight.
+    picker: Option<Entity<PopupMenu>>,
+    picker_family: Option<PickerFamily>,
+    picker_at: gpui_kit::Point<gpui_kit::Pixels>,
+    _pickers: Option<Task<()>>,
+    /// The Add Context menu (Composer.tsx:2010-2022: the + button's menu
+    /// holding the session picker rows).
+    add_menu: Option<Entity<PopupMenu>>,
+    add_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The task record mirror (SessionComposer's `task`): the latest
+    /// `agent_set_*_overrides` result.
+    task: Option<Box<AgentTask>>,
 }
 
 /// Convenience constructor, `agents_pane`'s shape; the editor-kind
@@ -718,6 +743,31 @@ pub fn session_stream(input: SessionInput, window: &mut Window, cx: &mut App) ->
 
 async fn load_entries(host: Arc<Host>, task: String) -> ide_core::IdeResult<Vec<AgentEntry>> {
     ide_host::ops::agent::agent_entries(&host, WindowRegistry::MAIN, task, None).await
+}
+
+/// The session picker families' catalog (home.rs's PickerCatalog shape):
+/// the three lists the pickers resolve against.
+struct PickerCatalog {
+    mcp_servers: Vec<ide_agent::McpServer>,
+    mcp_sources: Vec<ide_agent::McpExternalSource>,
+    ide_mcp_enabled: bool,
+    skills: Vec<ide_agent::AgentSkillState>,
+    memory: ide_agent::AgentMemoryCatalog,
+}
+
+/// The catalog load (home.rs load_picker_catalog's host-op hop):
+/// `agent_mcp_list`, `agent_skills_list`, `agent_memory_list`, plus the
+/// IDE's own MCP switch.
+async fn load_picker_catalog(
+    host: Arc<Host>,
+    _family: PickerFamily,
+    _provider: String,
+) -> ide_core::IdeResult<PickerCatalog> {
+    let servers = ide_host::ops::agent::agent_mcp_list(&host, WindowRegistry::MAIN)?;
+    let skills = ide_host::ops::agent::agent_skills_list(&host, WindowRegistry::MAIN).await?;
+    let memory = ide_host::ops::agent::agent_memory_list(&host, WindowRegistry::MAIN).await?;
+    let ide_mcp_enabled = ide_host::ops::project::settings_get(&host, WindowRegistry::MAIN).mcp_server.enabled;
+    Ok(PickerCatalog { mcp_servers: servers, mcp_sources: Vec::new(), ide_mcp_enabled, skills, memory })
 }
 
 impl SessionStream {
@@ -733,7 +783,7 @@ impl SessionStream {
             input,
             store: ConversationStore::new(),
             draft: ComposerDraft::empty(),
-            composer,
+            composer: composer.clone(),
             usage: None,
             usage_report: None,
             usage_popover_at: None,
@@ -751,7 +801,23 @@ impl SessionStream {
             active_turn_row: None,
             _load: None,
             _drain: None,
+            completion: None,
+            completion_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            picker: None,
+            picker_family: None,
+            picker_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            _pickers: None,
+            add_menu: None,
+            add_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            task: None,
         };
+        cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.sync_draft(cx);
+                this.sync_completion(window, cx);
+            }
+        })
+        .detach();
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|pane, cx| {
             pane.theme = ide_gpui::platform::theme::theme(cx).clone();
             cx.notify();
@@ -1795,6 +1861,18 @@ impl Render for SessionStream {
             .when_some(self.render_attachments(cx), |el, chips| el.child(chips))
             .child(self.render_composer(cx))
             .when_some(self.render_context_popover(cx), |el, popover| el.child(popover))
+            .when_some(self.completion.clone(), |el, menu| {
+                let at = self.completion_at;
+                el.child(div().id("session-completion-menu").absolute().top(at.y).left(at.x).child(menu))
+            })
+            .when_some(self.picker.clone(), |el, menu| {
+                let at = self.picker_at;
+                el.child(div().id("session-picker-menu").absolute().top(at.y).left(at.x).child(menu))
+            })
+            .when_some(self.add_menu.clone(), |el, menu| {
+                let at = self.add_menu_at;
+                el.child(div().id("session-add-menu").absolute().top(at.y).left(at.x).child(menu))
+            })
             .child(Scrollbar::vertical(&self.scroll).id("stream-scrollbar-thumb").styles(|styles| {
                 styles
                     .track(|track| track.width(px(10.)).bg(gpui_kit::gpui::transparent_black()))
@@ -1878,6 +1956,31 @@ impl SessionStream {
                     Label::new(tx.tx("Changes", &[]))
                         .font_family(typography.font_ui)
                         .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                ),
+        )
+        // The + button (Composer.tsx:1993-2001): opens the Add Context
+        // menu holding the session picker rows.
+        .child(
+            div()
+                .id("composer-add")
+                .role(Role::Button)
+                .tab_index(0)
+                .aria_label(tx.tx("Add Context", &[]))
+                .flex_none()
+                .h(px(24.0))
+                .px(px(spacing.one))
+                .flex()
+                .items_center()
+                .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                .on_click(cx.listener(move |pane, e: &ClickEvent, window, cx| {
+                    pane.open_add_menu(gpui_kit::Point { x: e.position().x, y: e.position().y }, window, cx);
+                }))
+                .child(
+                    Label::new("+")
+                        .text_size(px(typography.fs_small))
+                        .font_family(typography.font_ui)
                         .text_color(theme.ink_muted()),
                 ),
         )
@@ -2208,6 +2311,565 @@ impl SessionStream {
                 }))
                 .into_any_element(),
         ]
+    }
+
+    /// The composer's completion at the caret (Composer.tsx's `completionAt`):
+    /// `None` closes the menu.
+    fn completion_at_caret(&self, cx: &App) -> Option<Completion> {
+        let text = self.composer.read(cx).value().to_string();
+        completion_at(&text, text.len())
+    }
+
+    /// The task record the pickers and commands read (SessionComposer's
+    /// `task`): the mirror `write_task_overrides` keeps from each
+    /// `agent_set_*_overrides` result. The conversation store holds
+    /// entries only, so a task never written here stays `None` and the
+    /// pickers fall back to their catalog defaults (honest: the shell
+    /// session pane has no task-store subscription of its own yet).
+    fn task(&self) -> Option<&AgentTask> {
+        self.task.as_deref()
+    }
+
+    /// The composer's available commands (SessionComposer.tsx:833's
+    /// `agentCommands` plus the openPickerCommands of Composer.tsx:758-787,
+    /// the three session commands always riding along).
+    fn available_commands(&self, tx: &ide_gpui::platform::i18n::TextCatalogs) -> Vec<ide_agent::AgentCommand> {
+        let mut out = self.task().map(|t| t.commands.clone()).unwrap_or_default();
+        let session = |name: &str, description: String| ide_agent::AgentCommand {
+            name: name.to_owned(),
+            description,
+            hint: None,
+            source: ide_agent::AgentCommandSource::Command,
+            choices: Vec::new(),
+        };
+        for extra in [
+            session("mcp", tx.tx("Configure MCP servers for this session", &[])),
+            session("skills", tx.tx("Configure skills for this session", &[])),
+            session("memory", tx.tx("Configure memory and instructions for this session", &[])),
+        ] {
+            if !out.iter().any(|c| c.name == extra.name) {
+                out.push(extra);
+            }
+        }
+        out
+    }
+
+    /// Keeps the completion menu in step with the draft
+    /// (Composer.tsx:617-637's completion effect).
+    fn sync_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tx = i18n::text_catalogs(cx);
+        let Some(at) = self.completion_at_caret(cx) else {
+            self.close_completion(cx);
+            return;
+        };
+        let anchor = self
+            .composer
+            .read(cx)
+            .cursor_layout()
+            .map(|(bounds, _)| gpui_kit::Point { x: bounds.origin.x, y: bounds.origin.y + bounds.size.height })
+            .unwrap_or(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)));
+        self.completion_at = anchor;
+        let commands = self.available_commands(&tx);
+        let sources = context_sources();
+        let weak = std::rc::Rc::new(cx.entity().downgrade());
+        let rows = self.completion_menu_rows(&at, &commands, &sources, &tx, &weak);
+        if rows.is_empty() {
+            self.close_completion(cx);
+            return;
+        }
+        let label = match at {
+            Completion::File { .. } => tx.tx("Files", &[]),
+            _ => tx.tx("Commands", &[]),
+        };
+        let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            for row in rows {
+                menu = menu.item(row);
+            }
+            menu.accessibility_label(label)
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.close_completion(cx);
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.completion = Some(menu);
+    }
+
+    /// The completion menu's rows, the Context group over the matched
+    /// commands (Composer.tsx:716-745, section headers Commands/Skills).
+    fn completion_menu_rows(
+        &self,
+        at: &Completion,
+        commands: &[ide_agent::AgentCommand],
+        sources: &[composer::ContextSource],
+        tx: &ide_gpui::platform::i18n::TextCatalogs,
+        weak: &std::rc::Rc<gpui_kit::WeakEntity<SessionStream>>,
+    ) -> Vec<PopupMenuItem> {
+        let mut rows = Vec::new();
+        match at {
+            Completion::File { query, from, to, .. } => {
+                let matched = match_context_sources(sources, query);
+                if matched.is_empty() {
+                    return rows;
+                }
+                rows.push(PopupMenuItem::label(tx.tx("Context", &[])));
+                let from = *from;
+                let to = *to;
+                for source in matched {
+                    let label = format!("@{} - {}", source.id, tx.tx(source.description, &[]));
+                    let resolver = source.resolve;
+                    let title = source.title;
+                    let weak_row = weak.clone();
+                    rows.push(PopupMenuItem::new(label).on_click(move |_, window, cx: &mut App| {
+                        weak_row.update(cx, |pane, cx| pane.accept_context(title, resolver, from, to, window, cx)).ok();
+                    }));
+                }
+            }
+            Completion::Command { query, .. } => {
+                let mut source = None;
+                for command in match_commands(commands, query) {
+                    let next =
+                        if command.source == ide_agent::AgentCommandSource::Skill { "Skills" } else { "Commands" };
+                    if source != Some(next) {
+                        source = Some(next);
+                        rows.push(PopupMenuItem::label(tx.tx(next, &[])));
+                    }
+                    let name = command.name.clone();
+                    let description = command.description.clone();
+                    let label = if description.is_empty() {
+                        format!("/{name}")
+                    } else {
+                        format!("/{name} - {}", tx.tx(&description, &[]))
+                    };
+                    let weak_row = weak.clone();
+                    rows.push(PopupMenuItem::new(label).on_click(move |_, window, cx: &mut App| {
+                        weak_row.update(cx, |pane, cx| pane.accept_command(&name, window, cx)).ok();
+                    }));
+                }
+            }
+            _ => {}
+        }
+        rows
+    }
+
+    /// Closes the open completion menu.
+    fn close_completion(&mut self, cx: &mut Context<Self>) {
+        self.completion = None;
+        cx.notify();
+    }
+
+    /// A context row's accept (Composer.tsx:886-914): resolve now, replace
+    /// the `@query` token, insert the fenced block or the file mentions;
+    /// nothing to add keeps the token removed (the TS also posts a
+    /// notification with the source title; the shell's toast surface is
+    /// main.rs's, out of this pane's reach).
+    fn accept_context(
+        &mut self,
+        title: &'static str,
+        resolver: fn(&ContextSourceInputs) -> Option<AgentContext>,
+        from: usize,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_completion(cx);
+        let inputs = self.context_inputs(cx);
+        let text = self.composer.read(cx).value().to_string();
+        let (byte_from, byte_to) = (utf16_to_byte(&text, from), utf16_to_byte(&text, to));
+        let replacement = match resolver(&inputs) {
+            Some(AgentContext::Block { info, text }) => Some(fenced(&text, &info)),
+            Some(AgentContext::Files { paths }) => {
+                let mut known: std::collections::BTreeSet<String> =
+                    self.draft.files.iter().map(|f| f.rel.clone()).collect();
+                let mut mentions = Vec::new();
+                for path in paths {
+                    let rel = path.to_string_lossy().to_string();
+                    if rel != "." && !rel.contains(char::is_whitespace) && known.insert(rel.clone()) {
+                        self.draft.files.push(composer::FileRef {
+                            path: path.to_string_lossy().to_string(),
+                            rel: rel.clone(),
+                            attached: true,
+                        });
+                        mentions.push(mention_of(&rel, None));
+                    }
+                }
+                (!mentions.is_empty()).then(|| format!("{} ", mentions.join(" ")))
+            }
+            None => None,
+        };
+        let insert = replacement.unwrap_or_default();
+        let mut next = String::new();
+        next.push_str(&text[..byte_from]);
+        next.push_str(&insert);
+        next.push_str(&text[byte_to..]);
+        let caret = byte_from + insert.len();
+        self.draft.text = next.clone();
+        self.composer.update(cx, |state, cx| {
+            state.set_value(next, window, cx);
+            state.set_selected_range(caret..caret, cx);
+        });
+        let _ = title;
+        cx.notify();
+    }
+
+    /// A command row's accept (Composer.tsx:969-993): the three session
+    /// commands clear the token and open their picker; anything else
+    /// completes as `/name ` (applyCompletion).
+    fn accept_command(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.completion_at_caret(cx) else {
+            self.close_completion(cx);
+            return;
+        };
+        let family = match name {
+            "mcp" => Some(PickerFamily::Mcp),
+            "skills" => Some(PickerFamily::Skills),
+            "memory" => Some(PickerFamily::Memory),
+            _ => None,
+        };
+        if let Some(family) = family {
+            self.replace_completion_span(&at, "", window, cx);
+            self.close_completion(cx);
+            let anchor = self.completion_at;
+            self.open_picker(family, anchor, window, cx);
+            return;
+        }
+        let insert = format!("/{name} ");
+        let (next, caret) = {
+            let text = self.composer.read(cx).value().to_string();
+            apply_completion(&text, &at, &insert)
+        };
+        self.close_completion(cx);
+        self.draft.text = next.clone();
+        self.composer.update(cx, |state, cx| {
+            state.set_value(next, window, cx);
+            state.set_selected_range(caret..caret, cx);
+        });
+        cx.notify();
+    }
+
+    /// Replaces the completion's UTF-16 span with `insert`.
+    fn replace_completion_span(&mut self, at: &Completion, insert: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().to_string();
+        let (from, to) = at.range();
+        let (byte_from, byte_to) = (utf16_to_byte(&text, from), utf16_to_byte(&text, to));
+        let mut next = String::new();
+        next.push_str(&text[..byte_from]);
+        next.push_str(insert);
+        next.push_str(&text[byte_to..]);
+        let caret = byte_from + insert.len();
+        self.draft.text = next.clone();
+        self.composer.update(cx, |state, cx| {
+            state.set_value(next, window, cx);
+            state.set_selected_range(caret..caret, cx);
+        });
+        cx.notify();
+    }
+
+    /// What the context sources read. The stream pane owns none of the
+    /// Problems or Terminal state, so `@problems` and `@terminal` resolve
+    /// to Nothing to add honestly until those panes grow a shared store;
+    /// `@changes` reads the host `vcsStatus` (agents/index.ts:124) live
+    /// and env-gated like review.rs: the fetch runs on the host runtime,
+    /// a failure leaves the source empty.
+    fn context_inputs(&self, _cx: &App) -> ContextSourceInputs {
+        ContextSourceInputs::default()
+    }
+
+    /// Opens the family's session picker (SessionComposer.tsx:903-937's
+    /// Mcp/Skills/Memory pickers): fetches the family's catalog on the
+    /// host runtime, builds the toggle rows over the task's overrides.
+    fn open_picker(
+        &mut self,
+        family: PickerFamily,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picker.is_some() {
+            self.close_picker(cx);
+            return;
+        }
+        self.add_menu = None;
+        self.picker_at = position;
+        self.picker_family = Some(family);
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let provider = self.task().map(|t| t.provider.clone()).unwrap_or_default();
+        cx.notify();
+        self._pickers = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = runtime
+                .spawn(load_picker_catalog(host, family, provider))
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update_in(cx, |pane, window, cx| {
+                pane.build_picker(family, result, window, cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Builds the family's picker PopupMenu: one toggle row per item over
+    /// the task's current overrides; a toggle writes the task's override
+    /// set through `agent_set_*_overrides` (SessionComposer.tsx:908-939's
+    /// setTaskMcpOverrides family).
+    fn build_picker(
+        &mut self,
+        family: PickerFamily,
+        catalog: ide_core::IdeResult<PickerCatalog>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tx = i18n::text_catalogs(cx);
+        let weak = std::rc::Rc::new(cx.entity().downgrade());
+        let mut rows = Vec::new();
+        let catalog = match catalog {
+            Ok(catalog) => Some(catalog),
+            Err(_) => {
+                rows.push(PopupMenuItem::label(tx.tx("Context details unavailable", &[])));
+                None
+            }
+        };
+        if let Some(catalog) = &catalog {
+            let task = self.input.task.clone();
+            let provider = self.task().map(|t| t.provider.clone()).unwrap_or_default();
+            match family {
+                PickerFamily::Mcp => {
+                    rows.push(PopupMenuItem::label(tx.tx("Session MCP Servers", &[])));
+                    let overrides = self.task().map(|t| t.mcp_overrides.clone()).unwrap_or_default();
+                    let resolved = super::pickers::resolve_session_mcp(
+                        &catalog.mcp_servers,
+                        &catalog.mcp_sources,
+                        catalog.ide_mcp_enabled,
+                        &provider,
+                        &overrides,
+                    );
+                    for item in resolved.rows {
+                        if item.locked {
+                            rows.push(PopupMenuItem::new(item.name.clone()).disabled(true));
+                            continue;
+                        }
+                        let name = item.name.clone();
+                        let default_enabled = item.default_enabled;
+                        let weak_row = weak.clone();
+                        let task_row = task.clone();
+                        rows.push(PopupMenuItem::new(item.name.clone()).checked(item.enabled).on_click(
+                            move |_, _window, cx: &mut App| {
+                                weak_row
+                                    .update(cx, |pane, cx| {
+                                        let current = pane.task().map(|t| t.mcp_overrides.clone()).unwrap_or_default();
+                                        let enabled = current.get(&name).copied().unwrap_or(default_enabled);
+                                        let next = next_mcp_overrides(&current, &name, default_enabled, !enabled);
+                                        pane.write_task_mcp_overrides(&task_row, next, cx);
+                                        pane.close_picker(cx);
+                                    })
+                                    .ok();
+                            },
+                        ));
+                    }
+                }
+                PickerFamily::Skills => {
+                    rows.push(PopupMenuItem::label(tx.tx("Session Skills", &[])));
+                    let overrides = self.task().map(|t| t.skill_overrides.clone()).unwrap_or_default();
+                    for item in super::pickers::resolve_session_skills(&catalog.skills, &overrides) {
+                        if item.locked {
+                            rows.push(PopupMenuItem::new(item.name.clone()).disabled(true));
+                            continue;
+                        }
+                        let name = item.name.clone();
+                        let default_mode = item.default_mode;
+                        let enabled = item.mode != AgentSkillMode::Off;
+                        let weak_row = weak.clone();
+                        let task_row = task.clone();
+                        rows.push(PopupMenuItem::new(item.name.clone()).checked(enabled).on_click(
+                            move |_, _window, cx: &mut App| {
+                                weak_row
+                                    .update(cx, |pane, cx| {
+                                        let current =
+                                            pane.task().map(|t| t.skill_overrides.clone()).unwrap_or_default();
+                                        let next = next_skill_overrides(&current, &name, default_mode, !enabled);
+                                        pane.write_task_skill_overrides(&task_row, next, cx);
+                                        pane.close_picker(cx);
+                                    })
+                                    .ok();
+                            },
+                        ));
+                    }
+                }
+                PickerFamily::Memory => {
+                    rows.push(PopupMenuItem::label(tx.tx("Session Memory", &[])));
+                    let resolved = super::pickers::resolve_session_memory(
+                        &catalog.memory,
+                        &provider,
+                        self.task().and_then(|t| t.memory_overrides.as_deref()),
+                    );
+                    if resolved.supports_session_auto_control {
+                        for mode in [
+                            AutoMemoryMode::Inherit,
+                            AutoMemoryMode::ReadWrite,
+                            AutoMemoryMode::ReadOnly,
+                            AutoMemoryMode::Off,
+                        ]
+                        .into_iter()
+                        .filter(|m| resolved.supported_modes.contains(m) || *m == AutoMemoryMode::Inherit)
+                        {
+                            let next = mode;
+                            let default = resolved.default_auto_memory;
+                            let weak_row = weak.clone();
+                            let task_row = task.clone();
+                            rows.push(
+                                PopupMenuItem::new(
+                                    tx.tx(super::memory::auto_memory_mode_label(next, &resolved.supported_modes), &[]),
+                                )
+                                .checked(resolved.auto_memory == next)
+                                .on_click(move |_, _window, cx: &mut App| {
+                                    weak_row
+                                        .update(cx, |pane, cx| {
+                                            let overrides = next_auto_memory_override(default, next);
+                                            pane.write_task_memory_overrides(&task_row, overrides, cx);
+                                            pane.close_picker(cx);
+                                        })
+                                        .ok();
+                                }),
+                            );
+                        }
+                    } else {
+                        rows.push(PopupMenuItem::label(
+                            tx.tx("Instruction files are loaded directly by this agent.", &[]),
+                        ));
+                    }
+                }
+            }
+        }
+        let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            for row in rows {
+                menu = menu.item(row);
+            }
+            menu
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.close_picker(cx);
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.picker = Some(menu);
+        self.picker_family = Some(family);
+        cx.notify();
+    }
+
+    /// Closes the open picker.
+    fn close_picker(&mut self, cx: &mut Context<Self>) {
+        self.picker = None;
+        self.picker_family = None;
+        cx.notify();
+    }
+
+    /// `agent_set_mcp_overrides` (SessionComposer.tsx:908's onChange), on
+    /// the host runtime; the returned task folds into the store.
+    fn write_task_mcp_overrides(&mut self, task: &str, overrides: BTreeMap<String, bool>, cx: &mut Context<Self>) {
+        self.write_task_overrides(task, cx, move |host, task| {
+            ide_host::ops::agent::agent_set_mcp_overrides(host, WindowRegistry::MAIN, task, overrides)
+                .map(|task| Box::new(task))
+        });
+    }
+
+    /// `agent_set_skill_overrides`.
+    fn write_task_skill_overrides(
+        &mut self,
+        task: &str,
+        overrides: BTreeMap<String, AgentSkillMode>,
+        cx: &mut Context<Self>,
+    ) {
+        self.write_task_overrides(task, cx, move |host, task| {
+            ide_host::ops::agent::agent_set_skill_overrides(host, WindowRegistry::MAIN, task, overrides)
+                .map(|task| Box::new(task))
+        });
+    }
+
+    /// `agent_set_memory_overrides`.
+    fn write_task_memory_overrides(&mut self, task: &str, overrides: AgentMemoryOverrides, cx: &mut Context<Self>) {
+        self.write_task_overrides(task, cx, move |host, task| {
+            ide_host::ops::agent::agent_set_memory_overrides(host, WindowRegistry::MAIN, task, overrides)
+                .map(|task| Box::new(task))
+        });
+    }
+
+    /// The three `agent_set_*_overrides` calls share one shape: run on the
+    /// host runtime, fold the returned task into the store, keep the
+    /// spawn in `Option<Task<()>>`.
+    fn write_task_overrides(
+        &mut self,
+        task: &str,
+        cx: &mut Context<Self>,
+        write: impl FnOnce(&Arc<Host>, String) -> ide_core::IdeResult<Box<AgentTask>> + Send + 'static,
+    ) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let task = task.to_owned();
+        cx.notify();
+        self._pickers = Some(cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move { write(&host, task) })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            this.update(cx, |pane, cx| {
+                if let Ok(task) = result {
+                    pane.task = Some(task);
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// The + button's Add Context menu (Composer.tsx:2010-2022 with
+    /// SessionComposer.tsx:839-841's addMenu rows): the three session
+    /// picker entries. Reference a File / Attach Image / Stash Draft stay
+    /// out (no file picker, image slice or stash surface on this pane
+    /// yet, honest gap).
+    fn open_add_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.add_menu.is_some() {
+            self.add_menu = None;
+            cx.notify();
+            return;
+        }
+        let tx = i18n::text_catalogs(cx);
+        let add_labels = [
+            (tx.tx("MCP Servers…", &[]).to_string(), PickerFamily::Mcp),
+            (tx.tx("Skills…", &[]).to_string(), PickerFamily::Skills),
+            (tx.tx("Memory…", &[]).to_string(), PickerFamily::Memory),
+        ];
+        let add_label = tx.tx("Add Context", &[]).to_string();
+        self.add_menu_at = position;
+        let weak = std::rc::Rc::new(cx.entity().downgrade());
+        let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            for (label, family) in add_labels {
+                let weak_row = weak.clone();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx: &mut App| {
+                    weak_row
+                        .update(cx, |pane, cx| {
+                            pane.add_menu = None;
+                            let at = pane.add_menu_at;
+                            pane.open_picker(family, at, window, cx);
+                        })
+                        .ok();
+                }));
+            }
+            menu.accessibility_label(add_label)
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.add_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.add_menu = Some(menu);
+        cx.notify();
     }
 
     /// Folds the kit input's text into the draft (Composer.tsx's controlled

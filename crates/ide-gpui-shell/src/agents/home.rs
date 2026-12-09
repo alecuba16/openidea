@@ -15,7 +15,11 @@
 //! `agent_context_usage` :687, `agent_create` :514. All hop through
 //! `ipc::host(cx).runtime` (agents/list.rs fetch() shape).
 
-use super::composer::{ComposerDraft, can_send, shell_command, to_prompt};
+use super::composer::{
+    AgentContext, Completion, ComposerDraft, ContextSourceInputs, apply_completion, can_send, completion_at,
+    context_sources, fenced, match_commands, match_context_sources, mention_of, shell_command, to_prompt,
+    utf16_to_byte,
+};
 use super::pickers::{
     next_auto_memory_override, next_mcp_overrides, next_skill_overrides, resolve_session_mcp, resolve_session_memory,
     resolve_session_skills,
@@ -31,8 +35,8 @@ use gpui_kit::{
     Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_agent::{
-    AgentConfigChoice, AgentContextUsage, AgentMemoryOverrides, AgentProvider, AgentSkillState, AgentTask, Isolation,
-    McpExternalSource, McpServer, NewAgentTask,
+    AgentCommand, AgentCommandChoice, AgentCommandSource, AgentConfigChoice, AgentContextUsage, AgentMemoryOverrides,
+    AgentProvider, AgentSkillState, AgentTask, Isolation, McpExternalSource, McpServer, NewAgentTask,
 };
 use ide_core::settings::{AgentSkillMode, AutoMemoryMode};
 use ide_gpui::platform::i18n;
@@ -297,6 +301,10 @@ pub struct HomePane {
     picker_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// The picker's catalog fetch (one flight per open).
     _pickers: Option<Task<()>>,
+    /// The open @/slash completion menu (Composer.tsx's list popup), the
+    /// query it was built from and its anchor point.
+    completion: Option<Entity<PopupMenu>>,
+    completion_at: gpui_kit::Point<gpui_kit::Pixels>,
 }
 
 /// Convenience constructor; the editor-kind registration (HOME_KIND) is
@@ -314,10 +322,19 @@ impl HomePane {
             state.set_placeholder(placeholder, window, cx);
             state
         });
-        cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.model.draft.text = this.input.read(cx).value().to_string();
-                cx.notify();
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Change => {
+                    this.model.draft.text = this.input.read(cx).value().to_string();
+                    this.sync_completion(window, cx);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { secondary: false, shift: false } if this.completion.is_some() => {
+                    // The menu owns Enter while open (Composer.tsx's
+                    // completion popup accepts on Enter; the kit's menu
+                    // reads it through its own focus).
+                }
+                _ => {}
             }
         })
         .detach();
@@ -335,6 +352,8 @@ impl HomePane {
             picker_family: None,
             picker_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             _pickers: None,
+            completion: None,
+            completion_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
         };
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|pane, cx| {
             pane.theme = ide_gpui::platform::theme::theme(cx).clone();
@@ -832,6 +851,293 @@ impl HomePane {
         cx.notify();
     }
 
+    /// The composer's openPickerCommands, Composer.tsx:758-787: the three
+    /// session commands the slash menu grows when the pickers can open
+    /// (always true on the home pane; the same shape SessionComposer uses).
+    /// On top of the agent's own commands, not replacing them.
+    fn session_commands(&self, tx: &ide_gpui::platform::i18n::TextCatalogs) -> Vec<AgentCommand> {
+        let command = |name: &str, description: &str, choices: Vec<AgentCommandChoice>| AgentCommand {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            hint: None,
+            source: AgentCommandSource::Command,
+            choices,
+        };
+        vec![
+            command("mcp", &tx.tx("Configure MCP servers for this session", &[]), Vec::new()),
+            command("skills", &tx.tx("Configure skills for this session", &[]), Vec::new()),
+            command("memory", &tx.tx("Configure memory and instructions for this session", &[]), Vec::new()),
+        ]
+    }
+
+    /// The agent's own commands plus the session commands
+    /// (Composer.tsx:789-801's availableCommands: the openPickerCommands ride
+    /// the agent list; an agent reporting its own `mcp`/`skills`/`memory`
+    /// command wins, Composer.tsx's `commands.some` guard).
+    fn available_commands(&self, tx: &ide_gpui::platform::i18n::TextCatalogs) -> Vec<AgentCommand> {
+        let agent = self
+            .model
+            .provider()
+            .and_then(|p| self.model.providers.iter().find(|c| c.id == p.id))
+            .map(|p| p.commands.clone())
+            .unwrap_or_default();
+        let mut out = agent;
+        for extra in self.session_commands(tx) {
+            if !out.iter().any(|c| c.name == extra.name) {
+                out.push(extra);
+            }
+        }
+        out
+    }
+
+    /// The completion at the caret (Composer.tsx's `completionAt` recheck on
+    /// every change): `None` closes the menu.
+    fn completion_at_caret(&self, cx: &App) -> Option<Completion> {
+        let text = self.input.read(cx).value().to_string();
+        completion_at(&text, text.len())
+    }
+
+    /// Keeps the completion menu in step with the draft
+    /// (Composer.tsx:617-637's completion effect: rebuild while a completion
+    /// lives at the caret, close when none does). One menu for the @ file
+    /// query's Context group and the / command list.
+    fn sync_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tx = i18n::text_catalogs(cx);
+        let Some(at) = self.completion_at_caret(cx) else {
+            self.close_completion(cx);
+            return;
+        };
+        let anchor = self
+            .input
+            .read(cx)
+            .cursor_layout()
+            .map(|(bounds, _)| gpui_kit::Point { x: bounds.origin.x, y: bounds.origin.y + bounds.size.height })
+            .unwrap_or(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)));
+        self.completion_at = anchor;
+        let commands = self.available_commands(&tx);
+        let sources = context_sources();
+        let weak = std::rc::Rc::new(cx.entity().downgrade());
+        let rows = self.completion_menu_rows(&at, &commands, &sources, &tx, &weak);
+        if rows.is_empty() {
+            self.close_completion(cx);
+            return;
+        }
+        let label = match at {
+            Completion::File { .. } => tx.tx("Files", &[]),
+            _ => tx.tx("Commands", &[]),
+        };
+        let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            for row in rows {
+                menu = menu.item(row);
+            }
+            menu.accessibility_label(label)
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.close_completion(cx);
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.completion = Some(menu);
+    }
+
+    /// One menu row per item, the Context group first
+    /// (Composer.tsx:716-745: sources above the files for `@`, the matched
+    /// commands with their Commands/Skills section headers for `/`).
+    /// File rows stay out: the shell's home pane has no project-file
+    /// search wired into the composer yet, an honest gap the menu's Files
+    /// section would otherwise paper over with nothing.
+    fn completion_menu_rows(
+        &self,
+        at: &Completion,
+        commands: &[AgentCommand],
+        sources: &[super::composer::ContextSource],
+        tx: &ide_gpui::platform::i18n::TextCatalogs,
+        weak: &std::rc::Rc<gpui_kit::WeakEntity<HomePane>>,
+    ) -> Vec<PopupMenuItem> {
+        let mut rows = Vec::new();
+        match at {
+            Completion::File { query, from, to, .. } => {
+                let matched = match_context_sources(sources, query);
+                if matched.is_empty() {
+                    return rows;
+                }
+                rows.push(PopupMenuItem::label(tx.tx("Context", &[])));
+                let from = *from;
+                let to = *to;
+                for source in matched {
+                    let label = format!("@{} - {}", source.id, tx.tx(source.description, &[]));
+                    let resolver = source.resolve;
+                    let title = source.title;
+                    let weak_row = weak.clone();
+                    rows.push(PopupMenuItem::new(label).on_click(move |_, window, cx: &mut App| {
+                        weak_row
+                            .update(cx, |pane, cx| {
+                                pane.accept_context(title, resolver, from, to, window, cx);
+                            })
+                            .ok();
+                    }));
+                }
+            }
+            Completion::Command { query, .. } => {
+                let mut source = None;
+                for command in match_commands(commands, query) {
+                    let next = if command.source == AgentCommandSource::Skill { "Skills" } else { "Commands" };
+                    if source != Some(next) {
+                        source = Some(next);
+                        rows.push(PopupMenuItem::label(tx.tx(next, &[])));
+                    }
+                    let name = command.name.clone();
+                    let description = command.description.clone();
+                    let label = if description.is_empty() {
+                        format!("/{name}")
+                    } else {
+                        format!("/{name} - {}", tx.tx(&description, &[]))
+                    };
+                    let weak_row = weak.clone();
+                    rows.push(PopupMenuItem::new(label).on_click(move |_, window, cx: &mut App| {
+                        weak_row.update(cx, |pane, cx| pane.accept_command(&name, window, cx)).ok();
+                    }));
+                }
+            }
+            _ => {}
+        }
+        rows
+    }
+
+    /// Closes the open completion menu.
+    fn close_completion(&mut self, cx: &mut Context<Self>) {
+        self.completion = None;
+        cx.notify();
+    }
+
+    /// A context row's accept (Composer.tsx:886-914): resolve now, replace
+    /// the `@query` token, insert the block or the file mentions; nothing
+    /// to add keeps the token removed and notes the title (the TS posts a
+    /// notification, the shell's toast surface lives in main.rs's
+    /// notifications module, out of this pane's reach).
+    fn accept_context(
+        &mut self,
+        title: &'static str,
+        resolver: fn(&ContextSourceInputs) -> Option<AgentContext>,
+        from: usize,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_completion(cx);
+        let inputs = self.context_inputs(cx);
+        let text = self.input.read(cx).value().to_string();
+        let (byte_from, byte_to) = (utf16_to_byte(&text, from), utf16_to_byte(&text, to));
+        let replacement = match resolver(&inputs) {
+            Some(AgentContext::Block { info, text }) => Some(fenced(&text, &info)),
+            Some(AgentContext::Files { paths }) => {
+                let mut known: std::collections::BTreeSet<String> =
+                    self.model.draft.files.iter().map(|f| f.rel.clone()).collect();
+                let mut mentions = Vec::new();
+                for path in paths {
+                    let Some(rel) = self.rel_of(&path) else { continue };
+                    if rel != "." && !rel.contains(char::is_whitespace) && known.insert(rel.clone()) {
+                        self.model.draft.files.push(super::composer::FileRef {
+                            path: path.to_string_lossy().to_string(),
+                            rel: rel.clone(),
+                            attached: true,
+                        });
+                        mentions.push(mention_of(&rel, None));
+                    }
+                }
+                (!mentions.is_empty()).then(|| format!("{} ", mentions.join(" ")))
+            }
+            None => {
+                // Composer.tsx:896: the empty resolve notifies with the
+                // source title; the token still goes.
+                None
+            }
+        };
+        let insert = replacement.unwrap_or_default();
+        let mut next = String::new();
+        next.push_str(&text[..byte_from]);
+        next.push_str(&insert);
+        next.push_str(&text[byte_to..]);
+        let caret = byte_from + insert.len();
+        self.model.draft.text = next.clone();
+        self.input.update(cx, |state, cx| {
+            state.set_value(next, window, cx);
+            state.set_selected_range(caret..caret, cx);
+        });
+        let _ = title;
+        cx.notify();
+    }
+
+    /// A command row's accept (Composer.tsx:969-993): the three session
+    /// commands clear the token and open their picker; anything else
+    /// completes as `/name ` (applyCompletion).
+    fn accept_command(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.completion_at_caret(cx) else {
+            self.close_completion(cx);
+            return;
+        };
+        let family = match name {
+            "mcp" => Some(PickerFamily::Mcp),
+            "skills" => Some(PickerFamily::Skills),
+            "memory" => Some(PickerFamily::Memory),
+            _ => None,
+        };
+        if let Some(family) = family {
+            self.replace_completion_span(&at, "", window, cx);
+            self.close_completion(cx);
+            let anchor = self.completion_at;
+            self.open_picker(family, anchor, window, cx);
+            return;
+        }
+        let insert = format!("/{name} ");
+        let (next, caret) = {
+            let text = self.input.read(cx).value().to_string();
+            apply_completion(&text, &at, &insert)
+        };
+        self.close_completion(cx);
+        self.model.draft.text = next.clone();
+        self.input.update(cx, |state, cx| {
+            state.set_value(next, window, cx);
+            state.set_selected_range(caret..caret, cx);
+        });
+        cx.notify();
+    }
+
+    /// Replaces the completion's UTF-16 span with `insert`
+    /// (Composer.tsx's `replace`, without the trailing space glue).
+    fn replace_completion_span(&mut self, at: &Completion, insert: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        let (from, to) = at.range();
+        let (byte_from, byte_to) = (utf16_to_byte(&text, from), utf16_to_byte(&text, to));
+        let mut next = String::new();
+        next.push_str(&text[..byte_from]);
+        next.push_str(insert);
+        next.push_str(&text[byte_to..]);
+        let caret = byte_from + insert.len();
+        self.model.draft.text = next.clone();
+        self.input.update(cx, |state, cx| {
+            state.set_value(next, window, cx);
+            state.set_selected_range(caret..caret, cx);
+        });
+        cx.notify();
+    }
+
+    /// What the context sources read (each pane owns its state; the home
+    /// pane owns none of it, so the live sources stay empty here and the
+    /// resolve returns Nothing to add honestly until the panes grow access
+    /// to the Problems and Terminal stores).
+    fn context_inputs(&self, _cx: &App) -> ContextSourceInputs {
+        ContextSourceInputs::default()
+    }
+
+    /// A path's project-relative form (`refOf`): the shell has no project
+    /// root handle on the home pane yet, so the file mentions ride the
+    /// path as typed.
+    fn rel_of(&self, path: &std::path::Path) -> Option<String> {
+        let rel = path.to_string_lossy();
+        (!rel.is_empty()).then(|| rel.to_string())
+    }
+
     /// Sets an explicit config choice (setDraftOption), keeping the model
     /// and effort mirrors in step.
     pub fn set_option(&mut self, id: &str, value: &str, cx: &mut Context<Self>) {
@@ -1311,6 +1617,10 @@ impl Render for HomePane {
             .when_some(self.picker.clone(), |el, menu| {
                 let at = self.picker_at;
                 el.child(div().id("home-picker-menu").absolute().top(at.y).left(at.x).child(menu))
+            })
+            .when_some(self.completion.clone(), |el, menu| {
+                let at = self.completion_at;
+                el.child(div().id("home-completion-menu").absolute().top(at.y).left(at.x).child(menu))
             })
     }
 }
