@@ -8453,5 +8453,18 @@
   "Show Raw": "Show Raw",
   "Binary response": "Binary response",
   "unknown type": "unknown type",
-  "Cannot send the request": "Cannot send the request"
+  "Cannot send the request": "Cannot send the request",
+  "Code Cleanup in File": "Code Cleanup in File",
+  "Edit Scopes…": "Edit Scopes…",
+  "From Template…": "From Template…",
+  "Go to Endpoint…": "Go to Endpoint…",
+  "Highlight Usages in File": "Highlight Usages in File",
+  "New Bookmark List…": "New Bookmark List…",
+  "New from Template…": "New from Template…",
+  "Rearrange on Save": "Rearrange on Save",
+  "Reformat File": "Reformat File",
+  "Reformat Files": "Reformat Files",
+  "Reformat on Save": "Reformat on Save",
+  "Toggle File Bookmark": "Toggle File Bookmark",
+  "Update Tag with Emmet": "Update Tag with Emmet"
 }

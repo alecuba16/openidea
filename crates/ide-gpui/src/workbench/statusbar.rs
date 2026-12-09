@@ -63,6 +63,13 @@ pub struct StatusData {
     /// (PythonStatus.tsx's Status); `None` = no Python files and no
     /// configured interpreter, the widget hides like the TS one.
     pub interpreter: Option<InterpreterStatusInfo>,
+    /// The usages-status widget's feed (editor-lsp.usagesStatus,
+    /// navigation.ts usagesStatusText): the sticky document-highlights
+    /// label while a highlightUsages cycle owns the editor. `None` = no
+    /// sticky highlights (the reference's UsagesStatus renders null
+    /// there too). The shell tx's the whole sentence before it lands
+    /// here (the bar paints data strings raw).
+    pub usages_status: Option<String>,
 }
 
 /// The interpreter widget's display state: the label the bar paints and
@@ -129,6 +136,7 @@ impl StatusData {
             tasks: Vec::new(),
             interpreter: None,
             macro_recording_label: None,
+            usages_status: None,
         }
     }
 
@@ -176,6 +184,12 @@ impl StatusData {
     /// The interpreter widget's feed (PythonStatus.tsx's Status).
     pub fn with_interpreter(mut self, interpreter: Option<InterpreterStatusInfo>) -> Self {
         self.interpreter = interpreter;
+        self
+    }
+
+    /// The usages-status widget's feed (editor-lsp.usagesStatus).
+    pub fn with_usages_status(mut self, label: Option<String>) -> Self {
+        self.usages_status = label;
         self
     }
 }
@@ -267,6 +281,14 @@ pub fn widget_registry() -> Vec<StatusWidget> {
         // stops the recording (the shell wires the row to
         // macro.stopRecording).
         StatusWidget::new("macros.recording", None, true, WidgetAlign::Left),
+        // editor-lsp.usagesStatus (lsp/index.ts:171, left priority 10,
+        // UsagesStatus): the sticky document-highlights sentence,
+        // "N usages of 'name' found (Escape to remove all highlighting)".
+        // Untitled in TS, data-fed: hidden without sticky highlights.
+        // The port's editor has no highlightUsages cycle yet (the
+        // find.highlightUsages action's drain arm is flagged), so the
+        // widget stays data-dark like vim.mode until it lands.
+        StatusWidget::new("editor-lsp.usagesStatus", None, true, WidgetAlign::Left),
     ]
 }
 
@@ -310,6 +332,9 @@ pub fn widget_text(widget: &StatusWidget, data: &StatusData) -> Option<String> {
         // "Recording macro…" label while the recorder runs (the shell
         // tx's it into the data).
         "macros.recording" => data.macro_recording_label.clone().filter(|l| !l.is_empty()),
+        // UsagesStatus: the shell tx's the whole sentence (the count and
+        // quoted name are baked in), so the bar paints it raw.
+        "editor-lsp.usagesStatus" => data.usages_status.clone().filter(|l| !l.is_empty()),
         _ => None,
     }
 }
@@ -860,6 +885,7 @@ mod tests {
                 "vim.mode",
                 "python.interpreter",
                 "macros.recording",
+                "editor-lsp.usagesStatus",
             ]
         );
         // Defaults match the reference declarations.
@@ -965,8 +991,10 @@ mod tests {
     /// registerStatusItem):
     /// - workbench.info: no transient status bus in the port yet.
     /// - editor.breadcrumbs: no host op feeds it.
-    /// - editor-lsp.usagesStatus, agents.status, macros.recording,
-    ///   mcp.background, code-insight.servers, remote.*: features absent.
+    /// - editor-lsp.usagesStatus: registered (data-dark until the
+    ///   find.highlightUsages pane cycle lands), agents.status,
+    ///   macros.recording, mcp.background, code-insight.servers, remote.*:
+    ///   features absent.
     /// - perf.memory: no memory HUD in the port.
     /// - plugin.*: no plugin runtime in the port.
     ///

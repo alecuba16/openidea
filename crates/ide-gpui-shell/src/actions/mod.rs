@@ -52,6 +52,7 @@ const TEXT_WHEN: &str = "editorTextFocus || textEditorActive && popupOpen && !to
 ///   the pane's kit-owned `EditorState`
 ///   (`editor.update(cx, |state, cx| state.show_completions(window, cx))`,
 ///   gpui-base completions.rs:324) — kit owns the popup, not the shell.
+
 #[derive(Clone, Debug)]
 pub enum ShellAction {
     OpenSettings,
@@ -1349,6 +1350,7 @@ pub fn install(cx: &mut App) {
     install_navigate(cx);
     install_editor_keys(cx);
     install_editor_parity(cx);
+    install_editor_lsp_parity(cx);
     install_refactor(cx);
     install_vcs(cx);
     install_diff(cx);
@@ -2235,6 +2237,119 @@ fn install_editor_keys(cx: &App) {
 /// / safeDelete.ts / hierarchy.ts / javaMove.ts / pythonMove.ts /
 /// extractInterface.ts). Registered inert for langs with no dialog
 /// port yet is not needed: the drain shows each op's honest state.
+/// Wave-11 census, Editor core + editor-lsp rows: the ids the parity audit
+/// found absent from the port (census-w11-hatchling.md, lane editor).
+/// Registrations only: this lane touches no main.rs drain arms. Chaining
+/// ids reuse existing arms where one fits; the rest are inert rows that
+/// name their gap, flagged for the coordinator.
+fn install_editor_lsp_parity(cx: &App) {
+    // code.reformatFile / code.cleanupFile / code.optimizeImportsFile
+    // (lsp/actions.ts:452-469): hidden `{ path }` variants of the
+    // code.reformat / code.cleanup / code.optimizeImports family, run by
+    // menu hosts that pass a file target. The port's code.* rows stay
+    // inert (no drain arm applies a source action to a path yet), so the
+    // file variants ride the same inert state, their TS `hidden: true`
+    // kept.
+    register(cx, hidden_spec_when("code.reformatFile", "Reformat File", "projectOpen"));
+    register(cx, hidden_spec_when("code.cleanupFile", "Code Cleanup in File", "projectOpen"));
+    register(cx, hidden_spec_when("code.optimizeImportsFile", "Optimize Imports in File", "projectOpen"));
+    // code.reformatFiles (analysis/index.ts:88, the delegated Reformat
+    // Code dialog opener over `{ files, directories }`): no reformat
+    // dialog in the port, inert like its code.reformat parent.
+    register(cx, hidden_spec_when("code.reformatFiles", "Reformat Files", "projectOpen"));
+    // code.applyPastedImports (importsOnPaste.ts:394): the imports-on-
+    // paste popup's Add Imports accept. The popup itself needs the paste
+    // inspection feed the port lacks; the id resolves for the popup row.
+    register(cx, hidden_spec("code.applyPastedImports", "Add Imports"));
+    // lsp.formatOnSave / lsp.rearrangeOnSave (actions.ts:314/340):
+    // registerSaveParticipant rows, settings-gated save hooks, never
+    // user-invocable; the port's save path has no participant chain yet,
+    // so both stay inert ids.
+    register(cx, hidden_spec("lsp.formatOnSave", "Reformat on Save"));
+    register(cx, hidden_spec("lsp.rearrangeOnSave", "Rearrange on Save"));
+    // find.scrollToResults (actions.ts:1800): the find bar preference
+    // toggle, when findBarOpen, no preset binding. The port's find strip
+    // keeps no scrollToResults preference yet; inert row.
+    register(cx, hidden_spec_when("find.scrollToResults", "Scroll to Results During Typing", "findBarOpen"));
+    // find.highlightUsages (lsp/actions.ts:496): the sticky document
+    // highlights of the caret's symbol. Needs a HighlightUsages drain
+    // arm plus a pane highlights request cycle (lsp_document_highlights
+    // exists in ide-host); flagged for the coordinator, inert here.
+    register(cx, hidden_spec_when("find.highlightUsages", "Highlight Usages in File", EDITOR_WHEN));
+    // usages.exportToTextFile (code-insight/index.ts:180) and
+    // find.exportToTextFile (search/index.ts:481): the Export to Text
+    // File… rows over the active Usages / Find pane. Need an
+    // ExportPaneToTextFile drain arm that writes the pane's rows;
+    // flagged for the coordinator, inert here.
+    register(
+        cx,
+        hidden_spec_when(
+            "usages.exportToTextFile",
+            "Export to Text File…",
+            "projectOpen && activeToolWindow == 'usages'",
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when("find.exportToTextFile", "Export to Text File…", "projectOpen && activeToolWindow == 'find'"),
+    );
+    // navigate.gotoEndpoint (search/index.ts:391): Search Everywhere
+    // pre-opened on the Endpoints tab (the indexed request mappings).
+    register(
+        cx,
+        spec(
+            "navigate.gotoEndpoint",
+            "Go to Endpoint…",
+            Some("projectOpen"),
+            None,
+            ShellAction::OpenSearchEverywhereOn(SeCategory::Endpoints),
+        ),
+    );
+    // bookmarks.toggleFileBookmark / bookmarks.newList (search/index.ts
+    // :568/:587): the file/folder bookmark toggle and the bookmark-list
+    // naming popup. The port's bookmarks store keeps line bookmarks only
+    // (no bookmark lists), both stay inert.
+    register(cx, hidden_spec_when("bookmarks.toggleFileBookmark", "Toggle File Bookmark", "projectOpen"));
+    register(cx, hidden_spec_when("bookmarks.newList", "New Bookmark List…", "projectOpen"));
+    // search.editScopes (search.ts:158 EDIT_SCOPES_ACTION, the Find
+    // dialog's Edit Scopes… row): no scopes editor in the port, inert.
+    register(cx, hidden_spec_when("search.editScopes", "Edit Scopes…", "projectOpen"));
+    // vim.jumpBack / vim.jumpForward (core/actions.ts:1875-1881): hidden
+    // vim-jump history walkers over the ctrl.jump stack; the port has no
+    // vim emulation engine (vim.mode stays data-dark), inert ids.
+    register(cx, hidden_spec("vim.jumpBack", "Back"));
+    register(cx, hidden_spec("vim.jumpForward", "Forward"));
+    // templates.newFromTemplate (templates/index.ts:262): opens the new
+    // file dialog pre-filled from a file template over `{ directory }`.
+    // The port's New popup has no template picker yet, inert.
+    register(cx, hidden_spec_when("templates.newFromTemplate", "New from Template…", "projectOpen"));
+    // emmet.updateTag (templates/index.ts:254): the Emmet tag rewrite,
+    // gated to markup languages verbatim from the TS registration. No
+    // Emmet engine in the port, inert.
+    register(
+        cx,
+        hidden_spec_when(
+            "emmet.updateTag",
+            "Update Tag with Emmet",
+            "textEditorActive && (editorLangId == html || editorLangId == vue || editorLangId == svelte || editorLangId == xml)",
+        ),
+    );
+    // scratch.createFromSelection (scratch/index.ts:39, the intention
+    // row) and scratch.fromSelection (the contribution id, :47): the
+    // create-scratch-from-selection pair. The port's scratch module owns
+    // the chooser and buffer spawn; the selection capture needs the
+    // intention pipeline, inert.
+    register(cx, hidden_spec_when("scratch.createFromSelection", "Create new scratch file from selection", ""));
+    register(cx, hidden_spec_when("scratch.fromSelection", "Create new scratch file from selection", ""));
+    // scratch.new (scratch/index.ts:105): the New popup's menu group id
+    // (menu host, not a user-invocable action); resolved inert so menu
+    // ids the audit greps resolve.
+    register(cx, hidden_spec("scratch.new", "Scratch File"));
+    // templates.new (templates/index.ts:124): the New popup's file
+    // template menu group id, same menu-host shape as scratch.new.
+    register(cx, hidden_spec("templates.new", "From Template…"));
+}
+
 fn install_refactor(cx: &App) {
     register(cx, spec("refactor.this", "Refactor This…", Some(EDITOR_WHEN), None, ShellAction::OpenRefactorThis));
     for id in crate::editor::refactor_dialogs::REFACTOR_IDS {
@@ -6220,6 +6335,36 @@ mod tests {
                 "debug.attachUnity",
                 "debug.forceStepInto",
                 "debug.forceStepOver",
+            ] {
+                assert!(reg.with_action(id, |a| a.title()).is_some(), "missing {id}");
+            }
+            // Wave-11 census rows (editor-lsp parity lane): hidden
+            // inert ids and the SE-chaining gotoEndpoint, registered by
+            // install_editor_lsp_parity.
+            for id in [
+                "code.reformatFile",
+                "code.cleanupFile",
+                "code.optimizeImportsFile",
+                "code.reformatFiles",
+                "code.applyPastedImports",
+                "lsp.formatOnSave",
+                "lsp.rearrangeOnSave",
+                "find.scrollToResults",
+                "find.highlightUsages",
+                "find.exportToTextFile",
+                "usages.exportToTextFile",
+                "navigate.gotoEndpoint",
+                "bookmarks.toggleFileBookmark",
+                "bookmarks.newList",
+                "search.editScopes",
+                "vim.jumpBack",
+                "vim.jumpForward",
+                "templates.newFromTemplate",
+                "templates.new",
+                "emmet.updateTag",
+                "scratch.createFromSelection",
+                "scratch.fromSelection",
+                "scratch.new",
             ] {
                 assert!(reg.with_action(id, |a| a.title()).is_some(), "missing {id}");
             }

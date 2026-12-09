@@ -13510,5 +13510,8 @@
   "Stop Forwarding Port {from}": "停止转发端口 {from}",
   "Sending request #{index}…": "正在发送请求 #{index}…",
   "ERR": "错误",
-  "No response": "无响应"
+  "No response": "无响应",
+  "Rearrange on Save": "保存时重新排列代码",
+  "Reformat Files": "重新格式化多个文件",
+  "Reformat on Save": "保存时重新格式化"
 }
