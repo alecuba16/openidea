@@ -8586,5 +8586,11 @@
   "Import a report collected in CI from disk": "Import a report collected in CI from disk",
   "No profiler snapshots": "No profiler snapshots",
   "Profile a run configuration to see where it spends its time.": "Profile a run configuration to see where it spends its time.",
-  "Remove Image": "Remove Image"
+  "Remove Image": "Remove Image",
+  "Synchronize Selected": "Synchronize Selected",
+  "Synchronize All": "Synchronize All",
+  "Filter by name": "Filter by name",
+  "Choose left folder": "Choose left folder",
+  "Choose right folder": "Choose right folder",
+  "Synchronize": "Synchronize"
 }

@@ -2913,12 +2913,14 @@ mod tests {
         assert_eq!(old.vcs.diff.highlight, "words", "the highlight default is words (diffOptions.ts:42)");
         assert!(old.vcs.diff.collapse_fragments, "collapse default on (diffOptions.ts:44)");
         assert!(old.vcs.diff.sync_scroll, "syncScroll default on (diffOptions.ts:45)");
+        assert_eq!(old.vcs.diff.directory_compare_mode, "content");
         let json = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(json["vcs"]["diff"]["viewerMode"], "split");
         assert_eq!(json["vcs"]["diff"]["ignoreWhitespace"], "none");
         assert_eq!(json["vcs"]["diff"]["highlight"], "words");
         assert_eq!(json["vcs"]["diff"]["collapseFragments"], true);
         assert_eq!(json["vcs"]["diff"]["syncScroll"], true);
+        assert_eq!(json["vcs"]["diff"]["directoryCompareMode"], "content");
         for mode in ["split", "unified"] {
             let mut settings = Settings::default();
             settings.vcs.diff.viewer_mode = mode.into();
@@ -2957,6 +2959,21 @@ mod tests {
         let restored: Settings = serde_json::from_value(json).unwrap();
         assert!(!restored.vcs.diff.collapse_fragments);
         assert!(!restored.vcs.diff.sync_scroll);
+    }
+
+    #[test]
+    fn directory_compare_mode_round_trips_its_four_spellings() {
+        // COMPARE_MODES (DirectoryCompare.tsx:59-63): Binary content / Text /
+        // Size / Size and timestamp; the settings store stands in for the
+        // reference's localStorage MODE_KEY (DirectoryCompare.tsx:65-70).
+        for mode in ["content", "text", "size", "sizeAndTimestamp"] {
+            let mut settings = Settings::default();
+            settings.vcs.diff.directory_compare_mode = mode.into();
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["vcs"]["diff"]["directoryCompareMode"], mode);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.vcs.diff.directory_compare_mode, mode);
+        }
     }
 
     #[test]
