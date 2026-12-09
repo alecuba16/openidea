@@ -1,7 +1,7 @@
 //! ConsoleFindBar (ui/ConsoleFindBar.tsx) + consoleFind (ui/consoleFind.ts):
 //! the find bar the run console, the debug console and the HTTP response
 //! share. The markdown preview's PreviewFind (viewers/markdown.rs) is the
-//! native find precedent; this is its line-based sibling — every
+//! native find precedent; this is its line-based sibling: every
 //! occurrence in every line, IDEA's Match Case / Words / Regex options,
 //! the `n/m` counter with the `N+` overflow arm and the "Bad regex"
 //! indicator, Enter/Shift-Enter/arrows stepping and Escape closing.
@@ -365,7 +365,7 @@ fn counter_text(
     }
 }
 
-/// render_find_bar: ConsoleFindBar.tsx's row as one shared element —
+/// render_find_bar: ConsoleFindBar.tsx's row as one shared element:
 /// the query field with the Case / Words / Regex toggles inside it, the
 /// match counter, previous / next and close. The consumer owns the
 /// InputState (query changes arrive through its own Change subscribe)

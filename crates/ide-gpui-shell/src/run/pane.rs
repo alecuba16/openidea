@@ -1035,7 +1035,7 @@ impl RunPane {
     // ----- ConsoleView.tsx's find (⌘F) -----
 
     /// The searchable rows for the active tab's output (the `lines` the
-    /// TS feeds findInCutLines: the whole buffer, cut rows and all —
+    /// TS feeds findInCutLines: the whole buffer, cut rows and all.
     /// search the whole buffer, not just the rendered tail, :465).
     fn find_rows(&self, _cx: &App) -> Vec<FindRow<'_>> {
         match self.active_tab_ref() {
@@ -1065,7 +1065,7 @@ impl RunPane {
     /// openFind (:502): opens the bar over the active tab's output and
     /// drops follow (:506 onFollowChange(false)); the pane has no per-row
     /// virtualizer, so the find-anchor (the viewport's first line) and
-    /// the selected-text seeding are a gap — the walk starts at the top.
+    /// the selected-text seeding are a gap: the walk starts at the top.
     fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find.open();
         self.follow = false;
@@ -1884,7 +1884,7 @@ impl RunPane {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         // The find marks (marksByRow): the rendered rows painted with
-        // their matches while the bar is open, resolved by line id — the
+        // their matches while the bar is open, resolved by line id: the
         // scan walks the whole buffer, only painted rows carry marks.
         // Every console branch below shares them (trace tabs included,
         // stackTrace.tsx:194 renders the same ConsoleView).
@@ -2044,9 +2044,9 @@ impl RunPane {
 
     /// The find marks' overlay on one line (ConsoleView.tsx's Line marks
     /// arm, kept simple per the lane brief: the line's plain text with
-    /// the marked slices repainted in the search-match tokens —
+    /// the marked slices repainted in the search-match tokens,
     /// --bg-search-match / --bg-search-match-current with
-    /// --fg-search-match — appended after the styled runs).
+    /// --fg-search-match, appended after the styled runs).
     fn render_line_marks(
         &self,
         line: &ConsoleLine,

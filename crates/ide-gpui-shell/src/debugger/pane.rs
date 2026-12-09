@@ -1645,7 +1645,7 @@ impl DebugPane {
     }
 
     /// openFind (:258): the console has no per-row virtualizer, so the
-    /// find-anchor and the selected-text seeding are a gap — the walk
+    /// find-anchor and the selected-text seeding are a gap: the walk
     /// starts at the top.
     fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find.open();
