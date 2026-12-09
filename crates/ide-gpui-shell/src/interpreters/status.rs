@@ -76,6 +76,10 @@ pub struct InterpreterStatus {
     pub sdks: Vec<InterpreterChoice>,
     /// The widget's own rule: Python files or a configured interpreter.
     pub visible: bool,
+    /// Run targets usable as the interpreter (api.ts targetChoices: docker,
+    /// compose, wsl), as (`target:<id>`, label) pairs. A `target:<id>`
+    /// configured value resolves its label through this list.
+    pub target_labels: Vec<(String, String)>,
 }
 
 /// One popup row (Sdk): the path the selection writes and its name.
@@ -104,10 +108,21 @@ impl InterpreterStatus {
             .unwrap_or_else(|| tx.tx("No interpreter", &[]))
     }
 
-    /// A configured run target (`target:<id>`) paints as its id today; the
-    /// port has no run-target label list to resolve it against (deferred).
+    /// A configured run target (`target:<id>`) paints as its target's
+    /// label (PythonStatus.tsx targetLabel: `t.name || t.id`), the id
+    /// itself when the target no longer exists.
     fn target_label(&self) -> Option<String> {
-        self.configured.trim().strip_prefix("target:").filter(|t| !t.is_empty()).map(str::to_string)
+        let target = self.configured.trim().strip_prefix("target:")?.trim();
+        if target.is_empty() {
+            return None;
+        }
+        Some(
+            self.target_labels
+                .iter()
+                .find(|(id, _)| id.trim().strip_prefix("target:").map(str::trim) == Some(target))
+                .map(|(_, label)| label.clone())
+                .unwrap_or_else(|| target.to_string()),
+        )
     }
 
     /// PythonStatus.tsx:211: the configured interpreter cannot resolve.
@@ -175,8 +190,29 @@ impl InterpreterStatus {
         let remembered = settings.languages.python.interpreters.clone();
         let visible = !configured.is_empty() || has_python_files(&host).await;
         if !visible {
-            return InterpreterStatus { configured, python: None, sdks: Vec::new(), visible };
+            return InterpreterStatus {
+                configured,
+                python: None,
+                sdks: Vec::new(),
+                visible,
+                target_labels: Vec::new(),
+            };
         }
+        // api.ts targetChoices: docker / compose / wsl run targets can be the
+        // interpreter; their name || id is the label a `target:<id>` paints.
+        let target_labels = settings
+            .run_targets
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t.kind,
+                    ide_core::remote_settings::RunTargetKind::Docker
+                        | ide_core::remote_settings::RunTargetKind::Compose
+                        | ide_core::remote_settings::RunTargetKind::Wsl
+                )
+            })
+            .map(|t| (format!("target:{}", t.id), if t.name.is_empty() { t.id.clone() } else { t.name.clone() }))
+            .collect();
         let python = super::sdk_ops::sdk_python_effective(&host, None)
             .await
             .ok()
@@ -211,6 +247,31 @@ impl InterpreterStatus {
         {
             sdks.push(InterpreterChoice { path: current.to_string(), name: current.to_string() });
         }
-        InterpreterStatus { configured, python, sdks, visible }
+        InterpreterStatus { configured, python, sdks, visible, target_labels }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_labels_resolve_the_run_target_name() {
+        let status = InterpreterStatus {
+            configured: "target:docker1".into(),
+            python: None,
+            sdks: Vec::new(),
+            visible: true,
+            target_labels: vec![("target:docker1".into(), "Docker app".into())],
+        };
+        assert_eq!(status.target_label().as_deref(), Some("Docker app"));
+        // PythonStatus.tsx targetLabel: the id when the target is gone.
+        let missing = InterpreterStatus { configured: "target:gone".into(), ..status };
+        assert_eq!(missing.target_label().as_deref(), Some("gone"));
+        // A local interpreter is not a target.
+        let local = InterpreterStatus { configured: "/usr/bin/python3".into(), ..missing };
+        assert_eq!(local.target_label(), None);
+        let empty = InterpreterStatus { configured: "target: ".into(), ..local };
+        assert_eq!(empty.target_label(), None);
     }
 }

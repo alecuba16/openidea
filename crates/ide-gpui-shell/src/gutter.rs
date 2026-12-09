@@ -316,6 +316,129 @@ pub fn npm_script_entries(text: &str) -> Vec<NpmScriptMark> {
     object_entries(text, "scripts").into_iter().map(|(name, line)| NpmScriptMark { name, row: line }).collect()
 }
 
+/// The top-level string values the gutter's detection helpers read from
+/// package.json text: `name` and `packageManager` (npmGutter.ts safeParse
+/// reads the same two). A missing or non-string value reads as absent.
+fn json_string_field(text: &str, key: &str) -> Option<String> {
+    let mut scanner = Scanner::new(text);
+    let found = (|| -> Result<Option<String>, ()> {
+        scanner.ws()?;
+        if !scanner.eat('{') {
+            return Ok(None);
+        }
+        scanner.ws()?;
+        if scanner.eat('}') {
+            return Ok(None);
+        }
+        loop {
+            scanner.ws()?;
+            let k = scanner.str()?;
+            scanner.ws()?;
+            if !scanner.eat(':') {
+                return Ok(None);
+            }
+            scanner.ws()?;
+            if k == key && scanner.peek() == Some('"') {
+                return Ok(Some(scanner.str()?));
+            }
+            scanner.value()?;
+            scanner.ws()?;
+            if scanner.eat(',') {
+                continue;
+            }
+            break;
+        }
+        Ok(None)
+    })();
+    found.unwrap_or(None)
+}
+
+/// The `name` field of package.json text (scriptConfigIds' pkgName input).
+pub fn package_name(text: &str) -> Option<String> {
+    json_string_field(text, "name")
+}
+
+/// The `packageManager` field's manager half, before the `@version` suffix
+/// (npmGutter.ts `pkg.packageManager.split("@")[0]`).
+fn package_manager_field(text: &str) -> Option<String> {
+    json_string_field(text, "packageManager")
+        .map(|pm| pm.split('@').next().unwrap_or_default().to_string())
+        .filter(|pm| !pm.is_empty())
+}
+
+/// The managers the node ecosystem knows (npmGutter.ts PACKAGE_MANAGERS).
+const PACKAGE_MANAGERS: [&str; 4] = ["npm", "pnpm", "yarn", "bun"];
+
+/// scriptPackageManager (npmGutter.ts): the configured setting wins, then
+/// the package's `packageManager` field, then the lockfile on disk, npm
+/// otherwise. `configured` is languages.node.packageManager ("" = unset);
+/// `pkg` is the package.json text the gutter already parses.
+pub fn script_package_manager(pkg: Option<&str>, lockfiles: &[&str], configured: &str) -> String {
+    if PACKAGE_MANAGERS.contains(&configured) {
+        return configured.to_string();
+    }
+    if let Some(pm) = pkg.and_then(package_manager_field)
+        && PACKAGE_MANAGERS.contains(&pm.as_str())
+    {
+        return pm;
+    }
+    if lockfiles.contains(&"pnpm-lock.yaml") {
+        "pnpm".into()
+    } else if lockfiles.contains(&"yarn.lock") {
+        "yarn".into()
+    } else if lockfiles.contains(&"bun.lock") || lockfiles.contains(&"bun.lockb") {
+        "bun".into()
+    } else {
+        "npm".into()
+    }
+}
+
+/// normCwd (npmGutter.ts): the cwd the configs hold, with `./` and trailing
+/// slashes gone, `""` for a root cwd.
+fn norm_cwd(cwd: Option<&ide_core::IpcPath>) -> String {
+    let raw = cwd.map(|p| p.display().to_string()).unwrap_or_default();
+    let trimmed = raw.strip_prefix("./").unwrap_or(&raw);
+    trimmed.trim_end_matches('/').to_string()
+}
+
+/// scriptConfigIds (npmGutter.ts): the backend ids a script's config may
+/// carry - the root package's, the member's by its `name`, by its directory.
+pub fn script_config_ids(name: &str, pkg_name: Option<&str>, dir: &str) -> Vec<String> {
+    let mut ids = vec![format!("npm:{name}")];
+    if let Some(pkg_name) = pkg_name {
+        ids.push(format!("npm:{pkg_name}:{name}"));
+    }
+    if !dir.is_empty() {
+        ids.push(format!("npm:{dir}:{name}"));
+    }
+    ids
+}
+
+/// scriptConfigFor (npmGutter.ts): the project's config for the script in
+/// the package at `dir` - a detected id first, then an `npm run <name>`
+/// args match in the same working directory. `None` = no match, the caller
+/// starts a temporary config.
+pub fn script_config_for(
+    configs: &[ide_run::RunConfig],
+    name: &str,
+    dir: &str,
+    pkg_name: Option<&str>,
+) -> Option<ide_run::RunConfig> {
+    let ids = script_config_ids(name, pkg_name, dir);
+    let in_dir = |c: &ide_run::RunConfig| norm_cwd(c.cwd.as_ref()) == dir;
+    configs.iter().find(|c| in_dir(c) && ids.contains(&c.id)).cloned().or_else(|| {
+        configs
+            .iter()
+            .find(|c| {
+                in_dir(c)
+                    && c.kind == "npm"
+                    && c.args.first().map(String::as_str) == Some("run")
+                    && c.args.get(1).map(String::as_str) == Some(name)
+            })
+            .cloned()
+    })
+}
+
 /// The keys of the top-level object `section` of JSON text with their 0-based
 /// lines, in document order.
 fn object_entries(text: &str, section: &str) -> Vec<(String, usize)> {
@@ -532,15 +655,16 @@ impl<'a> Scanner<'a> {
     }
 }
 
-/// The run configuration the gutter click starts: npm run <script>, the
-/// npmGutter.ts temporary-config shape (scriptMenuItems' `config` fallback).
-/// `dir` is the package directory relative to the project root ("" = root).
-pub fn npm_script_run_config(name: &str, dir: &str) -> ide_run::RunConfig {
+/// The run configuration the gutter click starts: `<pm> run <script>`
+/// (npmGutter.ts's temporary-config shape; `pm` is the manager the
+/// detection picks, npm only as its fallback). `dir` is the package
+/// directory relative to the project root ("" = root).
+pub fn npm_script_run_config(name: &str, dir: &str, pm: &str) -> ide_run::RunConfig {
     ide_run::RunConfig {
         id: format!("context:npm:{}:{name}", if dir.is_empty() { "root" } else { dir }),
-        name: format!("npm run {name}"),
+        name: format!("{pm} run {name}"),
         kind: "npm".into(),
-        command: "npm".into(),
+        command: pm.into(),
         args: vec!["run".into(), name.into()],
         cwd: (!dir.is_empty()).then(|| ide_core::IpcPath::from(dir.to_string())),
         env: Default::default(),
@@ -728,7 +852,7 @@ mod tests {
 
     #[test]
     fn npm_config_is_a_temporary_run_config() {
-        let config = npm_script_run_config("dev", "");
+        let config = npm_script_run_config("dev", "", "npm");
         assert_eq!(config.kind, "npm");
         assert_eq!(config.command, "npm");
         assert_eq!(config.args, vec!["run".to_string(), "dev".to_string()]);
@@ -736,10 +860,81 @@ mod tests {
         assert!(config.cwd.is_none());
         assert_eq!(config.debug_adapter.as_deref(), Some("js-debug"));
         assert!(!config.is_test);
-        let nested = npm_script_run_config("test", "web");
+        let nested = npm_script_run_config("test", "web", "pnpm");
         assert_eq!(nested.id, "context:npm:web:test");
         assert!(nested.is_test);
         assert!(nested.cwd.is_some());
+        assert_eq!(nested.command, "pnpm");
+        assert_eq!(nested.name, "pnpm run test");
+    }
+
+    #[test]
+    fn package_manager_detection_follows_the_ts_precedence() {
+        // scriptPackageManager: configured, packageManager field, lockfiles, npm.
+        assert_eq!(script_package_manager(None, &[], "pnpm"), "pnpm");
+        assert_eq!(script_package_manager(Some("{\"packageManager\":\"pnpm@9.0.0\"}"), &["yarn.lock"], ""), "pnpm");
+        assert_eq!(script_package_manager(None, &["yarn.lock", "pnpm-lock.yaml"], ""), "pnpm");
+        assert_eq!(script_package_manager(None, &["yarn.lock"], ""), "yarn");
+        assert_eq!(script_package_manager(None, &["bun.lock"], ""), "bun");
+        assert_eq!(script_package_manager(None, &["bun.lockb"], ""), "bun");
+        assert_eq!(script_package_manager(None, &[], ""), "npm");
+        assert_eq!(script_package_manager(None, &["yarn.lock"], "npm"), "npm");
+        assert_eq!(script_package_manager(Some("{\"packageManager\":\"unknown@1\"}"), &["yarn.lock"], ""), "yarn");
+    }
+
+    #[test]
+    fn package_name_reads_the_name_field() {
+        assert_eq!(package_name("{\"name\":\"app\",\"scripts\":{}}"), Some("app".into()));
+        assert_eq!(package_name("{\"scripts\":{}}"), None);
+        assert_eq!(package_name("{}"), None);
+    }
+
+    #[test]
+    fn script_config_ids_cover_root_name_and_dir() {
+        assert_eq!(script_config_ids("dev", None, ""), vec!["npm:dev".to_string()]);
+        assert_eq!(
+            script_config_ids("dev", Some("web"), "apps/web"),
+            vec!["npm:dev".to_string(), "npm:web:dev".to_string(), "npm:apps/web:dev".to_string()]
+        );
+    }
+
+    #[test]
+    fn script_config_for_matches_ids_then_args_in_the_same_dir() {
+        let mk = |id: &str, cwd: Option<&str>, args: &[&str]| ide_run::RunConfig {
+            id: id.into(),
+            name: id.into(),
+            kind: "npm".into(),
+            command: "npm".into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            cwd: cwd.map(ide_core::IpcPath::from),
+            env: Default::default(),
+            detected: true,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        let root = mk("npm:dev", None, &["run", "dev"]);
+        let web = mk("npm:web:dev", Some("web"), &["run", "dev"]);
+        let custom = mk("user:dev", Some("web"), &["run", "dev"]);
+        // Detected id in the same dir wins, root package by bare id.
+        assert_eq!(
+            script_config_for(std::slice::from_ref(&web), "dev", "web", Some("web")).map(|c| c.id),
+            Some("npm:web:dev".into())
+        );
+        assert_eq!(
+            script_config_for(std::slice::from_ref(&root), "dev", "", None).map(|c| c.id),
+            Some("npm:dev".into())
+        );
+        // Dir mismatch: the web config does not serve the root package.
+        assert_eq!(script_config_for(std::slice::from_ref(&web), "dev", "", None), None);
+        // No id match: an npm run <name> args match in the same dir.
+        assert_eq!(
+            script_config_for(std::slice::from_ref(&custom), "dev", "web", None).map(|c| c.id),
+            Some("user:dev".into())
+        );
+        // Different script name: no match.
+        assert_eq!(script_config_for(&[root], "build", "", None), None);
     }
 
     #[test]

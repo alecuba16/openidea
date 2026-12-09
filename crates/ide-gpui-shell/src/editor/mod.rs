@@ -696,6 +696,13 @@ pub enum EditorPaneEvent {
         /// True = the Debug row (run.debugConfig), False = Run (run.runConfig).
         debug: bool,
     },
+    /// npmGutter.ts's marker menu: a right-click on a package.json script
+    /// row wants the per-marker Run/Debug popup (scriptMenuItems' two
+    /// rows), at the press position in window space.
+    NpmScriptMenuRequested {
+        name: String,
+        at: gpui_kit::Point<gpui_kit::Pixels>,
+    },
 }
 
 impl gpui_kit::gpui::EventEmitter<EditorPaneEvent> for EditorPane {}
@@ -3170,6 +3177,41 @@ impl EditorPane {
         cx.notify();
     }
 
+    /// npmGutter.ts's ScriptMarker title: `Run '<name>'` over a
+    /// package.json script row's gutter icon. The kit's gutter icons
+    /// carry no tooltip surface of their own, so the pane's hover asks
+    /// the kit's hit test where the pointer sits and sets GPUI's window
+    /// tooltip (the same native surface the kit's link hovers use) when
+    /// the row carries a script mark in the icon column.
+    fn show_npm_script_tooltip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::gutter::is_package_json(&self.path) {
+            return;
+        }
+        let editor = match &self.state {
+            PaneState::Ready { editor, .. } => editor.clone(),
+            _ => return,
+        };
+        let position = window.mouse_position();
+        let Some(hit) = editor.read(cx).hit_test(position) else { return };
+        let InputHitArea::Gutter { column, .. } = hit.area else { return };
+        if !matches!(column, Some(GutterColumn::Icons)) {
+            return;
+        }
+        let Some(row) = hit.row else { return };
+        let Some(mark) = self.npm_script_marks.borrow().iter().find(|mark| mark.row == row).cloned() else {
+            return;
+        };
+        let title = i18n::text_catalogs(cx).tx("Run '{name}'", &[("name", &mark.name)]);
+        let tooltip = cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(title));
+        window.set_tooltip(gpui_kit::gpui::AnyTooltip {
+            view: tooltip.into(),
+            mouse_position: position,
+            check_visible_and_update: Rc::new(move |_, window, _| {
+                !window.last_input_was_keyboard() && window.mouse_position() == position
+            }),
+        });
+    }
+
     /// breakpointGutter.ts's whole click path (onMouseDown → onClick →
     /// onContextMenu, :188-239): resolve the row under the click through
     /// the kit's hit_test, then run the pure decision
@@ -3224,6 +3266,19 @@ impl EditorPane {
         {
             let debug = event.modifiers.alt;
             cx.emit(EditorPaneEvent::NpmScriptRunRequested { name: mark.name, debug });
+            return;
+        }
+        // npmGutter.ts's ScriptMarker right-click (showContextMenu over
+        // the marker): the per-row Run/Debug popup, ahead of the generic
+        // gutter menu below, and only on a row that carries a script mark.
+        if button == GutterClickButton::Right
+            && !event.modifiers.shift
+            && !event.modifiers.platform
+            && !event.modifiers.alt
+            && crate::gutter::is_package_json(&self.path)
+            && let Some(mark) = self.npm_script_marks.borrow().iter().find(|mark| mark.row == row).cloned()
+        {
+            cx.emit(EditorPaneEvent::NpmScriptMenuRequested { name: mark.name, at: event.position });
             return;
         }
         // gutter.ts laneMouseDown (VCS slice 1): a plain left click on a
@@ -4872,6 +4927,18 @@ impl Render for EditorPane {
                 pane.gutter_click(MouseButton::Middle, event, window, cx);
             }),
         );
+        // npmGutter.ts's ScriptMarker title (el.title + aria-label,
+        // `Run '<name>'`): the hover over the gutter's icon column on a
+        // package.json script row shows the marker's tooltip. The pane's
+        // whole wrapper reports hover; the hit test decides whether the
+        // point sits on a marked row's icon column, window positions as
+        // the click paths use.
+        let pane = pane.on_hover(cx.listener(|pane: &mut EditorPane, hovered: &bool, window, cx| {
+            if !*hovered {
+                return;
+            }
+            pane.show_npm_script_tooltip(window, cx);
+        }));
         // signature.ts:376-393 parameterTabKeys (Prec.high): ⇥/⇧⇥ with the
         // signature popup open move to the next / previous argument. The
         // root dispatcher and the modal cascade run before this capture (the

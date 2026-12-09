@@ -67,8 +67,9 @@ pub struct ConfigChooserOverlay {
     /// The selected config's id at open time, so the list can mark it.
     selected_id: Option<String>,
     /// The pinned config ids (ConfigChooser.tsx pins persist in the run
-    /// store; the overlay holds the ids so rows can mark and menu-toggle).
-    pinned: Vec<String>,
+    /// settings' pinnedConfigs; the overlay holds the ids so rows can mark
+    /// and menu-toggle). `pub(crate)` for the shell's PinToggled drain.
+    pub(crate) pinned: Vec<String>,
 }
 
 /// ConfigChooser.tsx:38-40: fuzzy containment, case-insensitive, every
@@ -119,6 +120,11 @@ impl ConfigChooserOverlay {
 
     /// The pinned config ids to mark rows and drive the menu's Pin row
     /// (ConfigChooser.tsx pins, chooserPinned.test's persisted set).
+    /// `pinned_ids()` exposes the current set to the shell's persist drain.
+    pub fn pinned_ids(&self) -> &Vec<String> {
+        &self.pinned
+    }
+
     pub fn set_pinned(&mut self, pinned: Vec<String>, cx: &mut Context<Self>) {
         self.pinned = pinned;
         cx.notify();
