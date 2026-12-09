@@ -492,6 +492,17 @@ struct Shell {
     revision_chooser_path: Option<std::path::PathBuf>,
     /// The branch-list load while `vcs_branches` runs, so it is not dropped.
     _revision_chooser_load: Option<gpui_kit::Task<()>>,
+    /// The open file revision chooser (FileRevisionChooser.tsx,
+    /// vcs.compareWithRevision's pick surface over the file's history).
+    file_revision_chooser: Option<Entity<ide_gpui_shell::vcs::file_revision_chooser::FileRevisionChooser>>,
+    /// The file the pending revision choice compares or annotates, and
+    /// which flow asked (compareWithFileRevision vs annotateFileRevision).
+    file_revision_chooser_path:
+        Option<(std::path::PathBuf, ide_gpui_shell::vcs::file_revision_chooser::FileRevisionMode)>,
+    /// The history load while `vcs_log` runs, so it is not dropped.
+    _file_revision_chooser_load: Option<gpui_kit::Task<()>>,
+    /// The details load while `vcs_log_details` runs, so it is not dropped.
+    _file_revision_details_load: Option<gpui_kit::Task<()>>,
     /// The open Git Branches popup (vcs.branches, A5-1): branch rows over
     /// `vcs_branches` with checkout and the dirty-tree guard.
     branch_popup: Option<Entity<ide_gpui_shell::vcs::branches::BranchPopupOverlay>>,
@@ -3430,6 +3441,19 @@ impl Shell {
             }
             // A pane toggled a bookmark: the Bookmarks tool window re-reads
             // the shared list on its next render, the notify is the wake.
+            EditorPaneEvent::BlameAnnotateRevisionRequested => {
+                // blame.ts's Annotate at Revision… row: this pane's file in
+                // the revision chooser, Annotate mode
+                // (annotateFileRevision has no hasFileHistory gate; the
+                // chooser lists the history itself).
+                let path = pane.read(cx).path().to_path_buf();
+                shell.open_file_revision_chooser(
+                    path,
+                    ide_gpui_shell::vcs::file_revision_chooser::FileRevisionMode::Annotate,
+                    window,
+                    cx,
+                );
+            }
             EditorPaneEvent::BookmarksChanged => {
                 if let Some(bookmarks) = &shell.bookmarks_window {
                     bookmarks.update(cx, |_, cx| cx.notify());
@@ -12506,17 +12530,26 @@ impl Shell {
             DiffAction::CompareFileWithEditor => self.diff_compare_file_with_editor(window, cx),
             DiffAction::VcsCompareWithBranch => self.vcs_compare_with_branch(window, cx),
             DiffAction::VcsCompareWithRevision => {
-                // FileRevisionChooser's flow (compareWithFileRevision) rides
-                // the same pick surface over the file's history; the shell
-                // has no per-file history list op wired yet - the branch
-                // chooser's scope covers the honest single-file path through
-                // the same revision side, kept as a later round.
-                ide_gpui_shell::notifications::notify(
-                    ide_gpui_shell::notifications::NotificationLevel::Info,
-                    "Comparisons against a revision are not available in this build yet",
-                    None,
-                );
-                let _ = window;
+                // compareWithFileRevision (FileRevisionChooser.tsx): the
+                // active file's own history list, the pick opens its
+                // rev-vs-worktree diff. The TS gates on hasFileHistory
+                // (untracked/added/deleted files have no committed
+                // revision); the chooser's empty list carries the same
+                // truth without a second status surface.
+                if let Some(path) = self.active_editor_path(cx) {
+                    self.open_file_revision_chooser(
+                        path,
+                        ide_gpui_shell::vcs::file_revision_chooser::FileRevisionMode::Compare,
+                        window,
+                        cx,
+                    );
+                } else {
+                    ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Info,
+                        "Open or select a file or folder to compare",
+                        None,
+                    );
+                }
             }
             DiffAction::VcsDiffWithWorkingTree => {
                 // Hidden parameterised action (actions.tsx:1011-1020, its
@@ -13193,6 +13226,113 @@ impl Shell {
         .detach();
         overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
         self.revision_chooser = Some(overlay);
+        cx.notify();
+    }
+
+    /// The file revision chooser (FileRevisionChooser.tsx, the
+    /// vcs.compareWithRevision and the blame popup's Annotate at Revision
+    /// pick surface): the file's commit history through `vcs_log` with
+    /// `path` + `follow` + `summaryOnly` (the TS dialog's load), the pick
+    /// reporting the commit id and the rename-following path.
+    fn open_file_revision_chooser(
+        &mut self,
+        path: std::path::PathBuf,
+        mode: ide_gpui_shell::vcs::file_revision_chooser::FileRevisionMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::vcs::file_revision_chooser::{
+            FileRevisionChooser, FileRevisionChooserEvent, FileRevisionMode, RevisionLoad,
+        };
+        self.file_revision_chooser = None;
+        self.file_revision_chooser_path = Some((path.clone(), mode));
+        let overlay = cx.new(|cx| FileRevisionChooser::new(mode, RevisionLoad::Loading, window, cx));
+        cx.subscribe_in(&overlay, window, |shell, _, event: &FileRevisionChooserEvent, window, cx| match event {
+            FileRevisionChooserEvent::Chosen { commit, history_path } => {
+                let Some((path, mode)) = shell.file_revision_chooser_path.take() else { return };
+                shell.file_revision_chooser = None;
+                shell._file_revision_chooser_load = None;
+                shell._file_revision_details_load = None;
+                match mode {
+                    FileRevisionMode::Compare => {
+                        // compareWithFileRevision's onChoose: the commit
+                        // against the working file (openVcsDiff rev vs
+                        // worktree). `vcs_file_at` resolves the blob by
+                        // spelling first, so a history_path rename finds
+                        // its bytes without another hop here.
+                        let _ = history_path;
+                        shell.open_rev_worktree_diff(path, commit.clone(), window, cx);
+                    }
+                    FileRevisionMode::Annotate => {
+                        // annotateFileRevision's onChoose runs
+                        // annotateAtRevision: the same rev-vs-worktree diff,
+                        // annotated on the revision side
+                        // (revisionDiffData's annotateLeft). The port's diff
+                        // view has no blame column (the editor's annotate
+                        // lane is the only one), so the diff opens without
+                        // the annotation: honest gap, the annotate family
+                        // needs a diff-side blame surface first.
+                        shell.open_rev_worktree_diff(path, commit.clone(), window, cx);
+                    }
+                }
+                cx.notify();
+            }
+            FileRevisionChooserEvent::SelectionChanged { commit } => {
+                // The details section's full message (CommitMessage's
+                // useCommitDetails when messageTruncated); the summary
+                // already shows meanwhile.
+                let host = ipc::host(cx);
+                let commit = commit.clone();
+                let load = cx.spawn(async move |this, cx| {
+                    let details =
+                        ide_host::ops::vcs::vcs_log_details(&host, WindowRegistry::MAIN, None, commit.clone()).await;
+                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                        shell._file_revision_details_load = None;
+                        let Some(overlay) = shell.file_revision_chooser.clone() else { return };
+                        match details {
+                            Ok(details) => {
+                                overlay.update(cx, |chooser, cx| chooser.set_details(commit, details.message, cx))
+                            }
+                            Err(_) => {}
+                        }
+                    });
+                });
+                shell._file_revision_details_load = Some(load);
+            }
+            FileRevisionChooserEvent::Closed => {
+                shell.file_revision_chooser = None;
+                shell.file_revision_chooser_path = None;
+                shell._file_revision_chooser_load = None;
+                shell._file_revision_details_load = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
+        self.file_revision_chooser = Some(overlay);
+        // The history load (the TS vcsLog call in the effect).
+        let host = ipc::host(cx);
+        let load_path = path.clone();
+        let load = cx.spawn(async move |this, cx| {
+            let query = ide_vcs::LogQuery {
+                path: Some(ide_core::IpcPath::from(load_path.clone())),
+                follow: true,
+                summary_only: true,
+                ..Default::default()
+            };
+            let commits = ide_host::ops::vcs::vcs_log(&host, WindowRegistry::MAIN, None, query).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                shell._file_revision_chooser_load = None;
+                let Some(overlay) = shell.file_revision_chooser.clone() else { return };
+                let load = match commits {
+                    Ok(commits) => RevisionLoad::Loaded(commits),
+                    Err(e) => RevisionLoad::Failed(e.to_string()),
+                };
+                overlay.update(cx, |chooser, cx| chooser.set_load(load, cx));
+            });
+        });
+        self._file_revision_chooser_load = Some(load);
         cx.notify();
     }
 
@@ -24345,6 +24485,11 @@ impl Render for Shell {
                 self.goto_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
+                self.file_revision_chooser
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
                 self.refactor_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
@@ -25570,6 +25715,10 @@ fn main() {
                         nav_picker: None,
                         put_label_dialog: None,
                         revision_chooser: None,
+                        file_revision_chooser: None,
+                        file_revision_chooser_path: None,
+                        _file_revision_chooser_load: None,
+                        _file_revision_details_load: None,
                         go_to_ref_overlay: None,
                         revision_chooser_path: None,
                         _revision_chooser_load: None,
@@ -26569,6 +26718,10 @@ mod tests {
             nav_picker: None,
             put_label_dialog: None,
             revision_chooser: None,
+            file_revision_chooser: None,
+            file_revision_chooser_path: None,
+            _file_revision_chooser_load: None,
+            _file_revision_details_load: None,
             go_to_ref_overlay: None,
             revision_chooser_path: None,
             _revision_chooser_load: None,

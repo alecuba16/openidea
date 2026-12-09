@@ -702,6 +702,10 @@ pub enum EditorPaneEvent {
     /// the shared list; the shell refreshes its surfaces off the same
     /// store, the event only carries the notify.
     BookmarksChanged,
+    /// The blame popup's Annotate at Revision… row (blame.ts's contextmenu
+    /// entry, annotateFileRevision): the shell opens the file revision
+    /// chooser in Annotate mode over this pane's file.
+    BlameAnnotateRevisionRequested,
     /// npmGutter.ts's marker click on a package.json script row: the pane
     /// resolved the script, the shell starts the run (the pane holds no run
     /// pane reference; the same seam every gutter gesture that leaves the
@@ -2805,12 +2809,15 @@ impl EditorPane {
     /// The blame popup's island (BlamePopup.tsx's content, shell edition):
     /// commit / Author / Date header, subject, body.
     fn blame_popup_view(
-        &self,
+        &mut self,
         theme: &IslandsTheme,
         ty: &crate::theme::Typography,
         author_label: String,
         date_label: String,
+        cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
+        let weak = std::rc::Rc::new(cx.entity().downgrade());
+        let annotate_label = i18n::text_catalogs(cx).tx("Annotate at Revision…", &[]);
         let details = self.blame_popup.as_ref()?;
         let mut view =
             div()
@@ -2858,6 +2865,34 @@ impl EditorPane {
                     .child(Label::new(details.body.clone()).text_color(theme.palette.fg_muted)),
             );
         }
+        // blame.ts's contextmenu Annotate at Revision… row
+        // (annotateFileRevision): the popup's menu surface, the port's
+        // one honest button for the row (the popup is not a context menu
+        // here); the pane emits the ask, the shell owns the chooser flow.
+        view = view.child(
+            div()
+                .id("vcs-blame-annotate-revision")
+                .role(gpui_kit::gpui::accesskit::Role::Button)
+                .aria_label(annotate_label.clone())
+                .tab_index(0)
+                .mt_1()
+                .px_2()
+                .h(px(24.0))
+                .flex()
+                .items_center()
+                .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                .text_color(theme.palette.fg_muted)
+                .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                .on_click(move |_, _window, cx: &mut gpui_kit::App| {
+                    weak.update(cx, |pane, cx| {
+                        pane.close_blame_popup(cx);
+                        cx.emit(EditorPaneEvent::BlameAnnotateRevisionRequested);
+                    })
+                    .ok();
+                })
+                .child(Label::new(annotate_label).text_size(px(ty.fs_small)).text_color(theme.palette.fg_muted)),
+        );
         Some(view)
     }
 
@@ -6025,7 +6060,7 @@ impl Render for EditorPane {
                             blame_texts.map(|(label, clickable)| self.blame_strip(&theme, ty, label, clickable, cx)),
                         )
                         .children(if blame_popup_open {
-                            self.blame_popup_view(&theme, ty, blame_labels.0, blame_labels.1)
+                            self.blame_popup_view(&theme, ty, blame_labels.0, blame_labels.1, cx)
                                 .map(|el| el.into_any_element())
                         } else {
                             None
