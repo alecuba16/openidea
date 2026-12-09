@@ -81,8 +81,9 @@ en keys whose zh values pre-existed; W8-6 completed 27 en entries.
 ## Merged-tip gates
 
 On close tip 453dcb121: fmt 0, clippy 0 (ide-gpui-shell),
-cargo check 0. Closing battery `--workspace --no-fail-fast` in
-flight on 453dcb121 (5-lane battery on 29a2e70d5 canceled per chain
-discipline); results recorded at wave close. Known environmental set
-(agent_automations pair, ide-sdk virtualenv) passes isolated and never
-blocks.
+cargo check 0. Closing battery `--workspace --no-fail-fast`:
+10145 run, 10142 passed, 3 failed, 284 skipped; the 3 are the known
+environmental set (agent_automations pair, ide-sdk virtualenv),
+identical to the wave-7 baseline (10110/10107/3), no new failures
+(+35 tests from wave-8 lanes). The 5-lane battery on 29a2e70d5 was
+canceled per chain discipline when W8-2 landed mid-run.
