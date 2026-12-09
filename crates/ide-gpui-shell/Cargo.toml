@@ -15,6 +15,7 @@ ide-core = { path = "../ide-core" }
 ide-dap = { path = "../ide-dap" }
 ide-gpui = { path = "../ide-gpui" }
 ide-db = { path = "../ide-db" }
+ide-docker = { path = "../ide-docker" }
 ide-index = { path = "../ide-index" }
 ide-lsp = { path = "../ide-lsp" }
 ide-vfs = { path = "../ide-vfs" }

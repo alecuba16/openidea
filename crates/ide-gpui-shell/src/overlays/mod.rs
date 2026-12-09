@@ -12,6 +12,7 @@ pub mod dialog_window;
 pub mod file_refactor;
 pub mod keymap_reference;
 pub mod local_changes_review;
+pub mod lsp_messages;
 pub mod multi_push;
 pub mod nav_bar;
 pub mod new_popup;

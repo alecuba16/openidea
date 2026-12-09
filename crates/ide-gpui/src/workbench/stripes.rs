@@ -111,6 +111,24 @@ pub fn services_slot() -> StripeSlot {
     StripeSlot { id: "services", label: "Services" }
 }
 
+/// The Ports tool window (remote-dev/index.ts:41 registerToolWindow, id
+/// "remote.ports").
+pub fn ports_slot() -> StripeSlot {
+    StripeSlot { id: "remote.ports", label: "Ports" }
+}
+
+/// The GraphQL tool window (graphql/index.ts:34 registerToolWindow, id
+/// "graphql", order 49: right above Git).
+pub fn graphql_slot() -> StripeSlot {
+    StripeSlot { id: "graphql", label: "GraphQL" }
+}
+
+/// The HTTP Client tool window (http-client/index.ts:192
+/// registerServiceView, id "httpClient").
+pub fn http_client_slot() -> StripeSlot {
+    StripeSlot { id: "httpClient", label: "HTTP Client" }
+}
+
 /// Whether `slot` is the active tool window. The Project island is docked
 /// permanently in the spike, so it is active by construction; the Agents
 /// window reports the shell's right-slot state instead.
@@ -142,6 +160,9 @@ pub fn slot_by_id(id: &str) -> Option<StripeSlot> {
         "todo" => Some(todo_slot()),
         "git" => Some(git_slot()),
         "services" => Some(services_slot()),
+        "remote.ports" => Some(ports_slot()),
+        "graphql" => Some(graphql_slot()),
+        "httpClient" => Some(http_client_slot()),
         _ => None,
     }
 }
@@ -521,25 +542,36 @@ pub fn bottom_stripe(
     on_activate: impl Fn(&str, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> Stateful<Div> {
     let on_activate = Rc::new(on_activate);
-    let entries = [run_slot(), debug_slot(), problems_slot(), todo_slot(), git_slot(), services_slot()]
-        .into_iter()
-        .map(|slot| {
-            let id = slot.id;
-            let badge = match id {
-                "run" => badges.run.clone(),
-                "debug" => badges.debug.clone(),
-                "problems" => badges.problems.clone(),
-                "todo" => badges.todo.clone(),
-                "services" => badges.services.clone(),
-                _ => badges.git.clone(),
-            };
-            let on_activate = {
-                let on_activate = on_activate.clone();
-                move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| on_activate(id, window, cx)
-            };
-            StripeEntry::new(slot, active_id == Some(id), badge, on_activate)
-        })
-        .collect();
+    let entries = [
+        run_slot(),
+        debug_slot(),
+        problems_slot(),
+        todo_slot(),
+        git_slot(),
+        services_slot(),
+        ports_slot(),
+        graphql_slot(),
+    ]
+    .into_iter()
+    .map(|slot| {
+        let id = slot.id;
+        let badge = match id {
+            "run" => badges.run.clone(),
+            "debug" => badges.debug.clone(),
+            "problems" => badges.problems.clone(),
+            "todo" => badges.todo.clone(),
+            "services" => badges.services.clone(),
+            "remote.ports" => None,
+            "graphql" => None,
+            _ => badges.git.clone(),
+        };
+        let on_activate = {
+            let on_activate = on_activate.clone();
+            move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| on_activate(id, window, cx)
+        };
+        StripeEntry::new(slot, active_id == Some(id), badge, on_activate)
+    })
+    .collect();
     stripe_column(theme, focus, entries)
 }
 

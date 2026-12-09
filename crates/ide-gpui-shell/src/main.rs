@@ -247,6 +247,11 @@ struct Shell {
     /// The askpass server (ide-ssh), started at boot like the desktop's
     /// (state.rs start_askpass); its env vars ride git's commands.
     askpass_server: Option<ide_ssh::askpass::AskpassServer>,
+    /// The language-server question dialog (lsp-messages/index.ts's ask),
+    /// fed by IdeEvent::LspMessageRequest through the shell's question queue.
+    lsp_question_dialog: Option<Entity<ide_gpui_shell::overlays::lsp_messages::LspQuestionDialog>>,
+    /// The pending server questions, fed by the "lspMessageRequest" drain.
+    lsp_question_queue: ide_gpui_shell::overlays::lsp_messages::LspQuestionQueue,
     /// The CLI sign-in dialog (CliSignInDialog.tsx), the IDE-managed PTY.
     cli_sign_in_dialog: Option<Entity<ide_gpui_shell::overlays::cli_sign_in::CliSignInDialog>>,
     /// The workspace dialog (WorkspaceDialog.tsx), create and manage.
@@ -507,6 +512,10 @@ struct Shell {
     /// The "askpass" / "askpassDone" drains (W4-3); same Drop rule.
     _askpass_events: Option<ipc::Subscription>,
     _askpass_done_events: Option<ipc::Subscription>,
+    /// The "lspMessageRequest" / "lspMessageRequestDone" drains (W10-E);
+    /// same Drop rule.
+    _lsp_question_events: Option<ipc::Subscription>,
+    _lsp_question_done_events: Option<ipc::Subscription>,
 }
 
 /// Tab reorder drag payload: the strip index the tab started from
@@ -677,9 +686,21 @@ pub(crate) enum ShellState {
         /// Mounted `agent-changes` kind tabs (the session's Changes pane),
         /// keyed by the tab's synthetic path (AgentsView's Changes entry).
         changes: BTreeMap<PathBuf, Entity<ide_gpui_shell::agents::changes::ChangesPane>>,
+        /// Mounted `dockerLog` kind tabs (services/logEditor.tsx), keyed
+        /// by the tab's synthetic path (the conn/container pair).
+        docker_logs: BTreeMap<PathBuf, Entity<ide_gpui_shell::run::docker_log::DockerLogPane>>,
         /// The Services tool window (W9-5): the run/services.tsx tree
         /// port, riding the Run pane's session model.
         services: Entity<ide_gpui_shell::run::ServicesPane>,
+        /// The Ports tool window (W10-E): remote-dev/index.ts:41's
+        /// "remote.ports" registration, the forwarded-port pane.
+        ports: Entity<ide_gpui_shell::ports::PortsPane>,
+        /// The GraphQL tool window (W10-E): graphql/index.ts:34's
+        /// "graphql" registration, the schemas / query-result pane.
+        graphql: Entity<ide_gpui_shell::graphql::GraphQLPane>,
+        /// The HTTP Client tool window (W10-E): http-client/index.ts:192's
+        /// "httpClient" service view, the response history pane.
+        http: Entity<ide_gpui_shell::http::HttpClientPane>,
         status: Box<StatusData>,
     },
     Failed(String),
@@ -769,6 +790,15 @@ pub(crate) enum BottomWindow {
     /// The Services tool window (services/index.ts:83 registerToolWindow,
     /// anchor bottom, order 8).
     Services,
+    /// The Ports tool window (remote-dev/index.ts:41 registerToolWindow,
+    /// id "remote.ports", anchor bottom, order 40).
+    Ports,
+    /// The GraphQL tool window (graphql/index.ts:34 registerToolWindow,
+    /// id "graphql", anchor bottom, order 49).
+    GraphQL,
+    /// The HTTP Client tool window (http-client/index.ts:192
+    /// registerServiceView, id "httpClient").
+    HttpClient,
     Terminal,
     Problems,
     Git,
@@ -820,6 +850,9 @@ impl BottomWindow {
             Self::Find => "find",
             Self::Run => "run",
             Self::Services => "services",
+            Self::Ports => "remote.ports",
+            Self::GraphQL => "graphql",
+            Self::HttpClient => "httpClient",
             Self::Terminal => "terminal",
             Self::Problems => "problems",
             Self::Git => "git",
@@ -1304,6 +1337,65 @@ impl Shell {
             })
             .detach();
         }
+        // The language-server question drains (lsp-messages/index.ts): the
+        // askpass shape, questions into a queue, answers through the
+        // `lsp_message_request_answer` op (ops/lsp.rs:2552).
+        if self._lsp_question_events.is_none() {
+            use ide_gpui_shell::overlays::lsp_messages::LspQuestion;
+            let questions: Arc<Mutex<Vec<LspQuestion>>> = Arc::default();
+            let dones: Arc<Mutex<Vec<u32>>> = Arc::default();
+            let wake = Arc::new(tokio::sync::Notify::new());
+            let questions_a = questions.clone();
+            let wake_a = wake.clone();
+            let _question_events = cx.global::<ipc::EventBus>().subscribe(
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                "lspMessageRequest",
+                Arc::new(move |event: &IdeEvent| {
+                    if let IdeEvent::LspMessageRequest { id, server, message, actions } = event {
+                        questions_a.lock().unwrap().push(LspQuestion {
+                            id: *id,
+                            server: server.clone(),
+                            message: message.clone(),
+                            actions: actions.clone(),
+                        });
+                        wake_a.notify_one();
+                    }
+                }),
+            );
+            let wake_b = wake.clone();
+            let dones_spawn = dones.clone();
+            let _question_done_events = cx.global::<ipc::EventBus>().subscribe(
+                ide_gpui::platform::window::WindowRegistry::MAIN,
+                "lspMessageRequestDone",
+                Arc::new(move |event: &IdeEvent| {
+                    if let IdeEvent::LspMessageRequestDone { id } = event {
+                        dones.lock().unwrap().push(*id);
+                        wake_b.notify_one();
+                    }
+                }),
+            );
+            self._lsp_question_events = Some(_question_events);
+            self._lsp_question_done_events = Some(_question_done_events);
+            // The drain loop: fold queued questions/dones into the queue and
+            // refresh the dialog (the askpass drain's shape).
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    wake.notified().await;
+                    let queued: Vec<_> = questions.lock().unwrap().drain(..).collect();
+                    let done: Vec<_> = dones_spawn.lock().unwrap().drain(..).collect();
+                    let _ = this.update_in(cx, |shell, window, cx| {
+                        for question in queued {
+                            shell.lsp_question_queue.enqueue(question);
+                        }
+                        for id in done {
+                            shell.lsp_question_queue.drop_question(id);
+                        }
+                        shell.refresh_lsp_question(window, cx);
+                    });
+                }
+            })
+            .detach();
+        }
         let tree: Entity<ProjectTree> = cx.new(|cx| ProjectTree::new(snapshot, cx));
         let notifications: Entity<NotificationsToolWindow> = cx.new(|cx| NotificationsToolWindow::new(window, cx));
         cx.subscribe_in(&notifications, window, |shell, _, event: &NotificationsEvent, _window, _cx| match event {
@@ -1534,6 +1626,12 @@ impl Shell {
         let run: Entity<RunPane> = cx.new(|cx| RunPane::new(window, cx));
         let services: Entity<ide_gpui_shell::run::ServicesPane> =
             cx.new(|cx| ide_gpui_shell::run::ServicesPane::new(run.clone(), window, cx));
+        let ports: Entity<ide_gpui_shell::ports::PortsPane> =
+            cx.new(|cx| ide_gpui_shell::ports::PortsPane::new(ide_gpui::platform::ipc::host(cx), window, cx));
+        let graphql: Entity<ide_gpui_shell::graphql::GraphQLPane> =
+            cx.new(|cx| ide_gpui_shell::graphql::GraphQLPane::new(ide_gpui::platform::ipc::host(cx), cx));
+        let http: Entity<ide_gpui_shell::http::HttpClientPane> =
+            cx.new(|cx| ide_gpui_shell::http::HttpClientPane::new(ide_gpui::platform::ipc::host(cx), cx));
         let run_host = ide_gpui::platform::ipc::host(cx);
         let run_pane = run.clone();
         cx.spawn(async move |this, cx| {
@@ -1691,6 +1789,13 @@ impl Shell {
         .detach();
         cx.subscribe_in(&tree, window, move |shell, _, event, window, cx| match event {
             ProjectTreeEvent::OpenFile(path) => {
+                // The libraries section's pseudo-paths never open; real
+                // entries below a library root open read-only through the
+                // editor's library roots (setLibraryRoots port is a later
+                // slice; the tab opens like any file).
+                if ide_gpui_shell::tree::LIBRARIES_SECTION == path.as_os_str().to_string_lossy() {
+                    return;
+                }
                 shell.open_editor(path.clone(), window, cx);
             }
             ProjectTreeEvent::CopyRepositoryPath(path) => {
@@ -1822,6 +1927,9 @@ impl Shell {
             structure,
             run,
             services,
+            ports,
+            graphql,
+            http,
             terminal,
             debug,
             agents,
@@ -1837,6 +1945,7 @@ impl Shell {
             local_histories: BTreeMap::new(),
             branch_comparisons: BTreeMap::new(),
             changes: BTreeMap::new(),
+            docker_logs: BTreeMap::new(),
             status: Box::new(StatusData::default()),
         };
         // Boot focus lands on the tree, the reference's
@@ -2147,7 +2256,20 @@ impl Shell {
     /// Whether the dock's pane subtree holds focus: the pane root or any of
     /// its controls (isFocusWithinToolWindow, store.ts:607-612).
     fn bottom_window_focused(&self, window_id: BottomWindow, window: &Window, cx: &App) -> bool {
-        let ShellState::Ready { find, run, services, terminal, problems, todo, history, debug, .. } = &self.state
+        let ShellState::Ready {
+            find,
+            run,
+            services,
+            ports,
+            graphql,
+            http,
+            terminal,
+            problems,
+            todo,
+            history,
+            debug,
+            ..
+        } = &self.state
         else {
             return false;
         };
@@ -2155,6 +2277,9 @@ impl Shell {
             BottomWindow::Find => find.read(cx).is_focused(window, cx),
             BottomWindow::Run => run.read(cx).is_focused(window, cx),
             BottomWindow::Services => services.read(cx).is_focused(window, cx),
+            BottomWindow::Ports => ports.read(cx).is_focused(window, cx),
+            BottomWindow::GraphQL => graphql.read(cx).is_focused(window, cx),
+            BottomWindow::HttpClient => http.read(cx).is_focused(window, cx),
             BottomWindow::Terminal => terminal.read(cx).is_focused(window, cx),
             BottomWindow::Problems => problems.read(cx).is_focused(window, cx),
             BottomWindow::Todo => todo.read(cx).is_focused(window, cx),
@@ -2173,7 +2298,20 @@ impl Shell {
     /// already models; Problems/History expose no autofocus and no
     /// non-button focusable either, so they fall to the body/root too.
     fn focus_bottom_window(&mut self, window_id: BottomWindow, window: &mut Window, cx: &mut Context<Self>) {
-        let ShellState::Ready { find, run, services, terminal, problems, todo, history, debug, .. } = &self.state
+        let ShellState::Ready {
+            find,
+            run,
+            services,
+            ports,
+            graphql,
+            http,
+            terminal,
+            problems,
+            todo,
+            history,
+            debug,
+            ..
+        } = &self.state
         else {
             return;
         };
@@ -2181,6 +2319,9 @@ impl Shell {
             BottomWindow::Find => find.read(cx).autofocus_handle(cx),
             BottomWindow::Run => run.read(cx).focus_handle(),
             BottomWindow::Services => services.read(cx).focus_handle(),
+            BottomWindow::Ports => ports.read(cx).focus_handle(),
+            BottomWindow::GraphQL => graphql.read(cx).focus_handle(),
+            BottomWindow::HttpClient => http.read(cx).focus_handle(),
             BottomWindow::Terminal => terminal.read(cx).focus_handle(),
             BottomWindow::Problems => problems.read(cx).focus_handle(),
             BottomWindow::Todo => todo.read(cx).focus_handle(),
@@ -2539,15 +2680,31 @@ impl Shell {
             // target, the shell maps it to its configuration template
             // (contextRun.ts's produceResolved slice) and starts the run
             // or the debug session through the npm marker's same paths.
-            EditorPaneEvent::RunTargetRunRequested { kind, name, line, debug } => {
+            EditorPaneEvent::RunTargetRunRequested { kind, name, line, last, debug } => {
                 let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) else { return };
                 let pane_path = pane.read(cx).path().to_path_buf();
-                let target = ide_gpui_shell::run_gutter::RunTarget { line: *line, kind: *kind, name: name.clone() };
-                let Some(config) =
-                    ide_gpui_shell::run_gutter::context_config_template(&pane_path.display().to_string(), &target)
-                else {
-                    return;
+                let target = ide_gpui_shell::run_gutter::RunTarget {
+                    line: *line,
+                    kind: kind.clone(),
+                    name: name.clone(),
+                    last: *last,
                 };
+                // dockerGutter.ts's marker click runs the first action the
+                // target offers (the language targets keep their template).
+                let config = if matches!(
+                    kind,
+                    ide_gpui_shell::run_gutter::TargetKind::DockerBuild { .. }
+                        | ide_gpui_shell::run_gutter::TargetKind::DockerComposeAll
+                        | ide_gpui_shell::run_gutter::TargetKind::DockerComposeService
+                ) {
+                    ide_gpui_shell::run_gutter::docker_gutter_actions(&target, &pane_path.display().to_string())
+                        .into_iter()
+                        .next()
+                        .map(|action| action.config)
+                } else {
+                    ide_gpui_shell::run_gutter::context_config_template(&pane_path.display().to_string(), &target)
+                };
+                let Some(config) = config else { return };
                 if *debug {
                     let Some(debug) =
                         (if let ShellState::Ready { debug, .. } = &shell.state { Some(debug.clone()) } else { None })
@@ -2569,9 +2726,27 @@ impl Shell {
             // runGutter.ts's showTargetMenu (targetMenuItems): the per-row
             // Run/Debug popup at the press position, the npm menu's shape
             // over the same template resolution.
-            EditorPaneEvent::RunTargetMenuRequested { kind, name, line, at } => {
+            EditorPaneEvent::RunTargetMenuRequested { kind, name, line, last, at } => {
                 let pane_path = pane.read(cx).path().to_path_buf();
-                let target = ide_gpui_shell::run_gutter::RunTarget { line: *line, kind: *kind, name: name.clone() };
+                let target = ide_gpui_shell::run_gutter::RunTarget {
+                    line: *line,
+                    kind: kind.clone(),
+                    name: name.clone(),
+                    last: *last,
+                };
+                // dockerGutter.ts's menu: one row per action the target
+                // offers; the language targets keep the Run/Debug popup.
+                if matches!(
+                    kind,
+                    ide_gpui_shell::run_gutter::TargetKind::DockerBuild { .. }
+                        | ide_gpui_shell::run_gutter::TargetKind::DockerComposeAll
+                        | ide_gpui_shell::run_gutter::TargetKind::DockerComposeService
+                ) {
+                    let actions =
+                        ide_gpui_shell::run_gutter::docker_gutter_actions(&target, &pane_path.display().to_string());
+                    shell.open_docker_gutter_menu(actions, *at, window, cx);
+                    return;
+                }
                 let Some(config) =
                     ide_gpui_shell::run_gutter::context_config_template(&pane_path.display().to_string(), &target)
                 else {
@@ -3766,6 +3941,52 @@ impl Shell {
                 })
                 .detach();
                 self.askpass_dialog = Some(dialog);
+            }
+            (Some(_), Some(_)) => {}
+        }
+        cx.notify();
+    }
+
+    /// Syncs the language-server question dialog with the queue head
+    /// (`refresh_askpass`'s shape): no head closes the dialog, a new head
+    /// recreates it, the same head keeps the dialog. Answers route through
+    /// `ide_lsp::answer_message_request`, the op's own body
+    /// (ops/lsp.rs:2552), so in-process and remote match by construction.
+    fn refresh_lsp_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::lsp_messages::{LspQuestionDialog, LspQuestionEvent};
+        let head = self.lsp_question_queue.head().cloned();
+        match (&head, &self.lsp_question_dialog) {
+            (None, _) => {
+                if self.lsp_question_dialog.take().is_some() {
+                    self.focus_editor_after_overlay(window, cx);
+                }
+            }
+            (Some(question), None) => {
+                let dialog = cx.new(|cx| LspQuestionDialog::new(question.clone(), window, cx));
+                cx.subscribe_in(&dialog, window, |shell, _, event: &LspQuestionEvent, window, cx| match event {
+                    LspQuestionEvent::Answered { id, choice } => {
+                        shell.lsp_question_queue.drop_question(*id);
+                        ide_lsp::answer_message_request(*id, choice.clone());
+                        if shell.lsp_question_queue.head().is_none() {
+                            shell.lsp_question_dialog = None;
+                            shell.focus_editor_after_overlay(window, cx);
+                        }
+                        shell.refresh_lsp_question(window, cx);
+                    }
+                    LspQuestionEvent::Dismissed { id } => {
+                        shell.lsp_question_queue.drop_question(*id);
+                        // Dismissed: reply null, the server cancels (index.ts:35).
+                        ide_lsp::answer_message_request(*id, None);
+                        if shell.lsp_question_queue.head().is_none() {
+                            shell.lsp_question_dialog = None;
+                            shell.focus_editor_after_overlay(window, cx);
+                        }
+                        shell.refresh_lsp_question(window, cx);
+                    }
+                })
+                .detach();
+                dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+                self.lsp_question_dialog = Some(dialog);
             }
             (Some(_), Some(_)) => {}
         }
@@ -6620,6 +6841,70 @@ impl Shell {
                     });
                 }
             }))
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.run_target_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.run_target_menu = Some(menu);
+        self.run_target_menu_at = position;
+        cx.notify();
+    }
+
+    /// dockerGutter.ts's menu: one row per action the target offers,
+    /// the run-target menu's popup shape.
+    fn open_docker_gutter_menu(
+        &mut self,
+        actions: Vec<ide_gpui_shell::run_gutter::DockerGutterAction>,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if actions.is_empty() {
+            return;
+        }
+        if self.run_target_menu.is_some() {
+            self.run_target_menu = None;
+            cx.notify();
+            return;
+        }
+        let titles: Vec<String> = {
+            let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+            actions
+                .iter()
+                .map(|action| {
+                    tx.tx(
+                        &action.title_key,
+                        &action.params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>(),
+                    )
+                    .to_string()
+                })
+                .collect()
+        };
+        let configs: Vec<ide_run::RunConfig> = actions.into_iter().map(|a| a.config).collect();
+        let weak = cx.entity().downgrade();
+        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            let mut menu = menu;
+            for (title, config) in titles.into_iter().zip(configs) {
+                let weak = weak.clone();
+                menu = menu.item(PopupMenuItem::new(title).on_click(move |_, _window, cx| {
+                    let _ = weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                        shell.run_target_menu = None;
+                        let Some(run) =
+                            (if let ShellState::Ready { run, .. } = &shell.state { Some(run.clone()) } else { None })
+                        else {
+                            return;
+                        };
+                        shell.show_bottom_window(BottomWindow::Run, window, cx);
+                        run.update(cx, |pane, cx| pane.run_temporary(config.clone(), window, cx));
+                        cx.notify();
+                    });
+                }));
+            }
+            menu
         });
         cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
             shell.run_target_menu = None;
@@ -11984,6 +12269,51 @@ impl Shell {
                 }
                 self.focus_editor_after_dock_hide(window, cx);
             }
+            TabKind::DockerLog { conn, container, .. } => {
+                // openContainerLogInEditor (logEditor.tsx:33): the pane owns
+                // the stream; a reopened tab re-activates the mount.
+                let host = ipc::host(cx);
+                let mounted = if let ShellState::Ready { docker_logs, .. } = &self.state {
+                    docker_logs.get(&path).cloned()
+                } else {
+                    return;
+                };
+                let entity = match mounted {
+                    Some(entity) => entity,
+                    None => {
+                        // The connection's endpoint: the Services pane's
+                        // live snapshot state, `endpointOf`'s read.
+                        let (endpoint, running) = if let ShellState::Ready { services, .. } = &self.state {
+                            let services = services.read(cx);
+                            (
+                                services.docker_endpoint_of(&conn).unwrap_or_default(),
+                                services.docker_container_running(&conn, &container),
+                            )
+                        } else {
+                            (ide_docker::DockerEndpoint::Default, true)
+                        };
+                        let container_id = container.clone();
+                        let entity = cx.new(|cx| {
+                            ide_gpui_shell::run::docker_log::DockerLogPane::new(
+                                host.clone(),
+                                endpoint,
+                                container_id,
+                                running,
+                                window,
+                                cx,
+                            )
+                        });
+                        if let ShellState::Ready { docker_logs, .. } = &mut self.state {
+                            docker_logs.insert(path.clone(), entity.clone());
+                        }
+                        entity
+                    }
+                };
+                if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.open(path);
+                }
+                self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
+            }
             TabKind::BranchComparison { .. } => {
                 let host = ipc::host(cx);
                 let mounted = if let ShellState::Ready { branch_comparisons, .. } = &self.state {
@@ -12284,6 +12614,7 @@ impl Shell {
             local_histories,
             branch_comparisons,
             changes,
+            docker_logs,
             terminal_editor,
             ..
         } = &self.state
@@ -12303,6 +12634,9 @@ impl Shell {
                 branch_comparisons.get(&active.path).map(|editor| editor.clone().into_any_element())
             }
             Some(TabKind::AgentChanges { .. }) => changes.get(&active.path).map(|pane| pane.clone().into_any_element()),
+            Some(TabKind::DockerLog { .. }) => {
+                docker_logs.get(&active.path).map(|pane| pane.clone().into_any_element())
+            }
             Some(TabKind::AgentHome) => self.agent_home.clone().map(|pane| pane.into_any_element()),
             Some(TabKind::Terminal { .. }) => terminal_editor.clone().map(|pane| pane.into_any_element()),
             _ => None,
@@ -12358,6 +12692,7 @@ impl Shell {
                 local_histories,
                 branch_comparisons,
                 changes,
+                docker_logs,
                 terminal_editor,
                 ..
             } = &mut self.state
@@ -12390,6 +12725,13 @@ impl Shell {
                     // The moved terminal's editor goes with its tab; the
                     // TerminalEditor's own close already killed the PTY.
                     terminal_editor.take();
+                }
+                TabKind::DockerLog { .. } => {
+                    // The log pane drops with its tab: its Drop cancels the
+                    // docker_logs request, the stream's own close path.
+                    if let Some(closed_path) = closed_path.as_ref() {
+                        docker_logs.remove(closed_path);
+                    }
                 }
                 TabKind::File => {}
             }
@@ -16651,6 +16993,9 @@ impl Shell {
             A::ActivateFind => self.activate_bottom_window(BottomWindow::Find, window, cx),
             A::ActivateRun => self.activate_bottom_window(BottomWindow::Run, window, cx),
             A::ActivateServices => self.activate_bottom_window(BottomWindow::Services, window, cx),
+            A::ActivatePorts => self.activate_bottom_window(BottomWindow::Ports, window, cx),
+            A::ActivateGraphQL => self.activate_bottom_window(BottomWindow::GraphQL, window, cx),
+            A::ActivateHttpClient => self.activate_bottom_window(BottomWindow::HttpClient, window, cx),
             A::ServicesRunAll | A::ServicesRestartAll => {
                 let ShellState::Ready { services, .. } = &self.state else { return };
                 services.update(cx, |pane, cx| {
@@ -19735,6 +20080,9 @@ impl Render for Shell {
                 structure,
                 run,
                 services,
+                ports,
+                graphql,
+                http,
                 terminal,
                 debug,
                 github,
@@ -19969,6 +20317,9 @@ impl Render for Shell {
                         BottomWindow::Find => find.clone().into_any_element(),
                         BottomWindow::Run => run.clone().into_any_element(),
                         BottomWindow::Services => services.clone().into_any_element(),
+                        BottomWindow::Ports => ports.clone().into_any_element(),
+                        BottomWindow::GraphQL => graphql.clone().into_any_element(),
+                        BottomWindow::HttpClient => http.clone().into_any_element(),
                         BottomWindow::Terminal => terminal.clone().into_any_element(),
                         BottomWindow::Problems => problems.clone().into_any_element(),
                         BottomWindow::Todo => todo.clone().into_any_element(),
@@ -20003,6 +20354,9 @@ impl Render for Shell {
                         self.bottom_window.as_ref().and_then(|w| match w {
                             BottomWindow::Run => Some("run"),
                             BottomWindow::Services => Some("services"),
+                            BottomWindow::Ports => Some("remote.ports"),
+                            BottomWindow::GraphQL => Some("graphql"),
+                            BottomWindow::HttpClient => Some("httpClient"),
                             BottomWindow::Debug => Some("debug"),
                             BottomWindow::Problems => Some("problems"),
                             BottomWindow::Todo => Some("todo"),
@@ -20016,6 +20370,9 @@ impl Render for Shell {
                                 let target = match id {
                                     "run" => BottomWindow::Run,
                                     "services" => BottomWindow::Services,
+                                    "remote.ports" => BottomWindow::Ports,
+                                    "graphql" => BottomWindow::GraphQL,
+                                    "httpClient" => BottomWindow::HttpClient,
                                     "debug" => BottomWindow::Debug,
                                     "problems" => BottomWindow::Problems,
                                     "todo" => BottomWindow::Todo,
@@ -20341,6 +20698,14 @@ impl Render for Shell {
             )
             .children(
                 self.prompt_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.askpass_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
+                self.lsp_question_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
                 self.conflicts_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
@@ -21357,6 +21722,8 @@ fn main() {
                         goto_dialog: None,
                         _askpass_events: None,
                         _askpass_done_events: None,
+                        _lsp_question_events: None,
+                        _lsp_question_done_events: None,
                         refactor_dialog: None,
             usages: None,
             hierarchy_dialog: None,
@@ -21414,6 +21781,8 @@ fn main() {
                         cli_run: None,
                         askpass_dialog: None,
                         askpass_queue: ide_gpui_shell::overlays::askpass::AskpassQueue::default(),
+                        lsp_question_dialog: None,
+                        lsp_question_queue: ide_gpui_shell::overlays::lsp_messages::LspQuestionQueue::default(),
                         askpass_server: None,
                         cli_sign_in_dialog: None,
                         workspace_dialog: None,
@@ -22354,6 +22723,8 @@ mod tests {
             cli_run: None,
             askpass_dialog: None,
             askpass_queue: ide_gpui_shell::overlays::askpass::AskpassQueue::default(),
+            lsp_question_dialog: None,
+            lsp_question_queue: ide_gpui_shell::overlays::lsp_messages::LspQuestionQueue::default(),
             askpass_server: None,
             cli_sign_in_dialog: None,
             workspace_dialog: None,
@@ -22371,6 +22742,8 @@ mod tests {
             scratch_chooser: None,
             recent_projects_popup: None,
             scratch_recent: Vec::new(),
+            _lsp_question_events: None,
+            _lsp_question_done_events: None,
             scratch_buffer: 0,
             run_anything_history: Vec::new(),
             diff_view: None,
