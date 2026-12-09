@@ -186,6 +186,11 @@ struct Shell {
     run_anything: Option<Entity<RunAnythingOverlay>>,
     /// django.runManageTask's in-flight manage.py probe.
     _django_probe: Option<Task<()>>,
+    /// The deployment action's in-flight host work (coverage, transfer,
+    /// compare, sync), so re-triggering replaces the previous task.
+    _deploy_task: Option<Task<()>>,
+    /// The deployment Sync dialog (SyncDialog.tsx, one at a time).
+    sync_dialog: Option<Entity<ide_gpui_shell::overlays::sync_dialog::SyncDialog>>,
     /// The Execute Maven Goal / Execute Gradle Task popup (ExecutePopup.tsx),
     /// opened by the build tool panes' actions and context-menu rows.
     execute_popup: Option<Entity<ide_gpui_shell::build_tools::ExecutePopup>>,
@@ -907,6 +912,43 @@ pub(crate) enum ShellState {
         status: Box<StatusData>,
     },
     Failed(String),
+}
+
+/// Which way a deployment transfer moves (deployment/actions.tsx's
+/// `transfer`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeployDirection {
+    Upload,
+    Download,
+}
+
+/// Which server a deployment row runs on: the TS defaultServer's
+/// resolveServer, or pickServer's chooser.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeployServerChoice {
+    Default,
+    Ask,
+}
+
+/// The follow-up after the coverage check (the TS's `coveringServers`
+/// callers).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeployFollow {
+    Transfer { direction: DeployDirection },
+    Sync,
+}
+
+impl DeployFollow {
+    /// pickServer's `title` argument (actions.tsx's call sites).
+    fn picker_title(self) -> &'static str {
+        match self {
+            DeployFollow::Transfer { direction } => match direction {
+                DeployDirection::Upload => "Upload to",
+                DeployDirection::Download => "Download from",
+            },
+            DeployFollow::Sync => "Sync with Deployed to",
+        }
+    }
 }
 
 /// The right slot's visible window, `visible.right` in the reference's
@@ -6322,6 +6364,720 @@ impl Shell {
         }
         ide_gpui::platform::actions::relocalize(cx);
         cx.notify();
+    }
+
+    // ---- Deployment actions (deployment/actions.tsx) ---------------------------
+
+    /// The selection the deployment actions work on: the tree's
+    /// selection, else the active editor's file (targetPaths' project
+    /// half, model.ts:24-53).
+    fn deploy_targets(&self, cx: &Context<Self>) -> Vec<std::path::PathBuf> {
+        let tree = match &self.state {
+            ShellState::Ready { tree, .. } => Some(tree.clone()),
+            _ => None,
+        };
+        if let Some(selected) = tree.as_ref().and_then(|tree| tree.read(cx).selected().map(Path::to_path_buf)) {
+            return vec![selected];
+        }
+        self.active_editor_path(cx).into_iter().collect()
+    }
+
+    /// resolveServer (model.ts:94-98): the default server, else the
+    /// only one; `None` when several exist with no default.
+    fn deploy_resolve_default(
+        servers: &[ide_core::remote_settings::DeploymentServer],
+        default: &str,
+    ) -> Option<String> {
+        servers
+            .iter()
+            .find(|s| s.id == default)
+            .map(|s| s.id.clone())
+            .or_else(|| (servers.len() == 1).then(|| servers[0].id.clone()))
+    }
+
+    /// coveringServers (actions.tsx:105-130): load the settings, check
+    /// coverage, then hand the covering server ids to the follow-up
+    /// (upload/download/sync/delete each reuse this half). The empty
+    /// and uncovered cases notify and stop, like the TS.
+    fn deploy_covering(
+        &mut self,
+        follow: DeployFollow,
+        choice: DeployServerChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = self.deploy_targets(cx);
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let probe = cx.spawn_in(window, async move |this, cx| {
+            let inner = host.clone();
+            let settings = runtime
+                .spawn_blocking(move || ide_host::ops::project::settings_get(&inner, WindowRegistry::MAIN))
+                .await;
+            let Ok(settings) = settings else { return };
+            let servers = settings.deployment.servers.clone();
+            let default = settings.deployment.default_server.clone();
+            let groups = settings.deployment.groups.clone();
+            let _ = this.update_in(cx, move |shell: &mut Self, window, cx| {
+                if servers.is_empty() {
+                    let note = i18n::text_catalogs(cx).tx("No deployment server configured", &[]).to_string();
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Warning, &note, None);
+                    shell.refresh_notifications(cx);
+                    return;
+                }
+                if paths.is_empty() {
+                    let note = i18n::text_catalogs(cx)
+                        .tx("Select files in the Project view, Commit tool window, or open a file in the editor", &[])
+                        .to_string();
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Info, &note, None);
+                    shell.refresh_notifications(cx);
+                    return;
+                }
+                let host = ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let cover_paths = paths.clone();
+                let cover_probe = cx.spawn_in(window, async move |this, cx| {
+                    let inner = host.clone();
+                    let coverage = runtime
+                        .spawn(async move {
+                            ide_host::ops::deploy::deploy_coverage(
+                                WindowRegistry::MAIN,
+                                &inner,
+                                cover_paths.into_iter().map(ide_core::IpcPath::from).collect(),
+                            )
+                            .await
+                        })
+                        .await;
+                    // Flatten the join and IdeResult halves into one error string.
+                    let coverage: Result<Vec<ide_remote::DeploymentCoverage>, String> =
+                        coverage.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |shell: &mut Self, window, cx| match coverage {
+                        Ok(coverage) => shell.deploy_after_coverage(
+                            coverage, servers, default, groups, paths, follow, choice, window, cx,
+                        ),
+                        Err(e) => {
+                            let title = i18n::text_catalogs(cx).tx("Cannot check deployment mappings", &[]).to_string();
+                            ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e));
+                            shell.refresh_notifications(cx);
+                        }
+                    });
+                });
+                shell._deploy_task = Some(cover_probe);
+            });
+        });
+        self._deploy_task = Some(probe);
+    }
+
+    /// After coverage: no covering server warns; Default runs the
+    /// default server (a default group's members in turn,
+    /// defaultGroup model.ts:103-110); Ask opens the chooser over the
+    /// covering servers (pickServer's chooseItem).
+    #[allow(clippy::too_many_arguments)]
+    fn deploy_after_coverage(
+        &mut self,
+        coverage: Vec<ide_remote::DeploymentCoverage>,
+        servers: Vec<ide_core::remote_settings::DeploymentServer>,
+        default: String,
+        groups: Vec<ide_core::remote_settings::DeploymentGroup>,
+        paths: Vec<std::path::PathBuf>,
+        follow: DeployFollow,
+        choice: DeployServerChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let covering: Vec<String> = servers
+            .iter()
+            .filter(|s| coverage.iter().any(|c| c.server == s.id && !c.paths.is_empty()))
+            .map(|s| s.id.clone())
+            .collect();
+        if covering.is_empty() {
+            let note = i18n::text_catalogs(cx).tx("No deployment server covers the selected paths", &[]).to_string();
+            ide_gpui_shell::notifications::notify(NotificationLevel::Warning, &note, None);
+            self.refresh_notifications(cx);
+            return;
+        }
+        let label_of = |id: &str| {
+            servers
+                .iter()
+                .find(|s| s.id == id)
+                .map(ide_gpui_shell::deployment::server_label)
+                .unwrap_or_else(|| id.to_string())
+        };
+        let targets: Vec<String> = match choice {
+            DeployServerChoice::Default => {
+                let group = groups.iter().find(|g| g.id == default).or_else(|| groups.first());
+                let mut targets: Vec<String> = group
+                    .map(|g| g.servers.iter().filter(|id| covering.contains(id)).cloned().collect())
+                    .unwrap_or_default();
+                if targets.is_empty() {
+                    targets = Self::deploy_resolve_default(&servers, &default)
+                        .into_iter()
+                        .filter(|id| covering.contains(id))
+                        .collect();
+                }
+                targets
+            }
+            DeployServerChoice::Ask => {
+                if covering.len() == 1 {
+                    // One covering server: the TS chooser would show a
+                    // single row; run it directly (defaultServer's
+                    // resolveServer fallback, actions.tsx:159-161).
+                    covering.clone()
+                } else {
+                    let items: Vec<String> = covering.iter().map(|id| label_of(id)).collect();
+                    let spec = ide_gpui_shell::overlays::prompt::PromptSpec::choose_many(
+                        i18n::text_catalogs(cx).tx(follow.picker_title(), &[]).to_string(),
+                        items,
+                        Vec::new(),
+                        None,
+                    );
+                    let covering_for_pick = covering.clone();
+                    let servers_for_pick = servers.clone();
+                    self.open_prompt(
+                        spec,
+                        move |shell, result, window, cx| {
+                            let label_of = |id: &str| {
+                                servers_for_pick
+                                    .iter()
+                                    .find(|s| s.id == id)
+                                    .map(ide_gpui_shell::deployment::server_label)
+                                    .unwrap_or_else(|| id.to_string())
+                            };
+                            let picked = result.value.split(',').find_map(|name| {
+                                covering_for_pick.iter().find(|id| label_of(id) == name.trim()).cloned()
+                            });
+                            if let Some(server) = picked {
+                                shell.deploy_follow_up(vec![server], paths, follow, window, cx);
+                            }
+                        },
+                        |_, _, _| {},
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+            }
+        };
+        self.deploy_follow_up(targets, paths, follow, window, cx);
+    }
+
+    /// The covering-servers branch: transfer, sync dialog, delete or
+    /// the compare flow, on the chosen server(s).
+    fn deploy_follow_up(
+        &mut self,
+        servers: Vec<String>,
+        paths: Vec<std::path::PathBuf>,
+        follow: DeployFollow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match follow {
+            DeployFollow::Transfer { direction } => self.deploy_run_transfer(direction, servers, paths, window, cx),
+            DeployFollow::Sync => self.deploy_open_sync_dialog(servers, paths, window, cx),
+        }
+    }
+
+    /// transfer's entry (withTargets + transfer): coverage on the
+    /// targets, then the run per covering server.
+    fn deploy_transfer(
+        &mut self,
+        direction: DeployDirection,
+        choice: DeployServerChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.deploy_covering(DeployFollow::Transfer { direction }, choice, window, cx);
+    }
+
+    /// Sync with Deployed's entry: coverage, then the Sync dialog on
+    /// the chosen covering server.
+    fn deploy_open_sync(&mut self, choice: DeployServerChoice, window: &mut Window, cx: &mut Context<Self>) {
+        self.deploy_covering(DeployFollow::Sync, choice, window, cx);
+    }
+
+    /// The default server's label for messages (serverLabel over
+    /// resolveServer, model.ts:94-108); empty when none resolves.
+    fn deploy_default_label(&self, cx: &Context<Self>) -> String {
+        let host = ipc::host(cx);
+        let deployment = ide_host::ops::project::settings_get(&host, WindowRegistry::MAIN).deployment;
+        Self::deploy_resolve_default(&deployment.servers, &deployment.default_server)
+            .and_then(|id| deployment.servers.iter().find(|s| s.id == id).cloned())
+            .map(|s| ide_gpui_shell::deployment::server_label(&s))
+            .unwrap_or_default()
+    }
+
+    /// transfer (actions.tsx:212-230): the op per server in turn, each
+    /// reporting its own result (showReport over summarizeReport).
+    fn deploy_run_transfer(
+        &mut self,
+        direction: DeployDirection,
+        servers: Vec<String>,
+        paths: Vec<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let run = cx.spawn_in(window, async move |this, cx| {
+            for server in servers {
+                let label = server.clone();
+                let request = ide_core::RequestId::next();
+                let inner = host.clone();
+                let for_transfer = paths.clone();
+                let result = runtime
+                    .spawn(async move {
+                        let ipc_paths: Vec<_> = for_transfer.into_iter().map(ide_core::IpcPath::from).collect();
+                        match direction {
+                            DeployDirection::Upload => {
+                                ide_host::ops::deploy::deploy_upload(
+                                    WindowRegistry::MAIN,
+                                    &inner,
+                                    ipc_paths,
+                                    Some(server),
+                                    request,
+                                )
+                                .await
+                            }
+                            DeployDirection::Download => {
+                                ide_host::ops::deploy::deploy_download(
+                                    WindowRegistry::MAIN,
+                                    &inner,
+                                    ipc_paths,
+                                    Some(server),
+                                    request,
+                                )
+                                .await
+                            }
+                        }
+                    })
+                    .await;
+                // Flatten the join and IdeResult halves into one report/error.
+                let result: Result<ide_remote::deploy::TransferReport, String> =
+                    result.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                let _ = this.update_in(cx, move |shell: &mut Self, _window, cx| {
+                    let tx = i18n::text_catalogs(cx);
+                    match result {
+                        Ok(report) => {
+                            let failed = !report.errors.is_empty();
+                            let level = if failed {
+                                if report.files > 0 { NotificationLevel::Warning } else { NotificationLevel::Error }
+                            } else {
+                                NotificationLevel::Info
+                            };
+                            let key = match (direction, failed) {
+                                (DeployDirection::Upload, false) => "Uploaded {n} files to {server}",
+                                (DeployDirection::Upload, true) => "Upload to {server} finished with errors",
+                                (DeployDirection::Download, false) => "Downloaded {n} files from {server}",
+                                (DeployDirection::Download, true) => "Download from {server} finished with errors",
+                            };
+                            let title = tx.tx(key, &[("n", &report.files.to_string()), ("server", &label)]).to_string();
+                            let body = if report.errors.is_empty() && report.skipped == 0 {
+                                None
+                            } else {
+                                let skipped_line = (report.skipped > 0)
+                                    .then(|| {
+                                        tx.tx("Skipped: {skipped}", &[("skipped", &report.skipped.to_string())])
+                                            .to_string()
+                                    })
+                                    .into_iter();
+                                Some(
+                                    report
+                                        .errors
+                                        .iter()
+                                        .map(|e| format!("{}: {}", e.path, e.message))
+                                        .chain(skipped_line)
+                                        .collect::<Vec<_>>()
+                                        .join("\n"),
+                                )
+                            };
+                            ide_gpui_shell::notifications::notify(level, &title, body);
+                        }
+                        Err(e) => {
+                            let key = match direction {
+                                DeployDirection::Upload => "Cannot upload to {server}",
+                                DeployDirection::Download => "Cannot download from {server}",
+                            };
+                            let title = tx.tx(key, &[("server", &label)]).to_string();
+                            ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e));
+                        }
+                    }
+                    shell.refresh_notifications(cx);
+                });
+            }
+        });
+        self._deploy_task = Some(run);
+    }
+
+    /// openSync (actions.tsx:335-372): compare each covered path on
+    /// the host, then open the Sync dialog over the merged entries.
+    /// One server only — a default group's sync picks its first
+    /// covering member (resolveServer's single answer).
+    fn deploy_open_sync_dialog(
+        &mut self,
+        servers: Vec<String>,
+        paths: Vec<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(server) = servers.first().cloned() else { return };
+        let label = server.clone();
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let probe = cx.spawn_in(window, async move |this, cx| {
+            let mut entries: Vec<ide_remote::deploy::SyncEntry> = Vec::new();
+            for path in paths {
+                let inner = host.clone();
+                let request = ide_core::RequestId::next();
+                let server_for_batch = server.clone();
+                let batch = runtime
+                    .spawn(async move {
+                        ide_host::ops::deploy::deploy_compare(
+                            WindowRegistry::MAIN,
+                            &inner,
+                            ide_core::IpcPath::from(path),
+                            Some(server_for_batch),
+                            request,
+                        )
+                        .await
+                    })
+                    .await;
+                // Flatten the join and IdeResult halves.
+                let batch: Result<Vec<ide_remote::deploy::SyncEntry>, String> =
+                    batch.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                match batch {
+                    Ok(mut batch) => entries.append(&mut batch),
+                    Err(_) => break,
+                }
+            }
+            let _ = this.update_in(cx, move |shell: &mut Self, window, cx| {
+                // runSync's all-mode closing behaviour keeps one dialog:
+                // a re-open replaces it.
+                if shell.sync_dialog.is_some() {
+                    shell.sync_dialog = None;
+                }
+                let dialog =
+                    cx.new(|cx| ide_gpui_shell::overlays::sync_dialog::SyncDialog::new(server, label, entries, cx));
+                cx.subscribe_in(&dialog, window, |shell, _, event, window, cx| {
+                    shell.handle_sync_dialog_event(event, window, cx)
+                })
+                .detach();
+                dialog.update(cx, |dialog, cx| dialog.focus_list(window, cx));
+                shell.sync_dialog = Some(dialog);
+                cx.notify();
+            });
+        });
+        self._deploy_task = Some(probe);
+    }
+
+    /// The Sync dialog's resolution: Synchronize All runs deploy_sync
+    /// and closes (runSync's all mode, actions.tsx:456-460); Closed just
+    /// closes (closeSync).
+    fn handle_sync_dialog_event(
+        &mut self,
+        event: &ide_gpui_shell::overlays::sync_dialog::SyncDialogEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::overlays::sync_dialog::SyncDialogEvent;
+        match event {
+            SyncDialogEvent::SynchronizeAll { steps } => {
+                let Some(dialog) = self.sync_dialog.clone() else { return };
+                let server = dialog.read(cx).server_id().to_string();
+                let label = server.clone();
+                self.sync_dialog = None;
+                self.focus_editor_after_overlay(window, cx);
+                let host = ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let steps = steps.clone();
+                let run = cx.spawn_in(window, async move |this, cx| {
+                    let request = ide_core::RequestId::next();
+                    let inner = host.clone();
+                    let report = runtime
+                        .spawn(async move {
+                            ide_host::ops::deploy::deploy_sync(
+                                WindowRegistry::MAIN,
+                                &inner,
+                                steps,
+                                Some(server),
+                                request,
+                            )
+                            .await
+                        })
+                        .await;
+                    // Flatten the join and IdeResult halves into one report/error.
+                    let report: Result<ide_remote::deploy::TransferReport, String> =
+                        report.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |shell: &mut Self, _window, cx| {
+                        let tx = i18n::text_catalogs(cx);
+                        match report {
+                            Ok(report) => {
+                                let failed = !report.errors.is_empty();
+                                let level = if failed {
+                                    if report.files > 0 { NotificationLevel::Warning } else { NotificationLevel::Error }
+                                } else {
+                                    NotificationLevel::Info
+                                };
+                                let key = if failed {
+                                    "Sync with {server} finished with errors"
+                                } else {
+                                    "Synchronized {n} files with {server}"
+                                };
+                                let title =
+                                    tx.tx(key, &[("n", &report.files.to_string()), ("server", &label)]).to_string();
+                                ide_gpui_shell::notifications::notify(level, &title, None);
+                            }
+                            Err(e) => {
+                                let title =
+                                    tx.tx("Cannot open comparison for {server}", &[("server", &label)]).to_string();
+                                ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e));
+                            }
+                        }
+                        shell.refresh_notifications(cx);
+                    });
+                });
+                self._deploy_task = Some(run);
+            }
+            SyncDialogEvent::Closed => {
+                self.sync_dialog = None;
+                self.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// compareFile (actions.tsx:282-322): the single selection's
+    /// deployed counterpart. The TS opens the embedded diff preview
+    /// (SyncPreview over createDeploymentComparison); the host exposes
+    /// no remote file read op the shell could diff against
+    /// (`ide-remote` reads only inside transfer flows), so the arm
+    /// checks coverage and notifies the mapping honestly instead of a
+    /// stub diff. Both registry rows share this arm; the TS's server
+    /// chooser (chooseServer) collapses to the default server here.
+    fn deploy_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.deploy_targets(cx);
+        if paths.len() != 1 {
+            let note = i18n::text_catalogs(cx).tx("Select a file to compare its contents", &[]).to_string();
+            ide_gpui_shell::notifications::notify(NotificationLevel::Info, &note, None);
+            self.refresh_notifications(cx);
+            return;
+        }
+        let path = paths[0].clone();
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let probe = cx.spawn_in(window, async move |this, cx| {
+            let inner = host.clone();
+            let info = runtime
+                .spawn(async move {
+                    ide_host::ops::deploy::deploy_info(
+                        WindowRegistry::MAIN,
+                        &inner,
+                        ide_core::IpcPath::from(path),
+                        None,
+                    )
+                    .await
+                })
+                .await;
+            // Flatten the join and IdeResult halves.
+            let info: Result<Option<ide_remote::DeployedPath>, String> =
+                info.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = this.update_in(cx, move |shell: &mut Self, _window, cx| {
+                match info {
+                    Ok(Some(info)) => {
+                        let tx = i18n::text_catalogs(cx);
+                        let title = tx
+                            .tx("Comparisons against a revision are not available in this build yet", &[])
+                            .to_string();
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, Some(info.remote_path));
+                    }
+                    Ok(None) => {
+                        let title = i18n::text_catalogs(cx)
+                            .tx("No deployment server covers the selected paths", &[])
+                            .to_string();
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Warning, &title, None);
+                    }
+                    Err(e) => {
+                        let title = i18n::text_catalogs(cx).tx("Cannot compare", &[]).to_string();
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e));
+                    }
+                }
+                shell.refresh_notifications(cx);
+            });
+        });
+        self._deploy_task = Some(probe);
+    }
+
+    /// deleteRemote (actions.tsx:252-279): confirm, then
+    /// deploy_delete_remote on the default server.
+    fn deploy_delete_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.deploy_targets(cx);
+        if paths.is_empty() {
+            let note = i18n::text_catalogs(cx)
+                .tx("Select files in the Project view, Commit tool window, or open a file in the editor", &[])
+                .to_string();
+            ide_gpui_shell::notifications::notify(NotificationLevel::Info, &note, None);
+            self.refresh_notifications(cx);
+            return;
+        }
+        let count = paths.len();
+        let tx_now = i18n::text_catalogs(cx);
+        // The TS names the server (serverLabel); deleteRemote runs on
+        // the default server, so its label rides the messages.
+        let label = self.deploy_default_label(cx);
+        let message = tx_now
+            .tx(
+                "Delete the remote copies of {n} items from {server}?",
+                &[("n", &count.to_string()), ("server", &label)],
+            )
+            .to_string();
+        let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::confirm(
+            tx_now.tx("Delete from Server", &[]).to_string(),
+            message,
+        );
+        spec.ok_label = tx_now.tx("Delete", &[]).to_string();
+        let paths_for_delete = paths.clone();
+        self.open_prompt(
+            spec,
+            move |shell, _result, window, cx| {
+                let host = ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let run = cx.spawn_in(window, async move |this, cx| {
+                    let inner = host.clone();
+                    let report = runtime
+                        .spawn(async move {
+                            ide_host::ops::deploy::deploy_delete_remote(
+                                WindowRegistry::MAIN,
+                                &inner,
+                                paths_for_delete.into_iter().map(ide_core::IpcPath::from).collect(),
+                                None,
+                            )
+                            .await
+                        })
+                        .await;
+                    // Flatten the join and IdeResult halves into one report/error.
+                    let report: Result<ide_remote::deploy::TransferReport, String> =
+                        report.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |shell: &mut Self, _window, cx| {
+                        let tx = i18n::text_catalogs(cx);
+                        match report {
+                            Ok(report) => {
+                                let failed = !report.errors.is_empty();
+                                let level = if failed {
+                                    if report.files > 0 { NotificationLevel::Warning } else { NotificationLevel::Error }
+                                } else {
+                                    NotificationLevel::Info
+                                };
+                                let key = if failed {
+                                    "Delete from {server} finished with errors"
+                                } else {
+                                    "Deleted {n} files from {server}"
+                                };
+                                let title =
+                                    tx.tx(key, &[("n", &report.files.to_string()), ("server", &label)]).to_string();
+                                ide_gpui_shell::notifications::notify(level, &title, None);
+                            }
+                            Err(e) => {
+                                let title = tx.tx("Cannot delete from {server}", &[("server", &label)]).to_string();
+                                ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e));
+                            }
+                        }
+                        shell.refresh_notifications(cx);
+                    });
+                });
+                shell._deploy_task = Some(run);
+            },
+            |_, _, _| {},
+            window,
+            cx,
+        );
+    }
+
+    /// setAutoUpload (actions.tsx:494-506): flip deployment.autoUpload
+    /// between always and never on the project settings.
+    fn deploy_toggle_auto_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let run = cx.spawn_in(window, async move |this, cx| {
+            let inner = host.clone();
+            let settings = runtime
+                .spawn_blocking(move || ide_host::ops::project::settings_get(&inner, WindowRegistry::MAIN))
+                .await;
+            let Ok(settings) = settings else { return };
+            let on = ide_gpui_shell::deployment::auto_upload_on(&settings.deployment);
+            let next = if on { "\"never\"" } else { "\"always\"" };
+            let inner = host.clone();
+            let result = runtime
+                .spawn_blocking(move || {
+                    ide_host::ops::project::settings_set(
+                        &inner,
+                        WindowRegistry::MAIN,
+                        ide_workspace::settings::SettingsScope::Project,
+                        "deployment.autoUpload".to_string(),
+                        next.to_string(),
+                    )
+                })
+                .await;
+            // Flatten the join and IdeResult halves.
+            let result: Result<ide_core::settings::Settings, String> =
+                result.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = this.update_in(cx, move |shell: &mut Self, _window, cx| {
+                if let Err(e) = result {
+                    let title = i18n::text_catalogs(cx).tx("Cannot change automatic upload", &[]).to_string();
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e));
+                    shell.refresh_notifications(cx);
+                }
+            });
+        });
+        self._deploy_task = Some(run);
+    }
+
+    /// openInBrowser (actions.tsx:469-488): deploy_info's web URL in
+    /// the platform browser.
+    fn deploy_open_in_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.deploy_targets(cx);
+        let Some(path) = paths.first().cloned() else {
+            let note = i18n::text_catalogs(cx)
+                .tx("Select files in the Project view, Commit tool window, or open a file in the editor", &[])
+                .to_string();
+            ide_gpui_shell::notifications::notify(NotificationLevel::Info, &note, None);
+            self.refresh_notifications(cx);
+            return;
+        };
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let probe = cx.spawn_in(window, async move |this, cx| {
+            let inner = host.clone();
+            let info = runtime
+                .spawn(async move {
+                    ide_host::ops::deploy::deploy_info(
+                        WindowRegistry::MAIN,
+                        &inner,
+                        ide_core::IpcPath::from(path),
+                        None,
+                    )
+                    .await
+                })
+                .await;
+            // Flatten the join and IdeResult halves.
+            let info: Result<Option<ide_remote::DeployedPath>, String> =
+                info.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = this.update_in(cx, move |shell: &mut Self, _window, cx| {
+                match info {
+                    Ok(Some(info)) if info.web_url.is_some() => {
+                        shell.open_external_url(info.web_url.as_deref().unwrap_or_default(), cx);
+                    }
+                    Ok(_) => {
+                        let title = i18n::text_catalogs(cx).tx("No web server URL for this file", &[]).to_string();
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, None);
+                    }
+                    Err(e) => {
+                        let title = i18n::text_catalogs(cx).tx("Cannot open in browser", &[]).to_string();
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e));
+                    }
+                }
+                shell.refresh_notifications(cx);
+            });
+        });
+        self._deploy_task = Some(probe);
     }
 
     /// Opens the settings overlay. The window entity owns Escape/Close; the
@@ -23138,6 +23894,31 @@ impl Shell {
                 });
                 self._django_probe = Some(probe);
             }
+            // deployment.* (deployment/actions.tsx): the transfer ops on
+            // the host. The arm resolves the targets (the tree selection,
+            // else the active editor's file — the TS targetPaths' project
+            // half), checks coverage, then runs the transfer on the host
+            // runtime and reports with summarizeReport's titles.
+            A::DeploymentUploadToDefault => {
+                self.deploy_transfer(DeployDirection::Upload, DeployServerChoice::Default, window, cx)
+            }
+            A::DeploymentUploadTo => self.deploy_transfer(DeployDirection::Upload, DeployServerChoice::Ask, window, cx),
+            A::DeploymentDownloadFromDefault => {
+                self.deploy_transfer(DeployDirection::Download, DeployServerChoice::Default, window, cx)
+            }
+            A::DeploymentDownloadFrom => {
+                self.deploy_transfer(DeployDirection::Download, DeployServerChoice::Ask, window, cx)
+            }
+            A::DeploymentSyncWith => self.deploy_open_sync(DeployServerChoice::Ask, window, cx),
+            A::DeploymentCompareWithDefault | A::DeploymentCompareWith => {
+                self.deploy_compare(window, cx);
+            }
+            A::DeploymentDeleteFromServer => self.deploy_delete_remote(window, cx),
+            A::DeploymentToggleAutoUpload => self.deploy_toggle_auto_upload(window, cx),
+            A::DeploymentOpenInBrowser => self.deploy_open_in_browser(window, cx),
+            A::DeploymentConfigure => {
+                self.open_settings_page(ide_gpui_shell::settings::model::PageId::BuildDeployment, window, cx)
+            }
             // file.newScratchFile (scratch/index.ts): opens the language
             // chooser; file.newScratchBuffer cycles the plain-text buffers.
             A::OpenScratchChooser => self.open_scratch_chooser(window, cx),
@@ -25604,6 +26385,9 @@ impl Render for Shell {
                 self.review_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
+                self.sync_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
                 self.table_data_view.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
@@ -26714,6 +27498,8 @@ fn main() {
                         search_everywhere: None,
                         run_anything: None,
             _django_probe: None,
+            _deploy_task: None,
+            sync_dialog: None,
                         execute_popup: None,
                         edit_configs: None,
             run_chooser: None,
@@ -27738,6 +28524,8 @@ mod tests {
             search_everywhere: None,
             run_anything: None,
             _django_probe: None,
+            _deploy_task: None,
+            sync_dialog: None,
             execute_popup: None,
             edit_configs: None,
             run_chooser: None,
