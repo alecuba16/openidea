@@ -31,6 +31,9 @@ use std::sync::Arc;
 /// Row height: --h-row (tokens.css:354), the structure window's density.
 pub const ROW_HEIGHT: f32 = 24.0;
 
+/// http.rs's refresh glyph (EndpointsHeaderActions' refresh icon).
+const REFRESH_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9 9 0 0 0-6.7 3.1L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9 9 0 0 0 6.7-3.1L21 16"/><path d="M16 16h5v5"/></svg>"#;
+
 /// The details pane's tabs, DetailsTab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DetailsTab {
@@ -761,6 +764,43 @@ impl Render for EndpointsToolWindow {
                             .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
                             .text_color(self.theme.ink_secondary()),
                     )
+                    .child(div().flex_1())
+                    // EndpointsHeaderActions (EndpointsView.tsx:147): Refresh.
+                    // GAP vs TS: the header menu's view options (Group by
+                    // File, Show Details, Autoscroll to Source, persisted
+                    // under openidea.endpoints.view.v1) have no shell
+                    // equivalent yet; this pane always shows the details.
+                    .child({
+                        let theme = self.theme.clone();
+                        let title = i18n::text_catalogs(cx).tx("Refresh", &[]);
+                        let loading = matches!(self.state, EndpointState::Loading);
+                        let weak = cx.weak_entity();
+                        div()
+                            .id("endpoints-refresh")
+                            .role(Role::Button)
+                            .aria_label(title.to_string())
+                            .tab_index(0)
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(20.))
+                            .rounded(px(IslandsTheme::RADIUS.small))
+                            .when(loading, |el| el.opacity(0.5))
+                            .when(!loading, |el| {
+                                el.hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                                    .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                                    .on_click(move |_: &ClickEvent, _, cx| {
+                                        weak.update(cx, |pane, cx| pane.refresh(cx)).ok();
+                                    })
+                            })
+                            .child(
+                                gpui_kit::component::Icon::default()
+                                    .data(REFRESH_SVG)
+                                    .size(px(16.))
+                                    .text_color(theme.ink_muted()),
+                            )
+                    })
                     .role(Role::Heading),
             )
             .child(self.filter_bar(cx))
@@ -791,10 +831,11 @@ pub async fn load_endpoints(
             let spring = ide_host::ops::routes::spring_route_sources(&host, WindowRegistry::MAIN).await?;
             let python = ide_host::ops::routes::python_route_sources(&host, WindowRegistry::MAIN).await?;
             let php = ide_host::ops::routes::php_route_sources(&host, WindowRegistry::MAIN).await?;
+            let aspnet = ide_host::ops::routes::aspnet_route_sources(&host, WindowRegistry::MAIN).await?;
             let pair = |sources: Vec<ide_host::ops::routes::RouteSource>| -> Vec<(String, String)> {
                 sources.into_iter().map(|s| (s.path.display().to_string(), s.text)).collect()
             };
-            Ok(model::scan_endpoints(&root, &name, &pair(spring), &pair(python), &pair(php)))
+            Ok(model::scan_endpoints(&root, &name, &pair(spring), &pair(python), &pair(php), &pair(aspnet)))
         })
         .await
         .map_err(|e| ide_core::error::IdeError::internal(e.to_string()))?
