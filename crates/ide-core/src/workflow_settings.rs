@@ -667,6 +667,9 @@ pub struct RunSettings {
     pub show_on_start: bool,
     /// New Run/Debug tabs start pinned: a later run doesn't take their place once finished.
     pub pin_tabs: bool,
+    /// Configurations pinned to the top of the chooser, in pin order
+    /// (store.ts PINNED_KEY, kept per project).
+    pub pinned_configs: Vec<String>,
     /// Grace period between interrupt and kill when stopping a process.
     pub termination_timeout_ms: u32,
 }
@@ -679,6 +682,7 @@ impl Default for RunSettings {
             confirm_terminate: true,
             show_on_start: true,
             pin_tabs: false,
+            pinned_configs: Vec::new(),
             termination_timeout_ms: 3000,
         }
     }

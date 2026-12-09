@@ -161,6 +161,15 @@ struct RunTab {
     id: u64,
     name: String,
     state: RunState,
+    /// The started config's kind (the dotted run.* context keys read it:
+    /// updatableRunning's tomcat/spring-boot, jvmRunning's JVM kinds).
+    kind: String,
+    /// The started config's args (jvmRunning's gradle bootRun / maven run
+    /// goal patterns read them).
+    args: Vec<String>,
+    /// The started config's target (updatableRunning skips targeted runs,
+    /// updatePolicies' `!config.target`).
+    target: Option<String>,
     /// The tab's own console buffer (SessionRuntime.console, store.ts:153):
     /// filled only by this tab's run, never reset on select.
     console: ConsoleModel,
@@ -228,12 +237,91 @@ pub fn run_pane(window: &mut Window, cx: &mut App) -> Entity<RunPane> {
     cx.new(|cx| RunPane::new(window, cx))
 }
 
+/// run.canRerunFailed over tabs (the pane method delegates): no
+/// failed-test model in the shell yet, the honest false.
+fn can_rerun_failed(_tabs: &[RunTab]) -> bool {
+    false
+}
+
+/// run.updatableRunning over tabs (updatePolicies isUpdatable): a live
+/// tomcat / spring-boot session without a run target.
+fn updatable_running(tabs: &[RunTab]) -> bool {
+    tabs.iter().any(|t| t.state.is_live() && t.target.is_none() && matches!(t.kind.as_str(), "tomcat" | "spring-boot"))
+}
+
+/// run.flutterHotReloadable over tabs (flutterHotReload.ts:9-23): a live
+/// flutter `run` whose stdin is open; the TS app registry is not ported.
+fn flutter_hot_reloadable(tabs: &[RunTab]) -> bool {
+    tabs.iter().any(|t| {
+        t.state.is_live()
+            && t.kind == "flutter"
+            && t.args.first().map(String::as_str) == Some("run")
+            && !t.args.iter().any(|a| matches!(a.as_str(), "--no-hot" | "--profile" | "--release"))
+            && !t.stdin_closed
+    })
+}
+
+/// run.jvmRunning over tabs (threadDump isJvmRun: JVM application kinds,
+/// a jar, a gradle bootRun or a maven run goal).
+fn jvm_running(tabs: &[RunTab]) -> bool {
+    tabs.iter().any(|t| {
+        if !t.state.is_live() {
+            return false;
+        }
+        if matches!(t.kind.as_str(), "application" | "spring-boot" | "jar-application") {
+            return true;
+        }
+        if t.kind == "gradle" {
+            // GRADLE_BOOT_RUN `(^|:)bootRun$`.
+            return t.args.iter().any(|a| a.strip_prefix(':').unwrap_or(a).split(':').next_back() == Some("bootRun"));
+        }
+        if t.kind == "maven" {
+            // MAVEN_RUN_GOAL: `<group[:...]>:(run|run-war|run-exploded|java)`.
+            return t.args.iter().any(|a| {
+                a.contains(':') && matches!(a.split(':').next_back(), Some("run" | "run-war" | "run-exploded" | "java"))
+            });
+        }
+        false
+    })
+}
+
 impl RunPane {
     /// The stripe badge (useRunningCount, run/index.ts:595): how many
     /// live sessions the tabs hold, `None` at zero like the TS `n || null`.
     pub fn live_tab_count(&self) -> Option<usize> {
         let n = self.tabs.iter().filter(|t| t.state.is_live()).count();
         (n > 0).then_some(n)
+    }
+
+    /// run.canRerunFailed (index.ts:150-178): true when a finished session
+    /// has failed tests the rerun can name. The shell's run pane keeps no
+    /// failed-test model yet, so the honest value stays false until one
+    /// lands; published so the gate stops being a never-set key.
+    pub fn can_rerun_failed(&self) -> bool {
+        can_rerun_failed(&self.tabs)
+    }
+
+    /// run.updatableRunning (index.ts:684, applicationUpdate.ts:29-40): a
+    /// live session whose config is tomcat or spring-boot without a run
+    /// target (updatePolicies isUpdatable).
+    pub fn updatable_running(&self) -> bool {
+        updatable_running(&self.tabs)
+    }
+
+    /// run.flutterHotReloadable (index.ts:1309, flutterHotReload.ts:9-23):
+    /// a live flutter `run` session whose stdin is open. The TS gate also
+    /// reads the flutter app registry (`app.started && supportsRestart`);
+    /// the shell has no registry, so the config + live-stdin rule is the
+    /// honest subset.
+    pub fn flutter_hot_reloadable(&self) -> bool {
+        flutter_hot_reloadable(&self.tabs)
+    }
+
+    /// run.jvmRunning (threadDump/actions.ts:41-45, isJvmRun): a live
+    /// session of a JVM application kind, a jar, or a gradle/maven run
+    /// goal. Tests never qualify.
+    pub fn jvm_running(&self) -> bool {
+        jvm_running(&self.tabs)
     }
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stdin_input =
@@ -382,6 +470,12 @@ impl RunPane {
         self.configs.get(self.selected).map(|c| c.id.clone())
     }
 
+    /// Whether the pane's config list holds `id` (scriptConfigFor's
+    /// matched config: the gutter's Run row starts it by id when it does).
+    pub fn has_config(&self, id: &str) -> bool {
+        self.configs.iter().any(|c| c.id == id)
+    }
+
     /// The selected config's name, the run widget's label
     /// (RunWidget.tsx's selectedName); `None` without a selection, the
     /// widget then shows the placeholder instead.
@@ -451,6 +545,9 @@ impl RunPane {
             id: tab_id,
             name: tab_name,
             state: RunState::Starting,
+            kind: config.kind.clone(),
+            args: config.args.clone(),
+            target: config.extras.target.clone(),
             console: ConsoleModel::default(),
             paused: None,
             stdin_closed: false,
@@ -1778,6 +1875,46 @@ mod tests {
     }
 
     #[test]
+    fn dotted_run_context_keys_read_the_live_tabs() {
+        // The pane's context readers over tab state alone: the same reads
+        // publish_context_keys runs every pass.
+        let tab = |kind: &str, args: &[&str], target: Option<&str>, state: RunState| super::RunTab {
+            id: 1,
+            name: "t".into(),
+            state,
+            kind: kind.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            target: target.map(str::to_string),
+            console: Default::default(),
+            paused: None,
+            stdin_closed: false,
+        };
+        let live = RunState::Running;
+        // Live tomcat / spring-boot without a target: updatable, JVM.
+        let up = vec![tab("npm", &["run", "dev"], None, live.clone()), tab("spring-boot", &[], None, live.clone())];
+        assert!(super::updatable_running(&up));
+        assert!(super::jvm_running(&up));
+        assert!(!super::flutter_hot_reloadable(&up));
+        // Targeted or finished runs never qualify as updatable.
+        let done = vec![
+            tab("spring-boot", &[], Some("ssh1"), live.clone()),
+            tab("npm", &["run", "dev"], None, RunState::Exited { code: Some(0) }),
+        ];
+        assert!(!super::updatable_running(&done));
+        // Target is irrelevant to thread dumps (isJvmRun reads kind/args
+        // only), so the targeted spring-boot still counts.
+        assert!(super::jvm_running(&done));
+        // A live flutter run reloads; --release does not.
+        assert!(super::flutter_hot_reloadable(&[tab("flutter", &["run"], None, live.clone())]));
+        assert!(!super::flutter_hot_reloadable(&[tab("flutter", &["run", "--release"], None, live.clone())]));
+        // Maven run goals and gradle bootRun are JVM runs; builds are not.
+        assert!(super::jvm_running(&[tab("maven", &["spring-boot:run"], None, live.clone())]));
+        assert!(super::jvm_running(&[tab("gradle", &[":app:bootRun"], None, live.clone())]));
+        assert!(!super::jvm_running(&[tab("gradle", &[":app:build"], None, live.clone())]));
+        assert!(!super::can_rerun_failed(&up), "no failed-test model yet, the honest false");
+    }
+
+    #[test]
     fn tab_ids_are_monotonic_and_close_picks_the_left_neighbour() {
         // The pane mints ids in start order; close leaves the left
         // neighbour active (IDEA's rule), or the remaining rightmost.
@@ -1787,6 +1924,9 @@ mod tests {
                 id: 1,
                 name: "a".into(),
                 state: RunState::Running,
+                kind: "npm".into(),
+                args: Vec::new(),
+                target: None,
                 console: Default::default(),
                 paused: None,
                 stdin_closed: false,
@@ -1795,6 +1935,9 @@ mod tests {
                 id: 2,
                 name: "b".into(),
                 state: RunState::Running,
+                kind: "npm".into(),
+                args: Vec::new(),
+                target: None,
                 console: Default::default(),
                 paused: None,
                 stdin_closed: false,
@@ -1803,6 +1946,9 @@ mod tests {
                 id: 3,
                 name: "c".into(),
                 state: RunState::Running,
+                kind: "npm".into(),
+                args: Vec::new(),
+                target: None,
                 console: Default::default(),
                 paused: None,
                 stdin_closed: false,

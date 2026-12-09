@@ -163,6 +163,10 @@ struct Shell {
     /// space widths, the Tab row, Configure Indents…
     indent_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     indent_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The gutter npm-script menu (npmGutter.ts scriptMenuItems): right
+    /// click on a script marker, rows Run '<name>' / Debug '<name>'.
+    npm_script_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    npm_script_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// Live background tasks (tasks.ts's store): IdeEvent::Task folds here,
     /// workbench.tasks paints from it. (id, cancellable-observed).
     tasks: std::sync::Arc<std::sync::Mutex<Vec<statusbar::BackgroundTaskInfo>>>,
@@ -489,6 +493,62 @@ struct TabDrag {
     label: SharedString,
     ink: Hsla,
     bg: Hsla,
+}
+
+/// npmGutter.ts's scriptMenuItems resolution, the shared half of the
+/// gutter click and the row menu: an existing detected config first
+/// (scriptConfigFor), else the temporary `<pm> run <name>` shape with
+/// the package manager the detection picks (lockfiles, the
+/// packageManager field, the languages.node.packageManager setting).
+/// All ops on the host runtime, off the render thread.
+async fn npm_script_config(
+    host: &Arc<ide_host::Host>,
+    name: &str,
+    dir: &str,
+    run_configs: Vec<ide_run::RunConfig>,
+) -> ide_run::RunConfig {
+    let pkg_dir = if dir.is_empty() {
+        let Ok(project) = host.project(WindowRegistry::MAIN) else {
+            return ide_gpui_shell::gutter::npm_script_run_config(name, dir, "npm");
+        };
+        project.root.clone()
+    } else {
+        let Ok(project) = host.project(WindowRegistry::MAIN) else {
+            return ide_gpui_shell::gutter::npm_script_run_config(name, dir, "npm");
+        };
+        project.root.join(dir)
+    };
+    let pkg_text = ide_host::ops::fs::fs_read_text(host, WindowRegistry::MAIN, pkg_dir.join("package.json")).await.ok();
+    if let Some(config) = ide_gpui_shell::gutter::script_config_for(
+        &run_configs,
+        name,
+        dir,
+        pkg_text.as_deref().and_then(ide_gpui_shell::gutter::package_name).as_deref(),
+    ) {
+        return config;
+    }
+    let entries = ide_host::ops::fs::fs_read_dir(host, WindowRegistry::MAIN, pkg_dir.clone())
+        .await
+        .map(|entries| {
+            entries
+                .into_iter()
+                .filter(|e| e.kind == ide_vfs::EntryKind::File || e.target_kind == Some(ide_vfs::EntryKind::File))
+                .map(|e| e.name)
+                .collect::<Vec<String>>()
+        })
+        .unwrap_or_default();
+    let lockfiles: Vec<&str> = entries.iter().map(String::as_str).collect();
+    let configured = {
+        let inner = host.clone();
+        let runtime = host.runtime.clone();
+        runtime
+            .spawn_blocking(move || ide_host::ops::project::settings_get(&inner, WindowRegistry::MAIN))
+            .await
+            .map(|s| s.languages.node.package_manager)
+            .unwrap_or_default()
+    };
+    let pm = ide_gpui_shell::gutter::script_package_manager(pkg_text.as_deref(), &lockfiles, &configured);
+    ide_gpui_shell::gutter::npm_script_run_config(name, dir, &pm)
 }
 
 /// The drag ghost: a pill shaped like the dragged tab. gpui requires a
@@ -1800,8 +1860,12 @@ impl Shell {
             debug_can_stop,
             agent_session_focus,
             github_connected,
+            run_can_rerun_failed,
+            run_updatable_running,
+            run_flutter_hot_reloadable,
+            run_jvm_running,
         ) = match &self.state {
-            ShellState::Ready { tabs, editor, vcs, structure, debug, agents, endpoints, github, .. } => (
+            ShellState::Ready { tabs, editor, vcs, structure, debug, agents, endpoints, github, run, .. } => (
                 // The diff surface stands in for TS's preview tab
                 // (openDiff routes through openInput, diffInput.ts:203-207):
                 // it counts as an open tab and an active text surface when
@@ -1864,10 +1928,32 @@ impl Shell {
                 // githubConnected (state.ts:530-532): the gate is ready —
                 // GithubModel's `gate` is the repo connection's state.
                 github.read(cx).model.gate.is_ready(),
+                // The dotted run.* keys (index.ts:1307-1309, threadDump
+                // :105, applicationUpdate's updatableSessions): the run
+                // pane's honest reads, published every pass so the
+                // hidden_spec_when gates flip with the sessions.
+                run.read(cx).can_rerun_failed(),
+                run.read(cx).updatable_running(),
+                run.read(cx).flutter_hot_reloadable(),
+                run.read(cx).jvm_running(),
             ),
-            ShellState::Opening | ShellState::Failed(_) | ShellState::Welcome(_) => {
-                (false, false, false, false, String::new(), false, false, false, false, false, false)
-            }
+            ShellState::Opening | ShellState::Failed(_) | ShellState::Welcome(_) => (
+                false,
+                false,
+                false,
+                false,
+                String::new(),
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
         };
         live.set("editorTabsOpen", ide_gpui::platform::context::ContextValue::Bool(tabs_open));
         live.set("editorSplit", ide_gpui::platform::context::ContextValue::Bool(false));
@@ -1891,6 +1977,16 @@ impl Shell {
         // githubConnected (state.ts:530-532): the repo's gate is ready - the
         // same read the TS `View Timeline` when-clause gates on.
         live.set("githubConnected", ide_gpui::platform::context::ContextValue::Bool(github_connected));
+        // The dotted run.* gates (actions/mod.rs hidden_spec_when): the run
+        // pane's session reads, so run.updateApplication / flutter reload /
+        // rerunFailed / dumpThreads stop being never-set keys.
+        live.set("run.canRerunFailed", ide_gpui::platform::context::ContextValue::Bool(run_can_rerun_failed));
+        live.set("run.updatableRunning", ide_gpui::platform::context::ContextValue::Bool(run_updatable_running));
+        live.set(
+            "run.flutterHotReloadable",
+            ide_gpui::platform::context::ContextValue::Bool(run_flutter_hot_reloadable),
+        );
+        live.set("run.jvmRunning", ide_gpui::platform::context::ContextValue::Bool(run_jvm_running));
         // githubReviewDiff (reviewDiff.tsx's mount gate, the
         // github.pullRequest.diff.* when-clauses): the review hook is active
         // with the diff open. githubReviewEditor never publishes here (the
@@ -2226,10 +2322,12 @@ impl Shell {
                 }
             }
             // npmGutter.ts's marker click: the pane resolved the script, the
-            // shell starts the temporary npm config through the same run pane
-            // path Run Anything uses (run_temporary), or the debug pane's
-            // start when the click asked for Debug (run.debugConfig's shape:
-            // a config carried debug_adapter "js-debug", the node debugger).
+            // shell starts the run through the same path Run Anything uses
+            // (run_temporary), or the debug pane's start when the click
+            // asked for Debug. The config comes from the shared resolver:
+            // an existing detected config first (scriptConfigFor), the
+            // temporary `<pm> run <name>` shape with the detected package
+            // manager otherwise.
             EditorPaneEvent::NpmScriptRunRequested { name, debug } => {
                 let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) else { return };
                 let pane_path = pane.read(cx).path().to_path_buf();
@@ -2243,16 +2341,77 @@ impl Shell {
                     .map(|p| p.to_string_lossy().to_string())
                     .map(|p| if p.is_empty() { p } else { p.trim_end_matches('/').to_string() })
                     .unwrap_or_default();
-                let config = ide_gpui_shell::gutter::npm_script_run_config(name, &dir);
-                if *debug {
-                    let debug = if let ShellState::Ready { debug, .. } = &shell.state { debug.clone() } else { return };
-                    shell.show_bottom_window(BottomWindow::Debug, window, cx);
-                    debug.update(cx, |pane, cx| pane.start(config, project.root.clone(), BTreeMap::new(), window, cx));
+                let host = ipc::host(cx).clone();
+                let run_configs = if let ShellState::Ready { run, .. } = &shell.state {
+                    run.read(cx).config_list()
                 } else {
-                    let run = if let ShellState::Ready { run, .. } = &shell.state { run.clone() } else { return };
-                    shell.show_bottom_window(BottomWindow::Run, window, cx);
-                    run.update(cx, |run, cx| run.run_temporary(config, window, cx));
-                }
+                    Vec::new()
+                };
+                let name_for_task = name.clone();
+                let dir_for_task = dir.clone();
+                let debug_for_task = *debug;
+                cx.spawn_in(window, async move |this, cx| {
+                    let config = npm_script_config(&host, &name_for_task, &dir_for_task, run_configs).await;
+                    let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                        if debug_for_task {
+                            let debug =
+                                if let ShellState::Ready { debug, .. } = &shell.state { debug.clone() } else { return };
+                            shell.show_bottom_window(BottomWindow::Debug, window, cx);
+                            debug.update(cx, |pane, cx| {
+                                pane.start(config, project.root.clone(), BTreeMap::new(), window, cx)
+                            });
+                        } else {
+                            let run =
+                                if let ShellState::Ready { run, .. } = &shell.state { run.clone() } else { return };
+                            shell.show_bottom_window(BottomWindow::Run, window, cx);
+                            // The matched config already sits in the pane's
+                            // list: run it by id (run.runConfig's path);
+                            // otherwise the temporary config runs.
+                            let matched_id =
+                                config.detected.then(|| config.id.clone()).filter(|id| run.read(cx).has_config(id));
+                            run.update(cx, |pane, cx| {
+                                if let Some(id) = matched_id {
+                                    pane.run_config(&id, window, cx);
+                                } else {
+                                    pane.run_temporary(config.clone(), window, cx);
+                                }
+                            });
+                        }
+                    });
+                })
+                .detach();
+            }
+            // npmGutter.ts's marker menu (scriptMenuItems): the per-row
+            // Run/Debug popup at the press position, the same two rows the
+            // reference's context menu builds over the shared resolver.
+            EditorPaneEvent::NpmScriptMenuRequested { name, at } => {
+                let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) else { return };
+                let pane_path = pane.read(cx).path().to_path_buf();
+                let dir = pane_path
+                    .strip_prefix(&project.root)
+                    .ok()
+                    .and_then(|rel| rel.parent())
+                    .map(|p| p.to_string_lossy().to_string())
+                    .map(|p| if p.is_empty() { p } else { p.trim_end_matches('/').to_string() })
+                    .unwrap_or_default();
+                let host = ipc::host(cx).clone();
+                let run_configs = if let ShellState::Ready { run, .. } = &shell.state {
+                    run.read(cx).config_list()
+                } else {
+                    Vec::new()
+                };
+                let name_for_task = name.clone();
+                let dir_for_task = dir.clone();
+                let at_for_task = *at;
+                cx.spawn_in(window, async move |this, cx| {
+                    let config = npm_script_config(&host, &name_for_task, &dir_for_task, run_configs).await;
+                    let label = config.name.clone();
+                    let matched_id = (config.detected).then(|| config.id.clone());
+                    let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                        shell.open_npm_script_menu(config, label, matched_id, at_for_task, window, cx);
+                    });
+                })
+                .detach();
             }
             // The console toolbar's Explain Plan (console.tsx:509-512 → store.ts
             // :2424 explainConsole): resolve the caret's statement, run it
@@ -5700,6 +5859,93 @@ impl Shell {
         cx.notify();
     }
 
+    /// npmGutter.ts's marker menu (scriptMenuItems): Run '<label>' and
+    /// Debug '<label>' over the resolved config, at the press position.
+    /// `matched_id` names an existing detected config: its Run row starts
+    /// it by id (run.runConfig), otherwise the temporary config runs.
+    fn open_npm_script_menu(
+        &mut self,
+        config: ide_run::RunConfig,
+        label: String,
+        matched_id: Option<String>,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.npm_script_menu.is_some() {
+            self.npm_script_menu = None;
+            cx.notify();
+            return;
+        }
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let run_label = tx.tx("Run '{name}'", &[("name", &label)]);
+        let debug_label = tx.tx("Debug '{name}'", &[("name", &label)]);
+        let weak = cx.entity().downgrade();
+        let run_config = config.clone();
+        let run_matched = matched_id.clone();
+        let debug_config = config;
+        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            let run_matched = run_matched.clone();
+            menu.item(PopupMenuItem::new(run_label).on_click({
+                let weak = weak.clone();
+                let config = run_config.clone();
+                move |_, _window, cx| {
+                    let _ = weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                        shell.npm_script_menu = None;
+                        let Some(run) =
+                            (if let ShellState::Ready { run, .. } = &shell.state { Some(run.clone()) } else { None })
+                        else {
+                            return;
+                        };
+                        shell.show_bottom_window(BottomWindow::Run, window, cx);
+                        let matched = run_matched.clone();
+                        run.update(cx, |pane, cx| {
+                            if let Some(id) = matched.as_deref().filter(|id| pane.has_config(id)) {
+                                pane.run_config(id, window, cx);
+                            } else {
+                                pane.run_temporary(config.clone(), window, cx);
+                            }
+                        });
+                        cx.notify();
+                    });
+                }
+            }))
+            .item(PopupMenuItem::new(debug_label).on_click({
+                let weak = weak.clone();
+                move |_, _window, cx| {
+                    let _ = weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                        shell.npm_script_menu = None;
+                        let Ok(project) = ide_gpui::platform::ipc::host(cx).project(WindowRegistry::MAIN) else {
+                            return;
+                        };
+                        let Some(debug) = (if let ShellState::Ready { debug, .. } = &shell.state {
+                            Some(debug.clone())
+                        } else {
+                            None
+                        }) else {
+                            return;
+                        };
+                        shell.show_bottom_window(BottomWindow::Debug, window, cx);
+                        debug.update(cx, |pane, cx| {
+                            pane.start(debug_config.clone(), project.root.clone(), BTreeMap::new(), window, cx)
+                        });
+                        cx.notify();
+                    });
+                }
+            }))
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.npm_script_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.npm_script_menu = Some(menu);
+        self.npm_script_menu_at = position;
+        cx.notify();
+    }
+
     /// The interpreter widget's menu (PythonStatus.tsx's Menu): the
     /// discovered interpreter rows (checkmark on the effective one), then
     /// Add New Interpreter… and Interpreter Settings… like the TS popup.
@@ -7796,8 +8042,16 @@ impl Shell {
         }
         let configs = run.read(cx).config_list();
         let selected_id = run.read(cx).selected_config_id();
-        let overlay =
-            cx.new(|cx| ide_gpui_shell::run::chooser::ConfigChooserOverlay::new(configs, selected_id, window, cx));
+        // store.ts history(PINNED_KEY): the persisted pin set feeds the
+        // overlay's rows, one settings_get read at open.
+        let pinned = ide_host::ops::project::settings_get(&ide_gpui::platform::ipc::host(cx), WindowRegistry::MAIN)
+            .run
+            .pinned_configs;
+        let overlay = cx.new(|cx| {
+            let mut chooser = ide_gpui_shell::run::chooser::ConfigChooserOverlay::new(configs, selected_id, window, cx);
+            chooser.set_pinned(pinned, cx);
+            chooser
+        });
         cx.subscribe_in(
             &overlay,
             window,
@@ -7833,9 +8087,26 @@ impl Shell {
                         }
                     }
                     ConfigChooserEvent::PinToggled { id, pinned } => {
-                        // The row menu's Pin (ConfigChooser.tsx :377): the
-                        // shell keeps no pinned-config store yet, so the
-                        // overlay's marker rides the open chooser only.
+                        // The row menu's Pin (ConfigChooser.tsx :377, store.ts
+                        // togglePinned): the overlay already folded its own
+                        // set; the shell persists the new list through
+                        // settings_set (writeIds' localStorage write in the
+                        // port's settings store).
+                        if let Some(chooser) = &shell.run_chooser {
+                            let pinned = chooser.read(cx).pinned_ids().clone();
+                            let host = ide_gpui::platform::ipc::host(cx);
+                            let runtime = host.runtime.clone();
+                            runtime.spawn_blocking(move || {
+                                let raw = serde_json::to_string(&pinned).unwrap_or_else(|_| "[]".into());
+                                let _ = ide_host::ops::project::settings_set(
+                                    &host,
+                                    WindowRegistry::MAIN,
+                                    SettingsScope::Project,
+                                    "run.pinnedConfigs".into(),
+                                    raw,
+                                );
+                            });
+                        }
                         let _ = (id, pinned);
                     }
                     ConfigChooserEvent::Closed => {
@@ -17926,6 +18197,10 @@ impl Render for Shell {
                         let at = self.indent_menu_at;
                         this.child(div().id("indent-menu").absolute().top(at.y).left(at.x).child(menu))
                     })
+                    .when_some(self.npm_script_menu.clone(), |this, menu| {
+                        let at = self.npm_script_menu_at;
+                        this.child(div().id("npm-script-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
                     .when_some(self.interpreter_menu.clone(), |this, menu| {
                         let at = self.interpreter_menu_at;
                         this.child(div().id("interpreter-menu").absolute().top(at.y).left(at.x).child(menu))
@@ -19216,6 +19491,8 @@ fn main() {
             interpreter_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             indent_menu: None,
             indent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            npm_script_menu: None,
+            npm_script_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             tasks: std::sync::Arc::default(),
             statusbar_more_hidden: Vec::new(),
             run_more_menu: None,
@@ -20147,6 +20424,8 @@ mod tests {
             interpreter_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             indent_menu: None,
             indent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            npm_script_menu: None,
+            npm_script_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             tasks: std::sync::Arc::default(),
             statusbar_more_hidden: Vec::new(),
             run_more_menu: None,
