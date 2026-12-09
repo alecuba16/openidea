@@ -13515,5 +13515,8 @@
   "GitHub Dialogs": "GitHub 对话框",
   "GitHub Actions tool window is not available yet": "GitHub Actions 工具窗口尚不可用",
   "GraphQL": "GraphQL",
-  "Cannot show the image": "无法显示图像"
+  "Cannot show the image": "无法显示图像",
+  "Rearrange on Save": "保存时重新排列代码",
+  "Reformat Files": "重新格式化多个文件",
+  "Reformat on Save": "保存时重新格式化"
 }

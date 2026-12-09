@@ -72,6 +72,13 @@ pub struct StatusData {
     /// `None` = none loaded (or a remote window, whose commands reach a
     /// server that serves none), the widget hides.
     pub mcp_background_count: Option<usize>,
+    /// The usages-status widget's feed (editor-lsp.usagesStatus,
+    /// navigation.ts usagesStatusText): the sticky document-highlights
+    /// label while a highlightUsages cycle owns the editor. `None` = no
+    /// sticky highlights (the reference's UsagesStatus renders null
+    /// there too). The shell tx's the whole sentence before it lands
+    /// here (the bar paints data strings raw).
+    pub usages_status: Option<String>,
 }
 
 /// The interpreter widget's display state: the label the bar paints and
@@ -140,6 +147,7 @@ impl StatusData {
             macro_recording_label: None,
             agents_attention: None,
             mcp_background_count: None,
+            usages_status: None,
         }
     }
 
@@ -194,6 +202,12 @@ impl StatusData {
     /// The interpreter widget's feed (PythonStatus.tsx's Status).
     pub fn with_interpreter(mut self, interpreter: Option<InterpreterStatusInfo>) -> Self {
         self.interpreter = interpreter;
+        self
+    }
+
+    /// The usages-status widget's feed (editor-lsp.usagesStatus).
+    pub fn with_usages_status(mut self, label: Option<String>) -> Self {
+        self.usages_status = label;
         self
     }
 }
@@ -294,6 +308,14 @@ pub fn widget_registry() -> Vec<StatusWidget> {
         // of projects the MCP server holds open without a window; hidden
         // without data like the TS one.
         StatusWidget::new("mcp.background", Some("Background Projects"), true, WidgetAlign::Right),
+        // editor-lsp.usagesStatus (lsp/index.ts:171, left priority 10,
+        // UsagesStatus): the sticky document-highlights sentence,
+        // "N usages of 'name' found (Escape to remove all highlighting)".
+        // Untitled in TS, data-fed: hidden without sticky highlights.
+        // The port's editor has no highlightUsages cycle yet (the
+        // find.highlightUsages action's drain arm is flagged), so the
+        // widget stays data-dark like vim.mode until it lands.
+        StatusWidget::new("editor-lsp.usagesStatus", None, true, WidgetAlign::Left),
     ]
 }
 
@@ -343,6 +365,9 @@ pub fn widget_text(widget: &StatusWidget, data: &StatusData) -> Option<String> {
         // BackgroundStatus (BackgroundStatus.tsx:29-35): the project
         // count; the popup itself is a shell gap, the count paints.
         "mcp.background" => data.mcp_background_count.filter(|n| *n > 0).map(|n| n.to_string()),
+        // UsagesStatus: the shell tx's the whole sentence (the count and
+        // quoted name are baked in), so the bar paints it raw.
+        "editor-lsp.usagesStatus" => data.usages_status.clone().filter(|l| !l.is_empty()),
         _ => None,
     }
 }
@@ -895,6 +920,7 @@ mod tests {
                 "macros.recording",
                 "agents.status",
                 "mcp.background",
+                "editor-lsp.usagesStatus",
             ]
         );
         // Defaults match the reference declarations.
@@ -1003,6 +1029,12 @@ mod tests {
     /// - editor-lsp.usagesStatus, code-insight.servers, remote.*:
     ///   features absent. agents.status, macros.recording and
     ///   mcp.background landed in wave 11.
+    /// - editor-lsp.usagesStatus, agents.status, macros.recording,
+    ///   mcp.background, code-insight.servers, remote.*: features absent.
+    /// - editor-lsp.usagesStatus: registered (data-dark until the
+    ///   find.highlightUsages pane cycle lands), agents.status,
+    ///   macros.recording, mcp.background, code-insight.servers, remote.*:
+    ///   features absent.
     /// - perf.memory: no memory HUD in the port.
     /// - plugin.*: no plugin runtime in the port.
     ///
