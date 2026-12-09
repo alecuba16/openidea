@@ -13390,5 +13390,6 @@
   "Syncing Maven projects": "正在同步 Maven 项目",
   "Syncing Gradle projects": "正在同步 Gradle 项目",
   "Open build.gradle": "打开 build.gradle",
-  "Open build.gradle.kts": "打开 build.gradle.kts"
+  "Open build.gradle.kts": "打开 build.gradle.kts",
+  "All Heads": "所有头提交"
 }

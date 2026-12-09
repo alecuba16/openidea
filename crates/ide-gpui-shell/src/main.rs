@@ -605,6 +605,12 @@ pub(crate) enum ShellState {
         problems: Entity<ProblemsToolWindow>,
         todo: Entity<TodoToolWindow>,
         history: Entity<HistoryToolWindow>,
+        /// The Git window's Compare tab entity when one comparison is open
+        /// (compareTool.tsx's closable tab family holds many; the shell
+        /// keeps one Compare surface per open, keyed by nothing yet -
+        /// the latest comparison replaces the pane's content, the honest
+        /// single-tab port).
+        compare: Option<Entity<ide_gpui_shell::vcs::compare::CompareTool>>,
         structure: Entity<StructureToolWindow>,
         run: Entity<RunPane>,
         terminal: Entity<TerminalPane>,
@@ -719,6 +725,7 @@ pub(crate) enum GitTab {
     Log,
     Console,
     Worktrees,
+    Compare,
 }
 
 /// The bottom slot's visible window, `visible.bottom` in the
@@ -1719,6 +1726,7 @@ impl Shell {
             problems,
             todo,
             history,
+            compare: None,
             structure,
             run,
             terminal,
@@ -9607,12 +9615,13 @@ impl Shell {
         .detach();
     }
 
-    /// vcs.compareWithBranch (actions.tsx:990-1001, comparePaths.ts:11-39):
-    /// the tree selection's scope via `vcs_compare_scope`; no repos -> the
-    /// TS info; a single file opens the revision chooser (branches first),
-    /// the pick loads the file's rev-vs-worktree diff as a titled compare
-    /// (vcs_file_at vs the working text). The multi-path comparison tool
-    /// window (compareTool.tsx) is a later round.
+    /// vcs.compareWithBranch (actions.tsx:990-1001, comparePaths.ts:11-39,
+    /// compareTool.tsx): the tree selection's scope via `vcs_compare_scope`;
+    /// no repos -> the TS info; a single file keeps the revision-chooser
+    /// diff flow; a multi-path (or directory) comparison opens the Git
+    /// window's Compare tab (the ComparisonTree surface over
+    /// `vcs_compare_paths`), replacing the previous comparison (the
+    /// honest single-tab port of compareTool's closable tab family).
     fn vcs_compare_with_branch(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let ShellState::Ready { tree, .. } = &self.state else { return };
         let Some(path) = tree.read(cx).selected().map(|p| p.to_path_buf()) else {
@@ -9626,7 +9635,7 @@ impl Shell {
         let host = ipc::host(cx);
         cx.spawn(async move |this, cx| {
             let scope = ide_host::ops::vcs::vcs_compare_scope(&host, WindowRegistry::MAIN, vec![path.clone()]).await;
-            let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
                 let Ok(scope) = scope else {
                     ide_gpui_shell::notifications::notify(
                         ide_gpui_shell::notifications::NotificationLevel::Error,
@@ -9644,12 +9653,7 @@ impl Shell {
                     return;
                 }
                 if !scope.single_file {
-                    // The comparison tab (compareTool.tsx) is a later round.
-                    ide_gpui_shell::notifications::notify(
-                        ide_gpui_shell::notifications::NotificationLevel::Info,
-                        "Comparisons against a revision are not available in this build yet",
-                        None,
-                    );
+                    shell.open_compare_tab(path.clone(), window, cx);
                     return;
                 }
                 shell.revision_chooser_path = Some(path.clone());
@@ -9666,6 +9670,79 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Opens the Git window's Compare tab for one comparison
+    /// (compareTool's show): the pane mounts, loads the scope and the
+    /// changed files, and the window switches to it. A file row's click
+    /// opens its revision-vs-worktree diff (the event subscription).
+    fn open_compare_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let comparison = ide_gpui_shell::vcs::compare::Comparison {
+            // comparePaths.ts:18 names the comparison after the picked
+            // revision; the chooser flow keeps that for the file case, the
+            // tab defaults to the selection's name until a revision lands.
+            from_label: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string()),
+            revision: "HEAD".to_string(),
+            to_revision: None,
+            paths: vec![path],
+            scope: None,
+            files: None,
+            skipped_paths: Vec::new(),
+        };
+        let pane = cx.new(|cx| ide_gpui_shell::vcs::compare::CompareTool::new(host, comparison, window, cx));
+        cx.subscribe_in(
+            &pane,
+            window,
+            |shell, _, event: &ide_gpui_shell::vcs::compare::CompareToolEvent, window, cx| {
+                use ide_gpui_shell::vcs::compare::CompareToolEvent;
+                match event {
+                    CompareToolEvent::OpenFileDiff { path, kind: _, root } => {
+                        // The row's repository-relative path joined to its
+                        // repository root; the rev-vs-worktree diff follows.
+                        let full = shell.compare_file_path(path, root);
+                        let rev = shell.compare_revision(cx).unwrap_or_else(|| "HEAD".to_string());
+                        shell.open_rev_worktree_diff_compare(full, rev, window, cx);
+                    }
+                }
+            },
+        )
+        .detach();
+        if let ShellState::Ready { compare, .. } = &mut self.state {
+            *compare = Some(pane);
+        }
+        self.git_tab = GitTab::Compare;
+        self.activate_bottom_window(BottomWindow::Git, window, cx);
+        cx.notify();
+    }
+
+    /// The Compare tab's compared revision (the latest comparison's).
+    fn compare_revision(&self, cx: &App) -> Option<String> {
+        if let ShellState::Ready { compare: Some(pane), .. } = &self.state {
+            return Some(pane.read(cx).compare_revision());
+        }
+        None
+    }
+
+    /// A compare row's repository-relative path joined to its repository
+    /// root (the row carries the root; CompareFileRow.root).
+    fn compare_file_path(&self, path: &str, root: &Path) -> PathBuf {
+        root.join(path)
+    }
+
+    /// The compare row's rev-vs-worktree diff (open_rev_worktree_diff's
+    /// shape, the log-depth title).
+    fn open_rev_worktree_diff_compare(
+        &mut self,
+        path: PathBuf,
+        rev: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_rev_worktree_diff(path, rev, window, cx);
     }
 
     /// The chooser over `vcs_branches` (RevisionChooser.tsx): one popup,
@@ -14530,6 +14607,7 @@ impl Shell {
         &self,
         vcs: Entity<VcsToolWindow>,
         history: Entity<HistoryToolWindow>,
+        compare: Option<Entity<ide_gpui_shell::vcs::compare::CompareTool>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme.clone();
@@ -14551,6 +14629,7 @@ impl Shell {
             (GitTab::Log, "log", "Log"),
             (GitTab::Console, "console", "Console"),
             (GitTab::Worktrees, "worktrees", "Worktrees"),
+            (GitTab::Compare, "compare", "Compare"),
         ];
         for (tab, id, label_key) in tabs {
             let selected = tab == active;
@@ -14580,6 +14659,27 @@ impl Shell {
         }
         let body = match active {
             GitTab::Log => history.into_any_element(),
+            GitTab::Compare => match compare {
+                Some(compare) => compare.into_any_element(),
+                // No comparison open: the honest empty state (compareTool
+                // opens with a comparison, never on its own).
+                None => div()
+                    .id("git-window-compare-empty")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Label::new(t.tx("No comparison", &[]))
+                            .id("git-window-compare-empty-label")
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink_muted()),
+                    )
+                    .into_any_element(),
+            },
             GitTab::Console | GitTab::Worktrees => {
                 let (notice, action_title) = match active {
                     GitTab::Console => ("The Git console opens as an overlay in this build", "Show Git Console"),
@@ -14634,6 +14734,7 @@ impl Shell {
     fn git_tab_shown(&mut self, tab: GitTab, window: &mut Window, cx: &mut Context<Self>) {
         match tab {
             GitTab::Log => {}
+            GitTab::Compare => {}
             GitTab::Console => {
                 self.open_remote(ide_gpui_shell::vcs::remote::RemoteAction::ShowConsole, window, cx);
             }
@@ -18304,6 +18405,7 @@ impl Render for Shell {
                 problems,
                 todo,
                 history,
+                compare,
                 structure,
                 run,
                 terminal,
@@ -18531,7 +18633,7 @@ impl Render for Shell {
                         BottomWindow::Problems => problems.clone().into_any_element(),
                         BottomWindow::Todo => todo.clone().into_any_element(),
                         BottomWindow::Usages => shell_usages_element(self, cx),
-                        BottomWindow::Git => self.git_window_element(vcs.clone(), history.clone(), cx),
+                        BottomWindow::Git => self.git_window_element(vcs.clone(), history.clone(), compare.clone(), cx),
                         BottomWindow::Debug => debug.clone().into_any_element(),
                     };
                     let maximized_bottom = self.maximized_dock == Some(DockKind::Bottom(window_id));

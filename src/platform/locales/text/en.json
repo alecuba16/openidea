@@ -7936,5 +7936,10 @@
   "Find in conversation": "Find in conversation",
   "0 results": "0 results",
   "Previous Occurrence": "Previous Occurrence",
-  "Next Occurrence": "Next Occurrence"
+  "Next Occurrence": "Next Occurrence",
+  "All Heads": "All Heads",
+  "Branch": "Branch",
+  "Commit graph": "Commit graph",
+  "Changes between {from} and Local Working Tree": "Changes between {from} and Local Working Tree",
+  "Changes between {from} and {to}": "Changes between {from} and {to}"
 }
