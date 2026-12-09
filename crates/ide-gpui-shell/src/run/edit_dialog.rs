@@ -68,6 +68,7 @@ pub fn new_config_of_type(kind: &str, configs: &[RunConfig], folder: Option<&str
     let mut config = new_config(kind, configs);
     if let Some(t) = super::config_types::type_for(kind) {
         config.extras.params = t.default_params();
+        config.debug_adapter = t.debug_adapter.map(str::to_owned);
     }
     if kind == "shell" {
         config.extras.emulate_terminal = true;
@@ -249,7 +250,9 @@ pub fn blank_template(kind: &str) -> Option<RunConfig> {
     let mut config = new_config(kind, &[]);
     config.id = template_id(kind);
     config.name = t.label.to_owned();
-    config.debug_adapter = None;
+    // `debugAdapter` (types.ts:606): the type names the adapter a Debug run
+    // needs; the port's adapter registry resolves it at launch time.
+    config.debug_adapter = t.debug_adapter.map(str::to_owned);
     config.extras.params = t.default_params();
     super::config_types::with_params(&mut config, t.default_params(), kind);
     Some(config)
