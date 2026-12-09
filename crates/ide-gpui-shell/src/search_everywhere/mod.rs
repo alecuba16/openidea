@@ -44,6 +44,9 @@ const SYMBOL_LIMIT: u32 = 20;
 /// Recents cap, model.ts RECENT_LIMIT (15). "Show more" steps it further in the
 /// reference; the port has no more-row yet, so the overflow goes to a note.
 const RECENT_LIMIT: usize = 15;
+/// Endpoints cap, matchRoutes' `limit` (sectionLimit's TAB_LIMIT ballpark,
+/// controller.ts:104); overflow flags the note like recents.
+const ENDPOINT_LIMIT: usize = 20;
 
 /// Panel bounds: SE_MIN_WIDTH 480 / SE_MIN_HEIGHT 240, the reference dialog's
 /// minWidth/minHeight (store.ts:35-36, SearchEverywhere.tsx:652-653). The
@@ -360,6 +363,14 @@ pub struct SearchEverywhereOverlay {
     /// The matched subset of `action_rows` for the live query, the Actions
     /// group's rows (matchActions' output, controller.ts's `actions` arm).
     action_hits: Vec<ActionRow>,
+    /// The endpoints model's entries behind the live query, cached per run
+    /// (the controller's endpoints signature, controller.ts:157-160): one
+    /// scan feeds the All and Endpoints tabs, the routes match is in-memory.
+    endpoint_entries: Vec<crate::endpoints::EndpointEntry>,
+    /// The matched endpoint rows for the live query, matchRoutes' output
+    /// (controller.ts startEndpoints).
+    endpoint_hits: Vec<EndpointRow>,
+    endpoints_running: bool,
     /// Enter's accept mode, the footer's "Open In Right Split" link
     /// (SearchEverywhere.tsx:849-855): when set, an accept also asks the
     /// shell for a right-split open. The shell has no split editor slot
@@ -378,6 +389,7 @@ pub struct SearchEverywhereOverlay {
     _files_drain: Option<Task<()>>,
     _symbols_drain: Option<Task<()>>,
     _preview_drain: Option<Task<()>>,
+    _endpoints_drain: Option<Task<()>>,
     /// Position in the history list while ⌥↑/⌥↓ browse it, -1 the typed
     /// draft (SearchEverywhere.tsx:186-187 history ref: pos + draft).
     history_pos: i32,
@@ -425,6 +437,121 @@ pub struct ActionRow {
     pub enabled: bool,
 }
 
+/// One endpoint row, routes.ts item() over an EndpointEntry: the display
+/// is "METHOD path", the navigation target the declaration site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointRow {
+    /// `GET`, `POST`, …; `*` means any method.
+    pub method: String,
+    /// Path with `{var}` kept as the framework writes it.
+    pub path: String,
+    /// Handler or controller, the row's secondary column.
+    pub target: String,
+    pub file: PathBuf,
+    pub rel_path: String,
+    /// 0-based line / UTF-16 column of the declaration, IPC convention.
+    pub line: u32,
+    pub col: u32,
+    /// matchRoutes' rank, sorting before the stable tiebreaks.
+    pub score: u32,
+}
+
+impl EndpointRow {
+    /// routes.ts item: `${r.method} ${r.url}` is the name.
+    pub fn display(&self) -> String {
+        format!("{} {}", self.method, self.path)
+    }
+}
+
+const HTTP_METHODS: [&str; 8] = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE"];
+
+fn strip_slashes(s: &str) -> &str {
+    s.trim_matches('/')
+}
+
+/// matchRoutes (routes.ts:34-90) over the endpoints model's entries: a
+/// request path (`/deeplink/menu/search`, with or without the servlet
+/// context path), an optional `POST ` prefix, or the controller / handler
+/// name. Scores: exact path 1000, path suffix 900, substring 700,
+/// qualified-name 600, path-name 500, then a controller-name hit 300 (the
+/// reference's methodName/fuzzy tiers collapsed onto the fields the shell
+/// model carries). Sorted score desc, then rel path, then
+/// line, capped at `limit` with the has-more flag. Plain data,
+/// unit-testable.
+pub fn match_endpoint_rows(
+    entries: &[crate::endpoints::EndpointEntry],
+    root: &std::path::Path,
+    query: &str,
+    limit: usize,
+) -> (Vec<EndpointRow>, bool) {
+    let text = query.trim();
+    if text.is_empty() || entries.is_empty() {
+        return (Vec::new(), false);
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let head = words[0].to_ascii_uppercase();
+    let method = HTTP_METHODS.iter().find(|m| **m == head).map(|m| m.to_string());
+    let rest = if method.is_some() { words[1..].join(" ") } else { text.to_owned() };
+    let want_path = strip_slashes(&rest).to_lowercase();
+    let want_name = rest.to_lowercase();
+    let mut hits: Vec<EndpointRow> = Vec::new();
+    for entry in entries {
+        if let Some(method) = &method
+            && entry.method != "*"
+            && entry.method != *method
+        {
+            continue;
+        }
+        let target = strip_slashes(&entry.url).to_lowercase();
+        let qualified = entry.handler.clone().unwrap_or_else(|| entry.controller.clone()).to_lowercase();
+        let mut score = 0u32;
+        if !want_path.is_empty() {
+            if target == want_path {
+                score = 1000;
+            } else if want_path.contains('/')
+                && (target.ends_with(&format!("/{want_path}")) || want_path.ends_with(&format!("/{target}")))
+            {
+                score = 900;
+            } else if want_path.len() >= 3
+                && target.len() >= 3
+                && (target.contains(&want_path) || want_path.contains(&target))
+            {
+                score = 700;
+            }
+        }
+        if score == 0 && !want_name.is_empty() {
+            if qualified == want_name || qualified.contains(&want_name) {
+                score = 600;
+            } else if want_name.len() >= 3 && target.contains(&want_name) {
+                score = 500;
+            } else if entry.controller.to_lowercase().contains(&want_name) {
+                score = 300;
+            }
+        }
+        if score > 0 {
+            hits.push(EndpointRow {
+                method: entry.method.clone(),
+                path: entry.url.clone(),
+                target: entry.handler.clone().unwrap_or_else(|| entry.controller.clone()),
+                file: PathBuf::from(&entry.path),
+                rel_path: PathBuf::from(&entry.path)
+                    .strip_prefix(root)
+                    .map(|r| r.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| entry.path.clone()),
+                line: entry.line,
+                col: entry.col,
+                score,
+            });
+        }
+    }
+    hits.sort_by(|a, b| {
+        b.score.cmp(&a.score).then_with(|| a.rel_path.cmp(&b.rel_path)).then_with(|| a.line.cmp(&b.line))
+    });
+    let has_more = hits.len() > limit;
+    hits.truncate(limit);
+    (hits, has_more)
+}
+
 /// The flat list below the input: group headers and rows in between, the
 /// reference's sections rendered one after another.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -434,6 +561,7 @@ pub enum FlatRow {
     Symbol(SymbolRow),
     Content(SearchRow),
     Action(ActionRow),
+    Endpoint(EndpointRow),
 }
 
 impl FlatRow {
@@ -450,6 +578,7 @@ impl FlatRow {
             FlatRow::Symbol(_) => Some(SeCategory::Symbols),
             FlatRow::Action(_) => Some(SeCategory::Actions),
             FlatRow::Content(_) => Some(SeCategory::Content),
+            FlatRow::Endpoint(_) => Some(SeCategory::Endpoints),
         }
     }
 
@@ -467,6 +596,7 @@ impl FlatRow {
             FlatRow::File(row) => Some((&row.path, 0, 0)),
             FlatRow::Symbol(row) => Some((&row.path, row.line, row.col)),
             FlatRow::Content(row) => Some((&row.path, row.line, row.col)),
+            FlatRow::Endpoint(row) => Some((&row.file, row.line, row.col)),
             FlatRow::Header(_) | FlatRow::Action(_) => None,
         }
     }
@@ -474,25 +604,28 @@ impl FlatRow {
 
 /// The tabs over the groups the backend can fill plus the shell-owned
 /// ones, SearchEverywhere.tsx's TABS (model.ts:34-42) in the reference's
-/// order: All, Classes, Files, Symbols, Endpoints, Actions, Text minus
-/// Endpoints (no routes feed in the shell yet; W6-2's endpoints tool
-/// window owns that data, the tab lands with it).
+/// order: All, Classes, Files, Symbols, Endpoints, Actions, Text. The
+/// endpoints group feeds on the endpoints model W6-2 landed
+/// (endpoints/model.rs scan_endpoints over the route-source scans),
+/// startEndpoints' routes deps (controller.ts:403).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeCategory {
     All,
     Classes,
     Files,
     Symbols,
+    Endpoints,
     Actions,
     Content,
 }
 
 impl SeCategory {
-    pub const TABS: [SeCategory; 6] = [
+    pub const TABS: [SeCategory; 7] = [
         SeCategory::All,
         SeCategory::Classes,
         SeCategory::Files,
         SeCategory::Symbols,
+        SeCategory::Endpoints,
         SeCategory::Actions,
         SeCategory::Content,
     ];
@@ -503,6 +636,8 @@ impl SeCategory {
             SeCategory::Classes => "Classes",
             SeCategory::Files => "Files",
             SeCategory::Symbols => "Symbols",
+            // model.ts:39 keeps the reference's word for the tab.
+            SeCategory::Endpoints => "Endpoints",
             // IDEA's Actions tab keeps the reference's word (model.ts:39).
             SeCategory::Actions => "Actions",
             SeCategory::Content => "Text",
@@ -514,7 +649,8 @@ impl SeCategory {
             SeCategory::All => SeCategory::Classes,
             SeCategory::Classes => SeCategory::Files,
             SeCategory::Files => SeCategory::Symbols,
-            SeCategory::Symbols => SeCategory::Actions,
+            SeCategory::Symbols => SeCategory::Endpoints,
+            SeCategory::Endpoints => SeCategory::Actions,
             SeCategory::Actions => SeCategory::Content,
             SeCategory::Content => SeCategory::All,
         }
@@ -526,7 +662,8 @@ impl SeCategory {
             SeCategory::Classes => SeCategory::All,
             SeCategory::Files => SeCategory::Classes,
             SeCategory::Symbols => SeCategory::Files,
-            SeCategory::Actions => SeCategory::Symbols,
+            SeCategory::Endpoints => SeCategory::Symbols,
+            SeCategory::Actions => SeCategory::Endpoints,
             SeCategory::Content => SeCategory::Actions,
         }
     }
@@ -609,6 +746,8 @@ enum NavOutcome {
 /// header (model.ts SECTION_TITLES.actions). Plain data, unit-testable.
 pub struct SeQueryContext<'a> {
     pub actions: &'a [ActionRow],
+    pub endpoints: &'a [EndpointRow],
+    pub endpoints_has_more: bool,
     pub category: SeCategory,
     pub scope: SeScope,
     pub include_non_project: bool,
@@ -622,8 +761,8 @@ pub fn build_flat_rows(
     notes: &mut Vec<(&'static str, Vec<(&'static str, String)>)>,
 ) -> Vec<FlatRow> {
     let mut out = Vec::new();
-    let (actions, category, scope, include_non_project) =
-        (ctx.actions, ctx.category, ctx.scope, ctx.include_non_project);
+    let (actions, endpoints, endpoints_has_more, category, scope, include_non_project) =
+        (ctx.actions, ctx.endpoints, ctx.endpoints_has_more, ctx.category, ctx.scope, ctx.include_non_project);
     match files {
         Ok(rows) if !rows.is_empty() => {
             let kept: Vec<FileRow> = rows
@@ -660,6 +799,18 @@ pub fn build_flat_rows(
         Ok(_) => notes.push(("Symbols: no symbols", Vec::new())),
         Err(e) => notes.push(("Symbols: {message}", vec![("message", e.clone())])),
     }
+    if !endpoints.is_empty() {
+        let kept: Vec<EndpointRow> = endpoints
+            .iter()
+            .filter(|row| row_in_scope(&FlatRow::Endpoint((*row).clone()), scope, include_non_project))
+            .cloned()
+            .collect();
+        if !kept.is_empty() {
+            // SECTION_TITLES.endpoints (model.ts:61), same word as the tab.
+            out.push(FlatRow::Header("Endpoints"));
+            out.extend(kept.into_iter().map(FlatRow::Endpoint));
+        }
+    }
     if !content.is_empty() {
         let kept: Vec<SearchRow> = content
             .iter()
@@ -672,6 +823,11 @@ pub fn build_flat_rows(
             out.push(FlatRow::Header("Text"));
             out.extend(kept.into_iter().map(FlatRow::Content));
         }
+    }
+    if endpoints_has_more {
+        // No more-row in the port yet; the note keeps the state honest
+        // (controller.ts's hasMore flag).
+        notes.push(("More endpoints available", Vec::new()));
     }
     if !actions.is_empty() {
         out.push(FlatRow::Header("Actions"));
@@ -834,6 +990,7 @@ pub fn row_in_scope(row: &FlatRow, scope: SeScope, include_non_project: bool) ->
         FlatRow::File(r) => r.rel_path.clone(),
         FlatRow::Symbol(r) => r.rel_path.clone(),
         FlatRow::Content(r) => r.rel_path.clone(),
+        FlatRow::Endpoint(r) => r.rel_path.clone(),
         FlatRow::Header(_) | FlatRow::Action(_) => return true,
     };
     passes_scope(scope, &rel)
@@ -888,7 +1045,7 @@ pub fn filter_active(filters: &SeFilters, category: SeCategory) -> bool {
         SeCategory::Files => !filters.files.is_empty(),
         SeCategory::Symbols | SeCategory::Classes => !filters.symbols.is_empty(),
         SeCategory::Content => !filters.text_mask.trim().is_empty(),
-        SeCategory::All | SeCategory::Actions => false,
+        SeCategory::All | SeCategory::Actions | SeCategory::Endpoints => false,
     }
 }
 
@@ -1114,6 +1271,9 @@ impl SearchEverywhereOverlay {
             scope: SeScope::default(),
             action_rows: Vec::new(),
             action_hits: Vec::new(),
+            endpoint_entries: Vec::new(),
+            endpoint_hits: Vec::new(),
+            endpoints_running: false,
             open_in_split: false,
             recents_mode: true,
             _recents_drain: None,
@@ -1121,6 +1281,7 @@ impl SearchEverywhereOverlay {
             _files_drain: None,
             _symbols_drain: None,
             _preview_drain: None,
+            _endpoints_drain: None,
             history_pos: -1,
             history_draft: String::new(),
             focus_handle: cx.focus_handle(),
@@ -1285,6 +1446,56 @@ impl SearchEverywhereOverlay {
             );
             self.action_hits = hits.iter().map(|&i| self.action_rows[i].clone()).collect();
         }
+
+        // Endpoints, controller.ts's `endpoints` arm (startEndpoints): the
+        // entries scan runs on the host runtime; the cached model answers
+        // at once like the tool window's refresh, then matchRoutes ranks in
+        // memory per query.
+        if matches!(self.category, SeCategory::All | SeCategory::Endpoints) {
+            self.refresh_endpoints(cx);
+        }
+    }
+
+    /// startEndpoints (controller.ts:403-410): loads the endpoints model
+    /// when the cache is empty, then matches the live query. The cache
+    /// outlives the query like the reference's signatures map; a fsChanged
+    /// rescan rides the tool window's own refresh, the overlay re-reads the
+    /// model on each new open.
+    fn refresh_endpoints(&mut self, cx: &mut Context<Self>) {
+        if self.endpoint_entries.is_empty() && !self.endpoints_running {
+            let host = ipc::host(cx);
+            let root = host.project(WindowRegistry::MAIN).map(|p| p.root.clone()).unwrap_or_default();
+            let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.endpoints_running = true;
+            cx.notify();
+            let drain = cx.spawn(async move |this, cx| {
+                let result = crate::endpoints::load_endpoints(&host, &root, &name).await;
+                let _ = this.update(cx, move |this: &mut Self, cx| {
+                    this.endpoints_running = false;
+                    if let Ok(entries) = result {
+                        this.endpoint_entries = entries;
+                    }
+                    this.rematch_endpoints(cx);
+                });
+            });
+            self._endpoints_drain = Some(drain);
+        } else {
+            self.rematch_endpoints(cx);
+        }
+    }
+
+    /// matchRoutes over the cached entries for the live query, folded into
+    /// the rows through rebuild_rows.
+    fn rematch_endpoints(&mut self, cx: &mut Context<Self>) {
+        let root = ipc::host(cx).project(WindowRegistry::MAIN).map(|p| p.root.clone()).unwrap_or_default();
+        let (hits, has_more) = match_endpoint_rows(&self.endpoint_entries, &root, &self.live_query, ENDPOINT_LIMIT);
+        self.endpoint_hits = hits;
+        if has_more {
+            // No more-row in the port yet; the note keeps the state honest.
+            self.notes.push(("More endpoints available", Vec::new()));
+        }
+        self.rebuild_rows(cx);
+        cx.notify();
     }
 
     fn fold_nav(&mut self, outcome: NavOutcome, query: String, cx: &mut Context<Self>) {
@@ -1361,8 +1572,20 @@ impl SearchEverywhereOverlay {
                 SeCategory::All | SeCategory::Actions => self.action_hits.clone(),
                 _ => Vec::new(),
             };
+            let (endpoints, endpoints_has_more) = if self.endpoints_running {
+                (&[][..], false)
+            } else {
+                match self.category {
+                    SeCategory::All | SeCategory::Endpoints => {
+                        (&self.endpoint_hits[..], self.endpoint_hits.len() == ENDPOINT_LIMIT)
+                    }
+                    _ => (&[][..], false),
+                }
+            };
             let ctx = SeQueryContext {
                 actions: &actions,
+                endpoints,
+                endpoints_has_more,
                 category: self.category,
                 scope: self.scope,
                 include_non_project: self.include_non_project,
@@ -1452,6 +1675,7 @@ impl SearchEverywhereOverlay {
             FlatRow::File(row) => Some((row.path.clone(), 0)),
             FlatRow::Symbol(row) => Some((row.path.clone(), row.line)),
             FlatRow::Content(row) => Some((row.path.clone(), row.line)),
+            FlatRow::Endpoint(row) => Some((row.file.clone(), row.line)),
         }
     }
 
@@ -1602,7 +1826,7 @@ impl SearchEverywhereOverlay {
     /// for a stable menu, each with its kept state.
     fn filter_menu_entries(&self) -> Vec<(String, bool)> {
         let mut keys: Vec<String> = match self.category {
-            SeCategory::All | SeCategory::Actions => Vec::new(),
+            SeCategory::All | SeCategory::Actions | SeCategory::Endpoints => Vec::new(),
             SeCategory::Files | SeCategory::Content => self
                 .file_rows
                 .as_ref()
@@ -1662,7 +1886,7 @@ impl SearchEverywhereOverlay {
                     None => return,
                 }
             }
-            SeCategory::All | SeCategory::Actions => return,
+            SeCategory::All | SeCategory::Actions | SeCategory::Endpoints => return,
         }
         self.set_filters(filters, cx);
     }
@@ -1779,7 +2003,7 @@ impl SearchEverywhereOverlay {
 
     fn note(&self, cx: &Context<Self>) -> Option<String> {
         let tx = i18n::text_catalogs(cx);
-        if self.running.is_some() || self.nav_running > 0 {
+        if self.running.is_some() || self.nav_running > 0 || self.endpoints_running {
             return Some(tx.tx("Searching…", &[]));
         }
         if self.recents_running {
@@ -2061,7 +2285,11 @@ impl SearchEverywhereOverlay {
                 let key = format_binding("Meta+Enter");
                 Some(tx.tx("{key} to open in Find tool window", &[("key", key.as_str())]))
             }
-            SeCategory::Files | SeCategory::Symbols | SeCategory::Classes | SeCategory::Actions => None,
+            SeCategory::Files
+            | SeCategory::Symbols
+            | SeCategory::Classes
+            | SeCategory::Endpoints
+            | SeCategory::Actions => None,
         };
         div()
             .id("se-input-row")
@@ -2208,10 +2436,23 @@ impl SearchEverywhereOverlay {
                     (row.text.trim().to_owned(), typography.font_mono, theme.ink()),
                 ],
             ),
+            FlatRow::Endpoint(row) => (
+                row.file.clone(),
+                row.line,
+                vec![
+                    // routes.ts item(): `${r.method} ${r.url}` is the row's name,
+                    // the handler/controller its secondary column.
+                    (row.method.clone(), typography.font_ui, theme.ink_faint()),
+                    (row.path.clone(), typography.font_mono, theme.ink()),
+                    (row.target.clone(), typography.font_ui, theme.ink_secondary()),
+                    (row.rel_path.clone(), typography.font_ui, theme.ink_secondary()),
+                ],
+            ),
         };
         let col = match row {
             FlatRow::Symbol(row) => row.col,
             FlatRow::Content(row) => row.col,
+            FlatRow::Endpoint(row) => row.col,
             _ => 0,
         };
         let action_id = row.action_id().map(str::to_owned);
@@ -2326,7 +2567,7 @@ impl SearchEverywhereOverlay {
         };
         // Running indicator while events stream into a filled list; the
         // empty-list placeholder already carries the note.
-        if (self.running.is_some() || self.nav_running > 0) && !self.rows.is_empty() {
+        if (self.running.is_some() || self.nav_running > 0 || self.endpoints_running) && !self.rows.is_empty() {
             body = div()
                 .id("se-body")
                 .flex_1()
@@ -2721,11 +2962,12 @@ impl Render for SearchEverywhereOverlay {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActionRow, DoubleShift, FileRow, FlatRow, PANEL_MIN_HEIGHT, PANEL_MIN_WIDTH, SeBand, SeCategory, SeFilters,
-        SeQueryContext, SeResizeDrag, SeScope, SearchRow, SymbolRow, build_flat_rows, build_recents_rows, collect_rows,
-        filter_active, filter_rows, fold_events, fold_file_matches, fold_recent_files, fold_symbol_matches, group_jump,
-        kind_label, match_rows_by_title, page_move, passes_file_filter, passes_scope, passes_symbol_filter,
-        preview_lines, row_in_scope, search_query, search_query_with_flags, search_query_with_masks, text_masks,
+        ActionRow, DoubleShift, EndpointRow, FileRow, FlatRow, PANEL_MIN_HEIGHT, PANEL_MIN_WIDTH, SeBand, SeCategory,
+        SeFilters, SeQueryContext, SeResizeDrag, SeScope, SearchRow, SymbolRow, build_flat_rows, build_recents_rows,
+        collect_rows, filter_active, filter_rows, fold_events, fold_file_matches, fold_recent_files,
+        fold_symbol_matches, group_jump, kind_label, match_endpoint_rows, match_rows_by_title, page_move,
+        passes_file_filter, passes_scope, passes_symbol_filter, preview_lines, row_in_scope, search_query,
+        search_query_with_flags, search_query_with_masks, text_masks,
     };
     use crate::find::SearchOutcome;
     use crate::find::SearchResults;
@@ -2895,6 +3137,8 @@ mod tests {
         let mut notes = Vec::new();
         let ctx = SeQueryContext {
             actions: &[],
+            endpoints: &[],
+            endpoints_has_more: false,
             category: SeCategory::All,
             scope: SeScope::ProjectFiles,
             include_non_project: false,
@@ -2920,6 +3164,8 @@ mod tests {
         let mut notes = Vec::new();
         let ctx = SeQueryContext {
             actions: &[],
+            endpoints: &[],
+            endpoints_has_more: false,
             category: SeCategory::All,
             scope: SeScope::ProjectFiles,
             include_non_project: false,
@@ -2934,6 +3180,8 @@ mod tests {
         let mut notes = Vec::new();
         let ctx = SeQueryContext {
             actions: &[],
+            endpoints: &[],
+            endpoints_has_more: false,
             category: SeCategory::All,
             scope: SeScope::ProjectFiles,
             include_non_project: false,
@@ -3195,13 +3443,14 @@ mod tests {
     }
 
     #[test]
-    fn category_tabs_match_the_reference_list_minus_endpoints() {
-        // model.ts:34-42 TABS minus Endpoints: no routes feed exists in the
-        // shell yet (W6-2's endpoints tool window owns that data), an
-        // always-empty tab would be a lie. The text tab keeps the reference's
-        // word (model.ts:39).
+    fn category_tabs_match_the_reference_list() {
+        // model.ts:34-42 TABS: All, Classes, Files, Symbols, Endpoints,
+        // Actions, Text; the endpoints feed is the model W6-2 landed
+        // (endpoints/model.rs scan_endpoints), startEndpoints' routes deps
+        // (controller.ts:403). The text tab keeps the reference's word
+        // (model.ts:39).
         let labels: Vec<&str> = SeCategory::TABS.iter().map(|c| c.label()).collect();
-        assert_eq!(labels, vec!["All", "Classes", "Files", "Symbols", "Actions", "Text"]);
+        assert_eq!(labels, vec!["All", "Classes", "Files", "Symbols", "Endpoints", "Actions", "Text"]);
     }
 
     #[test]
@@ -3221,6 +3470,8 @@ mod tests {
         let mut notes = Vec::new();
         let ctx = SeQueryContext {
             actions: &[],
+            endpoints: &[],
+            endpoints_has_more: false,
             category: SeCategory::Classes,
             scope: SeScope::ProjectFiles,
             include_non_project: false,
@@ -3232,6 +3483,8 @@ mod tests {
         let mut notes = Vec::new();
         let ctx = SeQueryContext {
             actions: &[],
+            endpoints: &[],
+            endpoints_has_more: false,
             category: SeCategory::All,
             scope: SeScope::ProjectFiles,
             include_non_project: false,
@@ -3243,6 +3496,8 @@ mod tests {
         let mut notes = Vec::new();
         let ctx = SeQueryContext {
             actions: &[],
+            endpoints: &[],
+            endpoints_has_more: false,
             category: SeCategory::Symbols,
             scope: SeScope::ProjectFiles,
             include_non_project: false,
@@ -3285,6 +3540,8 @@ mod tests {
         let mut notes = Vec::new();
         let ctx = SeQueryContext {
             actions: &actions,
+            endpoints: &[],
+            endpoints_has_more: false,
             category: SeCategory::All,
             scope: SeScope::ProjectFiles,
             include_non_project: false,
@@ -3297,6 +3554,91 @@ mod tests {
         let filtered = filter_rows(&rows, SeCategory::Actions);
         assert_eq!(filtered.len(), 2);
         assert!(filter_rows(&rows, SeCategory::Files).is_empty(), "other tabs drop the group");
+    }
+
+    fn endpoint_row(method: &str, url: &str, file: &str, line: u32) -> crate::endpoints::EndpointEntry {
+        crate::endpoints::EndpointEntry {
+            method: method.into(),
+            framework: "Spring".into(),
+            handler: Some("PhotosController.show".into()),
+            url: url.into(),
+            controller: "PhotosController".into(),
+            path: file.into(),
+            line,
+            col: 0,
+            module: "proj".into(),
+        }
+    }
+
+    #[test]
+    fn endpoint_matching_scores_paths_names_and_method_prefix() {
+        let root = std::path::Path::new("/p");
+        let entries = vec![
+            endpoint_row("GET", "/menu/search", "/p/src/a.rs", 3),
+            endpoint_row("POST", "/menu/items", "/p/src/b.rs", 8),
+            endpoint_row("GET", "/users/{id}", "/p/src/c.rs", 12),
+        ];
+        // Exact path ranks first (routes.ts score 1000).
+        let (rows, more) = match_endpoint_rows(&entries, root, "/menu/search", 10);
+        assert!(!more);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, "/menu/search");
+        assert_eq!(rows[0].score, 1000);
+        assert_eq!(rows[0].rel_path, "src/a.rs", "rel path comes from the root strip");
+        assert_eq!(rows[0].display(), "GET /menu/search");
+        // A method prefix narrows by verb (matchRoutes' head word).
+        let (rows, _) = match_endpoint_rows(&entries, root, "POST /menu", 10);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].method, "POST");
+        // Handler/controller names match too (score 600).
+        let (rows, _) = match_endpoint_rows(&entries, root, "photos", 10);
+        assert!(rows.iter().any(|r| r.score == 600));
+        // Empty query and no entries contribute nothing.
+        assert!(match_endpoint_rows(&entries, root, "  ", 10).0.is_empty());
+        assert!(match_endpoint_rows(&[], root, "menu", 10).0.is_empty());
+        // Overflow flags has-more and truncates.
+        let (rows, more) = match_endpoint_rows(&entries, root, "menu", 1);
+        assert!(more);
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn endpoints_group_lands_under_its_header_and_filters_by_tab() {
+        let endpoints = vec![EndpointRow {
+            method: "GET".into(),
+            path: "/menu/search".into(),
+            target: "PhotosController.show".into(),
+            file: PathBuf::from("/p/src/a.rs"),
+            rel_path: "src/a.rs".into(),
+            line: 3,
+            col: 0,
+            score: 1000,
+        }];
+        let mut notes = Vec::new();
+        let ctx = SeQueryContext {
+            actions: &[],
+            endpoints: &endpoints,
+            endpoints_has_more: false,
+            category: SeCategory::All,
+            scope: SeScope::ProjectFiles,
+            include_non_project: false,
+        };
+        let rows = build_flat_rows(&Ok(Vec::new()), &Ok(Vec::new()), &[], &ctx, &mut notes);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], FlatRow::Header("Endpoints"));
+        assert!(matches!(&rows[1], FlatRow::Endpoint(r) if r.path == "/menu/search"));
+        // The Endpoints tab keeps the group, others drop it.
+        assert_eq!(filter_rows(&rows, SeCategory::Endpoints).len(), 2);
+        assert!(filter_rows(&rows, SeCategory::Files).is_empty());
+        // Enter opens the declaration site: open_target carries the file and
+        // the entry's line/col (UTF-16 convention).
+        assert_eq!(rows[1].open_target(), Some((std::path::Path::new("/p/src/a.rs"), 3, 0)));
+        // Has-more rides the note, no fake row; the empty Files and
+        // Symbols groups report their own state alongside it.
+        let mut notes = Vec::new();
+        let ctx = SeQueryContext { endpoints_has_more: true, ..ctx };
+        build_flat_rows(&Ok(Vec::new()), &Ok(Vec::new()), &[], &ctx, &mut notes);
+        assert!(notes.contains(&("More endpoints available", vec![].clone())));
     }
 
     #[test]
@@ -3355,10 +3697,15 @@ mod tests {
             SeCategory::Files => SeCategory::Symbols,
             SeCategory::Symbols => SeCategory::Content,
             SeCategory::Content => SeCategory::All,
-            SeCategory::Classes | SeCategory::Actions => SeCategory::All,
+            SeCategory::Classes | SeCategory::Actions | SeCategory::Endpoints => SeCategory::All,
         };
         assert_eq!(next(SeCategory::All), SeCategory::Files);
         assert_eq!(next(SeCategory::Content), SeCategory::All, "wraps back to All");
+        // TABS is the reference order; Endpoints sits between Symbols and
+        // Actions, and the ring still wraps back to All.
+        let at = SeCategory::TABS.iter().position(|c| *c == SeCategory::Endpoints).unwrap();
+        assert_eq!(SeCategory::TABS[at - 1], SeCategory::Symbols);
+        assert_eq!(SeCategory::TABS[at + 1], SeCategory::Actions);
     }
 
     #[test]

@@ -14,6 +14,7 @@ use gpui_kit::{
     ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, MouseButton, MouseDownEvent,
     ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use ide_core::OutlineItem;
 use ide_core::SymbolKind;
 use ide_gpui::platform::i18n;
 use ide_index::SymbolFilter;
@@ -41,7 +42,20 @@ pub struct PickerRow {
 /// file structure) or a live query over the index (goto class/symbol).
 pub enum PickerSource {
     Rows(Vec<PickerRow>),
-    Query { filter: SymbolFilter },
+    Query {
+        filter: SymbolFilter,
+    },
+    /// File Structure: the outline tree with the view-filter toggles
+    /// (FileStructurePopup.tsx). Rows regenerate from the outline whenever
+    /// the query or a checkbox moves.
+    Structure {
+        items: Vec<OutlineItem>,
+        path: PathBuf,
+        fields: bool,
+        non_public: bool,
+        inherited: bool,
+        narrow_down: bool,
+    },
 }
 
 /// What the shell learns: a pick (open at the location) or the close.
@@ -59,6 +73,10 @@ pub struct NavPickerOverlay {
     source: PickerSource,
     /// Filtered rows for the current query.
     rows: Vec<PickerRow>,
+    /// File Structure only: match flags per shown row (filterOutline's
+    /// matches map) and whether the list is narrowed.
+    structure_matched: Vec<bool>,
+    structure_narrowed: bool,
     query_input: Entity<InputState>,
     selected: usize,
     focus_handle: FocusHandle,
@@ -99,6 +117,8 @@ impl NavPickerOverlay {
             title,
             source,
             rows: Vec::new(),
+            structure_matched: Vec::new(),
+            structure_narrowed: false,
             query_input,
             selected: 0,
             focus_handle: cx.focus_handle(),
@@ -122,14 +142,59 @@ impl NavPickerOverlay {
         match &self.source {
             PickerSource::Rows(rows) => self.rows = filter_rows(rows, &self.query(cx)),
             PickerSource::Query { .. } => self.spawn_query(cx),
+            PickerSource::Structure { .. } => self.refresh_structure(cx),
         }
+    }
+
+    /// The outline through applyViewFilter (StructureView.tsx:361), then
+    /// speed search: without narrowDown every row stays and matches carry
+    /// on; with it only matches and their ancestors survive
+    /// (filterOutline's walk, outline.ts:159).
+    fn refresh_structure(&mut self, cx: &mut Context<Self>) {
+        let PickerSource::Structure { items, path, fields, non_public, narrow_down, .. } = &self.source else {
+            return;
+        };
+        let mut filtered = Vec::new();
+        crate::structure::apply_view_filter(items, *fields, *non_public, &mut filtered);
+        let query = self.query(cx);
+        let trimmed = query.trim();
+        self.structure_narrowed = *narrow_down && !trimmed.is_empty();
+        self.structure_matched.clear();
+        self.rows = Vec::new();
+        if self.structure_narrowed {
+            narrow_outline(&filtered, path, &trimmed.to_lowercase(), &mut self.rows, &mut self.structure_matched);
+        } else {
+            flatten_nodes(&filtered, path, &mut self.rows);
+            if !trimmed.is_empty() {
+                let q = trimmed.to_lowercase();
+                self.structure_matched = self.rows.iter().map(|r| r.name.to_lowercase().contains(&q)).collect();
+            }
+        }
+        self.selected = 0;
+        cx.notify();
+    }
+
+    /// The popup toolbar's checkboxes (FileStructurePopup's popupOptions
+    /// group); a click keeps the row list in step with the new state.
+    fn toggle_structure(&mut self, key: &'static str, _window: &mut Window, cx: &mut Context<Self>) {
+        let PickerSource::Structure { fields, non_public, inherited, narrow_down, .. } = &mut self.source else {
+            return;
+        };
+        match key {
+            "structure.showFields" => *fields = !*fields,
+            "structure.showNonPublic" => *non_public = !*non_public,
+            "structure.showInherited" => *inherited = !*inherited,
+            "structure.narrowDown" => *narrow_down = !*narrow_down,
+            _ => {}
+        }
+        self.refresh_structure(cx);
     }
 
     fn spawn_query(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
         let filter = match &self.source {
             PickerSource::Query { filter } => *filter,
-            PickerSource::Rows(_) => return,
+            PickerSource::Rows(_) | PickerSource::Structure { .. } => return,
         };
         let spawn = crate::search_everywhere::spawn_find_symbols_filtered(cx, query.clone(), filter);
         let live = query.clone();
@@ -178,6 +243,13 @@ impl NavPickerOverlay {
         match event.keystroke.key.as_ref() {
             "escape" => {
                 cx.stop_propagation();
+                // The first Esc clears the filter, the next closes
+                // (FileStructureDialog onKeyDown, StructureView.tsx:450).
+                if matches!(self.source, PickerSource::Structure { .. }) && !self.query(cx).trim().is_empty() {
+                    let input = self.query_input.clone();
+                    input.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+                    return;
+                }
                 cx.emit(PickerEvent::Closed);
             }
             "enter" => {
@@ -200,6 +272,46 @@ impl NavPickerOverlay {
             }
             _ => {}
         }
+    }
+
+    /// One popup checkbox, the branch form's CheckBox shape
+    /// (vcs/branches.rs:2094): a real tab stop with a check glyph.
+    fn structure_checkbox(
+        &self,
+        id: &'static str,
+        label: String,
+        checked: bool,
+        key: &'static str,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        div()
+            .id(id)
+            .role(Role::CheckBox)
+            .tab_index(0)
+            .aria_label(label.clone())
+            .flex()
+            .items_center()
+            .gap(px(spacing.half))
+            .when(checked, |s| {
+                s.child(
+                    Label::new("✓")
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.accent()),
+                )
+            })
+            .child(
+                Label::new(label)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_secondary()),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.toggle_structure(key, window, cx);
+            }))
     }
 
     fn row(&self, idx: usize, cx: &Context<Self>) -> AnyElement {
@@ -239,6 +351,54 @@ impl NavPickerOverlay {
                 ),
             )
             .into_any_element()
+    }
+}
+
+/// filterOutline's walk with narrow (outline.ts:159): a node survives when
+/// it or any descendant matches; rows and their match flags come out in
+/// tree order. Plain data, unit-testable.
+fn narrow_outline(
+    items: &[OutlineItem],
+    path: &std::path::Path,
+    q: &str,
+    rows: &mut Vec<PickerRow>,
+    matched: &mut Vec<bool>,
+) -> bool {
+    let mut any = false;
+    for item in items {
+        let hit = item.name.to_lowercase().contains(q);
+        let before = rows.len();
+        let child_any = narrow_outline(&item.children, path, q, rows, matched);
+        if hit || child_any {
+            rows.insert(
+                before,
+                PickerRow {
+                    name: item.name.clone(),
+                    detail: crate::search_everywhere::kind_label(item.kind).to_string(),
+                    path: path.to_path_buf(),
+                    line: item.selection_range.start.line,
+                    col: item.selection_range.start.col,
+                },
+            );
+            matched.insert(before, hit);
+            any = true;
+        }
+    }
+    any
+}
+
+/// flatten_outline's PickerRow shape (structure/mod.rs:214): depth-first,
+/// kind label as the row detail. Plain data, unit-testable.
+fn flatten_nodes(items: &[OutlineItem], path: &std::path::Path, out: &mut Vec<PickerRow>) {
+    for item in items {
+        out.push(PickerRow {
+            name: item.name.clone(),
+            detail: crate::search_everywhere::kind_label(item.kind).to_string(),
+            path: path.to_path_buf(),
+            line: item.selection_range.start.line,
+            col: item.selection_range.start.col,
+        });
+        flatten_nodes(&item.children, path, out);
     }
 }
 
@@ -298,14 +458,94 @@ impl Render for NavPickerOverlay {
                                         .text_color(theme.ink()),
                                 ),
                         )
+                        .when(matches!(self.source, PickerSource::Structure { .. }), |panel| {
+                            // FileStructureDialog's popupToolbar: the checkbox
+                            // group, then the View Options menu
+                            // (StructureView.tsx:520-560). A click re-derives the
+                            // rows from the toggled state.
+                            let PickerSource::Structure { fields, non_public, inherited, narrow_down, .. } =
+                                &self.source
+                            else {
+                                unreachable!()
+                            };
+                            let (show_fields, show_non_public, show_inherited) = (fields, non_public, inherited);
+                            panel.child(
+                                div()
+                                    .id("nav-picker-structure-toolbar")
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_between()
+                                    .px(px(spacing.two))
+                                    .h(px(30.0))
+                                    .border_b_1()
+                                    .border_color(theme.hairline())
+                                    .child(
+                                        div()
+                                            .id("nav-picker-structure-options")
+                                            .role(Role::Group)
+                                            .aria_label(tx.tx("Structure actions", &[]))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(spacing.three))
+                                            .child(self.structure_checkbox(
+                                                "nav-picker-show-fields",
+                                                tx.tx("Show fields", &[]),
+                                                *show_fields,
+                                                "structure.showFields",
+                                                cx,
+                                            ))
+                                            .child(self.structure_checkbox(
+                                                "nav-picker-show-non-public",
+                                                tx.tx("Show non-public", &[]),
+                                                *show_non_public,
+                                                "structure.showNonPublic",
+                                                cx,
+                                            ))
+                                            .child(self.structure_checkbox(
+                                                "nav-picker-show-inherited",
+                                                tx.tx("Show inherited members", &[]),
+                                                *show_inherited,
+                                                "structure.showInherited",
+                                                cx,
+                                            )),
+                                    )
+                                    .child(self.structure_checkbox(
+                                        "nav-picker-narrow-down",
+                                        tx.tx("Narrow down on typing", &[]),
+                                        *narrow_down,
+                                        "structure.narrowDown",
+                                        cx,
+                                    )),
+                            )
+                        })
                         .child(
                             div()
                                 .id("nav-picker-query")
+                                .flex()
                                 .flex_none()
+                                .items_center()
                                 .p(px(spacing.one_half))
                                 .border_b_1()
                                 .border_color(theme.hairline())
-                                .child(input),
+                                .child(input)
+                                // Highlight mode keeps every row; the status
+                                // flags a query with no hit
+                                // (filterStatus, StructureView.tsx:577).
+                                .when(
+                                    matches!(self.source, PickerSource::Structure { .. })
+                                        && !self.structure_narrowed
+                                        && !self.structure_matched.is_empty()
+                                        && !self.structure_matched.iter().any(|m| *m),
+                                    |row| {
+                                        row.child(
+                                            Label::new(tx.tx("No matches", &[]))
+                                                .font_family(typography.font_ui)
+                                                .text_size(px(typography.fs_small))
+                                                .text_color(theme.ink_faint()),
+                                        )
+                                    },
+                                ),
                         )
                         .child(
                             div()
@@ -368,5 +608,82 @@ mod tests {
         assert!(!is_type_kind(SymbolKind::Function));
         assert!(!is_type_kind(SymbolKind::Method));
         assert!(!is_type_kind(SymbolKind::Field));
+    }
+
+    use ide_core::{Pos, Range};
+
+    fn outline(name: &str, kind: SymbolKind, line: u32, children: Vec<OutlineItem>) -> OutlineItem {
+        OutlineItem {
+            name: name.to_owned(),
+            detail: None,
+            kind,
+            range: Range::new(Pos::new(line, 0), Pos::new(line + 10, 0)),
+            selection_range: Range::new(Pos::new(line, 0), Pos::new(line, name.len() as u32)),
+            children,
+            visibility: None,
+            implements: None,
+            self_type: None,
+        }
+    }
+
+    #[test]
+    fn structure_filter_and_narrow_match_filteroutline() {
+        let items = vec![
+            outline(
+                "Shell",
+                SymbolKind::Struct,
+                0,
+                vec![
+                    outline("open_menu", SymbolKind::Method, 2, vec![]),
+                    outline("size", SymbolKind::Field, 8, vec![]),
+                ],
+            ),
+            outline("main", SymbolKind::Function, 20, vec![]),
+        ];
+        let path = PathBuf::from("/p/shell.rs");
+
+        // No query: the whole tree, depth-first.
+        let mut rows = Vec::new();
+        flatten_nodes(&items, &path, &mut rows);
+        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Shell", "open_menu", "size", "main"]);
+        assert!(rows.iter().all(|r| r.path == path && r.detail == "method" || r.name != "open_menu"));
+
+        // narrowDown: matches keep their ancestors, in tree order
+        // (filterOutline's walk, outline.ts:159).
+        let mut rows = Vec::new();
+        let mut matched = Vec::new();
+        assert!(narrow_outline(&items, &path, "open", &mut rows, &mut matched));
+        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Shell", "open_menu"]);
+        assert_eq!(matched, [false, true]);
+
+        // A parent hit keeps its children.
+        let mut rows = Vec::new();
+        let mut matched = Vec::new();
+        assert!(narrow_outline(&items, &path, "sh", &mut rows, &mut matched));
+        assert_eq!(rows[0].name, "Shell");
+        assert!(matched[0]);
+
+        // No hit at all: nothing kept, no match flags.
+        let mut rows = Vec::new();
+        let mut matched = Vec::new();
+        assert!(!narrow_outline(&items, &path, "zzz", &mut rows, &mut matched));
+        assert!(rows.is_empty());
+        assert!(matched.is_empty());
+    }
+
+    #[test]
+    fn structure_checkboxes_drive_the_view_filter() {
+        let items = vec![outline(
+            "Shell",
+            SymbolKind::Struct,
+            0,
+            vec![outline("size", SymbolKind::Field, 2, vec![]), outline("hidden", SymbolKind::Method, 8, vec![])],
+        )];
+        let mut filtered = Vec::new();
+        // Show fields off: applyViewFilter drops the field (outline.ts:121).
+        crate::structure::apply_view_filter(&items, false, true, &mut filtered);
+        let mut rows = Vec::new();
+        flatten_nodes(&filtered, &PathBuf::from("/p/a.rs"), &mut rows);
+        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Shell", "hidden"]);
     }
 }

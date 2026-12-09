@@ -151,9 +151,8 @@ pub fn sort_outline(items: &mut [OutlineItem], alphabetical: bool, by_visibility
     }
 }
 
-/// The view options, StructureOptions (store.ts:238-253) minus the popup-only
-/// narrowDown and the autoscroll pair (the shell's caret selection and
-/// GotoSymbol already cover them).
+/// The view options, StructureOptions (store.ts:238-253); narrowDown is
+/// the File Structure popup's own toggle (store.ts:244/258, default on).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StructureOptions {
     pub alphabetical: bool,
@@ -161,13 +160,14 @@ pub struct StructureOptions {
     pub show_fields: bool,
     pub show_non_public: bool,
     pub show_inherited: bool,
+    pub narrow_down: bool,
 }
 
 impl StructureOptions {
     /// The reference's defaults (store.ts:255-262): everything shown, source
-    /// order, no inherited members.
+    /// order, no inherited members, speed search narrows.
     pub fn default_on() -> Self {
-        Self { show_fields: true, show_non_public: true, ..Default::default() }
+        Self { show_fields: true, show_non_public: true, narrow_down: true, ..Default::default() }
     }
 
     /// The View Options button's pressed state, `narrowed` (StructureView.tsx:266).
