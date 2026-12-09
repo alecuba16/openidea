@@ -7901,7 +7901,6 @@
   "Unlink Gradle Project": "Unlink Gradle Project",
   "Reload Gradle Project": "Reload Gradle Project",
   "Execute Gradle Task…": "Execute Gradle Task…",
-  "Run Gradle Task": "Run Gradle Task",
   "Open build.gradle": "Open build.gradle",
   "Open build.gradle.kts": "Open build.gradle.kts"
 }

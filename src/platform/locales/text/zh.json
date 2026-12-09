@@ -13389,17 +13389,6 @@
   "Name cannot contain '/'": "名称不能包含“/”",
   "Syncing Maven projects": "正在同步 Maven 项目",
   "Syncing Gradle projects": "正在同步 Gradle 项目",
-  "Gradle projects": "Gradle 项目",
-  "No Gradle projects": "没有 Gradle 项目",
-  "Gradle actions": "Gradle 操作",
-  "Load Gradle Changes": "加载 Gradle 更改",
-  "Reload All Gradle Projects": "重新加载所有 Gradle 项目",
-  "Stop Reloading Gradle Projects": "停止重新加载 Gradle 项目",
-  "Link Gradle Projects": "关联 Gradle 项目",
-  "Unlink Gradle Project": "取消关联 Gradle 项目",
-  "Reload Gradle Project": "重新加载 Gradle 项目",
-  "Execute Gradle Task…": "执行 Gradle 任务…",
-  "Run Gradle Task": "运行 Gradle 任务",
   "Open build.gradle": "打开 build.gradle",
   "Open build.gradle.kts": "打开 build.gradle.kts"
 }
