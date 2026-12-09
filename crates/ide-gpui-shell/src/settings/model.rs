@@ -36,6 +36,20 @@ pub enum PageId {
     AgentRegistry,
     /// Agents › Plugins (PluginsPage).
     AgentPlugins,
+    /// Settings › Version Control › Git (vcs.tsx:1096).
+    Git,
+    /// Settings › Version Control › Commit (vcs.tsx:910).
+    VcsCommit,
+    /// Settings › Version Control › Confirmation (vcs.tsx:987).
+    VcsConfirmation,
+    /// Settings › Version Control › Changelists (vcs.tsx:893).
+    VcsChangelists,
+    /// Settings › Version Control › Subversion (vcs.tsx:1065).
+    VcsSvn,
+    /// Settings › Appearance & Behavior › File Colors (scopes.ts:10).
+    FileColors,
+    /// Settings › Appearance & Behavior › Scopes (scopes.ts:26).
+    ScopesPage,
 }
 
 impl PageId {
@@ -59,6 +73,13 @@ impl PageId {
             Self::AgentsAutomations => "Automations",
             Self::AgentRegistry => "Agent Registry",
             Self::AgentPlugins => "Agent Plugins",
+            Self::Git => "Git",
+            Self::VcsCommit => "Commit",
+            Self::VcsConfirmation => "Confirmation",
+            Self::VcsChangelists => "Changelists",
+            Self::VcsSvn => "Subversion",
+            Self::FileColors => "File Colors",
+            Self::ScopesPage => "Scopes",
         }
     }
 
@@ -74,6 +95,8 @@ impl PageId {
                 | Self::AgentsAutomations
                 | Self::AgentRegistry
                 | Self::AgentPlugins
+                | Self::FileColors
+                | Self::ScopesPage
         )
     }
 }
@@ -100,14 +123,61 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::AgentsAutomations, "Automations"),
         (PageId::AgentRegistry, "Agent Registry"),
         (PageId::AgentPlugins, "Agent Plugins"),
+        (PageId::FileColors, "File Colors"),
+        (PageId::ScopesPage, "Scopes"),
+        (PageId::Git, "Git"),
+        (PageId::VcsCommit, "Commit"),
+        (PageId::VcsConfirmation, "Confirmation"),
+        (PageId::VcsChangelists, "Changelists"),
+        (PageId::VcsSvn, "Subversion"),
     ]
 }
 
-/// Filters the page list by a search query, case-insensitive, prefix-free
-/// (substring on the title). Empty query keeps the whole list.
+/// Filters the page list by a search query, case-insensitive, substring on
+/// the title or any of the page's option labels (spec.ts:77 specLabels:
+/// the same match filterPageTree runs, so a query like "tab size" finds a
+/// page whose title never says it). Empty query keeps the whole list.
 pub fn search_pages(query: &str) -> Vec<(PageId, &'static str)> {
     let q = query.trim().to_ascii_lowercase();
-    page_list().into_iter().filter(|(_, title)| q.is_empty() || title.to_ascii_lowercase().contains(&q)).collect()
+    page_list()
+        .into_iter()
+        .filter(|(id, title)| {
+            q.is_empty()
+                || title.to_ascii_lowercase().contains(&q)
+                || search_labels(*id).iter().any(|label| {
+                    let localized = crate::settings::localized_label(*id, label);
+                    localized.to_ascii_lowercase().contains(&q)
+                })
+        })
+        .collect()
+}
+
+/// The option labels that index a page for search (spec.ts:77): every row
+/// label the page renders. Self-rendered pages contribute their own static
+/// labels (the TS `keywords` lists' counterpart); row pages their rows.
+pub fn search_labels(page: PageId) -> Vec<&'static str> {
+    match page {
+        PageId::Keymap => vec!["Actions", "Shortcuts"],
+        PageId::FileTypes => vec!["File name patterns", "Ignored files and folders", "Hashbang patterns"],
+        PageId::AgentsMemory => vec!["Memory"],
+        PageId::AgentsSkills => vec!["Skills"],
+        PageId::AgentsAutomations => vec!["Automations"],
+        PageId::AgentRegistry => vec!["Agents", "Registry"],
+        PageId::AgentPlugins => vec!["Plugins"],
+        _ => active_page_rows(page).iter().map(|row| row.label).collect(),
+    }
+}
+
+/// The index of the first row whose label matches `query`, for the label
+/// match to highlight (SettingsDialog's selected-page row reveal).
+pub fn first_matching_row(page: PageId, query: &str) -> Option<usize> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    active_page_rows(page)
+        .iter()
+        .position(|row| crate::settings::localized_label(page, row.label).to_ascii_lowercase().contains(&q))
 }
 
 /// What kind of value a row edits; drives validation and JSON encoding.
@@ -181,6 +251,62 @@ impl SettingsRow {
             "files.syncOnFocus" => bool_text(settings.files.sync_on_focus),
             "vcs.git.enabled" => bool_text(settings.vcs.git.enabled),
             "vcs.git.executable" => settings.vcs.git.executable.clone(),
+            "vcs.git.cloneSubmodules" => bool_text(settings.vcs.git.clone_submodules),
+            "vcs.git.inlineBlame" => bool_text(settings.vcs.git.inline_blame),
+            "vcs.git.inlineBlameClickable" => bool_text(settings.vcs.git.inline_blame_clickable),
+            "vcs.git.showBranchInProjectView" => bool_text(settings.vcs.git.show_branch_in_project_view),
+            "vcs.git.syncBranchOperations" => bool_text(settings.vcs.git.sync_branch_operations),
+            "vcs.git.cliStatus" => bool_text(settings.vcs.git.cli_status),
+            "vcs.git.stagingArea" => bool_text(settings.vcs.git.staging_area),
+            "vcs.git.warnCrlf" => bool_text(settings.vcs.git.warn_crlf),
+            "vcs.git.warnDetachedHead" => bool_text(settings.vcs.git.warn_detached_head),
+            "vcs.git.warnBadFileNames" => bool_text(settings.vcs.git.warn_bad_file_names),
+            "vcs.git.addCherryPickOrigin" => bool_text(settings.vcs.git.add_cherry_pick_origin),
+            "vcs.git.emptyCherryPick" => match settings.vcs.git.empty_cherry_pick {
+                ide_core::workflow_settings::EmptyCherryPickAction::Skip => "skip".into(),
+                ide_core::workflow_settings::EmptyCherryPickAction::CreateEmpty => "createEmpty".into(),
+            },
+            "vcs.git.signOff" => bool_text(settings.vcs.git.sign_off),
+            "vcs.git.autoUpdateOnPushRejected" => bool_text(settings.vcs.git.auto_update_on_push_rejected),
+            "vcs.git.showPushDialog" => bool_text(settings.vcs.git.show_push_dialog),
+            "vcs.git.protectedBranches" => settings.vcs.git.protected_branches.clone(),
+            "vcs.git.updateMethod" => settings.vcs.git.update_method.clone(),
+            "vcs.git.saveChangesPolicy" => match settings.vcs.git.save_changes_policy {
+                ide_core::workflow_settings::GitSaveChangesPolicy::Shelve => "shelve".into(),
+                ide_core::workflow_settings::GitSaveChangesPolicy::Stash => "stash".into(),
+            },
+            "vcs.git.incomingCheck" => settings.vcs.git.incoming_check.clone(),
+            "vcs.git.incomingCheckInterval" => settings.vcs.git.incoming_check_interval.to_string(),
+            "vcs.git.fetchTagsMode" => match settings.vcs.git.fetch_tags_mode {
+                ide_core::workflow_settings::FetchTagsMode::Auto => "auto".into(),
+                ide_core::workflow_settings::FetchTagsMode::Sync => "sync".into(),
+                ide_core::workflow_settings::FetchTagsMode::Always => "always".into(),
+                ide_core::workflow_settings::FetchTagsMode::Never => "never".into(),
+            },
+            "vcs.git.combineStashAndShelf" => bool_text(settings.vcs.git.combine_stash_and_shelf),
+            "vcs.git.stashDiffTarget" => match settings.vcs.git.stash_diff_target {
+                ide_core::workflow_settings::StashDiffTarget::Local => "local".into(),
+                ide_core::workflow_settings::StashDiffTarget::Parent => "parent".into(),
+            },
+            "vcs.commit.nonModal" => bool_text(settings.vcs.commit.non_modal),
+            "vcs.commit.includeChangesByDefault" => bool_text(settings.vcs.commit.include_changes_by_default),
+            "vcs.commit.clearInitialMessage" => bool_text(settings.vcs.commit.clear_initial_message),
+            "vcs.commit.blankLineAfterSubject" => bool_text(settings.vcs.commit.blank_line_after_subject),
+            "vcs.commit.agentButton" => bool_text(settings.vcs.commit.agent_button),
+            "vcs.confirmation.onCreate" => settings.vcs.confirmation.on_create.clone(),
+            "vcs.confirmation.onDelete" => settings.vcs.confirmation.on_delete.clone(),
+            "vcs.confirmation.showUpdateOptions" => bool_text(settings.vcs.confirmation.show_update_options),
+            "vcs.confirmation.confirmDropCommits" => bool_text(settings.vcs.confirmation.confirm_drop_commits),
+            "vcs.showDirtyDirectories" => bool_text(settings.vcs.show_dirty_directories),
+            "vcs.diffAsEditorTab" => bool_text(settings.vcs.diff_as_editor_tab),
+            "vcs.confirmation.onPatchCreated" => settings.vcs.confirmation.on_patch_created.clone(),
+            "vcs.limitHistory" => bool_text(settings.vcs.limit_history),
+            "vcs.historyLimit" => settings.vcs.history_limit.to_string(),
+            "vcs.createChangelistsAutomatically" => bool_text(settings.vcs.create_changelists_automatically),
+            "vcs.svn.executable" => settings.vcs.svn.executable.clone(),
+            "vcs.svn.interactive" => bool_text(settings.vcs.svn.interactive),
+            "vcs.svn.useCustomConfigDir" => bool_text(settings.vcs.svn.use_custom_config_dir),
+            "vcs.svn.configDir" => settings.vcs.svn.config_dir.clone(),
             "terminal.startDirectory" => settings.terminal.start_directory.clone(),
             "terminal.shellPath" => settings.terminal.shell_path.clone(),
             "terminal.audibleBell" => bool_text(settings.terminal.audible_bell),
@@ -505,6 +631,349 @@ pub fn editor_rows() -> Vec<SettingsRow> {
     ]
 }
 
+/// The Version Control › Git page rows (vcs.tsx:1096-1324): the TS page's
+/// toggles, selects and number rows over `GitSettings`. The TS custom rows
+/// with no backend field stay out (GPG signing, passwords, the git
+/// executable Test button rides the plain `vcs.git.executable` row).
+pub fn git_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "vcs.git.enabled",
+            label: "Enable Git integration",
+            hint: "off: no repositories found, no git run at all",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.executable",
+            label: "Path to Git executable",
+            hint: "path to git; empty = auto-detect",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "vcs.git.cloneSubmodules",
+            label: "Recursively clone submodules",
+            hint: "clone all submodules along with the root repository",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "vcs.git.inlineBlame",
+            label: "Show inline blame for the current line",
+            hint: "show blame after the current editor line",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.inlineBlameClickable",
+            label: "Open the commit when the inline blame is clicked",
+            hint: "off, the label is plain text",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.showBranchInProjectView",
+            label: "Show branch and incoming/outgoing commits in the Project view",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.syncBranchOperations",
+            label: "Execute branch operations on all repositories",
+            hint: "only applies to projects with several Git repositories",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.cliStatus",
+            label: "Detect changes with the Git command line",
+            hint: "slower, but matches git status where file protection software makes files look modified",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.stagingArea",
+            label: "Enable staging area",
+            hint: "stage and unstage changes instead of checking them",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.warnCrlf",
+            label: "Warn if CRLF line separators are about to be committed",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.warnDetachedHead",
+            label: "Warn when committing in detached HEAD or during rebase",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.warnBadFileNames",
+            label: "Warn when committing files with names that might cause issues on other systems",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.addCherryPickOrigin",
+            label: "Record the source of cherry-picked commits from protected branches",
+            hint: "adds the source commit hash to the commit message",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.emptyCherryPick",
+            label: "On empty cherry-pick",
+            hint: "skip the commit or create an empty one",
+            kind: RowKind::Enum(GIT_EMPTY_CHERRY_PICKS),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "vcs.git.signOff",
+            label: "Sign-off commit",
+            hint: "adds a Signed-off-by trailer by default",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.autoUpdateOnPushRejected",
+            label: "Auto-update if push of the current branch was rejected",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.showPushDialog",
+            label: "Show Push dialog for Commit and Push",
+            hint: "off, Commit and Push pushes right away",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.protectedBranches",
+            label: "Protected branches",
+            hint: "branch name globs, ; or , separated; force push to them is prohibited",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.updateMethod",
+            label: "Update method",
+            hint: "default of Update Project",
+            kind: RowKind::Enum(GIT_UPDATE_METHODS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.saveChangesPolicy",
+            label: "Clean working tree using",
+            hint: "where Git operations keep local changes temporarily",
+            kind: RowKind::Enum(GIT_SAVE_CHANGES_POLICIES),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.incomingCheck",
+            label: "Explicitly check for incoming commits on remotes",
+            hint: "auto, always, check without fetching, never",
+            kind: RowKind::Enum(GIT_INCOMING_CHECKS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.incomingCheckInterval",
+            label: "Check for incoming commits every",
+            hint: "minutes between background checks",
+            kind: RowKind::Number(GIT_INCOMING_CHECK_INTERVAL.0, GIT_INCOMING_CHECK_INTERVAL.1),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.fetchTagsMode",
+            label: "Fetch tags",
+            hint: "auto, sync, always, never",
+            kind: RowKind::Enum(GIT_FETCH_TAGS_MODES),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.combineStashAndShelf",
+            label: "Combine stashes and shelves in one tab",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.git.stashDiffTarget",
+            label: "Compare stashed changes when showing a diff",
+            hint: "with the local version of a file or the parent commit",
+            kind: RowKind::Enum(GIT_STASH_DIFF_TARGETS),
+            scope: SettingsScope::Global,
+        },
+    ]
+}
+
+/// The Version Control › Commit page rows (vcs.tsx:910-986): the plain
+/// keys of `CommitSettings` the row model can edit. The custom rows
+/// (message limits, agent config, commit checks) need their own surfaces
+/// and stay out.
+pub fn vcs_commit_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "vcs.commit.nonModal",
+            label: "Use non-modal commit interface",
+            hint: "off, Local Changes and Stash are tabs of the Git tool window and Commit opens a dialog",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.includeChangesByDefault",
+            label: "Include changes in the commit by default",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.clearInitialMessage",
+            label: "Clear initial commit message",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.blankLineAfterSubject",
+            label: "Blank line between subject and body",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.commit.agentButton",
+            label: "Show the Generate Commit Message with Agent button",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The Version Control › Confirmation page rows (vcs.tsx:987-1054).
+pub fn vcs_confirmation_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "vcs.confirmation.onCreate",
+            label: "When files are created",
+            hint: "ask, add silently or do not add",
+            kind: RowKind::Enum(VCS_CONFIRMATION_ADD_REMOVE),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.confirmation.onDelete",
+            label: "When files are deleted",
+            hint: "ask, remove silently or do not remove",
+            kind: RowKind::Enum(VCS_CONFIRMATION_ADD_REMOVE),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.confirmation.showUpdateOptions",
+            label: "Show options before Update",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.confirmation.confirmDropCommits",
+            label: "Ask for confirmation to drop commits",
+            hint: "applicable to Git",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.showDirtyDirectories",
+            label: "Highlight directories that contain modified files in the Project tree",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.diffAsEditorTab",
+            label: "Open diff as editor tab",
+            hint: "off, diffs you open show in a separate window",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.confirmation.onPatchCreated",
+            label: "When patch is created",
+            hint: "ask, no or reveal in the file manager",
+            kind: RowKind::Enum(VCS_PATCH_CREATED),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.limitHistory",
+            label: "Limit history to",
+            hint: "stop file history after the row below's commits",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.historyLimit",
+            label: "Limit history to",
+            hint: "rows",
+            kind: RowKind::Number(VCS_HISTORY_LIMIT.0, VCS_HISTORY_LIMIT.1),
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
+/// The Version Control › Changelists page rows (vcs.tsx:893-909).
+pub fn vcs_changelists_rows() -> Vec<SettingsRow> {
+    vec![SettingsRow {
+        key: "vcs.createChangelistsAutomatically",
+        label: "Create changelists for conflicted cherry-picks and reverts",
+        hint: "",
+        kind: RowKind::Boolean,
+        scope: SettingsScope::Project,
+    }]
+}
+
+/// The Version Control › Subversion page rows (vcs.tsx:1065-1095). The
+/// custom config-dir row rides the plain text key.
+pub fn vcs_svn_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "vcs.svn.executable",
+            label: "Path to Subversion executable",
+            hint: "path to svn; empty = auto-detect",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.svn.interactive",
+            label: "Enable interactive mode",
+            hint: "password, passphrase and certificate prompts open dialogs instead of failing",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.svn.useCustomConfigDir",
+            label: "Use custom configuration directory",
+            hint: "pass --config-dir to every svn command",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "vcs.svn.configDir",
+            label: "Configuration directory",
+            hint: "the --config-dir value, e.g. ~/.subversion",
+            kind: RowKind::Text,
+            scope: SettingsScope::Project,
+        },
+    ]
+}
+
 /// The rows the active page shows. The Keymap page is not row-shaped (no
 /// single settings value per row; its tree edits `keymap`, `keymapOverrides`
 /// and `customKeymaps` together), so it owns no rows — settings/mod.rs
@@ -524,6 +993,12 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
         PageId::Java => java_rows(),
         PageId::JavaScriptRuntime => node_rows(),
         PageId::Go => go_rows(),
+        PageId::Git => git_rows(),
+        PageId::VcsCommit => vcs_commit_rows(),
+        PageId::VcsConfirmation => vcs_confirmation_rows(),
+        PageId::VcsChangelists => vcs_changelists_rows(),
+        PageId::VcsSvn => vcs_svn_rows(),
+        PageId::FileColors | PageId::ScopesPage => vec![],
         PageId::AgentsMemory
         | PageId::AgentsSkills
         | PageId::AgentsAutomations
@@ -577,6 +1052,27 @@ pub const JAVA_LANGUAGE_LEVELS: &[&str] = &["", "8", "11", "17", "21", "25"];
 pub const NODE_PACKAGE_MANAGERS: &[&str] = &["", "npm", "pnpm", "yarn"];
 /// `languages.node.runtime` (NodeSettings).
 pub const NODE_RUNTIMES: &[&str] = &["", "node", "bun", "deno"];
+/// `vcs.git.updateMethod` (GitSettings): merge or rebase.
+pub const GIT_UPDATE_METHODS: &[&str] = &["merge", "rebase"];
+/// `vcs.git.saveChangesPolicy` (GitSaveChangesPolicy).
+pub const GIT_SAVE_CHANGES_POLICIES: &[&str] = &["shelve", "stash"];
+/// `vcs.git.emptyCherryPick` (EmptyCherryPickAction).
+pub const GIT_EMPTY_CHERRY_PICKS: &[&str] = &["skip", "createEmpty"];
+/// `vcs.git.incomingCheck` (vcs.tsx:601 INCOMING).
+pub const GIT_INCOMING_CHECKS: &[&str] = &["auto", "always", "check", "never"];
+/// `vcs.git.fetchTagsMode` (FetchTagsMode).
+pub const GIT_FETCH_TAGS_MODES: &[&str] = &["auto", "sync", "always", "never"];
+/// `vcs.git.stashDiffTarget` (StashDiffTarget).
+pub const GIT_STASH_DIFF_TARGETS: &[&str] = &["local", "parent"];
+/// `vcs.confirmation.onCreate` / `onDelete` (VcsConfirmationSettings).
+pub const VCS_CONFIRMATION_ADD_REMOVE: &[&str] = &["ask", "silently", "never"];
+/// `vcs.confirmation.onPatchCreated` (vcs.tsx:595 PATCH_CREATED).
+pub const VCS_PATCH_CREATED: &[&str] = &["ask", "no", "reveal"];
+/// `vcs.svn.interactive`'s bounds live on the booleans; `incomingCheckInterval`'s
+/// TS bounds (workflowSettings.ts:303): min 1, max 1440 minutes.
+pub const GIT_INCOMING_CHECK_INTERVAL: (f64, f64) = (1.0, 1440.0);
+/// `vcs.historyLimit` TS bounds (workflowSettings.ts:298).
+pub const VCS_HISTORY_LIMIT: (f64, f64) = (10.0, 100_000.0);
 
 /// The Behavior page rows. Only keys the backend persists and reads back;
 /// `general.openProjectIn` and `defaultProjectDirectory` shape the Open…
@@ -1043,8 +1539,8 @@ mod tests {
         let all = page_list();
         assert_eq!(
             all.len(),
-            18,
-            "Appearance, Behavior, Keymap, Editor, File Types, Version Control, Terminal, Database, MCP Server, Python, Java, JavaScript Runtime, Go, plus the five agents pages"
+            25,
+            "Appearance, Behavior, Keymap, Editor, File Types, Version Control, Terminal, Database, MCP Server, Python, Java, JavaScript Runtime, Go, the five agents pages, then File Colors, Scopes and the four VCS subpages"
         );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::Behavior, "Behavior"));
@@ -1063,7 +1559,12 @@ mod tests {
 
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
-        assert_eq!(hits, vec![(PageId::Editor, "Editor")]);
+        // Title match plus row-label matches (spec.ts:77 the label filter):
+        // Database's "Open diff as editor tab", VcsConfirmation's "Open diff as editor tab".
+        assert_eq!(hits.len(), 3, "editor finds Editor and the pages with an editor-label row");
+        assert!(hits.contains(&(PageId::Editor, "Editor")));
+        assert!(hits.contains(&(PageId::Database, "Database")));
+        assert!(hits.contains(&(PageId::VcsConfirmation, "Confirmation")));
         assert_eq!(search_pages("version control"), vec![(PageId::VersionControl, "Version Control")]);
         assert_eq!(search_pages("zzz"), Vec::<(PageId, &str)>::new(), "no fake pages on no match");
         assert_eq!(search_pages("  appearance "), all[..1].to_vec(), "trimmed, case-insensitive");
