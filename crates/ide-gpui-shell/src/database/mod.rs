@@ -11,6 +11,7 @@ pub mod grid;
 pub mod model;
 pub mod objects;
 pub mod results;
+pub mod source_dialog;
 pub mod sources;
 pub mod sql;
 pub mod tree;
