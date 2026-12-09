@@ -144,6 +144,8 @@ pub enum ShellAction {
     /// GroupLayout; registered inert with the gap named.
     /// terminal.unsplit (terminal/index.ts:356): inert for the same reason.
     ActivateNotifications,
+    ActivateEndpoints,
+    RefreshEndpoints,
     ChooseRunConfig,
     RunEditConfigs,
     /// The run family's real chains (run/index.ts): `run.run` starts the
@@ -1194,6 +1196,14 @@ fn install_toolwindows(cx: &App) {
     // The toolwindow.* family registers from the tool-window table in TS
     // (title "Bookmarks"); no preset binds it.
     register(cx, spec("toolwindow.bookmarks", "Bookmarks", None, None, ShellAction::ActivateBookmarks));
+    // endpoints.show / endpoints.refresh (http-client/index.ts:283/292:
+    // when projectOpen, titles "Endpoints" / "Refresh Endpoints"), the
+    // Endpoints tool window and its reload row.
+    register(cx, spec("endpoints.show", "Endpoints", Some("projectOpen"), None, ShellAction::ActivateEndpoints));
+    register(
+        cx,
+        spec("endpoints.refresh", "Refresh Endpoints", Some("projectOpen"), None, ShellAction::RefreshEndpoints),
+    );
 }
 
 /// The run.* family (run/index.ts:584-1266, runTabs.ts:41-71,

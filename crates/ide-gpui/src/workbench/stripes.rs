@@ -42,6 +42,12 @@ pub fn notifications_slot() -> StripeSlot {
     StripeSlot { id: "notifications", label: "Notifications" }
 }
 
+/// The right stripe's third real slot: the Endpoints tool window
+/// (EndpointsView.tsx:44 registerToolWindow id "endpoints", anchor right).
+pub fn endpoints_slot() -> StripeSlot {
+    StripeSlot { id: "endpoints", label: "Endpoints" }
+}
+
 /// Whether `slot` is the active tool window. The Project island is docked
 /// permanently in the spike, so it is active by construction; the Agents
 /// window reports the shell's right-slot state instead.
@@ -65,6 +71,7 @@ pub fn slot_by_id(id: &str) -> Option<StripeSlot> {
         "project" => Some(project_slot()),
         "agents" => Some(agents_slot()),
         "notifications" => Some(notifications_slot()),
+        "endpoints" => Some(endpoints_slot()),
         _ => None,
     }
 }
@@ -223,12 +230,24 @@ pub fn right_stripe(
     badge: Option<usize>,
     on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
-    right_stripe_with_notifications(theme, focus, active, badge, on_activate, false, None, |_window, _cx| {})
+    right_stripe_with_notifications(
+        theme,
+        focus,
+        active,
+        badge,
+        on_activate,
+        false,
+        None,
+        |_window, _cx| {},
+        false,
+        |_window, _cx| {},
+    )
 }
 
 /// The full right stripe: the Agents button plus, when the Notifications
 /// tool window exists, a Notifications button with its own active state,
-/// unread-count badge and activation handler.
+/// unread-count badge and activation handler, and the Endpoints button
+/// (no badge; the window has none).
 #[allow(clippy::too_many_arguments)]
 pub fn right_stripe_with_notifications(
     theme: Theme,
@@ -239,6 +258,8 @@ pub fn right_stripe_with_notifications(
     notifications_active: bool,
     notifications_badge: Option<usize>,
     on_notifications_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    endpoints_active: bool,
+    on_endpoints_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     let spacing = Theme::SPACING;
     div()
@@ -253,12 +274,13 @@ pub fn right_stripe_with_notifications(
         .child(agents_stripe_button(theme.clone(), focus, active, badge, on_activate))
         .child(stripe_slot_button(
             notifications_slot(),
-            theme,
+            theme.clone(),
             focus,
             notifications_active,
             notifications_badge,
             on_notifications_activate,
         ))
+        .child(stripe_slot_button(endpoints_slot(), theme, focus, endpoints_active, None, on_endpoints_activate))
         .into_any_element()
 }
 

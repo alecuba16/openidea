@@ -544,6 +544,10 @@ pub(crate) enum ShellState {
         /// The Agents tool window (B2): task store + list; the
         /// agents/index.ts:149 registerToolWindow port.
         agents: Entity<AgentsPane>,
+        /// The Endpoints tool window (W6-2): the http-client feature's
+        /// ENDPOINTS_WINDOW port (EndpointsView.tsx:44 id "endpoints",
+        /// anchor right).
+        endpoints: Entity<ide_gpui_shell::endpoints::EndpointsToolWindow>,
         /// The Pull Requests tool window (B9): github/index.ts:362's
         /// registerToolWindow port (id "pullRequests", anchor left).
         github: Entity<GithubPane>,
@@ -582,16 +586,18 @@ pub(crate) enum ShellState {
 enum RightWindow {
     Agents,
     Notifications,
+    Endpoints,
 }
 
 impl RightWindow {
     /// The reference tool-window id, the string setFocusedToolWindow publishes
     /// as activeToolWindow (store.ts:869): agents/model.ts:10 "agents",
-    /// activate.ts:98 "notifications".
+    /// activate.ts:98 "notifications", EndpointsView.tsx:44 "endpoints".
     fn context_id(self) -> String {
         match self {
             Self::Agents => "agents",
             Self::Notifications => "notifications",
+            Self::Endpoints => "endpoints",
         }
         .to_string()
     }
@@ -679,6 +685,7 @@ impl DockKind {
             Self::Left(LeftWindow::Database) => "left-database",
             Self::Left(LeftWindow::Bookmarks) => "left-bookmarks",
             Self::Right(RightWindow::Agents) => "right-agents",
+            Self::Right(RightWindow::Endpoints) => "right-endpoints",
             Self::Right(RightWindow::Notifications) => "right-notifications",
             Self::Bottom(_) => "bottom",
         }
@@ -1327,6 +1334,25 @@ impl Shell {
         })
         .detach();
         let agents = agents_pane(window, cx);
+        // The Endpoints window (W6-2) rides the right dock beside Agents.
+        let endpoints_name = name.clone();
+        let endpoints: Entity<ide_gpui_shell::endpoints::EndpointsToolWindow> =
+            cx.new(|cx| ide_gpui_shell::endpoints::EndpointsToolWindow::new(&endpoints_name, &root, window, cx));
+        cx.subscribe_in(&endpoints, window, |shell, _, event, window, cx| {
+            use ide_gpui_shell::endpoints::EndpointsToolWindowEvent as E;
+            match event {
+                E::GotoEndpoint { path, line, col } => {
+                    shell.open_editor_at(path.clone(), *line, *col, window, cx);
+                }
+                E::SubmitRequest { text } => {
+                    shell.submit_endpoint_request(text.clone(), window, cx);
+                }
+                E::OpenInEditor { text } => {
+                    shell.open_generated_requests(text.clone(), window, cx);
+                }
+            }
+        })
+        .detach();
         agents.update(cx, |pane, cx| pane.fetch(cx));
         // The New Task page's model (the agents store's providers/draft, its
         // TS counterpart mounted at feature activation): the titlebar's New
@@ -1565,6 +1591,7 @@ impl Shell {
             terminal,
             debug,
             agents,
+            endpoints,
             github,
             database,
             editor: None,
@@ -1707,7 +1734,7 @@ impl Shell {
             agent_session_focus,
             github_connected,
         ) = match &self.state {
-            ShellState::Ready { tabs, editor, vcs, structure, debug, agents, github, .. } => (
+            ShellState::Ready { tabs, editor, vcs, structure, debug, agents, endpoints, github, .. } => (
                 // The diff surface stands in for TS's preview tab
                 // (openDiff routes through openInput, diffInput.ts:203-207):
                 // it counts as an open tab and an active text surface when
@@ -1728,8 +1755,10 @@ impl Shell {
                     let structure_focused =
                         self.structure_visible && structure.read(cx).focus_handle().contains_focused(window, cx);
                     // The Agents pane joins when the right slot holds focus.
-                    let right =
-                        self.right_window.is_some_and(|_| agents.read(cx).focus_handle().contains_focused(window, cx));
+                    let right = self.right_window.is_some_and(|_| {
+                        agents.read(cx).focus_handle().contains_focused(window, cx)
+                            || endpoints.read(cx).focus_handle().contains_focused(window, cx)
+                    });
                     bottom || left || structure_focused || right
                 },
                 {
@@ -1747,7 +1776,10 @@ impl Shell {
                     .then(|| "structure".to_string());
                     let right = self
                         .right_window
-                        .filter(|_| agents.read(cx).focus_handle().contains_focused(window, cx))
+                        .filter(|_| {
+                            agents.read(cx).focus_handle().contains_focused(window, cx)
+                                || endpoints.read(cx).focus_handle().contains_focused(window, cx)
+                        })
                         .map(RightWindow::context_id);
                     bottom.or(left).or(structure).or(right).unwrap_or_default()
                 },
@@ -1984,11 +2016,12 @@ impl Shell {
     fn activate_right_window_on(&mut self, target: RightWindow, window: &mut Window, cx: &mut Context<Self>) {
         let focus = match (target, &self.state) {
             (RightWindow::Agents, ShellState::Ready { agents, .. }) => agents.read(cx).focus_handle(),
+            (RightWindow::Endpoints, ShellState::Ready { endpoints, .. }) => endpoints.read(cx).focus_handle(),
             (RightWindow::Notifications, _) => match self.notifications.as_ref() {
                 Some(pane) => pane.read(cx).focus_handle(),
                 None => return,
             },
-            (RightWindow::Agents, _) => return,
+            (RightWindow::Agents, _) | (RightWindow::Endpoints, _) => return,
         };
         let focused = focus.contains_focused(window, cx);
         match (self.right_window, focused) {
@@ -7741,9 +7774,58 @@ impl Shell {
         .detach();
     }
 
-    /// Opens the New Scratch File language chooser (newScratchFile ->
-    /// openChooser). Languages come from the host registry (the desktop
-    /// `languages` command's source), recent ids from the shell's list.
+    /// The Endpoints window's Submit Request (generatedRequests' HTTP
+    /// half, runRequest on the generated block): a fresh RequestId, the
+    /// block runs on the host runtime, and the outcome lands as a
+    /// notification (the HTTP Client results pane is a later slice).
+    fn submit_endpoint_request(&mut self, text: String, _window: &mut Window, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let request = ide_gpui::platform::ipc::next_request_id();
+        cx.spawn(async move |this, cx| {
+            let result = ide_gpui_shell::endpoints::submit_request(&host, request, &text).await;
+            let _ = this.update(cx, |_: &mut Shell, cx| {
+                let title = ide_gpui::platform::i18n::text_catalogs(cx)
+                    .tx(if result.is_ok() { "Request sent" } else { "Endpoints unavailable" }, &[]);
+                let body = result.err().map(|e| e.message);
+                ide_gpui_shell::notifications::notify(
+                    if body.is_some() {
+                        ide_gpui_shell::notifications::NotificationLevel::Error
+                    } else {
+                        ide_gpui_shell::notifications::NotificationLevel::Info
+                    },
+                    &title,
+                    body,
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The Endpoints window's Open in Editor (generatedRequests.ts
+    /// appendGeneratedRequests): ensure the scratch `generated-requests.http`,
+    /// append the block through the doc_edit path, then open it focused at
+    /// the appended block's first line.
+    fn open_generated_requests(&mut self, block: String, _window: &mut Window, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        cx.spawn(async move |this, cx| {
+            let outcome = append_generated_request(&host, block).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx| match outcome {
+                Ok((path, line)) => shell.open_editor_at(path, line, 0, window, cx),
+                Err(e) => {
+                    let title = ide_gpui::platform::i18n::text_catalogs(cx).tx("Cannot open file", &[]);
+                    ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Error,
+                        &title,
+                        Some(e.message),
+                    );
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn open_scratch_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scratch_chooser.is_some() {
             return;
@@ -14782,6 +14864,12 @@ impl Shell {
                 }
             }
             A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),
+            A::ActivateEndpoints => self.activate_right_window_on(RightWindow::Endpoints, window, cx),
+            A::RefreshEndpoints => {
+                if let ShellState::Ready { endpoints, .. } = &self.state {
+                    endpoints.update(cx, |pane, cx| pane.refresh(cx));
+                }
+            }
             A::ChooseRunConfig => {
                 if let ShellState::Ready { .. } = &self.state {
                     self.open_run_chooser(window, cx);
@@ -17055,12 +17143,17 @@ impl Render for Shell {
                             .as_ref()
                             .map(|pane| pane.clone().into_any_element())
                             .unwrap_or_else(|| div().into_any_element()),
+                        RightWindow::Endpoints => {
+                            let ShellState::Ready { endpoints, .. } = &self.state else { unreachable!() };
+                            endpoints.clone().into_any_element()
+                        }
                     };
                     self.island_docked(
                         Some(
                             match window_id {
                                 RightWindow::Agents => "Agents",
                                 RightWindow::Notifications => "Notifications",
+                                RightWindow::Endpoints => "Endpoints",
                             }
                             .into(),
                         ),
@@ -17110,6 +17203,15 @@ impl Render for Shell {
                             move |window, cx| {
                                 shell.update(cx, |shell, cx| {
                                     shell.activate_right_window_on(RightWindow::Notifications, window, cx)
+                                });
+                            }
+                        },
+                        self.right_window == Some(RightWindow::Endpoints),
+                        {
+                            let shell = cx.entity();
+                            move |window, cx| {
+                                shell.update(cx, |shell, cx| {
+                                    shell.activate_right_window_on(RightWindow::Endpoints, window, cx)
                                 });
                             }
                         },
@@ -17843,9 +17945,72 @@ fn app_base_dir() -> PathBuf {
     base
 }
 
-/// Opens the boot project. The open runs on the host's blocking pool;
-/// the snapshot folds name/root/trusted for the tree, and the trust status
-/// rides along so the shell can prompt (project-trust/index.tsx
+/// The Endpoints window's append path (generatedRequests.ts
+/// appendGeneratedRequests): ensure the scratch `generated-requests.http`
+/// exists (create empty when missing), append the block with the same
+/// separator rule spring/request.ts appendRequests keeps, save, and give
+/// back the path with the line the block lands on (UTF-16 caret, doc
+/// coordinates: line index, not a byte offset).
+async fn append_generated_request(
+    host: &std::sync::Arc<ide_host::Host>,
+    block: String,
+) -> ide_core::IdeResult<(std::path::PathBuf, u32)> {
+    let dir_host = host.clone();
+    let runtime = host.runtime.clone();
+    let dir = runtime
+        .spawn_blocking(move || ide_host::ops::fs::fs_scratches_dir(&dir_host).map(std::path::PathBuf::from))
+        .await
+        .map_err(|e| ide_core::error::IdeError::internal(e.to_string()))??;
+    let path = dir.join("generated-requests.http");
+    // fs_create_file fails with alreadyExists when the file is there; that
+    // is the TS flow's own create-then-catch-AlreadyExists shape.
+    let existing =
+        match ide_host::ops::fs::fs_read_text(host, ide_gpui::platform::window::WindowRegistry::MAIN, path.clone())
+            .await
+        {
+            Ok(text) => Some(text),
+            Err(_) => {
+                ide_host::ops::fs::fs_create_file_bytes(
+                    host,
+                    ide_gpui::platform::window::WindowRegistry::MAIN,
+                    path.clone(),
+                    ide_core::IpcBytes(Vec::new()),
+                )
+                .await?;
+                Some(String::new())
+            }
+        };
+    let existing = existing.unwrap_or_default();
+    // appendRequests: blank-line separator when content exists, the block
+    // as-is otherwise; the caret lands on the request's first line.
+    let line = existing.lines().count() as u32
+        + if existing.is_empty() || existing.ends_with("\n\n") {
+            0
+        } else if existing.ends_with('\n') {
+            1
+        } else {
+            2
+        };
+    let sep = if existing.trim().is_empty() || existing.ends_with("\n\n") {
+        String::new()
+    } else if existing.ends_with('\n') {
+        "\n".to_string()
+    } else {
+        "\n\n".to_string()
+    };
+    let text = format!("{existing}{sep}{block}");
+    let doc =
+        ide_host::ops::doc::doc_open(host, ide_gpui::platform::window::WindowRegistry::MAIN, path.clone()).await?;
+    let from = doc.text.encode_utf16().count() as u32;
+    let changes =
+        ide_core::text::ChangeSet { changes: vec![ide_core::text::TextChange { from: 0, to: from, insert: text }] };
+    ide_host::ops::doc::doc_edit(host, ide_gpui::platform::window::WindowRegistry::MAIN, doc.id, doc.version, changes)
+        .await?;
+    ide_host::ops::doc::doc_save(host, ide_gpui::platform::window::WindowRegistry::MAIN, doc.id).await?;
+    Ok((path, line))
+}
+
+/// Opens a project for boot / the welcome row (host open_project plus
 /// promptForTrust) instead of the old auto-trust: an undecided project
 /// gets the Trust dialog, a decided one (trusted or restricted) opens
 /// as-is.
