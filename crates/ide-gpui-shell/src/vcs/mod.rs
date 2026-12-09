@@ -13,6 +13,7 @@ pub mod branches;
 pub mod changelists;
 pub mod clone;
 pub mod commit;
+pub mod compare;
 pub mod git_extras;
 pub mod merge;
 pub mod operations;

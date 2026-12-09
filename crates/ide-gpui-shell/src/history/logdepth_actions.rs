@@ -508,12 +508,13 @@ impl HistoryToolWindow {
     }
 
     /// `vcs_branches` into the pane rows (BranchesPanel's list load).
-    fn load_branch_pane(&mut self, host: &Arc<ide_host::Host>, cx: &mut gpui_kit::Context<Self>) {
+    pub(crate) fn load_branch_pane(&mut self, host: &Arc<ide_host::Host>, cx: &mut gpui_kit::Context<Self>) {
         let host = host.clone();
         self._depth_pane_load = Some(cx.spawn(async move |this, cx| {
             let result = ops::branches(&host).await;
             let _ = this.update(cx, |this: &mut Self, cx| {
                 this.branch_pane_rows = result.unwrap_or_default().iter().map(branch_pane_row).collect();
+                this.set_log_tab_branch_from_pane();
                 cx.notify();
             });
         }));

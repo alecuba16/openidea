@@ -7980,5 +7980,10 @@
   "Limit history to": "Limit history to",
   "Path to Subversion executable": "Path to Subversion executable",
   "Enable interactive mode": "Enable interactive mode",
-  "Use custom configuration directory": "Use custom configuration directory"
+  "Use custom configuration directory": "Use custom configuration directory",
+  "All Heads": "All Heads",
+  "Branch": "Branch",
+  "Commit graph": "Commit graph",
+  "Changes between {from} and Local Working Tree": "Changes between {from} and Local Working Tree",
+  "Changes between {from} and {to}": "Changes between {from} and {to}"
 }

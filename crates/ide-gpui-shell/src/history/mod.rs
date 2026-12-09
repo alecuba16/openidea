@@ -3,11 +3,17 @@
 //! filter bar (author/text, logStore/logSearch), selection with details
 //! pane (`vcs_log_details` / `vcs_log_refs`), parent/child navigation
 //! (`vcs_revision_children`), and the `vcs.log.*` row-action family
-//! (history/actions.rs). The graph column, bookmarks and users panes are
-//! later-round capabilities. Click a row's file list expands its changed
+//! (history/actions.rs). The leading graph column renders from the
+//! host's graph_parents/graph_dashed (graph.rs / graph_paint.rs), the
+//! Log tab family (Local/Branch/All Heads, logStore.ts:115-117) rides
+//! the same rows machinery, and the Users pane filters by author
+//! (vcs_log_users). Bookmarks are a later-round capability. Click a
+//! row's file list expands its changed
 //! files in place (vcs_commit_files) and a file click opens its diff.
 
 pub mod actions;
+pub mod graph;
+pub mod graph_paint;
 pub mod local;
 pub mod logdepth;
 pub mod logdepth_actions;
@@ -44,13 +50,56 @@ pub fn row_height(theme: &IslandsTheme) -> f32 {
 }
 
 /// Commit row height, GitLog.module.css:70 (32px commit row).
-const COMMIT_ROW_HEIGHT: f32 = 32.0;
+pub(crate) const COMMIT_ROW_HEIGHT: f32 = 32.0;
 
 /// Toolbar button height, --h-button (tokens.css).
 const BUTTON_HEIGHT: f32 = 28.0;
 
 /// How many commits the first page asks for, CommitList's page size ballpark.
 pub const PAGE_LIMIT: u32 = 100;
+
+/// The log tab family the window shows, logStore.ts:115-117's kinds the
+/// port keeps: Local (the checked-out branch, the current default),
+/// Branch (one named branch's log) and All Heads (every branch head).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LogTabKind {
+    /// HEAD's first-parent chain (`first_parent`). The default window.
+    #[default]
+    Local,
+    /// One branch's log (`branch`); the target names the branch.
+    Branch,
+    /// Every branch head (`--all`); LogQuery with no branch fields.
+    AllHeads,
+}
+
+impl LogTabKind {
+    /// The tab's label key (GitLog's tab captions).
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Local => "Local",
+            Self::Branch => "Branch",
+            Self::AllHeads => "All Heads",
+        }
+    }
+}
+
+/// The tab family's page query: the kind picks the scope, the filters stay
+/// the same fields. Branch tabs take the branch from the pane's rows (a
+/// missing branch falls back to Local's scope rather than an empty log).
+/// Pure, unit-testable.
+pub fn tab_query(kind: LogTabKind, branch: Option<&str>, filters: &LogFilters, skip: u32) -> LogQuery {
+    let mut query = page_query(filters, skip);
+    match kind {
+        LogTabKind::Local => {
+            query.first_parent = true;
+        }
+        LogTabKind::Branch => {
+            query.branch = branch.map(ToString::to_string);
+        }
+        LogTabKind::AllHeads => {}
+    }
+    query
+}
 
 /// FilterBar's text-field debounce, ms (FilterBar.tsx:178-182's 300).
 const FILTER_DEBOUNCE_MS: u64 = 300;
@@ -427,6 +476,24 @@ pub struct HistoryToolWindow {
     _depth_op: Option<Task<()>>,
     /// The branches.navigate seek.
     _depth_nav: Option<Task<()>>,
+    /// The active log tab kind (logStore's LogTab kinds, the same rows
+    /// machinery under each).
+    log_tab: LogTabKind,
+    /// The Branch tab's target branch name (openLogTab's target).
+    log_tab_branch: Option<String>,
+    /// The graph layout state carried across pages (computeGraph's
+    /// continuation) plus the laid-out rows of the loaded page.
+    graph_state: graph::GraphState,
+    graph_rows: Vec<graph::GraphRow>,
+    /// The HEAD row index (GraphCell's head treatment).
+    graph_head_row: Option<usize>,
+    /// The Users pane's rows (logUsers.ts's fetched list), loaded in the
+    /// refresh cycle; empty until it lands.
+    user_pane_rows: Vec<String>,
+    /// The Users pane's selected author (the filter-by-author click).
+    user_pane_selected: Option<usize>,
+    /// The Users pane's load (fetchLogUsers).
+    _users_load: Option<Task<()>>,
 }
 
 impl HistoryToolWindow {
@@ -484,6 +551,14 @@ impl HistoryToolWindow {
             _depth_pane_load: None,
             _depth_op: None,
             _depth_nav: None,
+            log_tab: LogTabKind::default(),
+            log_tab_branch: None,
+            graph_state: graph::GraphState::default(),
+            graph_rows: Vec::new(),
+            graph_head_row: None,
+            user_pane_rows: Vec::new(),
+            user_pane_selected: None,
+            _users_load: None,
         };
         // Repaint when the global Theme swaps (the React CSS-variable swap).
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|window, cx| {
@@ -630,7 +705,7 @@ impl HistoryToolWindow {
 
         let host = ipc::host(cx);
         let generation = self.generation;
-        let query = page_query(&self.filters, 0);
+        let query = tab_query(self.log_tab, self.log_tab_branch.as_deref(), &self.filters, 0);
         let load = cx.spawn(async move |this, cx| {
             let (result, unavailable) =
                 tokio::join!(load_log(&host, query), crate::vcs::unavailable::load_unavailable_roots(&host));
@@ -640,14 +715,39 @@ impl HistoryToolWindow {
                     return;
                 }
                 history.unavailable_roots = unavailable;
-                history.state = match result {
-                    Ok(commits) => HistoryState::Loaded(fold_commits(&commits)),
-                    Err(e) => HistoryState::Failed(e.to_string()),
-                };
+                history.set_loaded_page(result);
                 cx.notify();
             });
         });
         self._load = Some(load);
+        self.load_user_pane(cx);
+    }
+
+    /// Folds a landed page into the state and lays the graph out over it
+    /// (computeGraph over the raw commits' graph_parents/graph_dashed;
+    /// the layout state resets with the page, the seek and filter reloads
+    /// both restart it).
+    fn set_loaded_page(&mut self, result: ide_core::IdeResult<Vec<Commit>>) {
+        self.graph_state = graph::GraphState::default();
+        self.graph_rows = Vec::new();
+        self.graph_head_row = None;
+        self.state = match result {
+            Ok(commits) => {
+                self.layout_graph_from_commits(&commits);
+                HistoryState::Loaded(fold_commits(&commits))
+            }
+            Err(e) => HistoryState::Failed(e.to_string()),
+        };
+    }
+
+    /// Lays the page's commits out as graph rows (graph.ts's computeGraph
+    /// over graph_parents/graph_dashed; the feed stops stubbing them).
+    /// The HEAD row is the first commit the ref decorations mark HEAD
+    /// (GraphCell's head flag).
+    fn layout_graph_from_commits(&mut self, commits: &[Commit]) {
+        let graph_commits: Vec<graph::GraphCommit> = commits.iter().map(graph::graph_commit).collect();
+        self.graph_rows = graph::compute_graph(&graph_commits, &mut self.graph_state);
+        self.graph_head_row = commits.iter().position(|c| c.refs.iter().any(|r| r.contains("HEAD")));
     }
 
     /// Load-more, logStore.loadMore: next page after the loaded rows; a
@@ -662,7 +762,7 @@ impl HistoryToolWindow {
         cx.notify();
         let host = ipc::host(cx);
         let generation = self.generation;
-        let query = page_query(&self.filters, skip);
+        let query = tab_query(self.log_tab, self.log_tab_branch.as_deref(), &self.filters, skip);
         let load = cx.spawn(async move |this, cx| {
             let result = load_log(&host, query).await;
             let _ = this.update(cx, move |history: &mut Self, cx| {
@@ -676,6 +776,11 @@ impl HistoryToolWindow {
                         history.finished = true;
                     }
                     if let HistoryState::Loaded(rows) = &mut history.state {
+                        // Append with the carried layout state so lanes join
+                        // across the page boundary (computeGraph's
+                        // continuation).
+                        let graph_commits: Vec<graph::GraphCommit> = commits.iter().map(graph::graph_commit).collect();
+                        history.graph_rows.extend(graph::compute_graph(&graph_commits, &mut history.graph_state));
                         rows.extend(fold_commits(&commits));
                     }
                 }
@@ -741,10 +846,7 @@ impl HistoryToolWindow {
                 if history.generation != generation {
                     return;
                 }
-                history.state = match result {
-                    Ok(commits) => HistoryState::Loaded(fold_commits(&commits)),
-                    Err(e) => HistoryState::Failed(e.to_string()),
-                };
+                history.set_loaded_page(result);
                 // Select the sought commit when the page shows it.
                 if let HistoryState::Loaded(rows) = &history.state
                     && let Some(at) = rows.iter().position(|r| r.id == revision)
@@ -755,6 +857,56 @@ impl HistoryToolWindow {
             });
         });
         self._load = Some(load);
+    }
+
+    /// Switches the log tab (selectGitTab over the same rows machinery):
+    /// a tab change reloads; the Branch tab's target lands from the pane
+    /// rows when that load settles (set_log_tab_branch_from_pane).
+    pub fn select_log_tab(&mut self, kind: LogTabKind, cx: &mut Context<Self>) {
+        if self.log_tab == kind {
+            return;
+        }
+        self.log_tab = kind;
+        if kind == LogTabKind::Branch && self.log_tab_branch.is_none() {
+            let host = ipc::host(cx);
+            self.load_branch_pane(&host, cx);
+        }
+        self.refresh(cx);
+    }
+
+    /// The Branch tab's target choice after the pane rows load
+    /// (openLogTab's target): the current branch wins.
+    fn set_log_tab_branch_from_pane(&mut self) {
+        if self.log_tab == LogTabKind::Branch && self.log_tab_branch.is_none() {
+            self.log_tab_branch = self.branch_pane_rows.iter().find(|r| r.current).map(|r| r.name.clone());
+        }
+    }
+
+    /// The Users pane's rows load (logUsers.ts fetchLogUsers over
+    /// `vcs_log_users`), one fetch per refresh.
+    fn load_user_pane(&mut self, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        self._users_load = Some(cx.spawn(async move |this, cx| {
+            let users = ops::log_users(&host).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                if let Ok(users) = users {
+                    this.user_pane_rows = users;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// A Users pane row click (the User filter's list pick): the author
+    /// commits into the filter field and the pane's selection moves
+    /// (FilterBar's User select). Clicking the selected row clears it.
+    fn select_user_pane_row(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(author) = self.user_pane_rows.get(at).cloned() else { return };
+        let clearing = self.user_pane_selected == Some(at);
+        self.user_pane_selected = clearing.then_some(None).flatten();
+        let value = if clearing { String::new() } else { author };
+        self.author_input.update(cx, |state, cx| state.set_value(value, window, cx));
+        self.commit_filters(cx);
     }
 
     /// Click/Enter on a row: select it and expand its changed files in
@@ -1167,15 +1319,21 @@ impl HistoryToolWindow {
                 )
             }
             HistoryState::Loaded(rows) => {
-                let mut list = div()
-                    .id("history-rows")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll_handle)
-                    .flex()
-                    .flex_col()
-                    .children(rows.iter().enumerate().map(|(idx, row)| {
+                // The graph column (the TS log's leading cell): the laid-out
+                // rows of the page, one canvas beside the row column so
+                // rails join across rows. The Load More row rides below.
+                let graph = graph_paint::graph_cell(
+                    self.graph_rows.clone(),
+                    COMMIT_ROW_HEIGHT,
+                    self.graph_head_row,
+                    &self.theme,
+                );
+                // The page's rows: each commit row plus its expanded files
+                // column (children of one page element, graph beside).
+                let page_rows: Vec<_> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, row)| {
                         // Selection highlight: bg-tree-selected (the tree's
                         // selected row token).
                         let selected = self.selected == Some(idx);
@@ -1305,7 +1463,21 @@ impl HistoryToolWindow {
                             }
                         }
                         col
-                    }));
+                    })
+                    .collect();
+                let mut list = div()
+                    .id("history-rows")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .flex()
+                    .flex_col()
+                    .child(div().id("history-rows-scroll").flex().flex_col().child(
+                        div().id("history-rows-page").flex().child(graph).child(
+                            div().id("history-rows-column").flex_1().min_w_0().flex().flex_col().children(page_rows),
+                        ),
+                    ));
                 // Load More, CommitList's trailing virtual row (CommitList.tsx:
                 // 271-284) as an explicit affordance; hidden once done or
                 // while a page loads.
@@ -1693,8 +1865,9 @@ impl Render for HistoryToolWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
-        // Refresh, GitLog's toolbar refresh action (VCS tool window's button
-        // pattern): reload the first page.
+        // The Log tab family (logStore.ts:115-117's kinds) over the same
+        // rows machinery; Local/Browse/All captions per the TS log.
+        let tab_strip = self.log_tab_strip(cx);
         div()
             .id("history")
             .track_focus(&self.focus_handle)
@@ -1708,27 +1881,175 @@ impl Render for HistoryToolWindow {
             .relative()
             .when(matches!(self.state, HistoryState::Loading), |el| el)
             .child(self.unavailable_banner(cx))
+            .child(tab_strip)
             .child(
                 div()
-                    .id("history-toolbar")
-                    .flex_none()
-                    .h(px(BUTTON_HEIGHT))
+                    .id("history-main-row")
+                    .flex_1()
+                    .min_h_0()
                     .flex()
-                    .items_center()
-                    .justify_end()
-                    .px(px(spacing.two))
-                    .border_b_1()
-                    .border_color(theme.hairline())
-                    .child(self.toolbar_buttons(cx)),
+                    .child(
+                        div()
+                            .id("history-main-column")
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id("history-toolbar")
+                                    .flex_none()
+                                    .h(px(BUTTON_HEIGHT))
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .px(px(spacing.two))
+                                    .border_b_1()
+                                    .border_color(theme.hairline())
+                                    .child(self.toolbar_buttons(cx)),
+                            )
+                            .child(self.filter_bar(cx))
+                            .child(self.body(cx))
+                            .child(self.details_pane(cx))
+                            .child(self.dialog_overlay(cx)),
+                    )
+                    // The Users pane (FilterBar's User list as a side pane,
+                    // the TS log's users pane).
+                    .when(!self.user_pane_rows.is_empty() || self.log_options.show_branches, |row| {
+                        row.child(self.users_pane(cx))
+                    }),
             )
-            .child(self.filter_bar(cx))
-            .child(self.body(cx))
-            .child(self.details_pane(cx))
-            .child(self.dialog_overlay(cx))
     }
 }
 
 impl HistoryToolWindow {
+    /// The Log tab strip (logStore's LogTab kinds over the same rows):
+    /// Local, Branch, All Heads; a switch reloads through select_log_tab.
+    fn log_tab_strip(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let t = i18n::text_catalogs(cx);
+        let active = self.log_tab;
+        let mut strip = div()
+            .id("history-log-tabs")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .h(px(BUTTON_HEIGHT))
+            .border_b_1()
+            .border_color(theme.hairline());
+        for kind in [LogTabKind::Local, LogTabKind::Branch, LogTabKind::AllHeads] {
+            let selected = kind == active;
+            let label = match kind {
+                LogTabKind::Branch => match &self.log_tab_branch {
+                    // The Branch tab captions its target (openLogTab's
+                    // target, the editor tab's label).
+                    Some(branch) => t.tx("{branch}", &[("branch", branch.as_str())]),
+                    None => t.tx(kind.label_key(), &[]),
+                },
+                _ => t.tx(kind.label_key(), &[]),
+            };
+            strip = strip.child(
+                div()
+                    .id(SharedString::from(format!("history-log-tab-{}", kind.label_key())))
+                    .h(px(BUTTON_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .px(px(spacing.two))
+                    .rounded(px(IslandsTheme::RADIUS.control))
+                    .when(selected, |s| s.bg(theme.palette.bg_tab_selected))
+                    .when(!selected, |s| s.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
+                    .on_click(cx.listener(move |history, _: &ClickEvent, _, cx| {
+                        history.select_log_tab(kind, cx);
+                    }))
+                    .child(
+                        Label::new(label)
+                            .id(SharedString::from(format!("history-log-tab-{}-label", kind.label_key())))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(if selected { theme.ink() } else { theme.ink_secondary() }),
+                    ),
+            );
+        }
+        strip.into_any_element()
+    }
+
+    /// The Users pane (logUsers.ts + FilterBar's User list): the history's
+    /// authors, one click filtering the log by author, the selected row
+    /// highlighted; a second click clears the filter.
+    fn users_pane(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let t = i18n::text_catalogs(cx);
+        let mut list = div().id("history-users-rows").flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
+        if self.user_pane_rows.is_empty() {
+            list = list.child(
+                div().id("history-users-empty").p(px(spacing.two)).child(
+                    Label::new(t.tx("Loading…", &[]))
+                        .id("history-users-empty-label")
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                ),
+            );
+        }
+        for (idx, author) in self.user_pane_rows.iter().enumerate() {
+            let selected = self.user_pane_selected == Some(idx);
+            list = list.child(
+                div()
+                    .id(("history-user-row", idx))
+                    .h(px(row_height(&self.theme)))
+                    .px(px(spacing.two))
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .when(selected, |s| s.bg(theme.palette.bg_tree_selected))
+                    .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                    .on_click(cx.listener(move |history, _: &ClickEvent, window, cx| {
+                        history.select_user_pane_row(idx, window, cx);
+                    }))
+                    .child(
+                        Label::new(author.clone())
+                            .id(("history-user-row-label", idx))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(if selected { theme.ink() } else { theme.ink_secondary() }),
+                    ),
+            );
+        }
+        div()
+            .id("history-users-pane")
+            .flex_none()
+            .w(px(160.0))
+            .border_l_1()
+            .border_color(theme.hairline())
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("history-users-header")
+                    .flex_none()
+                    .h(px(BUTTON_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .px(px(spacing.two))
+                    .border_b_1()
+                    .border_color(theme.hairline())
+                    .child(
+                        Label::new(t.tx("User", &[]))
+                            .id("history-users-header-label")
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_muted()),
+                    ),
+            )
+            .child(list)
+    }
+
     /// GitLog's toolbar (historyActions.tsx): Refresh + the ported log
     /// actions. Each button is one LogDepthAction through
     /// run_log_depth_action; missing host surfaces get the action's honest

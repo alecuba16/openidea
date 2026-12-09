@@ -31,6 +31,12 @@ pub async fn log_refs(host: &Arc<ide_host::Host>) -> ide_core::IdeResult<std::co
     on_host(host, move |h| async move { vcs::vcs_log_refs(&h, WindowRegistry::MAIN, None).await }).await
 }
 
+/// `vcs_log_users` (commands.rs:1101): every author of the history, the
+/// Users pane's list (logUsers.ts fetchLogUsers).
+pub async fn log_users(host: &Arc<ide_host::Host>) -> ide_core::IdeResult<Vec<String>> {
+    on_host(host, move |h| async move { vcs::vcs_log_users(&h, WindowRegistry::MAIN, None).await }).await
+}
+
 /// `vcs_revision_children` (commands.rs:1174): direct children ids.
 pub async fn revision_children(
     host: &Arc<ide_host::Host>,
