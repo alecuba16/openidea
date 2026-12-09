@@ -560,6 +560,19 @@ pub enum ProjectTreeEvent {
     /// An inert row was picked: the shell shows the port notice
     /// (absent op = inert + notice).
     NotImplemented(&'static str),
+    /// File Color submenu pick (fileColor.ts setFileColor): the row's
+    /// own scope colour, None clearing it. The shell owns the settings
+    /// write; `dir` carries the row kind like TS's `dir` argument.
+    FileColorPick {
+        path: PathBuf,
+        dir: bool,
+        color: Option<String>,
+    },
+    /// Delete's confirm modal request (operations.ts deleteSelection's
+    /// confirmChecked): the shell opens the dialog over the pending
+    /// Delete; the answer comes back through [`ProjectTree::`]
+    /// delete_answered.
+    DeleteConfirmRequested(PathBuf, bool),
     /// An action ran through the registry (execute_action); the shell owns
     /// the live context.
     RunAction(String),
@@ -1094,8 +1107,9 @@ impl ProjectTree {
         .item(PopupMenuItem::new(delete).on_click({
             let weak = weak_menu.clone();
             let path = path.clone();
+            let is_dir = is_dir;
             move |_, _, cx| {
-                weak.update(cx, |tree, cx| tree.begin_delete(path.clone(), cx)).ok();
+                weak.update(cx, |tree, cx| tree.begin_delete(path.clone(), is_dir, cx)).ok();
             }
         }))
         .separator()
@@ -1177,7 +1191,7 @@ impl ProjectTree {
             }
         }))
         .item(PopupMenuItem::new(copy_absolute).on_click({
-            let weak = weak_menu;
+            let weak = weak_menu.clone();
             move |_, _, cx| {
                 weak.update(cx, |tree, cx| tree.copy_path(&path, cx)).ok();
             }
@@ -1226,6 +1240,52 @@ impl ProjectTree {
         )
         .item(PopupMenuItem::new(tx.tx("Delete from Server", &[])).on_click(run_id("deployment.deleteFromServer")))
         .item(PopupMenuItem::new(tx.tx("Browse Remote Host", &[])).on_click(run_id("deployment.browseRemoteHost")))
+        // contextMenu.ts:472: Compare File with Editor rides the
+        // registered diff.compareFileWithEditor (compare.tsx:371); the
+        // registry row and its drain own the live context.
+        .separator()
+        .item(PopupMenuItem::new(tx.tx("Compare File with Editor", &[])).on_click(run_id("diff.compareFileWithEditor")))
+        // contextMenu.ts:531 fileColorMenu: the palette rows over the row's
+        // own scope, Clear when one is set, then Edit File Colors…
+        // (file.editColors opens the settings page). Only rows inside the
+        // project carry one (fileColor.ts's relativePath check).
+        .submenu_with_icon(None, tx.tx("File Color", &[]), _window, cx, {
+            let weak = weak_menu.clone();
+            let path = row.path.clone();
+            let is_dir = is_dir;
+            let labels = std::rc::Rc::new({
+                let tx = i18n::text_catalogs(cx);
+                crate::settings::scopes_page::FILE_COLOR_NAMES
+                    .iter()
+                    .map(|(name, label)| (*name, tx.tx(label, &[])))
+                    .collect::<Vec<_>>()
+            });
+            move |mut menu: PopupMenu, _window: &mut Window, cx: &mut gpui_kit::Context<PopupMenu>| {
+                for &(name, ref label) in labels.iter() {
+                    let weak = weak.clone();
+                    let path = path.clone();
+                    menu = menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _window, cx| {
+                        weak.update(cx, |_, cx| {
+                            cx.emit(ProjectTreeEvent::FileColorPick {
+                                path: path.clone(),
+                                dir: is_dir,
+                                color: Some(name.to_string()),
+                            })
+                        })
+                        .ok();
+                    }));
+                }
+                let weak = weak.clone();
+                let path = path.clone();
+                let clear = i18n::text_catalogs(cx).tx("Clear File Color", &[]);
+                menu.separator().item(PopupMenuItem::new(clear).on_click(move |_, _window, cx| {
+                    weak.update(cx, |_, cx| {
+                        cx.emit(ProjectTreeEvent::FileColorPick { path: path.clone(), dir: is_dir, color: None })
+                    })
+                    .ok();
+                }))
+            }
+        })
     }
 
     /// New File / New Directory: the inline input under `at` (the dir
@@ -1244,11 +1304,32 @@ impl ProjectTree {
         self.open_pending_input(name, cx);
     }
 
-    /// Delete: the confirm row (Delete requires a second Enter / click on
-    /// Delete, FileRefactorDialog's confirm).
-    fn begin_delete(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.pending = Some(PendingOp::Delete { path, confirmed: false });
+    /// Delete: the confirm modal's backing (operations.ts
+    /// deleteSelection's confirm flow). The pending op arms, the modal
+    /// request goes to the shell; the answer runs or drops it.
+    fn begin_delete(&mut self, path: PathBuf, is_dir: bool, cx: &mut Context<Self>) {
+        self.pending = Some(PendingOp::Delete { path: path.clone(), confirmed: false });
+        cx.emit(ProjectTreeEvent::DeleteConfirmRequested(path, is_dir));
         cx.notify();
+    }
+
+    /// The confirm dialog's answer: Confirmed runs the pending Delete
+    /// (the fs_delete path the inline confirm ran), Cancelled drops it
+    /// (deleteSelection's early return).
+    pub fn delete_answered(&mut self, path: &Path, ok: bool, cx: &mut Context<Self>) {
+        if !ok {
+            self.pending = None;
+            self.pending_text.clear();
+            cx.notify();
+            return;
+        }
+        let matches_pending = matches!(&self.pending, Some(PendingOp::Delete { path: p, .. }) if p == path);
+        if !matches_pending {
+            return;
+        }
+        self.pending = None;
+        self.pending_text.clear();
+        self.run_op(FileOpKind::Delete, Some(path.to_path_buf()), path.to_path_buf(), cx);
     }
 
     fn open_pending_input(&mut self, initial: String, cx: &mut Context<Self>) {
@@ -1311,17 +1392,15 @@ impl ProjectTree {
                 self.pending_text.clear();
                 self.run_op(FileOpKind::Rename, Some(from), to, cx);
             }
-            PendingOp::Delete { path, confirmed } => {
-                if !confirmed {
-                    // First Enter arms the confirmation row (FileRefactor's
-                    // Delete asks before deleting).
-                    self.pending = Some(PendingOp::Delete { path, confirmed: true });
-                    cx.notify();
-                    return;
-                }
+            PendingOp::Delete { path, .. } => {
+                // The modal owns the Delete flow now (begin_delete's
+                // DeleteConfirmRequested); accept_pending never sees an
+                // armed Delete, but a stale one (the dialog dismissed
+                // without an event) drops here.
                 self.pending = None;
                 self.pending_text.clear();
-                self.run_op(FileOpKind::Delete, Some(path.clone()), path, cx);
+                let _ = path;
+                cx.notify();
             }
         }
     }
@@ -1726,14 +1805,19 @@ impl ProjectTree {
                 if self.pending_text.is_empty() { tx.tx("Type a name", &[]) } else { self.pending_text.clone() },
                 false,
             ),
-            PendingOp::Delete { path, confirmed } => (
-                tx.tx(
-                    "Delete {name}?",
-                    &[("name", &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())],
-                ),
-                if *confirmed { tx.tx("Press Enter to confirm", &[]) } else { tx.tx("Press Enter to delete", &[]) },
-                true,
-            ),
+            PendingOp::Delete { path, .. } => {
+                // The modal owns the flow (deleteSelection's confirmChecked);
+                // the strip only names the pending target while the dialog
+                // is up.
+                (
+                    tx.tx(
+                        "Delete {name}?",
+                        &[("name", &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())],
+                    ),
+                    String::new(),
+                    true,
+                )
+            }
         };
         Some(
             div()
