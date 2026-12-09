@@ -377,6 +377,7 @@ pub fn test_task(id: &str, status: AgentStatus) -> AgentTask {
         error: None,
         created_ms: 0.0,
         updated_ms: 0.0,
+        swarm: None,
         config: Vec::new(),
         commands: Vec::new(),
         usage: None,
