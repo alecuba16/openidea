@@ -683,7 +683,15 @@ impl Render for HttpClientPane {
                         .into_any_element(),
                 );
             }
-            div().id("http-list").flex_1().flex_col().overflow_y_scroll().children(rows).into_any_element()
+            div()
+                .id("http-list")
+                .role(gpui_kit::gpui::Role::List)
+                .aria_label(tx.tx("Response history", &[]))
+                .flex_1()
+                .flex_col()
+                .overflow_y_scroll()
+                .children(rows)
+                .into_any_element()
         };
 
         // The exchange pane (HttpClientView's right panel).
@@ -881,6 +889,8 @@ impl HttpClientPane {
                     .flex_col()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .role(gpui_kit::gpui::Role::GenericContainer)
+                    .aria_label(tx.tx("Response body", &[]))
                     .px(px(spacing.two))
                     .children(text.unwrap_or_default().lines().map(|line| {
                         div().flex().flex_none().child(

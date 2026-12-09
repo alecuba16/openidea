@@ -423,10 +423,61 @@ fn tee_output(path: &Path, on_output: OutputFn) -> IdeResult<OutputFn> {
     }))
 }
 
+/// `cwd` with the `$MACRO$` path variables a run configuration stores
+/// expanded (`expandCwd`, cwdMacros.ts): `$PROJECT_DIR$` and
+/// `$ContentRoot$` are the project root, `$MODULE_DIR$` and
+/// `$MODULE_WORKING_DIR$` the module's directory (the project root
+/// here, as in a single-module project), `$USER_HOME$` the user's
+/// home. Unknown macros stay as written; the path then simply does not
+/// exist, like the TS form's error state.
+fn expand_cwd_macros(root: &Path, cwd: &str) -> String {
+    let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok();
+    let mut out = String::new();
+    let mut rest = cwd;
+    while let Some(start) = rest.find('$') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(len) = after.find('$').filter(|&n| !after[..n].is_empty()) else {
+            out.push('$');
+            rest = after;
+            continue;
+        };
+        let name = &after[..len];
+        let known = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !known {
+            out.push('$');
+            out.push_str(name);
+            rest = &after[len..];
+            continue;
+        }
+        match name {
+            "PROJECT_DIR" | "ContentRoot" | "ProjectFileDir" | "MODULE_DIR" | "MODULE_WORKING_DIR" => {
+                out.push_str(&root.to_string_lossy());
+            }
+            "USER_HOME" => {
+                if let Some(home) = home.as_deref() {
+                    out.push_str(home);
+                } else {
+                    out.push_str(&format!("${name}$"));
+                }
+            }
+            _ => out.push_str(&format!("${name}$")),
+        }
+        rest = &after[len + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn resolve_cwd(root: &Path, cwd: Option<&Path>) -> PathBuf {
     match cwd {
         Some(c) if c.is_absolute() => c.to_path_buf(),
-        Some(c) if !c.as_os_str().is_empty() => root.join(c),
+        Some(c) if !c.as_os_str().is_empty() => {
+            let text = c.to_string_lossy().into_owned();
+            let expanded = expand_cwd_macros(root, &text);
+            let expanded = Path::new(&expanded);
+            if expanded.is_absolute() { expanded.to_path_buf() } else { root.join(expanded) }
+        }
         _ => root.to_path_buf(),
     }
 }
@@ -1712,6 +1763,32 @@ fn input_writer(
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn cwd_macros_expand_at_launch() {
+        let root = Path::new("/work/app");
+        assert_eq!(expand_cwd_macros(root, "$PROJECT_DIR$/web"), "/work/app/web");
+        assert_eq!(expand_cwd_macros(root, "$ContentRoot$"), "/work/app");
+        assert_eq!(expand_cwd_macros(root, "$MODULE_DIR$/bin"), "/work/app/bin");
+        // Unknown macros stay as written (`expandCwd`'s error path names
+        // them; the path then simply does not exist).
+        assert_eq!(expand_cwd_macros(root, "$NOPE$/x"), "$NOPE$/x");
+        assert_eq!(expand_cwd_macros(root, "plain/dir"), "plain/dir");
+        let home = std::env::var("HOME").ok();
+        let expanded = expand_cwd_macros(root, "$USER_HOME$/notes");
+        match home {
+            Some(h) => assert_eq!(expanded, format!("{h}/notes")),
+            None => assert_eq!(expanded, "$USER_HOME$/notes"),
+        }
+    }
+
+    #[test]
+    fn resolve_cwd_expands_macros() {
+        let root = Path::new("/work/app");
+        assert_eq!(resolve_cwd(root, Some(Path::new("$PROJECT_DIR$/web"))), PathBuf::from("/work/app/web"));
+        assert_eq!(resolve_cwd(root, Some(Path::new("sub/dir"))), PathBuf::from("/work/app/sub/dir"));
+        assert_eq!(resolve_cwd(root, None), PathBuf::from("/work/app"));
+    }
 
     #[cfg(unix)]
     #[test]

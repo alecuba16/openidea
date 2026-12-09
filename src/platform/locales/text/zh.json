@@ -13532,5 +13532,14 @@
   "text smoothing of editor text; subpixel is ClearType on Windows": "编辑器文本平滑度；subpixel 即 Windows 的 ClearType",
   "Issues list requires the GitHub issues backend": "议题列表需要 GitHub 议题后端",
   "Workflow runs require the GitHub actions backend": "工作流运行需要 GitHub Actions 后端",
+  "netcoredbg (.NET)": "netcoredbg（.NET）",
+  "java-debug (Java)": "java-debug（Java）",
+  "debugpy (Python)": "debugpy（Python）",
+  "js-debug (Node.js / TypeScript)": "js-debug（Node.js / TypeScript）",
+  "Delve (Go)": "Delve（Go）",
+  "CodeLLDB (Rust, C, C++)": "CodeLLDB（Rust、C、C++）",
+  "lldb-dap (C, C++, Swift)": "lldb-dap（C、C++、Swift）",
+  "php-debug (PHP)": "php-debug（PHP）",
+  "rdbg (Ruby)": "rdbg（Ruby）",
   "{count} changed pixel": "已更改 {count} 个像素"
 }
