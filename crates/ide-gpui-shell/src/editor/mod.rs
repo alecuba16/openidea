@@ -661,7 +661,7 @@ pub fn editor_pane(
 /// UI for `GotoLineRequested`: the Goto Line dialog is window chrome the
 /// workbench owns (like the React shell), so the pane only announces that the
 /// shortcut was pressed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum EditorPaneEvent {
     GotoRequested {
         line: u32,
@@ -767,6 +767,22 @@ pub enum EditorPaneEvent {
     EntryMenuRequested {
         entry: crate::run_entries::EntryMark,
         at: gpui_kit::Point<gpui_kit::Pixels>,
+    },
+    /// gutter.ts pickColor: a plain left click on a color swatch row
+    /// wants the color picker at the press position, seeded with the
+    /// row's first literal (the same openColorPicker request). The
+    /// swatch carries the literal's byte span, its text (the write-back
+    /// format source) and its color; the shell owns the picker surface.
+    ColorPickerRequested {
+        swatch: color_preview::ColorSwatch,
+        at: gpui_kit::Point<gpui_kit::Pixels>,
+    },
+    /// The color picker's Apply (gutter.ts onCommit -> formatColor): the
+    /// shell's picker committed a new value; the pane splices the
+    /// literal in the same format through the kit's edit path.
+    ColorPickerCommitted {
+        swatch: color_preview::ColorSwatch,
+        value: color_preview::RgbaValue,
     },
 }
 
@@ -3908,6 +3924,33 @@ impl EditorPane {
         cx.notify();
     }
 
+    /// The color picker's Apply (gutter.ts pickColor's onCommit): the
+    /// new value replaces the literal in its own format (colors.ts
+    /// formatColor) through the kit's selection + replace path, the
+    /// same Atomic edit intent a code action's apply rides, so the
+    /// change lands in the undo history and flows to the host through
+    /// the normal InputEditsEvent -> DocSync seam. A write that comes
+    /// out identical to the literal skips the edit (the TS's
+    /// `insert === edit.original` arm).
+    pub fn apply_color_commit(
+        &mut self,
+        swatch: &color_preview::ColorSwatch,
+        value: color_preview::RgbaValue,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let insert = color_preview::format_color(value, &swatch.text);
+        if insert == swatch.text {
+            return;
+        }
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        let editor = editor.clone();
+        editor.update(cx, |state, cx| {
+            state.set_selected_range(swatch.from..swatch.to, cx);
+            state.replace(insert, window, cx);
+        });
+    }
+
     /// npmGutter.ts's ScriptMarker title: `Run '<name>'` over a
     /// package.json script row's gutter icon, the hover-half only (the
     /// setter is [`Self::show_gutter_tooltip`]).
@@ -4104,6 +4147,29 @@ impl EditorPane {
         {
             let _ = row;
             self.open_blame_popup(cx);
+            return;
+        }
+        // gutter.ts pickColor: a plain left click on a swatch row opens
+        // the color picker seeded with the row's first literal (the
+        // pane's row marks collapse to the first literal; the swatch is
+        // rescanned from the line here). Modifier clicks fall through
+        // to their existing meanings.
+        if button == GutterClickButton::Left
+            && !event.modifiers.platform
+            && !event.modifiers.shift
+            && !event.modifiers.alt
+            && self.color_marks.borrow().iter().any(|mark| mark.row == row)
+            && let Some(line) = self.line_text(row as u32)
+            && let Some(line_start) = self.doc_text().and_then(|text| {
+                let before = text.lines().take(row).map(str::len).sum::<usize>();
+                let bytes = text.as_bytes();
+                (before <= bytes.len()).then_some(before)
+            })
+            && let Some(mut found) = color_preview::swatches(&line).into_iter().next()
+        {
+            found.from += line_start;
+            found.to += line_start;
+            cx.emit(EditorPaneEvent::ColorPickerRequested { swatch: found, at: event.position });
             return;
         }
         // npmGutter.ts's ScriptMarker click: a plain left click on a
