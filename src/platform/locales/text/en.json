@@ -8869,5 +8869,13 @@
   "Specify Inspection Scope": "Specify Inspection Scope",
   "Structural Replace": "Structural Replace",
   "Structural Search": "Structural Search",
-  "{count} selected items": "{count} selected items"
+  "{count} selected items": "{count} selected items",
+  "Add Row": "Add Row",
+  "Delete Rows": "Delete Rows",
+  "Add Column": "Add Column",
+  "Delete Columns": "Delete Columns",
+  "Comma": "Comma",
+  "Semicolon": "Semicolon",
+  "Tab": "Tab",
+  "Pipe": "Pipe"
 }

@@ -13606,5 +13606,6 @@
   "Manage User Secrets": "管理用户机密",
   "Show IL": "显示 IL",
   "Skipped: {skipped}": "已跳过：{skipped}",
-  "{count} selected items": "已选择 {count} 个项目"
+  "{count} selected items": "已选择 {count} 个项目",
+  "Delete Columns": "删除列"
 }
