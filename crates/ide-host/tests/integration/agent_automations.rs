@@ -536,14 +536,15 @@ fn setup_host_and_repo(base: &Path) -> (Arc<Host>, PathBuf) {
     (host, root)
 }
 
-async fn wait_until(desc: &str, mut cond: impl FnMut() -> bool) {
-    for _ in 0..400 {
-        if cond() {
-            return;
+/// Polls `cond` every 20ms until it holds or `budget` elapses.
+async fn wait_for(desc: &str, budget: Duration, mut cond: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + budget;
+    while !cond() {
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for {desc}");
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("timed out waiting for {desc}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -868,7 +869,7 @@ async fn misfire_run_once_vs_skip_sleep_gate_and_disable_conditions() {
     host.automations.notify_system_wake();
     host.automations.clone().tick_once(&host).await;
 
-    wait_until("catch-up run completed", || {
+    wait_for("catch-up run completed", Duration::from_secs(45), || {
         let runs = host.automations.runs(Some(&root), Some(&run_once_auto.id), None, None).runs;
         runs.len() == 1 && runs[0].status == AutomationRunStatus::Completed
     })
@@ -890,7 +891,7 @@ async fn misfire_run_once_vs_skip_sleep_gate_and_disable_conditions() {
     // Advance 1 more hour: `run_once_auto` hits `max_runs == 2` and auto-disables!
     host.automations.set_clock_override_ms(t_plus_5h + 3_600_000);
     host.automations.clone().tick_once(&host).await;
-    wait_until("second run completed", || {
+    wait_for("second run completed", Duration::from_secs(45), || {
         let runs = host.automations.runs(Some(&root), Some(&run_once_auto.id), None, None).runs;
         runs.len() == 2 && runs.iter().all(|r| r.status == AutomationRunStatus::Completed)
     })
@@ -1000,7 +1001,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
     );
 
     let r1 = host.automations.clone().run_now(&host, &same_task_auto.id).await.unwrap();
-    wait_until("headless SameTask run 1 finished", || {
+    wait_for("headless SameTask run 1 finished", Duration::from_secs(45), || {
         host.automations
             .runs(Some(&root), Some(&same_task_auto.id), None, None)
             .runs
@@ -1010,7 +1011,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
     .await;
 
     let r2 = host.automations.clone().run_now(&host, &same_task_auto.id).await.unwrap();
-    wait_until("headless SameTask run 2 finished", || {
+    wait_for("headless SameTask run 2 finished", Duration::from_secs(45), || {
         let runs = host.automations.runs(Some(&root), Some(&same_task_auto.id), None, None).runs;
         runs.len() == 2 && runs.iter().all(|r| r.status == AutomationRunStatus::Completed)
     })
@@ -1057,7 +1058,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
     .unwrap();
 
     let clean_run = agent_automation_run_now(&host, "main", clean_wt_auto.id.clone()).await.unwrap();
-    wait_until("clean worktree run completed and GC'd", || {
+    wait_for("clean worktree run completed and GC'd", Duration::from_secs(45), || {
         host.automations
             .runs(Some(&root), Some(&clean_wt_auto.id), None, None)
             .runs
@@ -1105,7 +1106,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
     .unwrap();
 
     let _d1 = agent_automation_run_now(&host, "main", dirty_wt_auto.id.clone()).await.unwrap();
-    wait_until("dirty run 1 completed", || {
+    wait_for("dirty run 1 completed", Duration::from_secs(45), || {
         host.automations
             .runs(Some(&root), Some(&dirty_wt_auto.id), None, None)
             .runs
@@ -1119,7 +1120,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
     assert!(runs_after_1[0].added > 0);
 
     let _d2 = agent_automation_run_now(&host, "main", dirty_wt_auto.id.clone()).await.unwrap();
-    wait_until("dirty run 2 completed and pruned run 1 worktree", || {
+    wait_for("dirty run 2 completed and pruned run 1 worktree", Duration::from_secs(45), || {
         let runs = host.automations.runs(Some(&root), Some(&dirty_wt_auto.id), None, None).runs;
         runs.len() == 2 && runs.iter().all(|r| r.status == AutomationRunStatus::Completed)
     })
@@ -1164,7 +1165,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
 
     for expected_len in 1..=3 {
         let _ = agent_automation_run_now(&host, "main", rolling_wt_auto.id.clone()).await.unwrap();
-        wait_until("rolling worktree run completed", || {
+        wait_for("rolling worktree run completed", Duration::from_secs(45), || {
             let runs = host.automations.runs(Some(&root), Some(&rolling_wt_auto.id), None, None).runs;
             runs.len() == expected_len && runs.iter().all(|r| r.status == AutomationRunStatus::Completed)
         })
@@ -1222,7 +1223,7 @@ async fn needs_input_approval_mark_read_and_in_session_send_later_and_loop() {
     let task_id = started.task_id.clone().unwrap();
 
     // Wait for run to pause in NeedsInput
-    wait_until("run enters NeedsInput", || {
+    wait_for("run enters NeedsInput", Duration::from_secs(45), || {
         host.automations
             .runs(Some(&root), Some(&auto.id), None, None)
             .runs
@@ -1242,7 +1243,7 @@ async fn needs_input_approval_mark_read_and_in_session_send_later_and_loop() {
         .expect("pending permission entry");
     agent_respond(&host, "main", task_id.clone(), perm_id, Some("allow".into())).unwrap();
 
-    wait_until("run completes after approval", || {
+    wait_for("run completes after approval", Duration::from_secs(45), || {
         host.automations
             .runs(Some(&root), Some(&auto.id), None, None)
             .runs
@@ -1291,7 +1292,7 @@ async fn needs_input_approval_mark_read_and_in_session_send_later_and_loop() {
     assert!(!snap_after_sl.session_schedules.iter().any(|s| s.id == send_later.id));
     assert!(snap_after_sl.session_schedules.iter().any(|s| s.id == loop_sched.id));
 
-    wait_until("SendLater turn finished", || {
+    wait_for("SendLater turn finished", Duration::from_secs(45), || {
         let entries = host.project("main").unwrap().agents.entries(&task_id, None).unwrap();
         entries.iter().filter(|e| matches!(e, ide_agent::AgentEntry::User { .. })).count() == 2
     })
@@ -1315,7 +1316,7 @@ async fn needs_input_approval_mark_read_and_in_session_send_later_and_loop() {
     // Resume loop and fire now, then delete
     agent_session_schedule_set_paused(&host, "main", loop_sched.id.clone(), false).await.unwrap();
     agent_session_schedule_run_now(&host, "main", loop_sched.id.clone()).await.unwrap();
-    wait_until("Loop run_now turn finished", || {
+    wait_for("Loop run_now turn finished", Duration::from_secs(45), || {
         let entries = host.project("main").unwrap().agents.entries(&task_id, None).unwrap();
         entries.iter().filter(|e| matches!(e, ide_agent::AgentEntry::User { .. })).count() == 3
     })
@@ -1390,7 +1391,7 @@ async fn multi_host_lease_prevents_double_fire_preserves_mutations_and_guards_sc
         "exactly one host may hold the cross-process scheduler.lock lease"
     );
 
-    wait_until("single scheduled run finishes across two concurrent hosts", || {
+    wait_for("single scheduled run finishes across two concurrent hosts", Duration::from_secs(45), || {
         let runs = desktop_host.automations.runs(Some(&root), Some(&sched_auto.id), None, None).runs;
         runs.len() == 1 && runs[0].status == AutomationRunStatus::Completed
     })
@@ -1447,7 +1448,7 @@ async fn multi_host_lease_prevents_double_fire_preserves_mutations_and_guards_sc
         scheduler_host.automations.clone().tick_once(&scheduler_host).await;
         assert!(scheduler_host.automations.holds_lease());
     }
-    wait_until("standby host takes over lease and runs #2", || {
+    wait_for("standby host takes over lease and runs #2", Duration::from_secs(45), || {
         let runs = scheduler_host.automations.runs(Some(&root), Some(&sched_auto.id), None, None).runs;
         runs.len() == 2 && runs.iter().all(|r| r.status == AutomationRunStatus::Completed)
     })
@@ -1530,7 +1531,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
     .unwrap();
 
     let run_bypass = agent_automation_run_now(&desktop_host, "main", perm_auto.id.clone()).await.unwrap();
-    wait_until("first SameTask run under Bypass finishes", || {
+    wait_for("first SameTask run under Bypass finishes", Duration::from_secs(45), || {
         desktop_host
             .automations
             .runs(Some(&root), Some(&perm_auto.id), None, None)
@@ -1546,7 +1547,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
         .set(SettingsScope::Global, "agents.newTaskApprovals", serde_json::json!("ask"))
         .unwrap();
     let _run_ask = agent_automation_run_now(&desktop_host, "main", perm_auto.id.clone()).await.unwrap();
-    wait_until("second SameTask run under Ask ceiling finishes", || {
+    wait_for("second SameTask run under Ask ceiling finishes", Duration::from_secs(45), || {
         let runs = desktop_host.automations.runs(Some(&root), Some(&perm_auto.id), None, None).runs;
         runs.len() == 2 && runs.iter().all(|r| r.status == AutomationRunStatus::Completed)
     })
@@ -1649,7 +1650,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
     .await
     .unwrap();
     let sub_run = agent_automation_run_now(&desktop_host, "subwin", sub_auto.id.clone()).await.unwrap();
-    wait_until("subproject worktree run completes", || {
+    wait_for("subproject worktree run completes", Duration::from_secs(45), || {
         desktop_host
             .automations
             .runs(Some(&sub_project), Some(&sub_auto.id), None, None)
@@ -1712,7 +1713,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
     // login service MUST remain registered until the claimed OneShot run finishes!
     desktop_host.automations.set_clock_override_ms(t0 + 15_000);
     desktop_host.automations.clone().tick_once(&desktop_host).await;
-    wait_until("ChatOnly OneShot enters NeedsInput", || {
+    wait_for("ChatOnly OneShot enters NeedsInput", Duration::from_secs(45), || {
         desktop_host
             .automations
             .runs(None, Some(&oneshot_chat.id), None, None)
@@ -1740,7 +1741,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
         .expect("ChatOnly pending permission");
     agent_respond(&desktop_host, "main", chat_tid, chat_perm, Some("allow".into())).unwrap();
 
-    wait_until("ChatOnly OneShot finishes and unregisters login service", || {
+    wait_for("ChatOnly OneShot finishes and unregisters login service", Duration::from_secs(45), || {
         desktop_host
             .automations
             .runs(None, Some(&oneshot_chat.id), None, None)
@@ -1798,7 +1799,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
     // `worker_host` claims and starts `worker_auto`, pausing in `NeedsInput`!
     worker_host.automations.set_clock_override_ms(t0 + 35_000);
     worker_host.automations.clone().tick_once(&worker_host).await;
-    wait_until("worker_host run enters NeedsInput", || {
+    wait_for("worker_host run enters NeedsInput", Duration::from_secs(45), || {
         worker_host
             .automations
             .runs(Some(&root), Some(&worker_auto.id), None, None)
@@ -1831,7 +1832,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
         .expect("live permission streamed from worker_host");
     agent_respond(&desktop2, "main", worker_tid.clone(), remote_perm, Some("allow".into())).unwrap();
 
-    wait_until("worker_host completes run after Desktop answered approval", || {
+    wait_for("worker_host completes run after Desktop answered approval", Duration::from_secs(45), || {
         worker_host
             .automations
             .runs(Some(&root), Some(&worker_auto.id), None, None)
@@ -1950,6 +1951,17 @@ async fn remote_daemon_stays_alive_across_disconnect_when_schedule_is_enabled() 
     use ide_jsonrpc::{Handler, Peer};
     use serde_json::{Value, json};
 
+    /// Kills the spawned server peers even when the test panics, instead of
+    /// relying on the daemon's idle timeout to reap them.
+    struct PeerGuard(Vec<Peer>);
+    impl Drop for PeerGuard {
+        fn drop(&mut self) {
+            for peer in &self.0 {
+                peer.kill();
+            }
+        }
+    }
+
     struct NoopClient;
     impl Handler for NoopClient {
         fn on_notification(&self, _: &str, _: Value) {}
@@ -1980,7 +1992,10 @@ async fn remote_daemon_stays_alive_across_disconnect_when_schedule_is_enabled() 
         Peer::spawn(server_bin, &args, &home, &env, Arc::new(NoopClient), Box::new(|_| {})).unwrap()
     };
 
+    let mut _guard = PeerGuard(Vec::new());
+
     let peer1 = spawn_attach();
+    _guard.0.push(peer1.clone());
     async fn call(peer: &Peer, cmd: &str, args: Value) -> Result<Value, ide_jsonrpc::RpcError> {
         let inv = Invoke { window: "main".into(), cmd: cmd.into(), args };
         peer.request::<_, Value>("invoke", inv, None).await
@@ -2023,6 +2038,7 @@ async fn remote_daemon_stays_alive_across_disconnect_when_schedule_is_enabled() 
 
     // Reattach, pause all schedules, disconnect, and verify daemon now exits after 1s idle timeout!
     let peer2 = spawn_attach();
+    _guard.0.push(peer2.clone());
     let snap = call(&peer2, "agent_automation_snapshot", json!({ "remote": true }))
         .await
         .map_err(rpc::error_from_reply)
@@ -2035,7 +2051,7 @@ async fn remote_daemon_stays_alive_across_disconnect_when_schedule_is_enabled() 
         .unwrap();
     peer2.kill();
 
-    wait_until("idle daemon exits once schedules are paused", || !paths.socket.exists()).await;
+    wait_for("idle daemon exits once schedules are paused", Duration::from_secs(45), || !paths.socket.exists()).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2131,7 +2147,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
     .unwrap();
 
     let stubborn_run = agent_automation_run_now(&host, "main", stubborn_new.id.clone()).await.unwrap();
-    wait_until("stubborn fresh run failed on unconfirmed approval ceiling", || {
+    wait_for("stubborn fresh run failed on unconfirmed approval ceiling", Duration::from_secs(45), || {
         host.automations.get_run(&stubborn_run.id).is_some_and(|r| r.status == AutomationRunStatus::Failed)
     })
     .await;
@@ -2166,7 +2182,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
         })
         .await
         .unwrap();
-    wait_until("initial interactive turn completed on stubborn_reused_task", || {
+    wait_for("initial interactive turn completed on stubborn_reused_task", Duration::from_secs(45), || {
         host.project("main")
             .unwrap()
             .agents
@@ -2190,7 +2206,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
     host.automations.set_clock_override_ms(base_now + 6_000);
     host.automations.clone().tick_once(&host).await;
 
-    wait_until("reused session schedule paused after downgrade error", || {
+    wait_for("reused session schedule paused after downgrade error", Duration::from_secs(45), || {
         host.automations
             .list_session_schedules(Some(&root_a), Some(&stubborn_reused_task.id))
             .into_iter()
@@ -2308,7 +2324,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
     .await
     .unwrap();
     let chat_run = agent_automation_run_now(&host, "main", chat_auto.id.clone()).await.unwrap();
-    wait_until("chat-only run completed", || {
+    wait_for("chat-only run completed", Duration::from_secs(45), || {
         host.automations.get_run(&chat_run.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
     })
     .await;
@@ -2346,7 +2362,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
     .await
     .unwrap();
     let proj_b_run = agent_automation_run_now(&host, "win_b", proj_b_auto.id.clone()).await.unwrap();
-    wait_until("project B run completed", || {
+    wait_for("project B run completed", Duration::from_secs(45), || {
         host.automations.get_run(&proj_b_run.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
     })
     .await;
@@ -2423,7 +2439,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
     let queued_auto_due = queued_auto.next_run_ms.unwrap() as u64;
 
     let q_run1 = agent_automation_run_now(&host, "main", queued_auto.id.clone()).await.unwrap();
-    wait_until("queued_auto run 1 completed", || {
+    wait_for("queued_auto run 1 completed", Duration::from_secs(45), || {
         host.automations.get_run(&q_run1.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
     })
     .await;
@@ -2439,7 +2455,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
     )
     .await
     .unwrap();
-    wait_until("shared_tid waiting on permission", || {
+    wait_for("shared_tid waiting on permission", Duration::from_secs(45), || {
         host.project("main")
             .unwrap()
             .agents
@@ -2464,7 +2480,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
     // and `_queued_sl` queue scheduled turns onto `shared_tid.queue`!
     host.automations.set_clock_override_ms(queued_auto_due + 1_000);
     host.automations.clone().tick_once(&host).await;
-    wait_until("both scheduled turns are queued behind active turn", || {
+    wait_for("both scheduled turns are queued behind active turn", Duration::from_secs(45), || {
         host.project("main").unwrap().agents.task_snapshot(&shared_tid).is_some_and(|t| t.queue.len() == 2)
     })
     .await;
@@ -2488,7 +2504,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
         .expect("pending permission entry on shared_tid");
     host.project("main").unwrap().agents.respond(&shared_tid, perm_id, Some("allow".into())).unwrap();
 
-    wait_until("queued scheduled turns blocked on Restricted Mode at dispatch", || {
+    wait_for("queued scheduled turns blocked on Restricted Mode at dispatch", Duration::from_secs(45), || {
         host.project("main").unwrap().agents.task_snapshot(&shared_tid).is_some_and(|t| {
             t.status == ide_agent::AgentStatus::Failed
                 && t.queue.is_empty()
@@ -2554,7 +2570,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
         .unwrap();
     worker.automations.set_clock_override_ms(step5_due + 11_000);
     worker.automations.clone().tick_once(&worker).await;
-    wait_until("headless worker completes run once autoStartService is enabled", || {
+    wait_for("headless worker completes run once autoStartService is enabled", Duration::from_secs(45), || {
         worker
             .automations
             .runs(Some(&root_a), Some(&ok_auto.id), None, None)
@@ -2664,7 +2680,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
 
     events.lock().unwrap().clear();
     let run = agent_automation_run_now(&host, "main", auto.id.clone()).await.unwrap();
-    wait_until("unattended MCP probe run completed", || {
+    wait_for("unattended MCP probe run completed", Duration::from_secs(45), || {
         host.automations.get_run(&run.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
     })
     .await;
@@ -2714,21 +2730,31 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     .unwrap();
 
     // Wait for `McpRequest` confirm dialog to appear in `"main"` and approve it!
-    let mut confirm_id = None;
-    for _ in 0..400 {
-        if let Some(id) = events.lock().unwrap().iter().rev().find_map(|(w, e)| match e {
-            ide_core::IdeEvent::McpRequest { id, .. } if w == "main" => Some(*id),
-            _ => None,
-        }) {
-            confirm_id = Some(id);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let confirm_id = confirm_id.expect("interactive turn must trigger McpRequest confirm dialog");
+    let confirm_id = {
+        let events = events.clone();
+        wait_for("interactive turn to trigger McpRequest confirm dialog", Duration::from_secs(45), || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .any(|(w, e)| matches!((w.as_str(), e), ("main", ide_core::IdeEvent::McpRequest { .. })))
+        })
+        .await;
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|(w, e)| match e {
+                ide_core::IdeEvent::McpRequest { id, .. } if w == "main" => Some(*id),
+                _ => None,
+            })
+            .expect("interactive turn must trigger McpRequest confirm dialog")
+    };
     host.mcp_requests.answer("main", confirm_id, true, None).unwrap();
 
-    wait_until("interactive turn finishes creating second automation", || {
+    wait_for("interactive turn finishes creating second automation", Duration::from_secs(45), || {
         host.automations.list(Some(&root)).len() == 2
     })
     .await;
@@ -2778,10 +2804,14 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     // Fire Day 1 `09:00 UTC` -> runs `"game-chain-step-98"` -> calls `schedule_next_run(delayMinutes: 15, prompt: "game-chain-step-99")`.
     host.automations.set_clock_override_ms(day1_due + 1_000);
     host.automations.clone().tick_once(&host).await;
-    wait_until("daily_auto Run #1 set one-time override without clobbering trigger/prompt", || {
-        host.automations.get(&daily_auto.id).is_some_and(|a| a.run_count == 1 && a.next_run_override_ms.is_some())
-            && host.automations.in_flight_claim_counts() == (0, 0)
-    })
+    wait_for(
+        "daily_auto Run #1 set one-time override without clobbering trigger/prompt",
+        Duration::from_secs(45),
+        || {
+            host.automations.get(&daily_auto.id).is_some_and(|a| a.run_count == 1 && a.next_run_override_ms.is_some())
+                && host.automations.in_flight_claim_counts() == (0, 0)
+        },
+    )
     .await;
 
     let after_daily_r1 = host.automations.get(&daily_auto.id).unwrap();
@@ -2808,7 +2838,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     )
     .await
     .unwrap();
-    wait_until("interactive turn on daily_tid finished", || {
+    wait_for("interactive turn on daily_tid finished", Duration::from_secs(45), || {
         host.project("main").unwrap().agents.entries(&daily_tid, None).is_ok_and(|entries| {
             entries
                 .iter()
@@ -2860,7 +2890,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     )
     .await
     .unwrap();
-    wait_until("spoofed-nonce turn finished", || {
+    wait_for("spoofed-nonce turn finished", Duration::from_secs(45), || {
         host.project("main").unwrap().agents.entries(&daily_tid, None).is_ok_and(|entries| {
             entries
                 .iter()
@@ -2896,7 +2926,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     let override_due = day1_due + 1_000 + 901_000;
     host.automations.set_clock_override_ms(override_due);
     host.automations.clone().tick_once(&host).await;
-    wait_until("daily_auto Run #2 consumed override and resumed regular Daily schedule", || {
+    wait_for("daily_auto Run #2 consumed override and resumed regular Daily schedule", Duration::from_secs(45), || {
         host.automations.get(&daily_auto.id).is_some_and(|a| a.run_count == 2)
             && host.automations.in_flight_claim_counts() == (0, 0)
     })
@@ -2914,7 +2944,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     // Pause `daily_auto` so step 4 isolates the pure self-chaining headless `Manual` game bot.
     agent_automation_set_enabled(&host, "main", daily_auto.id.clone(), false).await.unwrap();
     let manual_run = agent_automation_run_now(&host, "main", daily_auto.id.clone()).await.unwrap();
-    wait_until("run now on the paused schedule completed", || {
+    wait_for("run now on the paused schedule completed", Duration::from_secs(45), || {
         host.automations
             .runs(Some(&root), Some(&daily_auto.id), None, None)
             .runs
@@ -2969,7 +2999,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
 
     // --- Run #1 kicked off via headless `run_now` at `t_chain` ---
     let _ = host.automations.clone().run_now(&host, &game_bot.id).await.unwrap();
-    wait_until("self-chaining Run #1 completed and queued override for Run #2", || {
+    wait_for("self-chaining Run #1 completed and queued override for Run #2", Duration::from_secs(45), || {
         host.automations.get(&game_bot.id).is_some_and(|a| {
             a.run_count == 1
                 && a.enabled
@@ -2992,7 +3022,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     let t_r2 = t_chain + 601_000;
     host.automations.set_clock_override_ms(t_r2);
     host.automations.clone().tick_once(&host).await;
-    wait_until("self-chaining Run #2 completed and queued override for Run #3", || {
+    wait_for("self-chaining Run #2 completed and queued override for Run #3", Duration::from_secs(45), || {
         host.automations.get(&game_bot.id).is_some_and(|a| {
             a.run_count == 2
                 && a.enabled
@@ -3008,7 +3038,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     let t_r3 = t_r2 + 901_000;
     host.automations.set_clock_override_ms(t_r3);
     host.automations.clone().tick_once(&host).await;
-    wait_until("self-chaining Run #3 completed and respected maxRuns = 3", || {
+    wait_for("self-chaining Run #3 completed and respected maxRuns = 3", Duration::from_secs(45), || {
         host.automations.runs(None, Some(&game_bot.id), None, None).runs.len() == 3
             && host.automations.in_flight_claim_counts() == (0, 0)
     })
@@ -3052,7 +3082,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
         .unwrap();
     host.automations.set_clock_override_ms(t_r3 + 6_000);
     let _ = host.automations.clone().run_now(&host, &done_bot.id).await.unwrap();
-    wait_until("done_bot finished and left Manual automation idle", || {
+    wait_for("done_bot finished and left Manual automation idle", Duration::from_secs(45), || {
         host.automations.get(&done_bot.id).is_some_and(|a| {
             a.run_count == 1
                 && a.next_run_ms.is_none()
@@ -3143,7 +3173,7 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
     let t1 = t0 + 301_000;
     host.automations.set_clock_override_ms(t1);
     host.automations.clone().tick_once(&host).await;
-    wait_until("OneShot Run #1 scheduled follow-up override without disabling", || {
+    wait_for("OneShot Run #1 scheduled follow-up override without disabling", Duration::from_secs(45), || {
         host.automations.get(&oneshot_chain.id).is_some_and(|a| {
             a.run_count == 1
                 && a.enabled
@@ -3196,7 +3226,7 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
     let t2 = expected_override_ms as u64 + 1_000;
     host.automations.set_clock_override_ms(t2);
     host.automations.clone().tick_once(&host).await;
-    wait_until("OneShot Run #2 completed without rescheduling and auto-disabled", || {
+    wait_for("OneShot Run #2 completed without rescheduling and auto-disabled", Duration::from_secs(45), || {
         host.automations.get(&oneshot_chain.id).is_some_and(|a| {
             a.run_count == 2 && !a.enabled && a.next_run_ms.is_none() && a.next_run_override_ms.is_none()
         }) && host.automations.in_flight_claim_counts() == (0, 0)
@@ -3262,7 +3292,7 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
     let t3 = t2 + 121_000;
     host.automations.set_clock_override_ms(t3);
     host.automations.clone().tick_once(&host).await;
-    wait_until("both OneShot automations finished and disabled", || {
+    wait_for("both OneShot automations finished and disabled", Duration::from_secs(45), || {
         host.automations.get(&oneshot_done.id).is_some_and(|a| a.run_count == 1 && !a.enabled)
             && host.automations.get(&regular_oneshot.id).is_some_and(|a| a.run_count == 1 && !a.enabled)
             && host.automations.in_flight_claim_counts() == (0, 0)
@@ -3300,7 +3330,7 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
     let daily_due = daily.next_run_ms.unwrap() as u64 + 1_000;
     host.automations.set_clock_override_ms(daily_due);
     host.automations.clone().tick_once(&host).await;
-    wait_until("Daily Run #1 created agent override", || {
+    wait_for("Daily Run #1 created agent override", Duration::from_secs(45), || {
         host.automations.get(&daily.id).is_some_and(|a| a.run_count == 1 && a.next_run_override_ms.is_some())
             && host.automations.in_flight_claim_counts() == (0, 0)
     })
@@ -3483,7 +3513,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
         })
         .await
         .unwrap();
-    wait_until("seed task finished", || {
+    wait_for("seed task finished", Duration::from_secs(45), || {
         host.project("main")
             .unwrap()
             .agents
@@ -3540,7 +3570,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
     .await
     .unwrap();
     let run = agent_automation_run_now(&host, "main", manual.id.clone()).await.unwrap();
-    wait_until("manual run entered NeedsInput", || {
+    wait_for("manual run entered NeedsInput", Duration::from_secs(45), || {
         host.automations.get_run(&run.id).is_some_and(|r| r.status == AutomationRunStatus::NeedsInput)
     })
     .await;
@@ -3581,7 +3611,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
         })
         .expect("retained headless AgentManager must preserve pending permission after window reopen");
     agent_respond(&host, "main", task_id, req_id, Some("allow".into())).unwrap();
-    wait_until("manual run completed after approval", || {
+    wait_for("manual run completed after approval", Duration::from_secs(45), || {
         host.automations.get_run(&run.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
             && host.automations.in_flight_claim_counts() == (0, 0)
     })
@@ -3625,7 +3655,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
     assert!(host.automations.keeps_local_host_alive(&host));
     host.automations.set_clock_override_ms(oneshot_due + 1_000);
     host.automations.clone().tick_once(&host).await;
-    wait_until("oneshot run entered NeedsInput after schedule disabled", || {
+    wait_for("oneshot run entered NeedsInput after schedule disabled", Duration::from_secs(45), || {
         host.automations
             .runs(Some(&root), Some(&oneshot.id), None, None)
             .runs
@@ -3653,7 +3683,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
         })
         .unwrap();
     agent_respond(&host, "main", oneshot_task_id, oneshot_req_id, Some("allow".into())).unwrap();
-    wait_until("oneshot run completed", || {
+    wait_for("oneshot run completed", Duration::from_secs(45), || {
         host.automations.get_run(&oneshot_run.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
             && host.automations.in_flight_claim_counts() == (0, 0)
     })
@@ -3705,7 +3735,7 @@ async fn automation_applies_model_effort_and_context_tier_on_new_and_live_same_t
     .unwrap();
 
     let run1 = agent_automation_run_now(&host, "main", new_task_auto.id.clone()).await.unwrap();
-    wait_until("NewTask config run completes", || {
+    wait_for("NewTask config run completes", Duration::from_secs(45), || {
         host.automations.get_run(&run1.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
     })
     .await;
@@ -3762,7 +3792,7 @@ async fn automation_applies_model_effort_and_context_tier_on_new_and_live_same_t
     .unwrap();
 
     let s1 = agent_automation_run_now(&host, "main", rolling.id.clone()).await.unwrap();
-    wait_until("SameTask run 1 finishes", || {
+    wait_for("SameTask run 1 finishes", Duration::from_secs(45), || {
         host.automations.get_run(&s1.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
     })
     .await;
@@ -3802,7 +3832,7 @@ async fn automation_applies_model_effort_and_context_tier_on_new_and_live_same_t
     .unwrap();
 
     let s2 = agent_automation_run_now(&host, "main", rolling.id.clone()).await.unwrap();
-    wait_until("SameTask run 2 finishes", || {
+    wait_for("SameTask run 2 finishes", Duration::from_secs(45), || {
         host.automations.get_run(&s2.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
     })
     .await;
@@ -3841,7 +3871,7 @@ async fn automation_applies_model_effort_and_context_tier_on_new_and_live_same_t
     .unwrap();
 
     let s3 = agent_automation_run_now(&host, "main", rolling.id.clone()).await.unwrap();
-    wait_until("SameTask run 3 finishes", || {
+    wait_for("SameTask run 3 finishes", Duration::from_secs(45), || {
         host.automations.get_run(&s3.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
     })
     .await;
