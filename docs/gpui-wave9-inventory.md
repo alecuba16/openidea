@@ -61,8 +61,8 @@ never commit (coordinator lands).
 | Lane | Worker  | Branch | Scope                                                                                                                                                                                                                                                                                                                             | Status   |
 | ---- | ------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
 | W9-1 | okapi   | uiw91  | Split-editor / GroupLayout over the kit dock split machinery: layout tree model, per-group tab strip + focus routing, SE Accepted{in_split} consumer, Split Right/Down + Split and Move drains, Terminal Move to Editor re-parent, editorSplit publication flip, gear view-mode picker slice                                      | building |
-| W9-2 | puffin  | uiw92  | Run-gutter family (regex target detection per TS runGutter.ts, no LSP lenses, marks + Run/Debug popup, launchSettings, markdown fence runner) + runContext/debugContext/modifyContext resolver un-hide + drag-reorder tabs                                                                                                        | building |
-| W9-3 | quokka  | uiw93  | Settings editor depth: 14 pages over editor_settings.rs structs (editor.general, .appearance, .autoImport, .breadcrumbs, .codeCompletion, .codeFolding, .editorTabs, .gutterIcons, .richTextCopy, .smartKeys, .inlineCompletion, .stickyLines, codeEditing, inlayHints flat rows) with per-option search index + round-trip tests | building |
+| W9-2 | puffin  | uiw92  | Run-gutter family (regex target detection per TS runGutter.ts, no LSP lenses, marks + Run/Debug popup, launchSettings, markdown fence runner) + runContext/debugContext/modifyContext resolver un-hide + drag-reorder tabs                                                                                                        | landed   |
+| W9-3 | quokka  | uiw93  | Settings editor depth: 14 pages over editor_settings.rs structs (editor.general, .appearance, .autoImport, .breadcrumbs, .codeCompletion, .codeFolding, .editorTabs, .gutterIcons, .richTextCopy, .smartKeys, .inlineCompletion, .stickyLines, codeEditing, inlayHints flat rows) with per-option search index + round-trip tests | landed   |
 | W9-4 | tapir   | uiw94  | Settings build/vcs slice: build.compiler/.cmake/.toolchains/.console/.debugger/.pythonDebugger/.run/.runTargets (8 pages) + vcs.shelf/issueNavigation/mappings + editor.fileEncodings (4 pages) + FileColors/ScopesPage search labels + stale model.rs:1194 comment removal                                                       | building |
 | W9-5 | vulture | uiw95  | Services tool window (tree over run configs, Run All/Restart/Stop, badge feed, run.services.* un-hide) + DB result extras slice 1 over live ops (in-place edit + table page via db_table_page/db_apply_edits, Query Plan tab via db_explain)                                                                                      | building |
 | W9-6 | wombat  | uiw96  | App chrome completion: filter/fix 148 dead menubar rows (implement help.showLog, Keymap Reference, app.checkForUpdates, Invalidate Caches, CLI install/uninstall; map or filter the rest) + locale debt (10 keys: 1 aria, 4 stale en, 5 history-dialog bodies both files) + stale main.rs:8611 message fix                        | building |
@@ -95,6 +95,24 @@ editor kind); HTTP client execution engine; macro recorder; live
 templates engine; gear theme/keymap pickers + toolbar customization
 model; LSP Messages window; Ports window; NuGet window; split-diff
 synced scroller.
+
+## Lane landings
+
+(verified at source per landing loop; em-dash grep clean on every
+lane diff)
+
+- W9-2 puffin `a253838a3` (fast-forward merge): run_gutter.rs +
+  run_entries.rs (9-language regex target detection, Run/Debug popup,
+  launchSettings profiles, markdown fence runner), runContext trio
+  un-hidden with real drains, drag-reorder tabs (run/terminal strips).
+  Coordinator caught a duplicate "Choose configuration to debug" en key
+  at source before commit (values identical); a concurrent worker
+  re-edit resolved to the deduped net state. 1728 tests passed in
+  lane.
+- W9-3 quokka `6147199ac` -> merge `0521a1bdd` (auto-merged): 14
+  editor-depth pages (+1739 model.rs), 96 new en keys (71 completing
+  pre-existing zh, benign pattern verified), 26 new zh keys, 0
+  removed, 0 missing either side. 1705 tests passed in lane.
 
 ## Locale ledger
 
