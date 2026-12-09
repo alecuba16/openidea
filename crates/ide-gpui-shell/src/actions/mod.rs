@@ -864,6 +864,10 @@ pub enum ShellAction {
     /// `github.pullRequest.showTimeline` (github/index.ts:222): opens the
     /// selected PR's timeline tab; the drain reads the PR pane's selection.
     OpenPrTimeline,
+    /// `github.pullRequest.submitReview` (github/index.ts:329): submits a
+    /// review on the target PR; the drain resolves it (the active timeline
+    /// tab, else the pane's selection).
+    SubmitPrReview,
     /// `runAnything.show` (run-anything/index.ts): opens the Run Anything
     /// popup; the drain owns the overlay, the run pane and the command
     /// history.
@@ -5408,6 +5412,23 @@ fn install_debug(cx: &App) {
             Some("projectOpen && githubConnected"),
             None,
             ShellAction::OpenPrTimeline,
+        ),
+    );
+    // github/index.ts:329 Github.PullRequest.Review.Submit, `when` verbatim
+    // (handlerContextKey("submitReview") is the details panel's handler
+    // gate; githubCurrentBranchPullRequest the branch popup in review
+    // mode; unknown keys evaluate false, context.rs WhenExpr). runtime.ts:93
+    // flow: the handler's popup, else showSubmitReview. The port has no
+    // popup: the drain submits a comment review from the timeline's
+    // composer on the target PR (active timeline tab, else the pane's
+    // selection).
+    register(
+        cx,
+        hidden_chain(
+            "github.pullRequest.submitReview",
+            "Submit Review…",
+            "projectOpen && githubConnected && (githubSubmitReview || githubCurrentBranchPullRequest)",
+            ShellAction::SubmitPrReview,
         ),
     );
     // The review-mode rows. WHEN is the TS registration's clause verbatim
