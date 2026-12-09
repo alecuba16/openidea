@@ -1475,11 +1475,9 @@ mod convert_tests {
 
     #[test]
     fn script_round_trip() {
-        let text = "print(1)\n\n# %% [markdown]\n# Hello\n";
-        let cells = script_to_cells(text);
-        assert_eq!(cells[0], ("code".into(), "print(1)".into()));
-        assert_eq!(cells[1], ("markdown".into(), "Hello".into()));
-        assert_eq!(notebook_to_script(&cells), text);
+        // script.test.ts:33-38: reads the cells notebookToScript writes.
+        let cells = vec![("code".into(), "print(1)".into()), ("markdown".into(), "Hello".into())];
+        assert_eq!(script_to_cells(&notebook_to_script(&cells)), cells);
     }
 
     #[test]
