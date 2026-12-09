@@ -16,6 +16,7 @@ pub mod dialogs;
 pub mod file_types_page;
 pub mod keymap_page;
 pub mod model;
+pub mod plugins_page;
 pub mod scopes_page;
 pub mod system_pages;
 pub mod templates_builtins;
@@ -135,6 +136,9 @@ pub struct SettingsWindow {
     file_templates_page: Option<gpui_kit::Entity<templates_pages::FileTemplatesPage>>,
     /// The Live Templates page entity (LiveTemplatesPage.tsx).
     live_templates_page: Option<gpui_kit::Entity<templates_pages::LiveTemplatesPage>>,
+    /// The IDE Plugins page entity (PluginsPage.tsx port), mounted while
+    /// its page is selected.
+    ide_plugins_page: Option<gpui_kit::Entity<plugins_page::PluginsPage>>,
     /// The Project Trust page entity (project-trust index.tsx TrustSettings).
     trust_page: Option<gpui_kit::Entity<trust_page::TrustPage>>,
     /// The Language Servers page entity (LanguageServersPage.tsx).
@@ -216,6 +220,7 @@ impl SettingsWindow {
             postfix_page: None,
             file_templates_page: None,
             live_templates_page: None,
+            ide_plugins_page: None,
             trust_page: None,
             languages_servers_page: None,
             tools_external_tools_page: None,
@@ -570,6 +575,12 @@ impl SettingsWindow {
         };
         self.live_templates_page = if self.page == PageId::EditorLiveTemplates {
             let page = cx.new(|cx| templates_pages::LiveTemplatesPage::new(window, cx));
+            Some(page)
+        } else {
+            None
+        };
+        self.ide_plugins_page = if self.page == PageId::Plugins {
+            let page = plugins_page::PluginsPage::new(window, cx);
             Some(page)
         } else {
             None
@@ -2093,6 +2104,7 @@ impl Render for SettingsWindow {
                                     .children(self.postfix_page.iter().cloned())
                                     .children(self.file_templates_page.iter().cloned())
                                     .children(self.live_templates_page.iter().cloned())
+                                    .children(self.ide_plugins_page.iter().cloned())
                                     .children(self.trust_page.iter().cloned())
                                     .children(self.languages_servers_page.iter().cloned())
                                     .children(self.tools_external_tools_page.iter().cloned())
