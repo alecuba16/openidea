@@ -706,6 +706,15 @@ pub enum EditorPaneEvent {
     /// entry, annotateFileRevision): the shell opens the file revision
     /// chooser in Annotate mode over this pane's file.
     BlameAnnotateRevisionRequested,
+    /// The hunk popup's Show Diff button (HunkPopup.tsx:234, actions.tsx's
+    /// vcs.showDiff with a path+line arg): the shell opens the diff view
+    /// at the change's first line. A staging hunk's diffDialog
+    /// (stagingGutterDiffData) is a declared gap; the popup routes both
+    /// arms through this event.
+    HunkShowDiffRequested {
+        path: PathBuf,
+        line: u32,
+    },
     /// npmGutter.ts's marker click on a package.json script row: the pane
     /// resolved the script, the shell starts the run (the pane holds no run
     /// pane reference; the same seam every gutter gesture that leaves the
@@ -961,6 +970,11 @@ pub struct EditorPane {
     _stage_lines: Option<Task<()>>,
     /// The show-diff-for-lines popup's data (None = closed).
     line_diff_popup: Option<crate::vcs::blame::LineDiffPopupData>,
+    /// HunkPopup's copied flag (the check icon while the copy sticks).
+    line_diff_copied: bool,
+    /// The in-flight staging rollback (editStagingHunks' stagingEdits slot:
+    /// a newer click replaces an older task, its drop cancels it).
+    _line_diff_rollback: Option<gpui_kit::Task<()>>,
     /// The loaded blame for the current document version (inlineBlame.ts's
     /// BlameCache: cleared on edits, re-fetched after the debounce).
     blame_lines: Vec<ide_vcs::BlameLine>,
@@ -1362,6 +1376,8 @@ impl EditorPane {
             change_generation: 0,
             _stage_lines: None,
             line_diff_popup: None,
+            line_diff_copied: false,
+            _line_diff_rollback: None,
             blame_lines: Vec::new(),
             blame_generation: 0,
             _blame_fetch: None,
@@ -2612,6 +2628,13 @@ impl EditorPane {
             h.staging.as_ref().is_some_and(|s| if stage { s.unstaged } else { s.staged })
         };
         let hunks: Vec<_> = self.hunks_at_caret().into_iter().filter(|h| flag_ok(h)).collect();
+        self.stage_hunks(&hunks, stage, cx);
+    }
+
+    /// The shared half of updateStagedLines (the popup's single-hunk target
+    /// and the caret's list both land here): the working text moves into
+    /// the index (stage) or the index range goes back to HEAD (unstage).
+    fn stage_hunks(&mut self, hunks: &[crate::vcs::blame::EditorHunk], stage: bool, cx: &mut Context<Self>) {
         if hunks.is_empty() {
             return;
         }
@@ -2619,6 +2642,7 @@ impl EditorPane {
         let host = self.host.clone();
         let path = self.path.clone();
         let text = doc.text.clone();
+        let hunks: Vec<_> = hunks.to_vec();
         // Task drop cancels the in-flight edit; the refresh below re-fetches
         // the markers once the save lands (or fails) - gutter.ts re-schedules
         // on the staging-area change either way.
@@ -2806,6 +2830,216 @@ impl EditorPane {
         strip
     }
 
+    /// The hunk popup's island (HunkPopup.tsx, shell edition): the
+    /// toolbar (role="toolbar" aria-label="Change actions" row) over the
+    /// body - the plain - / + rows for a non-staging hunk, the version
+    /// sections (HEAD / Staged (index)) for a staging one. The TS colors
+    /// the original text with the language's tokens (previewColors); the
+    /// shell shows the raw text in the code font (the kit exposes no
+    /// standalone tokenizer) - an honest rendering gap, the text is
+    /// selectable only inside the popup as a whole.
+    #[allow(clippy::too_many_lines)]
+    fn line_diff_popup_view(
+        &mut self,
+        data: &crate::vcs::blame::LineDiffPopupData,
+        theme: &IslandsTheme,
+        ty: &crate::theme::Typography,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let catalogs = i18n::text_catalogs(cx);
+        let title = catalogs.tx(data.title_key(), &[]);
+        let toolbar_label = catalogs.tx("Change actions", &[]);
+        let prev_label = catalogs.tx("Previous Change", &[]);
+        let next_label = catalogs.tx("Next Change", &[]);
+        let rollback_label = catalogs.tx("Rollback", &[]);
+        let show_diff_label = catalogs.tx("Show Diff", &[]);
+        let copy_label = catalogs.tx("Copy Original Text", &[]);
+        let stage_label = catalogs.tx("Stage Change", &[]);
+        let unstage_label = catalogs.tx("Unstage Change", &[]);
+        let close_label = catalogs.tx("Close", &[]);
+        let p = &theme.palette;
+        let icon_variant = gpui_kit::component::button::ButtonCustomVariant::new(cx)
+            .color(p.danger.alpha(0.))
+            .foreground(p.fg_muted)
+            .hover(p.bg_toolbar_hover);
+        let read_only = matches!(&self.state, PaneState::Ready { doc, .. } if doc.read_only);
+        let editable = self.hunk_editable(&data.hunk);
+        let can_rollback = data.can_rollback(read_only, editable);
+        let copied = self.line_diff_copied;
+        // HunkPopup.tsx:227-242: the counter shows when the hunk is live
+        // (index >= 0) and the file holds more than one change. The TS
+        // builds it with a tx tag (English "1 of 2" interleaving; no
+        // catalog entry upstream).
+        let counter = match (data.hunk_index, data.hunk_total > 1) {
+            (Some(index), true) => Some(format!("{} of {}", index + 1, data.hunk_total)),
+            _ => None,
+        };
+        let staging = data.hunk.staging.is_some();
+        // IconButton shape (the find strip / merge toolbar's Button recipe):
+        // a boxed click keeps the helper a plain closure.
+        let icon_button =
+            |id: &'static str,
+             icon: gpui_kit::assets::IconName,
+             label: String,
+             disabled: bool,
+             on_click: Box<dyn Fn(&mut EditorPane, &mut Window, &mut Context<Self>) + 'static>| {
+                Button::new(id)
+                    .icon(icon)
+                    .accessibility_label(label.clone())
+                    .tooltip(label)
+                    .xsmall()
+                    .compact()
+                    .custom(icon_variant.clone())
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |pane: &mut EditorPane, _, window, cx| on_click(pane, window, cx)))
+            };
+        let mut popup =
+            div()
+                .id("vcs-line-diff-popup")
+                .absolute()
+                .top_2()
+                .right_2()
+                .w(px(320.0))
+                .max_h(px(320.0))
+                .overflow_y_scroll()
+                .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                .border_1()
+                .border_color(p.border)
+                .bg(theme.island())
+                .shadow_md()
+                .p_2()
+                .child(
+                    div()
+                        .id("vcs-line-diff-toolbar")
+                        .role(gpui_kit::gpui::accesskit::Role::Toolbar)
+                        .aria_label(toolbar_label)
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .pb_1()
+                        .child(icon_button(
+                            "hunk-prev-change",
+                            gpui_kit::assets::IconName::ArrowUp,
+                            prev_label,
+                            false,
+                            Box::new(|pane, window, cx| pane.line_diff_step(false, window, cx)),
+                        ))
+                        .child(icon_button(
+                            "hunk-next-change",
+                            gpui_kit::assets::IconName::ArrowDown,
+                            next_label,
+                            false,
+                            Box::new(|pane, window, cx| pane.line_diff_step(true, window, cx)),
+                        ))
+                        .child(icon_button(
+                            "hunk-rollback",
+                            gpui_kit::assets::IconName::Undo,
+                            rollback_label,
+                            !can_rollback,
+                            Box::new(|pane, _, cx| pane.line_diff_rollback(cx)),
+                        ))
+                        .child(icon_button(
+                            "hunk-show-diff",
+                            gpui_kit::assets::IconName::Diff,
+                            show_diff_label,
+                            staging && !editable,
+                            Box::new(|pane, _, cx| pane.line_diff_show_diff(cx)),
+                        ))
+                        .child(icon_button(
+                            "hunk-copy-original",
+                            if copied { gpui_kit::assets::IconName::Check } else { gpui_kit::assets::IconName::Copy },
+                            copy_label,
+                            data.popup_original().is_empty(),
+                            Box::new(|pane, _, cx| pane.line_diff_copy_original(cx)),
+                        ))
+                        .children(data.hunk.staging.as_ref().filter(|s| s.unstaged).map(|_| {
+                            icon_button(
+                                "hunk-stage-change",
+                                gpui_kit::assets::IconName::Plus,
+                                stage_label,
+                                !editable,
+                                Box::new(|pane, _, cx| pane.line_diff_stage_hunk(true, cx)),
+                            )
+                        }))
+                        .children(data.hunk.staging.as_ref().filter(|s| s.staged).map(|_| {
+                            icon_button(
+                                "hunk-unstage-change",
+                                gpui_kit::assets::IconName::Minus,
+                                unstage_label,
+                                !editable,
+                                Box::new(|pane, _, cx| pane.line_diff_stage_hunk(false, cx)),
+                            )
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap_1()
+                                .flex_shrink(1.0)
+                                .overflow_hidden()
+                                .child(
+                                    Label::new(title.clone())
+                                        .text_size(px(ty.fs_small))
+                                        .text_color(p.fg_muted)
+                                        .whitespace_nowrap(),
+                                )
+                                .children(counter.map(|counter| {
+                                    Label::new(counter).text_size(px(ty.fs_small)).text_color(p.fg_subtle)
+                                })),
+                        )
+                        .child(icon_button(
+                            "hunk-close",
+                            gpui_kit::assets::IconName::Close,
+                            close_label,
+                            false,
+                            Box::new(|pane, _, cx| pane.close_line_diff(cx)),
+                        )),
+                );
+        if staging {
+            // HunkPopup.tsx:274-287: the versions block. Labels and the
+            // region aria-labels are the section names themselves (HEAD /
+            // Staged (index)); the TS guards each section on a non-empty
+            // text.
+            for (label_key, text) in data.versions() {
+                let label = catalogs.tx(label_key, &[]);
+                popup = popup
+                    .child(
+                        div()
+                            .id("vcs-line-diff-version-label")
+                            .pt_1()
+                            .text_size(px(ty.fs_small))
+                            .child(Label::new(label.clone()).text_color(p.fg_muted)),
+                    )
+                    .child(
+                        div()
+                            .id("vcs-line-diff-version-text")
+                            .role(gpui_kit::gpui::accesskit::Role::Region)
+                            .aria_label(label)
+                            .max_h(px(160.0))
+                            .overflow_y_scroll()
+                            .text_size(px(ty.fs_code))
+                            .font_family(ty.font_mono)
+                            .child(Label::new(text.to_owned()).text_color(p.fg).line_height(relative(1.4))),
+                    );
+            }
+        } else if !data.old_text.is_empty() {
+            // The plain body (HunkPopup's lone OriginalText): - / + rows in
+            // the danger / success tokens (HunkPopup.module.css rows).
+            for (sign, text) in crate::vcs::blame::line_diff_rows(data) {
+                let color = if sign == '-' { theme.danger() } else { theme.success() };
+                popup = popup.child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .text_size(px(ty.fs_code))
+                        .font_family(ty.font_mono)
+                        .child(Label::new(format!("{sign} {text}")).text_color(color)),
+                );
+            }
+        }
+        popup
+    }
+
     /// The blame popup's island (BlamePopup.tsx's content, shell edition):
     /// commit / Author / Date header, subject, body.
     fn blame_popup_view(
@@ -2907,13 +3141,200 @@ impl EditorPane {
         self.line_diff_popup.is_some()
     }
 
-    /// Fills the popup from one hunk's HEAD/current text.
+    /// Fills the popup from one hunk's HEAD/current text (openHunkPopup:
+    /// the hunk keeps its staging half, the counter reads the live hunk
+    /// list).
     fn open_line_diff(&mut self, first: crate::vcs::blame::EditorHunk, cx: &mut Context<Self>) {
         let PaneState::Ready { doc, .. } = &self.state else { return };
-        let new_text =
-            crate::vcs::blame::current_hunk_text(&doc.text, &first, &crate::vcs::blame::line_starts(&doc.text));
-        self.line_diff_popup = Some(crate::vcs::blame::LineDiffPopupData { old_text: first.old_text, new_text });
+        self.line_diff_copied = false;
+        let starts = crate::vcs::blame::line_starts(&doc.text);
+        let new_text = crate::vcs::blame::current_hunk_text(&doc.text, &first, &starts);
+        let old_text = first.old_text.clone();
+        let hunks = self.change_hunks.borrow();
+        let (hunk_index, hunk_total) = crate::vcs::blame::hunk_counter(&hunks, &first);
+        drop(hunks);
+        self.line_diff_popup =
+            Some(crate::vcs::blame::LineDiffPopupData { old_text, new_text, hunk: first, hunk_index, hunk_total });
         cx.notify();
+    }
+
+    /// Closes the popup (closeHunkPopup).
+    pub fn close_line_diff(&mut self, cx: &mut Context<Self>) {
+        self.line_diff_popup = None;
+        cx.notify();
+    }
+
+    /// HunkPopup's Show Diff arm (actions.tsx:1094-1112): a plain hunk
+    /// emits the showDiff event (vcs.showDiff with the path and line), a
+    /// staging hunk's diff dialog is a declared gap (the shell has no
+    /// stagingGutterDiffData path), so its button closes the popup and
+    /// emits the same event - honest gap naming.
+    pub fn line_diff_show_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(data) = self.line_diff_popup.clone() else { return };
+        self.close_line_diff(cx);
+        cx.emit(EditorPaneEvent::HunkShowDiffRequested { path: self.path.clone(), line: data.hunk.start });
+    }
+
+    /// HunkPopup's step buttons (gotoChange + openHunkPopup on the next
+    /// change): no target in that direction closes the popup, the TS's
+    /// `else closeHunkPopup()`.
+    pub fn line_diff_step(&mut self, forward: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.step_change_hunk(forward) else {
+            self.close_line_diff(cx);
+            return;
+        };
+        // gotoChange moves the caret to the change's first line first.
+        if let PaneState::Ready { editor, .. } = &self.state {
+            let target_pos = Position::new(target, 0);
+            editor.update(cx, |state, cx| state.set_cursor_position(target_pos, _window, cx));
+        }
+        self.cursor = Position::new(target, 0);
+        let next = {
+            let hunks = self.change_hunks.borrow();
+            crate::vcs::blame::hunks_at_row(&hunks, target, target)
+                .into_iter()
+                .next()
+                .or_else(|| hunks.iter().find(|h| h.start == target).cloned())
+        };
+        if let Some(next) = next {
+            self.open_line_diff(next, cx);
+        } else {
+            self.close_line_diff(cx);
+        }
+    }
+
+    /// HunkPopup's copy button: the popup's original text to the
+    /// clipboard (writeClipboardText).
+    pub fn line_diff_copy_original(&mut self, cx: &mut Context<Self>) {
+        let Some(data) = self.line_diff_popup.as_ref() else { return };
+        let text = data.popup_original().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(text));
+        self.line_diff_copied = true;
+        cx.notify();
+    }
+
+    /// HunkPopup's stage/unstage icon buttons (vcs.stageGutterChange /
+    /// vcs.unstageGutterChange over this hunk): the popup's single-hunk
+    /// target feeds the same save_next_staged_text flow stage_lines uses
+    /// (updateStagedLines).
+    pub fn line_diff_stage_hunk(&mut self, stage: bool, cx: &mut Context<Self>) {
+        let Some(data) = self.line_diff_popup.clone() else { return };
+        let flag_ok = |h: &crate::vcs::blame::EditorHunk| {
+            h.staging.as_ref().is_some_and(|s| if stage { s.unstaged } else { s.staged })
+        };
+        if !flag_ok(&data.hunk) || !self.hunk_editable(&data.hunk) {
+            return;
+        }
+        self.stage_hunks(std::slice::from_ref(&data.hunk), stage, cx);
+    }
+
+    /// gutter.ts editableHunk: a hunk is editable when it is still in the
+    /// live list, and a staging hunk only while the staging area is on
+    /// (the shell treats its hunks as fresh: the fetch that filled them
+    /// just ran).
+    fn hunk_editable(&self, hunk: &crate::vcs::blame::EditorHunk) -> bool {
+        if !self.change_hunks.borrow().iter().any(|h| h == hunk) {
+            return false;
+        }
+        if hunk.staging.is_some() {
+            let settings = ide_host::ops::project::settings_get(&self.host, WindowRegistry::MAIN);
+            return settings.vcs.git.staging_area;
+        }
+        true
+    }
+
+    /// equivalentStagingHunk: the live list still holds a hunk at the same
+    /// rows with the same old text (the popup's hunk has not moved under
+    /// a typed edit or a staging change).
+    fn live_hunk_of(&self, hunk: &crate::vcs::blame::EditorHunk) -> bool {
+        self.change_hunks
+            .borrow()
+            .iter()
+            .any(|live| live.start == hunk.start && live.lines == hunk.lines && live.old_text == hunk.old_text)
+    }
+
+    /// HunkPopup's rollback (gutter.ts rollbackHunks): the live hunk
+    /// (equivalentStagingHunk's match) replaces its buffer rows with the
+    /// index text (staging) or the HEAD text (plain). A staging hunk goes
+    /// through the stale-check + buffer edit (editStagingHunks' edit with
+    /// refresh=false - the buffer change alone, the version guard drops
+    /// stale edits); a plain hunk edits straightaway. Returns false when
+    /// the hunk went stale (the TS throws the same way).
+    pub fn line_diff_rollback(&mut self, cx: &mut Context<Self>) {
+        let Some(data) = self.line_diff_popup.clone() else { return };
+        let read_only = matches!(&self.state, PaneState::Ready { doc, .. } if doc.read_only);
+        if !data.can_rollback(read_only, self.hunk_editable(&data.hunk)) {
+            return;
+        }
+        let live = self.live_hunk_of(&data.hunk);
+        if !live {
+            return; // the change moved under the popup; the refresh hook re-anchors
+        }
+        if data.hunk.staging.is_some() {
+            self.rollback_staging_hunk(data.hunk, cx);
+        } else {
+            self.rollback_hunks_buffer(&[data.hunk], cx);
+        }
+        self.close_line_diff(cx);
+    }
+
+    /// The buffer edit of rollbackHunks' `apply`: the hunks' rows replaced
+    /// with their rollback text, sent through the doc sync (the edit
+    /// lands on the host like any typed edit).
+    fn rollback_hunks_buffer(&mut self, hunks: &[crate::vcs::blame::EditorHunk], cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, .. } = &mut self.state else { return };
+        let Some(sync) = &self.sync else { return };
+        let starts = crate::vcs::blame::line_starts(&doc.text);
+        let mut edits: Vec<(usize, usize, String)> = hunks
+            .iter()
+            .map(|h| {
+                let from = starts[h.start as usize];
+                let to = starts.get((h.start + h.lines) as usize).copied().unwrap_or(doc.text.len());
+                let replacement = match h.staging.as_ref() {
+                    Some(staging) => staging.index_text.clone(),
+                    None => h.old_text.clone(),
+                };
+                (from, to, replacement)
+            })
+            .collect();
+        edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+        let mut resulting = doc.text.clone();
+        for (from, to, insert) in edits {
+            resulting.replace_range(from..to, &insert);
+        }
+        let changes = full_replace_change_set(&doc.text, &resulting);
+        sync.send(EditBatch { base_text: doc.text.clone(), changes, resulting_text: resulting.clone() });
+        doc.text = resulting;
+        self.refresh_change_hunks(cx);
+    }
+
+    /// The staging arm of rollbackHunks: verify the index version is
+    /// unchanged (editStagingHunks' stale check; the shell has no path
+    /// lock, the version guard carries the freshness), then apply the
+    /// buffer edit - the working copy's rows go back to the index text,
+    /// which is exactly what the index now holds.
+    fn rollback_staging_hunk(&mut self, hunk: crate::vcs::blame::EditorHunk, cx: &mut Context<Self>) {
+        let PaneState::Ready { .. } = &self.state else { return };
+        let Some(staging) = hunk.staging.as_ref() else { return };
+        let host = self.host.clone();
+        let path = self.path.clone();
+        let expected_version = staging.index_version.clone();
+        let hunk = hunk.clone();
+        self._line_diff_rollback = Some(cx.spawn(async move |this, cx| {
+            let staged = crate::vcs::blame::load_staged_text(&host, &path).await;
+            let _ = this.update(cx, |pane: &mut EditorPane, cx| {
+                let Ok(Some(staged)) = staged else {
+                    return; // no staged text anymore: the change moved, drop the edit
+                };
+                if staged.version != expected_version {
+                    return; // editStagingHunks' stale check
+                }
+                pane.rollback_hunks_buffer(std::slice::from_ref(&hunk), cx);
+            });
+        }));
     }
 
     /// The 0-based caret line's text, `lineText` for the bookmark's label
@@ -6065,38 +6486,14 @@ impl Render for EditorPane {
                         } else {
                             None
                         })
-                        .children(self.line_diff_popup.as_ref().map(|data| {
-                            // HunkPopup.tsx's diff body, shell edition: a
-                            // floating island at the top-right over the
-                            // editor, - / + rows in the danger/success tokens
-                            // (HunkPopup.module.css rows). Esc / next gutter
-                            // click replaces it; edits leave it (the TS
-                            // closes on docChanged - the shell's popup is
-                            // data-only, the next fetch replaces it).
-                            let rows = crate::vcs::blame::line_diff_rows(data);
-                            div()
-                                .id("vcs-line-diff-popup")
-                                .absolute()
-                                .top_2()
-                                .right_2()
-                                .w(px(320.0))
-                                .max_h(px(240.0))
-                                .overflow_y_scroll()
-                                .rounded(px(IslandsTheme::RADIUS.toolbar_button))
-                                .border_1()
-                                .border_color(theme.palette.border)
-                                .bg(theme.island())
-                                .shadow_md()
-                                .p_2()
-                                .children(rows.into_iter().map(|(sign, text)| {
-                                    let color = if sign == '-' { theme.danger() } else { theme.success() };
-                                    div()
-                                        .flex()
-                                        .gap_1()
-                                        .text_size(px(ty.fs_code))
-                                        .font_family(ty.font_mono)
-                                        .child(Label::new(format!("{sign} {text}")).text_color(color))
-                                }))
+                        .children(self.line_diff_popup.clone().map(|data| {
+                            // HunkPopup.tsx, shell edition: a floating
+                            // island at the top-right over the editor. The
+                            // toolbar carries the change actions
+                            // (HunkPopup.tsx's role="toolbar" row), the
+                            // body the - / + rows (plain hunks) or the
+                            // version sections (staging hunks).
+                            self.line_diff_popup_view(&data, &theme, ty, cx).into_any_element()
                         }))
                         .children(
                             // The properties dialog paints above the

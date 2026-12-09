@@ -3484,6 +3484,22 @@ impl Shell {
                     cx,
                 );
             }
+            // The hunk popup's Show Diff button: vcs.showDiff with the
+            // file and the change's first line. A staging hunk's
+            // diffDialog (stagingGutterDiffData) is a declared gap; the
+            // popup routes both arms through this event.
+            EditorPaneEvent::HunkShowDiffRequested { path, line } => {
+                // vcs.showDiff with a path+line arg picks the file's side
+                // from the change tree (showDiffTargets): staged when the
+                // row has a staged kind, else the working diff.
+                let staged = matches!(&shell.state, ShellState::Ready { vcs, .. } if vcs
+                    .read(cx)
+                    .rows()
+                    .into_iter()
+                    .any(|row| row.path == *path && row.staged.is_some()));
+                shell.open_diff(ide_gpui_shell::diff::DiffSource { path: path.clone(), staged }, window, cx);
+                let _ = line; // TODO: the diff view has no initial-line target yet
+            }
             EditorPaneEvent::BookmarksChanged => {
                 if let Some(bookmarks) = &shell.bookmarks_window {
                     bookmarks.update(cx, |_, cx| cx.notify());
