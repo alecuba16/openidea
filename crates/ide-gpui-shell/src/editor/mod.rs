@@ -1874,7 +1874,7 @@ impl EditorPane {
 
     /// The kit's current (0-based) cursor position, or the origin when no
     /// editor exists yet.
-    fn cursor_position(&self, cx: &App) -> Position {
+    pub fn cursor_position(&self, cx: &App) -> Position {
         match &self.state {
             PaneState::Ready { editor, .. } => editor.read(cx).cursor_position(),
             _ => Position::new(0, 0),
@@ -3948,6 +3948,33 @@ impl EditorPane {
         editor.update(cx, |state, cx| {
             state.set_selected_range(swatch.from..swatch.to, cx);
             state.replace(insert, window, cx);
+        });
+    }
+
+    /// extractImages' final dispatch (extractImages.ts view.dispatch): the
+    /// extracted images' literals become relative links, back-to-front so
+    /// each span still addresses the text it was scanned from (the TS's
+    /// one changes transaction). `splices` pairs each literal's byte span
+    /// with the file name written for it.
+    pub fn splice_embedded_image_links(
+        &mut self,
+        doc_path: &std::path::Path,
+        splices: &[(std::ops::Range<usize>, String)],
+        folder: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        let editor = editor.clone();
+        let doc_path = doc_path.to_path_buf();
+        let folder = folder.to_path_buf();
+        editor.update(cx, |state, cx| {
+            for (span, name) in splices.iter().rev() {
+                let target = folder.join(name);
+                let insert = crate::viewers::markdown::relative_image_path(&doc_path, &target);
+                state.set_selected_range(span.start..span.end, cx);
+                state.replace(insert, window, cx);
+            }
         });
     }
 

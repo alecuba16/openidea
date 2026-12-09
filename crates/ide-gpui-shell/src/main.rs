@@ -63,6 +63,7 @@ fn language_file_rows(cx: &mut Context<Shell>) -> Vec<ide_gpui_shell::overlays::
     rows.dedup_by(|a, b| a.label == b.label);
     rows
 }
+use base64::Engine as _;
 use ide_gpui_shell::editor::doc_history::{DocHistory, DocViewEvent, DocViewOverlay};
 use ide_gpui_shell::editor::goto_definition::{DefinitionChooser, DefinitionChooserEvent, GotoTarget};
 use ide_gpui_shell::editor::goto_dialog::{GotoLineDialog, GotoLineDialogEvent};
@@ -16078,11 +16079,196 @@ impl Shell {
                     let pane = pane.clone();
                     pane.update(cx, |pane, cx| pane.set_text(text, cx));
                 }
+                // followMarkdownSource (splitScroll.ts): the preview
+                // follows the editor's caret line while the split is
+                // up; nav changes and preview-side scrolls pause it in
+                // the TS, the port's reveal is idempotent so the caret
+                // line alone drives it.
+                if self.markdown_layout == MarkdownLayout::Split || self.markdown_layout == MarkdownLayout::Preview {
+                    if let Some(pane) = self.ready_editor() {
+                        let caret_line = pane.read(cx).cursor_position(cx).line as usize;
+                        if let Some(preview) = &self.markdown_pane {
+                            let preview = preview.clone();
+                            preview.update(cx, |preview, cx| preview.follow_source_line(caret_line, cx));
+                        }
+                    }
+                }
             }
             // No markdown tab active (or its doc still loading): the
             // wrapper unmounts (matches isMarkdownPath, index.ts:169).
             _ => self.markdown_pane = None,
         }
+    }
+
+    /// extractImages (extractImages.ts) natively: scan the active
+    /// markdown doc, notify when nothing embedded is there, else find
+    /// the first free `<stem>-images` folder beside the file
+    /// (availableImageFolder), confirm over it, write each payload
+    /// (fs_create_dir + fs_create_file_bytes) and splice the relative
+    /// link over the literal, back-to-front so earlier spans stay valid.
+    fn extract_embedded_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::viewers::markdown::embedded_images;
+        let Some(pane) = self.ready_editor() else { return };
+        let Some(text) = pane.read(cx).doc_text() else { return };
+        let path = pane.read(cx).path().to_path_buf();
+        let (images, invalid) = embedded_images(&text);
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        if images.is_empty() {
+            let title = if invalid > 0 {
+                tx.tx("No valid embedded images found", &[]).to_string()
+            } else {
+                tx.tx("No embedded images found", &[]).to_string()
+            };
+            ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, None);
+            self.refresh_notifications(cx);
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx).clone();
+        let runtime = host.runtime.clone();
+        let stem = ide_gpui_shell::viewers::markdown::image_stem(
+            &path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+        );
+        if stem.is_empty() {
+            return;
+        }
+        let count = images.len();
+        let invalid = invalid;
+        let pane_for_writes = pane.clone();
+        let path_for_probe = path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            // availableImageFolder: `<stem>-images`, `-2`, `-3`... the
+            // first notFound name beside the file wins.
+            let probe_stem = stem.clone();
+            let probe_host = host.clone();
+            let probe_path = path_for_probe.clone();
+            let probe = runtime.spawn(async move {
+                for i in 1.. {
+                    let name = if i == 1 { format!("{probe_stem}-images") } else { format!("{probe_stem}-images-{i}") };
+                    let Some(candidate) = probe_path.parent().map(|p| p.join(&name)) else { return None };
+                    match ide_host::ops::fs::fs_entry_kind(&probe_host, candidate.clone()).await {
+                        Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => return Some((candidate, name)),
+                        Err(_) => return None,
+                        Ok(_) => continue,
+                    }
+                }
+                None
+            });
+            let Ok(Some((folder, folder_name))) = probe.await else { return };
+            let _ = this.update_in(cx, move |shell: &mut Shell, window: &mut Window, cx| {
+                let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                let message = format!(
+                    "{}{}",
+                    tx.tx(
+                        "Extract {length} embedded images to {name}/ and replace their links in this document?",
+                        &[("length", &count.to_string()), ("name", &folder_name)]
+                    ),
+                    if invalid > 0 {
+                        format!(
+                            " {}",
+                            tx.tx(
+                                "{invalid} invalid, unsupported, or oversized images will be left unchanged.",
+                                &[("invalid", &invalid.to_string())]
+                            )
+                        )
+                    } else {
+                        String::new()
+                    }
+                );
+                let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::confirm(
+                    tx.tx("Extract Embedded Images…", &[]).to_string(),
+                    message,
+                );
+                spec.ok_label = tx.tx("Extract", &[]).to_string();
+                let host = host.clone();
+                let pane = pane_for_writes.clone();
+                let folder = folder.clone();
+                let folder_name = folder_name.clone();
+                let images = images.clone();
+                shell.open_prompt(
+                    spec,
+                    move |shell: &mut Shell, _result, window, cx| {
+                        let count = images.len();
+                        let width = count.to_string().len().max(3);
+                        let pane = pane.clone();
+                        let folder = folder.clone();
+                        let folder_name = folder_name.clone();
+                        let host = host.clone();
+                        let doc_path = path.clone();
+                        let images = images.clone();
+                        cx.spawn_in(window, async move |this, cx| {
+                            if ide_host::ops::fs::fs_create_dir(folder.clone()).is_err() {
+                                let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                                    let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                                    ide_gpui_shell::notifications::notify(
+                                        NotificationLevel::Error,
+                                        &tx.tx("Could not extract embedded images", &[]),
+                                        None,
+                                    );
+                                    shell.refresh_notifications(cx);
+                                });
+                                return;
+                            }
+                            let mut written = 0;
+                            let mut splices: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+                            for image in &images {
+                                let number = format!("{:0width$}", written + 1, width = width);
+                                let ext = image.mime.strip_prefix("image/").unwrap_or("png");
+                                let name = format!("image-{number}.{ext}");
+                                let target = folder.join(&name);
+                                let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&image.base64) else {
+                                    break;
+                                };
+                                if ide_host::ops::fs::fs_create_file_bytes(
+                                    &host,
+                                    ide_gpui::platform::window::WindowRegistry::MAIN,
+                                    target.clone(),
+                                    ide_core::IpcBytes(bytes),
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    break;
+                                }
+                                splices.push((image.from..image.to, name));
+                                written += 1;
+                            }
+                            let _ = this.update_in(cx, move |shell: &mut Shell, window: &mut Window, cx| {
+                                let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                                if written == 0 {
+                                    ide_gpui_shell::notifications::notify(
+                                        NotificationLevel::Error,
+                                        &tx.tx("Could not extract embedded images", &[]),
+                                        None,
+                                    );
+                                } else {
+                                    ide_gpui_shell::notifications::notify(
+                                        NotificationLevel::Info,
+                                        &tx.tx(
+                                            "Extracted {written} embedded images",
+                                            &[("written", &written.to_string())],
+                                        ),
+                                        Some(tx.tx("Saved to {name}/.", &[("name", &folder_name)])),
+                                    );
+                                    // The link splices ride the kit's edit path
+                                    // back-to-front (one span each, the TS's
+                                    // single changes transaction).
+                                    pane.update(cx, |pane, cx| {
+                                        pane.splice_embedded_image_links(&doc_path, &splices, &folder, window, cx);
+                                    });
+                                }
+                                shell.refresh_notifications(cx);
+                            });
+                        })
+                        .detach();
+                        let _ = shell;
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
     }
 
     /// The Notebook editor's mount point (NotebookEditor's editor kind,
@@ -20517,6 +20703,14 @@ impl Shell {
                     pane.update(cx, |pane, cx| pane.step_font_zoom(delta, cx));
                 }
             }
+            // markdown.extractEmbeddedImages (extractImages.ts
+            // extractImages): scan the active markdown doc for embedded
+            // data-URL images, ask over the destination folder, then
+            // write each payload and splice the link over the literal
+            // (the TS's own confirm-then-write flow).
+            A::MarkdownExtractEmbeddedImages => {
+                self.extract_embedded_images(window, cx);
+            }
             A::OpenPathFilterDialog => self.open_path_filter(window, cx),
             A::OpenDateRangeDialog => self.open_date_range(window, cx),
             A::ActivateProject => self.activate_left_window(LeftWindow::Project, window, cx),
@@ -21570,11 +21764,35 @@ impl Shell {
                 }
             }
             A::RepeatDocSearch(forward) => {
+                // PreviewFind's next/previous claim: while the preview
+                // holds focus (markdownPreviewFocus) and its find bar is
+                // open, the keystroke steps the preview's matches, the
+                // TS bar's own keydown arm.
+                let preview_focused = self.markdown_pane.as_ref().is_some_and(|pane| pane.read(cx).find_open());
+                if preview_focused {
+                    let delta = if forward { 1 } else { -1 };
+                    if let Some(pane) = &self.markdown_pane {
+                        let pane = pane.clone();
+                        pane.update(cx, |pane, cx| pane.step_find(delta, cx));
+                    }
+                    return;
+                }
                 if let Some(pane) = self.ready_editor() {
                     pane.update(cx, |pane, cx| pane.repeat_doc_search(forward, window, cx));
                 }
             }
             A::OpenDocSearch(replace_mode) => {
+                // PreviewFind's "open" claim: the focused preview takes
+                // find.inFile over the editor's own strip (PreviewFind.tsx's
+                // available = shown && previewOnly).
+                if !replace_mode
+                    && let Some(pane) = &self.markdown_pane
+                    && pane.read(cx).is_focused(window, cx)
+                {
+                    let pane = pane.clone();
+                    pane.update(cx, |pane, cx| pane.open_find(cx));
+                    return;
+                }
                 if let Some(pane) = self.ready_editor() {
                     pane.update(cx, |pane, cx| pane.open_doc_search(replace_mode, window, cx));
                 }

@@ -8903,5 +8903,12 @@
   "Open OpenIDEA on your phone and scan this code.": "Open OpenIDEA on your phone and scan this code.",
   "The phone works with this computer's projects, agents, databases and repositories.": "The phone works with this computer's projects, agents, databases and repositories.",
   "The code works once and expires in {time}.": "The code works once and expires in {time}.",
-  "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer.": "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer."
+  "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer.": "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer.",
+  "No valid embedded images found": "No valid embedded images found",
+  "No embedded images found": "No embedded images found",
+  "Saved to {name}/.": "Saved to {name}/.",
+  "Could not extract embedded images": "Could not extract embedded images",
+  "Extract {length} embedded images to {name}/ and replace their links in this document?": "Extract {length} embedded images to {name}/ and replace their links in this document?",
+  "{invalid} invalid, unsupported, or oversized images will be left unchanged.": "{invalid} invalid, unsupported, or oversized images will be left unchanged.",
+  "Extracted {written} embedded images": "Extracted {written} embedded images"
 }
