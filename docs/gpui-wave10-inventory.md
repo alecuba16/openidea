@@ -58,15 +58,15 @@ Board commits: `c6011674f` (C2+C3 fold draft), this commit (C1 fold
 
 ## Lanes (dispatched from this board)
 
-| Lane  | Worker  | Worktree | Branch     | Scope                                                                                                                                                                                                  | Status     |
-| ----- | ------- | -------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
-| W10-A | ibex    | uiw101   | gpui-w10-a | Settings: JVM build + tools + remote. gradle, maven, actionsOnSave, externalDiff, externalTools, downloadSources, remoteDevelopment, sshConfigurations, deployment + options                           | dispatched |
-| W10-B | jackal  | uiw102   | gpui-w10-b | Settings: 8 language pages, 4 formatter pages, python docstrings/testing, black/ruff, codeStyle + other, dynamic per-language code-style family                                                        | dispatched |
-| W10-C | kudu    | uiw103   | gpui-w10-c | Settings remainder: presentationAssistant, httpProxy, settingsSync, updates (honest-row rule), notifications, python interpreters, icon-theme rows, inspections profile ops. Color Scheme default SKIP | dispatched |
-| W10-D | loris   | uiw104   | gpui-w10-d | Tool windows: Python Console, Python Packages, Build window + build.running, Inspection Results + Duplicates                                                                                           | dispatched |
-| W10-E | marmot  | uiw105   | gpui-w10-e | Chrome breadth: Services/Docker, Ports, lspMessageRequest subscription + dialogs, graphql schema-less, libraries roots, HTTP client experience (last priority)                                         | dispatched |
-| W10-F | narwhal | uiw106   | gpui-w10-f | Gear + editor chrome: theme/keymap pickers, toolbar customization, macro recorder, quickDoc history + doc-links, githubPrTab fix, DirectoryCompare, ImageDiff                                          | dispatched |
-| W10-G | ocelot  | uiw107   | gpui-w10-g | Split model parity: per-group TabsList + editor surface, size-based maximizeInSplit, terminal Move-to-Editor row enable, 2 title catalog appends                                                       | dispatched |
+| Lane  | Worker  | Worktree | Branch     | Scope                                                                                                                                                                                                  | Status             |
+| ----- | ------- | -------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------ |
+| W10-A | ibex    | uiw101   | gpui-w10-a | Settings: JVM build + tools + remote. gradle, maven, actionsOnSave, externalDiff, externalTools, downloadSources, remoteDevelopment, sshConfigurations, deployment + options                           | landed             |
+| W10-B | jackal  | uiw102   | gpui-w10-b | Settings: 8 language pages, 4 formatter pages, python docstrings/testing, black/ruff, codeStyle + other, dynamic per-language code-style family                                                        | landed             |
+| W10-C | kudu    | uiw103   | gpui-w10-c | Settings remainder: presentationAssistant, httpProxy, settingsSync, updates (honest-row rule), notifications, python interpreters, icon-theme rows, inspections profile ops. Color Scheme default SKIP | landed             |
+| W10-D | loris   | uiw104   | gpui-w10-d | Tool windows: Python Console, Python Packages, Build window + build.running, Inspection Results + Duplicates                                                                                           | wiring (respawned) |
+| W10-E | marmot  | uiw105   | gpui-w10-e | Chrome breadth: Services/Docker, Ports, lspMessageRequest subscription + dialogs, graphql schema-less, libraries roots, HTTP client experience (last priority)                                         | running            |
+| W10-F | narwhal | uiw106   | gpui-w10-f | Gear + editor chrome: theme/keymap pickers, toolbar customization, macro recorder, quickDoc history + doc-links, githubPrTab fix, DirectoryCompare, ImageDiff                                          | landed             |
+| W10-G | ocelot  | uiw107   | gpui-w10-g | Split model parity: per-group TabsList + editor surface, size-based maximizeInSplit, terminal Move-to-Editor row enable, 2 title catalog appends                                                       | landed             |
 
 Blocked tail (unchanged, named asks): executor registry
 (coverage/profiler execution), snippet linked editing (templates),
