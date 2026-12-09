@@ -34,6 +34,7 @@ jiff.workspace = true
 ide-ssh = { path = "../ide-ssh" }
 ide-remote = { path = "../ide-remote" }
 ide-run = { path = "../ide-run" }
+ide-coverage = { path = "../ide-coverage" }
 ide-build = { path = "../ide-build" }
 ide-language = { path = "../ide-language" }
 ide-text = { path = "../ide-text" }

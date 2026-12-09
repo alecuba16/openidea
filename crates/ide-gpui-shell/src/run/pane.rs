@@ -876,6 +876,12 @@ impl RunPane {
         true
     }
 
+    /// The selected configuration's full data, for the Coverage run
+    /// (executor.ts prepare runs the selected configuration).
+    pub fn selected_config(&self) -> Option<ide_run::RunConfig> {
+        self.configs.get(self.selected).cloned()
+    }
+
     /// Rerun (RunView.tsx:293, `rerunSession` store.ts:1771): restart the
     /// active tab's configuration as a fresh session tab, the TS shape
     /// (rerunSession re-runs the config; the tabs list gains a row).

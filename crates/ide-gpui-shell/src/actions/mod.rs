@@ -393,6 +393,25 @@ pub enum ShellAction {
     /// toolwindow.nuget (dotnet/index.ts:48-56): the NuGet Packages tool
     /// window.
     ActivateNuGet,
+    /// toolwindow.coverage: open the Coverage tool window
+    /// (coverage/index.ts:19 registerToolWindow id "coverage").
+    ActivateCoverage,
+    /// run.coverage (coverage/index.ts:35): the selected configuration
+    /// runs with coverage (executor.ts prepare/collect).
+    CoverageRun,
+    /// run.coverageContext (coverage/index.ts:44): the context
+    /// configuration of the active file runs with coverage; the port
+    /// resolves nothing per-caret, so it runs the selected configuration
+    /// (the pane's rows do the same).
+    CoverageRunContext,
+    /// coverage.importReport (coverage/index.ts:56, reports.tsx:59):
+    /// the report picker plus coverage_import.
+    CoverageImportReport,
+    /// coverage.show (coverage/index.ts:86): show the suite and open the
+    /// tool window.
+    CoverageShow,
+    /// coverage.hide (coverage/index.ts:77): hide the suite's coverage.
+    CoverageHide,
     /// toolwindow.unitTests (run/index.ts:619-627): the Unit Tests
     /// tool window (stripe "onUse").
     ActivateUnitTests,
@@ -1854,7 +1873,7 @@ fn install_toolwindows(cx: &App) {
     register(cx, hidden_spec("toolwindow.hierarchy", "Hierarchy"));
     register(cx, hidden_spec("toolwindow.documentation", "Documentation"));
     register(cx, hidden_spec("toolwindow.jupyterVariables", "Jupyter Variables"));
-    register(cx, hidden_spec("toolwindow.coverage", "Coverage"));
+    register(cx, spec("toolwindow.coverage", "Coverage", None, None, ShellAction::ActivateCoverage));
     register(cx, hidden_spec("toolwindow.profiler", "Profiler"));
     // endpoints.show / endpoints.refresh (http-client/index.ts:283/292:
     // when projectOpen, titles "Endpoints" / "Refresh Endpoints"), the
@@ -2526,16 +2545,34 @@ fn install_run(cx: &App) {
     // here.
     register(cx, hidden_spec_when("run.dumpThreads", "Dump Threads", "run.jvmRunning"));
     register(cx, hidden_spec("run.openThreadDump", "Open Thread Dump"));
-    // The coverage rows (coverage/index.ts:35-49) route through
-    // run.withExecutor's coverage executor; the port has no executor
-    // registry or coverage gutter, the gap is declared here.
-    register(cx, hidden_spec_when("run.coverage", "Run with Coverage", "projectOpen"));
-    register(cx, hidden_spec_when("run.coverageContext", "Run Context Configuration with Coverage", "projectOpen"));
-    // coverage.importReport (coverage/index.ts:56): the import flow
-    // needs the coverage suite store the shell does not own yet
-    // (coverage_import exists in ide-host ops, nothing shows the
-    // collected suite), the gap is declared here.
-    register(cx, hidden_spec_when("coverage.importReport", "Import a Coverage Report…", "projectOpen"));
+    // The coverage rows (coverage/index.ts:35-49): run.coverage and
+    // run.coverageContext route through the coverage executor
+    // (coverage_prepare/collect, the pane's Run row); the context arm
+    // resolves no per-caret configuration in the port, so it runs the
+    // selected configuration too.
+    register(cx, spec("run.coverage", "Run with Coverage", Some("projectOpen"), None, ShellAction::CoverageRun));
+    register(
+        cx,
+        spec(
+            "run.coverageContext",
+            "Run Context Configuration with Coverage",
+            Some("projectOpen"),
+            None,
+            ShellAction::CoverageRunContext,
+        ),
+    );
+    // coverage.importReport (coverage/index.ts:56): the OS report picker
+    // plus coverage_import (reports.tsx:59).
+    register(
+        cx,
+        spec(
+            "coverage.importReport",
+            "Import a Coverage Report…",
+            Some("projectOpen"),
+            None,
+            ShellAction::CoverageImportReport,
+        ),
+    );
     // The profiler rows (profiler/index.ts:57-123) route through
     // run.withExecutor's profiler executors; the port has no profiler
     // surface, the gap is declared here.
@@ -7427,13 +7464,12 @@ fn install_app_chrome(cx: &App) {
 
     // profiler.openSnapshot (profiler/index.ts:77): no profiler surface.
     register(cx, hidden_spec_when("profiler.openSnapshot", "Open Snapshot…", "projectOpen"));
-    // coverage.hide (coverage/index.ts:77): coverageVisible never
-    // publishes in the port.
-    register(cx, hidden_spec_when("coverage.hide", "Hide Coverage", "coverageVisible"));
-    // coverage.show (coverage/index.ts:86): needs the coverageSuites
-    // context key the port's coverage store would publish; no suite
-    // surface exists yet, the gap is declared here.
-    register(cx, hidden_spec_when("coverage.show", "Show Coverage", "coverageSuites && !coverageVisible"));
+    // coverage.hide / coverage.show (coverage/index.ts:77/:86): the
+    // pane's visible flag; the TS context keys (coverageVisible,
+    // coverageSuites) never publish in the port, so the rows keep their
+    // verbatim clauses and run ungated through the pane's state.
+    register(cx, spec("coverage.hide", "Hide Coverage", Some("projectOpen"), None, ShellAction::CoverageHide));
+    register(cx, spec("coverage.show", "Show Coverage", Some("projectOpen"), None, ShellAction::CoverageShow));
 
     // templates.saveFileAsTemplate (templates/index.ts:238): no template
     // engine (declared non-goal).
