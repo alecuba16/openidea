@@ -974,6 +974,56 @@ impl Shell {
         .detach();
     }
 
+    /// file.closeProject (shellActions.ts:70-86, closeProject): the host
+    /// project closed detached, the remembered session project cleared
+    /// (session.ts's closeProject writes none), the recents reloaded and
+    /// the welcome screen mounted. confirmLeaveProject's dirty-file check
+    /// stays a gap: the shell keeps no dirty-buffer ledger yet.
+    fn close_open_project(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        let host = ipc::host(cx);
+        let base = app_base_dir();
+        cx.spawn(async move |this, cx| {
+            let close_host = host.clone();
+            let _ = host
+                .runtime
+                .spawn_blocking(move || {
+                    close_host.close_project_detached(WindowRegistry::MAIN);
+                })
+                .await;
+            let recents = cx
+                .background_executor()
+                .spawn(async move { ide_gpui_shell::welcome::load_recents(&base.join("config")) })
+                .await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                ide_gpui_shell::welcome::write_session_project(&app_base_dir().join("config"), None);
+                let home = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned());
+                let pane = cx.new(|cx| {
+                    ide_gpui_shell::welcome::WelcomePane::new(
+                        recents,
+                        home,
+                        None,
+                        app_base_dir().join("config"),
+                        window,
+                        cx,
+                    )
+                });
+                cx.subscribe_in(&pane, window, |shell, _, event, window, cx| {
+                    shell.on_welcome_event(event.clone(), window, cx);
+                })
+                .detach();
+                shell.agent_home = None;
+                shell.state = ShellState::Welcome(pane);
+                // The menu bar depends on project presence.
+                ide_gpui_shell::menubar::install(cx, &app_base_dir().join("config"));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The more menu's Import Recent Projects from JetBrains IDE…
     /// (ProjectsPage.tsx:60-66): a recentProjects.xml picker, then the
     /// import on the background executor and the welcome rows refreshed
@@ -7236,17 +7286,26 @@ impl Shell {
                     }
                     SvnEvent::Conflicts { title } => {
                         // svnWcOps.tsx:359-371 / svnMerge.tsx:345-358: the
-                        // warning notice; the reference's Resolve action
-                        // rides the React balloon, the shell's balloons
-                        // carry no actions, so the body names the action.
+                        // warning notice with the Resolve… action button
+                        // (executeAction vcs.resolveConflicts), the balloon
+                        // action machinery wave-5 landed.
                         if let ShellState::Ready { vcs, .. } = &mut shell.state {
                             vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
                         }
                         let t = i18n::text_catalogs(cx);
-                        ide_gpui_shell::notifications::notify(
+                        let action = std::sync::Arc::new(ide_gpui_shell::notifications::NotificationAction {
+                            label: t.tx("Resolve…", &[]),
+                            run: std::sync::Arc::new(|| {
+                                ide_gpui_shell::actions::push(ide_gpui_shell::actions::ShellAction::ResolveConflicts)
+                            }),
+                        });
+                        ide_gpui_shell::notifications::notify_grouped(
                             NotificationLevel::Warning,
                             title,
-                            Some(t.tx("Resolve Conflicts…", &[])),
+                            None,
+                            vec![action],
+                            "vcs",
+                            true,
                         );
                         shell.refresh_notifications(cx);
                         cx.notify();
@@ -8832,6 +8891,28 @@ impl Shell {
             // The more menu's Import row: recentProjects.xml picker, then
             // the import + welcome refresh on the background executor.
             WelcomeEvent::ImportJetBrainsRecents => self.import_jetbrains_recents(cx),
+            // The more menu's New File / Open File rows: the welcome window
+            // has no light-edit or editor host, the honest notice names the
+            // gap (ProjectsPage.tsx:53-54).
+            WelcomeEvent::MoreRowNotice { what } => {
+                let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                ide_gpui_shell::notifications::notify(
+                    NotificationLevel::Info,
+                    &tx.tx("Not available in this port", &[]),
+                    Some(tx.tx("{what} is not available in this port yet", &[("what", what.as_str())])),
+                );
+                self.refresh_notifications(cx);
+            }
+            // The Remote Development button: the Connect dialog when the
+            // remote flow is reachable (remote.connect's registry row),
+            // else the honest notice.
+            WelcomeEvent::OpenRemote => self.open_connect(window, cx),
+            // A recent row's Reveal in File Manager (revealInFileManager).
+            WelcomeEvent::RevealRecent { path } => self.reveal_in_file_manager(&path, cx),
+            // A recent row's Copy Path (writeClipboardText).
+            WelcomeEvent::CopyRecentPath { path } => {
+                self.copy_with_hint(&path.display().to_string(), cx);
+            }
             // The Customize page's theme commit: the settings-window route.
             WelcomeEvent::ThemeModeChanged(mode) => self.apply_theme(mode, cx),
             // The Configure… / All settings… links open the settings overlay.
@@ -15798,6 +15879,8 @@ impl Shell {
             A::OpenDefineRemote => self.open_remotes(true, window, cx),
             A::OpenClone => self.open_clone(window, cx),
             A::OpenNewProject => self.open_new_project(window, cx),
+            A::OpenProject => self.open_project_folder(window, cx),
+            A::CloseProject => self.close_open_project(window, cx),
             A::CreateRepository => {
                 let host = ide_gpui::platform::ipc::host(cx);
                 let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {

@@ -544,16 +544,27 @@ pub struct WelcomePane {
     /// entity and its anchor, the gutter-menu pattern.
     more_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     more_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// A recent row's context menu (RecentList.tsx recentMenu over the
+    /// row's more button / right-click): the same popup pattern.
+    row_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    row_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// The Customize page's pane, built on first entry (the reference
     /// mounts CustomizePage when the route shows it).
     customize: Option<Entity<CustomizePane>>,
+    /// The Plugins page's pane (the agents registry's PluginsPage), built
+    /// on first entry the same way.
+    plugins: Option<Entity<crate::agents::registry::PluginsPage>>,
 }
 
-/// WelcomeView.tsx's pages; plugins is not contributed in the shell.
+/// WelcomeView.tsx's pages. Plugins embeds the shell's Agent Plugins page
+/// (the TS page is the plugins feature's own settings page, the shell's
+/// closest surface is the agents registry's PluginsPage, mounted on
+/// selection like the Customize pane).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WelcomePage {
     Projects,
     Customize,
+    Plugins,
 }
 
 /// What the pane asks the shell to do. `OpenRecent` is Enter / double-click
@@ -580,6 +591,25 @@ pub enum WelcomeEvent {
     /// (ProjectsPage.tsx:60-66): the shell picks the recentProjects.xml and
     /// runs the import.
     ImportJetBrainsRecents,
+    /// The more menu's New File row (ProjectsPage.tsx:53's `file.newUntitled`):
+    /// the welcome window has no light-edit/editor host, so the shell shows
+    /// the honest notice.
+    MoreRowNotice {
+        what: String,
+    },
+    /// The Projects page's Remote Development button (ProjectsPage.tsx:50's
+    /// `remote.connect`): the shell opens the Connect dialog when the
+    /// remote flow is reachable (the action registry owns it), else the
+    /// honest notice.
+    OpenRemote,
+    /// A recent row's Reveal in File Manager (RecentList.tsx:211-216).
+    RevealRecent {
+        path: PathBuf,
+    },
+    /// A recent row's Copy Path (RecentList.tsx:218-221).
+    CopyRecentPath {
+        path: PathBuf,
+    },
     RemoveRecent {
         path: PathBuf,
         name: String,
@@ -1474,6 +1504,9 @@ impl WelcomePane {
             open_folder_focus: cx.focus_handle(),
             more_menu: None,
             more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            row_menu: None,
+            row_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            plugins: None,
             customize: None,
         };
         pane.focus_input(window, cx);
@@ -1514,6 +1547,16 @@ impl WelcomePane {
                         })
                         .detach();
                         self.customize = Some(pane);
+                    }
+                }
+                WelcomePage::Plugins => {
+                    if self.plugins.is_none() {
+                        let pane = cx.new(|cx| {
+                            let mut page = crate::agents::registry::PluginsPage::new(window, cx);
+                            page.fetch(cx);
+                            page
+                        });
+                        self.plugins = Some(pane);
                     }
                 }
             }
@@ -1649,7 +1692,11 @@ impl WelcomePane {
             .flex()
             .flex_col()
             .gap(px(IslandsTheme::SPACING.half));
-        for (page, label) in [(WelcomePage::Projects, "Projects"), (WelcomePage::Customize, "Customize")] {
+        for (page, label) in [
+            (WelcomePage::Projects, "Projects"),
+            (WelcomePage::Customize, "Customize"),
+            (WelcomePage::Plugins, "Plugins"),
+        ] {
             let active = self.page == page;
             let tab = div()
                 .id(SharedString::from(format!("welcome-tab-{}", label.to_lowercase())))
@@ -1786,6 +1833,44 @@ impl WelcomePane {
             }))
     }
 
+    /// The Projects page's Remote Development header action
+    /// (ProjectsPage.tsx:39-49's `remote.connect` row): the shell routes
+    /// to the Connect dialog when the remote flow exists, else the honest
+    /// notice.
+    fn remote_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let disabled = self.opening.is_some();
+        div()
+            .id("welcome-remote")
+            .role(Role::Button)
+            .tab_index(0)
+            .h(px(26.0))
+            .px(px(spacing.two))
+            .rounded(px(IslandsTheme::RADIUS.small))
+            .aria_label(i18n::text_catalogs(cx).tx("Remote Development", &[]))
+            .when(disabled, |b| b.opacity(0.4))
+            .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            .child(
+                Label::new(i18n::text_catalogs(cx).tx("Remote Development", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small)),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if this.opening.is_none() {
+                    cx.emit(WelcomeEvent::OpenRemote);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.opening.is_none() && matches!(event.keystroke.key.as_ref(), "enter" | "space") {
+                    cx.stop_propagation();
+                    cx.emit(WelcomeEvent::OpenRemote);
+                }
+            }))
+    }
+
     /// The Projects page's more menu opener (ProjectsPage.tsx:67-77): the
     /// rows the shell can honestly run - Import Recent Projects from
     /// JetBrains IDE… (New File / Open File need editor-context actions
@@ -1824,24 +1909,55 @@ impl WelcomePane {
     }
 
     /// Opens the more menu at the button, the gutter-menu pattern
-    /// (PopupMenu::build + dismiss subscription + focus).
+    /// (PopupMenu::build + dismiss subscription + focus). The rows the
+    /// TS secondary menu carries (ProjectsPage.tsx:52-59): New File and
+    /// Open File ride the notice (no light-edit host on the welcome
+    /// window), the import row runs for real.
     fn open_more_menu(
         &mut self,
         position: gpui_kit::Point<gpui_kit::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let import_label = i18n::text_catalogs(cx).tx("Import Recent Projects from JetBrains IDE…", &[]);
+        let tx = i18n::text_catalogs(cx);
+        let new_file_label = tx.tx("New File", &[]);
+        let open_file_label = tx.tx("Open File", &[]);
+        let import_label = tx.tx("Import Recent Projects from JetBrains IDE…", &[]);
         let weak = cx.entity().downgrade();
+        let weak_new_file = weak.clone();
+        let weak_open_file = weak.clone();
         let menu = gpui_kit::component::menu::PopupMenu::build(window, cx, move |menu, _window, _cx| {
-            menu.item(gpui_kit::component::menu::PopupMenuItem::new(import_label).on_click(move |_, _, cx| {
-                weak.update(cx, |pane, cx| {
-                    pane.more_menu = None;
-                    cx.emit(WelcomeEvent::ImportJetBrainsRecents);
-                    cx.notify();
-                })
-                .ok();
+            let weak_import = weak.clone();
+            menu.item(gpui_kit::component::menu::PopupMenuItem::new(new_file_label).on_click(move |_, _, cx| {
+                weak_new_file
+                    .update(cx, |pane, cx| {
+                        pane.more_menu = None;
+                        cx.emit(WelcomeEvent::MoreRowNotice { what: "New File".into() });
+                        cx.notify();
+                    })
+                    .ok();
             }))
+            .item(gpui_kit::component::menu::PopupMenuItem::new(open_file_label).on_click(move |_, _, cx| {
+                weak_open_file
+                    .update(cx, |pane, cx| {
+                        pane.more_menu = None;
+                        cx.emit(WelcomeEvent::MoreRowNotice { what: "Open File".into() });
+                        cx.notify();
+                    })
+                    .ok();
+            }))
+            .item(gpui_kit::component::menu::PopupMenuItem::separator())
+            .item(gpui_kit::component::menu::PopupMenuItem::new(import_label).on_click(
+                move |_, _, cx| {
+                    weak_import
+                        .update(cx, |pane, cx| {
+                            pane.more_menu = None;
+                            cx.emit(WelcomeEvent::ImportJetBrainsRecents);
+                            cx.notify();
+                        })
+                        .ok();
+                },
+            ))
         });
         cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
             pane.more_menu = None;
@@ -1851,6 +1967,93 @@ impl WelcomePane {
         menu.read(cx).focus_handle(cx).focus(window, cx);
         self.more_menu = Some(menu);
         self.more_menu_at = position;
+        cx.notify();
+    }
+
+    /// Opens a recent row's context menu (RecentList.tsx recentMenu's
+    /// runnable subset): Open, Reveal in File Manager, Copy Path, then
+    /// the remove with its confirmation. The remote-only rows (Open in
+    /// New Window, the appearance and group entries) stay out: the
+    /// welcome window holds no open projects and groups are a non-goal.
+    fn open_row_menu(
+        &mut self,
+        m: RecentMatch,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tx = i18n::text_catalogs(cx);
+        let open_label = tx.tx("Open", &[]);
+        let reveal_label = tx.tx("Reveal in File Manager", &[]);
+        let copy_label = tx.tx("Copy Path", &[]);
+        let remove_label = tx.tx("Remove from Recent Projects…", &[]);
+        let weak = cx.entity().downgrade();
+        let weak_reveal = weak.clone();
+        let weak_copy = weak.clone();
+        let weak_remove = weak.clone();
+        let weak_open = weak.clone();
+        let menu = gpui_kit::component::menu::PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            menu.item(gpui_kit::component::menu::PopupMenuItem::new(open_label).on_click({
+                let m = m.clone();
+                move |_, _, cx| {
+                    weak_open
+                        .update(cx, |pane, cx| {
+                            pane.row_menu = None;
+                            cx.emit(WelcomeEvent::OpenRecent { path: m.project.path.clone().into() });
+                            cx.notify();
+                        })
+                        .ok();
+                }
+            }))
+            .item(gpui_kit::component::menu::PopupMenuItem::new(reveal_label).on_click({
+                let m = m.clone();
+                move |_, _, cx| {
+                    weak_reveal
+                        .update(cx, |pane, cx| {
+                            pane.row_menu = None;
+                            cx.emit(WelcomeEvent::RevealRecent { path: m.project.path.clone().into() });
+                            cx.notify();
+                        })
+                        .ok();
+                }
+            }))
+            .item(gpui_kit::component::menu::PopupMenuItem::new(copy_label).on_click({
+                let m = m.clone();
+                move |_, _, cx| {
+                    weak_copy
+                        .update(cx, |pane, cx| {
+                            pane.row_menu = None;
+                            cx.emit(WelcomeEvent::CopyRecentPath { path: m.project.path.clone().into() });
+                            cx.notify();
+                        })
+                        .ok();
+                }
+            }))
+            .item(gpui_kit::component::menu::PopupMenuItem::separator())
+            .item(gpui_kit::component::menu::PopupMenuItem::new(remove_label).danger().on_click(
+                move |_, _, cx| {
+                    weak_remove
+                        .update(cx, |pane, cx| {
+                            pane.row_menu = None;
+                            pane.pending_remove = Some(m.project.path.clone().into());
+                            cx.emit(WelcomeEvent::RemoveRecent {
+                                path: m.project.path.clone().into(),
+                                name: m.project.name.clone(),
+                            });
+                            cx.notify();
+                        })
+                        .ok();
+                },
+            ))
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.row_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.row_menu = Some(menu);
+        self.row_menu_at = position;
         cx.notify();
     }
 
@@ -1885,6 +2088,7 @@ impl WelcomePane {
         } else {
             for (idx, m) in matches.iter().enumerate() {
                 let m = m.clone();
+                let m_menu = m.clone();
                 let active = idx == current;
                 let missing = m.project.missing;
                 let faint = theme.ink_faint();
@@ -1919,6 +2123,17 @@ impl WelcomePane {
                         }
                         cx.notify();
                     }))
+                    // The row's context menu (RecentList.tsx:483's
+                    // onContextMenu, the same recentMenu the row's more
+                    // button opens).
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.active = idx;
+                            this.open_row_menu(m_menu.clone(), event.position, window, cx);
+                        }),
+                    )
                     .child(
                         div()
                             .id("welcome-recent-text")
@@ -1970,6 +2185,7 @@ impl WelcomePane {
                     .child(self.open_folder_button(cx))
                     .child(self.clone_button(cx))
                     .child(self.new_project_button(cx))
+                    .child(self.remote_button(cx))
                     .child({
                         let more_label = i18n::text_catalogs(cx).tx("More Actions", &[]);
                         self.more_button(more_label, cx)
@@ -2009,6 +2225,12 @@ impl Render for WelcomePane {
             WelcomePage::Customize => match &self.customize {
                 Some(pane) => pane.clone().into_any_element(),
                 None => div().id("welcome-customize").into_any_element(),
+            },
+            // The Plugins pane the same way (WelcomeView.tsx's embedded
+            // plugins settings page).
+            WelcomePage::Plugins => match &self.plugins {
+                Some(pane) => pane.clone().into_any_element(),
+                None => div().id("welcome-plugins").into_any_element(),
             },
         };
         let tx = i18n::text_catalogs(cx);
@@ -2109,6 +2331,10 @@ impl Render for WelcomePane {
             .children(self.more_menu.clone().map(|menu| {
                 let at = self.more_menu_at;
                 div().id("welcome-more-menu").absolute().top(at.y).left(at.x).child(menu)
+            }))
+            .children(self.row_menu.clone().map(|menu| {
+                let at = self.row_menu_at;
+                div().id("welcome-row-menu").absolute().top(at.y).left(at.x).child(menu)
             }))
     }
 }

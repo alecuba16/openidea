@@ -3197,31 +3197,32 @@ impl EditorPane {
     }
 
     /// npmGutter.ts's ScriptMarker title: `Run '<name>'` over a
-    /// package.json script row's gutter icon. The kit's gutter icons
-    /// carry no tooltip surface of their own, so the pane's hover asks
-    /// the kit's hit test where the pointer sits and sets GPUI's window
-    /// tooltip (the same native surface the kit's link hovers use) when
-    /// the row carries a script mark in the icon column.
-    fn show_npm_script_tooltip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// package.json script row's gutter icon, the hover-half only (the
+    /// setter is [`Self::show_gutter_tooltip`]).
+    fn show_npm_script_tooltip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         if !crate::gutter::is_package_json(&self.path) {
-            return;
+            return None;
         }
         let editor = match &self.state {
             PaneState::Ready { editor, .. } => editor.clone(),
-            _ => return,
+            _ => return None,
         };
         let position = window.mouse_position();
-        let Some(hit) = editor.read(cx).hit_test(position) else { return };
-        let InputHitArea::Gutter { column, .. } = hit.area else { return };
+        let hit = editor.read(cx).hit_test(position)?;
+        let InputHitArea::Gutter { column, .. } = hit.area else { return None };
         if !matches!(column, Some(GutterColumn::Icons)) {
-            return;
+            return None;
         }
-        let Some(row) = hit.row else { return };
-        let Some(mark) = self.npm_script_marks.borrow().iter().find(|mark| mark.row == row).cloned() else {
-            return;
-        };
-        let title = i18n::text_catalogs(cx).tx("Run '{name}'", &[("name", &mark.name)]);
-        let tooltip = cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(title));
+        let row = hit.row?;
+        let mark = self.npm_script_marks.borrow().iter().find(|mark| mark.row == row).cloned()?;
+        Some(i18n::text_catalogs(cx).tx("Run '{name}'", &[("name", &mark.name)]))
+    }
+
+    /// Sets GPUI's window tooltip for a resolved gutter-mark title, the
+    /// surface every gutter mark's hover shares (the npm pattern).
+    fn show_gutter_tooltip(&mut self, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        let position = window.mouse_position();
+        let tooltip = cx.new(move |_| gpui_kit::component::tooltip::Tooltip::new(title));
         window.set_tooltip(gpui_kit::gpui::AnyTooltip {
             view: tooltip.into(),
             mouse_position: position,
@@ -3229,6 +3230,62 @@ impl EditorPane {
                 !window.last_input_was_keyboard() && window.mouse_position() == position
             }),
         });
+    }
+
+    /// The shared hover-tooltip half of the gutter marks (the npm
+    /// pattern above): resolve the marked row under the pointer through
+    /// the kit's hit test and hand the caller its title, or None when
+    /// the pointer is not over a marked row's icon column.
+    fn gutter_mark_tooltip_text(&self, window: &mut Window, cx: &App) -> Option<String> {
+        let editor = match &self.state {
+            PaneState::Ready { editor, .. } => editor.clone(),
+            _ => return None,
+        };
+        let position = window.mouse_position();
+        let hit = editor.read(cx).hit_test(position)?;
+        let InputHitArea::Gutter { column, .. } = hit.area else { return None };
+        if !matches!(column, Some(GutterColumn::Icons)) {
+            return None;
+        }
+        let row = hit.row?;
+        let tx = i18n::text_catalogs(cx);
+        // breakpointGutter.ts:247-260 (the onHover title arm): the
+        // debugger's unbound reason while a session runs and the status
+        // is not verified, no tooltip otherwise. The class-file stub
+        // reason (classFileBreakpointReason) has no shell-side path
+        // detector; the doc's read-only/sync flags never reach the pane
+        // here, so that arm stays unported.
+        if self.breakpoint_marks.borrow().iter().any(|mark| (mark.line - 1) as usize == row) {
+            let reason = self
+                .breakpoints
+                .lock()
+                .ok()
+                .and_then(|store| {
+                    if !store.is_running() {
+                        return None;
+                    }
+                    store
+                        .breakpoints
+                        .for_doc(&self.path)
+                        .iter()
+                        .find(|entry| entry.line as usize == row)
+                        .and_then(|entry| store.breakpoints.status_of(entry).cloned())
+                })
+                .and_then(|status| (!status.verified).then_some(status.message))
+                .flatten();
+            return reason.map(|message| tx.tx_template(&message));
+        }
+        // bookmarks/gutter.ts BookmarkMarker.toDOM: el.title = the
+        // bookmark's label (the line's clipped text, bookmark_label).
+        if let Some(mark) = self.bookmark_marks.borrow().iter().find(|mark| mark.line as usize == row) {
+            return Some(tx.tx("Bookmark: {label}", &[("label", crate::bookmarks::bookmark_label(mark))]));
+        }
+        // executionMarks.ts RunMarker/ExecutingMarker titles: the
+        // ExecutionGutterMark carries its own tooltip field.
+        if let Some(mark) = self.execution_marks.borrow().iter().find(|mark| mark.row == row) {
+            return Some(mark.tooltip.clone());
+        }
+        None
     }
 
     /// breakpointGutter.ts's whole click path (onMouseDown → onClick →
@@ -4946,17 +5003,21 @@ impl Render for EditorPane {
                 pane.gutter_click(MouseButton::Middle, event, window, cx);
             }),
         );
-        // npmGutter.ts's ScriptMarker title (el.title + aria-label,
-        // `Run '<name>'`): the hover over the gutter's icon column on a
-        // package.json script row shows the marker's tooltip. The pane's
-        // whole wrapper reports hover; the hit test decides whether the
-        // point sits on a marked row's icon column, window positions as
-        // the click paths use.
+        // npmGutter.ts's ScriptMarker title plus the breakpoint, bookmark
+        // and execution marks' titles (breakpointGutter.ts's onHover,
+        // BookmarkMarker.toDOM's el.title, executionMarks.ts's markers):
+        // the hover over the gutter's icon column on a marked row shows
+        // the mark's tooltip. The pane's whole wrapper reports hover; the
+        // hit test decides whether the point sits on a marked row's icon
+        // column.
         let pane = pane.on_hover(cx.listener(|pane: &mut EditorPane, hovered: &bool, window, cx| {
             if !*hovered {
                 return;
             }
-            pane.show_npm_script_tooltip(window, cx);
+            let title = pane.show_npm_script_tooltip(window, cx).or_else(|| pane.gutter_mark_tooltip_text(window, cx));
+            if let Some(title) = title {
+                pane.show_gutter_tooltip(title, window, cx);
+            }
         }));
         // signature.ts:376-393 parameterTabKeys (Prec.high): ⇥/⇧⇥ with the
         // signature popup open move to the next / previous argument. The

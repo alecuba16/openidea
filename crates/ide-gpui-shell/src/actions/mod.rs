@@ -617,6 +617,13 @@ pub enum ShellAction {
     /// `file.newProject` (New Project…, projectActions.ts:216, wave-3): open
     /// the New Project wizard overlay over the scaffold ops.
     OpenNewProject,
+    /// `file.openProject` (shellActions.ts:20-42, openProjectDialog): the OS
+    /// folder picker, then the picked path through the open routes.
+    OpenProject,
+    /// `file.closeProject` (shellActions.ts:70-86, closeProject): closes
+    /// the host project and returns to the welcome screen; `projectOpen`
+    /// gated like the TS registration.
+    CloseProject,
     /// `file.newScratchBuffer` (scratch/index.ts:120-130): cycles the next
     /// plain-text buffer and opens it.
     NewScratchBuffer,
@@ -3894,6 +3901,13 @@ fn install_file(cx: &App) {
     // file.newProject (projectActions.ts:216): the New Project wizard,
     // runnable without a project (the welcome screen) like vcs.clone.
     register(cx, spec("file.newProject", "New Project…", None, None, ShellAction::OpenNewProject));
+    // file.openProject (shellActions.ts:20-42): the OS folder picker,
+    // runnable from the welcome screen and Ready alike (the TS row has no
+    // when-clause).
+    register(cx, spec("file.openProject", "Open…", None, None, ShellAction::OpenProject));
+    // file.closeProject (shellActions.ts:70-86): closes the open project,
+    // projectOpen-gated like the TS registration.
+    register(cx, spec("file.closeProject", "Close Project", Some("projectOpen"), None, ShellAction::CloseProject));
     // welcome/index.ts:26-37: two palette rows, one popup. The titles are
     // the TS literals ("Recent Projects…" / "Open Recent…"), category File;
     // no default keybinding.
