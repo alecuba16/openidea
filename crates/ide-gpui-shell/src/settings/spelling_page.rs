@@ -1,6 +1,6 @@
 //! The Settings › Editor › Natural Languages and › Spelling pages
 //! (spelling.tsx): the bundled-language row the TS shows verbatim, and the
-//! Typo inspection's dictionaries — accepted words per scope, custom
+//! Typo inspection's dictionaries: accepted words per scope, custom
 //! dictionary files and the default-dictionary choice. All four keys are
 //! real backend settings (`spelling.*`, ide-core inspection_settings.rs);
 //! commits ride the settings window's `settings_set` route, Global scope
