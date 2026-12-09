@@ -380,6 +380,11 @@ impl Host {
         self.projects.read().values().cloned().collect()
     }
 
+    /// The windows that have a project open.
+    pub fn windows(&self) -> Vec<String> {
+        self.projects.read().keys().cloned().collect()
+    }
+
     /// The project of `window` (or of the window owning it).
     pub fn project(&self, window: &str) -> IdeResult<Arc<Project>> {
         self.projects

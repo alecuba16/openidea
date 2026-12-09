@@ -25,6 +25,7 @@ pub mod libraries;
 pub mod logcat;
 pub mod macros;
 pub mod menubar;
+pub mod mobile;
 pub mod navigation;
 pub mod new_project;
 pub mod notifications;

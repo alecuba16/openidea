@@ -344,6 +344,18 @@ pub fn queue_plugin_event(event: PluginEvent) {
     }
 }
 
+/// Delivers `event` to the main window's handlers from any thread
+/// (mobile.rs's device-change notification, the counterpart of the Tauri
+/// app's `AppState.sink.emit`: the shell's bus queues it for `WindowRegistry::MAIN`).
+pub fn emit_to_main(event: IdeEvent) {
+    if let Some(tx) = DELIVERY.get() {
+        let _ = tx.send(Delivery::Event(Box::new(QueuedEvent {
+            window: crate::platform::window::WindowRegistry::MAIN.to_string(),
+            event,
+        })));
+    }
+}
+
 /// The receiver half of [`queue_plugin_event`], installed once at boot; the
 /// draining surface owns it and polls it on its frame tick (B5).
 pub fn plugin_event_stream() -> Option<mpsc::UnboundedReceiver<PluginEvent>> {

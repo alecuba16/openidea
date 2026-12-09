@@ -20,6 +20,7 @@ ide-language = { path = "crates/ide-language" }
 ide-index = { path = "crates/ide-index" }
 ide-syntax = { path = "crates/ide-syntax" }
 ide-search = { path = "crates/ide-search" }
+ide-pair = { path = "crates/ide-pair" }
 ide-jsonrpc = { path = "crates/ide-jsonrpc" }
 ide-lsp = { path = "crates/ide-lsp" }
 ide-dap = { path = "crates/ide-dap" }
