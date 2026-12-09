@@ -696,7 +696,10 @@ impl Render for HttpClientPane {
 
         // The exchange pane (HttpClientView's right panel).
         let exchange = self.selected_exchange();
-        let detail: gpui_kit::gpui::AnyElement = if self.running.is_some() {
+        let detail: gpui_kit::gpui::AnyElement = if let Some(running) = &self.running {
+            // The pending view (HttpClientView.tsx:328): status, the request
+            // being sent, and Stop.
+            let weak2 = weak.clone();
             div()
                 .id("http-pending")
                 .flex_1()
@@ -705,14 +708,56 @@ impl Render for HttpClientPane {
                 .items_center()
                 .justify_center()
                 .gap(px(spacing.one))
+                .role(gpui_kit::gpui::Role::Status)
                 .child(
-                    Label::new(tx.tx(
-                        "Sending request #{index}…",
-                        &[("index", &(self.running.as_ref().map(|r| r.index + 1).unwrap_or(1)).to_string())],
-                    ))
-                    .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_ui))
-                    .text_color(theme.ink()),
+                    Label::new(tx.tx("Sending request #{index}…", &[("index", &(running.index + 1).to_string())]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink()),
+                )
+                .when(running.method.is_some(), |s| {
+                    s.child(
+                        div()
+                            .id("http-pending-request")
+                            .flex()
+                            .items_center()
+                            .gap(px(spacing.one))
+                            .child(
+                                Label::new(running.method.clone().unwrap_or_default())
+                                    .flex_none()
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink_muted()),
+                            )
+                            .child(
+                                Label::new(running.url.clone().unwrap_or_default())
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink()),
+                            ),
+                    )
+                })
+                .child(
+                    div()
+                        .id("http-pending-stop")
+                        .role(gpui_kit::gpui::Role::Button)
+                        .tab_index(0)
+                        .track_focus(&self.focus_handle)
+                        .aria_label(tx.tx("Stop Request", &[]).to_string())
+                        .flex()
+                        .items_center()
+                        .px(px(spacing.two))
+                        .h(px(ROW_HEIGHT))
+                        .rounded(px(IslandsTheme::RADIUS.small))
+                        .border_1()
+                        .border_color(theme.hairline())
+                        .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                        .on_click(move |_: &ClickEvent, _window, cx| {
+                            let _ = weak2.update(cx, |pane, cx| pane.cancel_running(cx));
+                        })
+                        .child(
+                            Label::new(tx.tx("Stop Request", &[]).to_string())
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink()),
+                        ),
                 )
                 .into_any_element()
         } else if let Some(ex) = exchange {
@@ -781,7 +826,12 @@ impl HttpClientPane {
                 Some(r) => Label::new(format!("{} {}", r.status, r.status_text))
                     .flex_none()
                     .text_size(px(typography.fs_small))
-                    .text_color(if r.status >= 400 { theme.palette.fg_strong } else { theme.ink() }),
+                    // statusTone (HttpClientView.tsx:27): >= 300 redirect, >= 400 error.
+                    .text_color(match r.status {
+                        s if s >= 400 => theme.palette.fg_strong,
+                        s if s >= 300 => theme.ink_muted(),
+                        _ => theme.ink(),
+                    }),
                 None => Label::new(ex.entry.error.clone().unwrap_or_else(|| tx.tx("No response", &[]).to_string()))
                     .flex_none()
                     .text_size(px(typography.fs_small))
@@ -800,6 +850,48 @@ impl HttpClientPane {
                     .text_size(px(typography.fs_small))
                     .text_color(theme.ink_muted()),
             );
+
+        // The followed redirects, first hop first (HttpClientView.tsx:149).
+        let redirects = r
+            .map(|r| {
+                r.redirects
+                    .iter()
+                    .map(|hop| {
+                        div()
+                            .id(gpui_kit::gpui::SharedString::from(format!(
+                                "http-redirect-{}-{}",
+                                hop.status, hop.location
+                            )))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(spacing.one))
+                            .px(px(spacing.two))
+                            .h(px(ROW_HEIGHT))
+                            .child(
+                                Label::new(format!("{} {} → {}", hop.status, hop.status_text, hop.location))
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.ink_muted()),
+                            )
+                            .into_any_element()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let redirect_block = if redirects.is_empty() {
+            None
+        } else {
+            Some(
+                div()
+                    .id("http-redirects")
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .max_h(px(4.0 * ROW_HEIGHT))
+                    .overflow_y_scroll()
+                    .children(redirects),
+            )
+        };
 
         // The tabs (HttpClientView.tsx:164): Response / Headers / Request.
         let headers_label = match r {
@@ -838,30 +930,33 @@ impl HttpClientPane {
                     })
                     .child(Label::new(label).text_size(px(typography.fs_small)))
             }))
-            .when(self.tab == ExchangeTab::Body && kind.is_some(), |s| {
-                let raw = self.raw;
-                let weak2 = weak.clone();
-                let title = if raw { tx.tx("Show Formatted", &[]) } else { tx.tx("Show Raw", &[]) };
-                s.child(
-                    div()
-                        .id("http-raw-toggle")
-                        .role(gpui_kit::gpui::Role::Button)
-                        .tab_index(0)
-                        .track_focus(&self.focus_handle)
-                        .aria_label(title.to_string())
-                        .flex()
-                        .items_center()
-                        .h(px(ROW_HEIGHT))
-                        .px(px(spacing.one))
-                        .rounded(px(IslandsTheme::RADIUS.small))
-                        .when(raw, |s| s.bg(theme.palette.bg_tree_hover))
-                        .text_color(theme.ink_muted())
-                        .on_click(move |_: &ClickEvent, _window, cx| {
-                            let _ = weak2.update(cx, |pane, cx| pane.toggle_raw(cx));
-                        })
-                        .child(Label::new(title.to_string()).text_size(px(typography.fs_small))),
-                )
-            });
+            .when(
+                self.tab == ExchangeTab::Body && matches!(kind, Some(BodyKind::Json | BodyKind::Html | BodyKind::Xml)),
+                |s| {
+                    let raw = self.raw;
+                    let weak2 = weak.clone();
+                    let title = if raw { tx.tx("Show Formatted", &[]) } else { tx.tx("Show Raw", &[]) };
+                    s.child(
+                        div()
+                            .id("http-raw-toggle")
+                            .role(gpui_kit::gpui::Role::Button)
+                            .tab_index(0)
+                            .track_focus(&self.focus_handle)
+                            .aria_label(title.to_string())
+                            .flex()
+                            .items_center()
+                            .h(px(ROW_HEIGHT))
+                            .px(px(spacing.one))
+                            .rounded(px(IslandsTheme::RADIUS.small))
+                            .when(raw, |s| s.bg(theme.palette.bg_tree_hover))
+                            .text_color(theme.ink_muted())
+                            .on_click(move |_: &ClickEvent, _window, cx| {
+                                let _ = weak2.update(cx, |pane, cx| pane.toggle_raw(cx));
+                            })
+                            .child(Label::new(title.to_string()).text_size(px(typography.fs_small))),
+                    )
+                },
+            );
 
         // The tab body (HttpClientView.tsx:222).
         let body: gpui_kit::gpui::AnyElement = match self.tab {
@@ -965,6 +1060,7 @@ impl HttpClientPane {
             .flex_col()
             .min_h_0()
             .child(status_line)
+            .children(redirect_block)
             .child(tab_bar)
             .child(body)
             .into_any_element()
