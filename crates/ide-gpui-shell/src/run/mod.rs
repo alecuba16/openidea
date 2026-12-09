@@ -5,6 +5,7 @@
 pub mod chooser;
 pub mod config_types;
 pub mod console;
+pub mod dialogs;
 pub mod docker;
 pub mod docker_log;
 pub mod edit_dialog;

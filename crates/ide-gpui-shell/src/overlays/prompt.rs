@@ -105,15 +105,16 @@ impl PromptSpec {
 
     /// `promptSecret` (run/dialogs.tsx:63): the SSH password or key
     /// passphrase of a run target. The message is the backend's error
-    /// line, the checkbox reads Save, OK reads Connect (SecretDialog.tsx:86).
+    /// line, the checkbox always reads Save (SecretDialog's footer,
+    /// dialogs.tsx:84) prefilled with `save`, OK reads Connect
+    /// (SecretDialog.tsx:86).
     pub fn secret(message: impl Into<String>, save: bool) -> Self {
         let mut spec = Self::text("SSH Authentication", None, "");
         spec.label = Some(message.into());
         spec.ok_label = "Connect".into();
         spec.secret = true;
-        if save {
-            spec = spec.with_checkbox("Save");
-        }
+        spec.initial_checked = save.then(|| vec!["Save".to_string()]).unwrap_or_default();
+        spec.checkbox_label = Some("Save".into());
         spec
     }
 
@@ -247,6 +248,9 @@ impl PromptDialog {
         });
         let checked =
             spec.initial_checked.iter().filter(|v| spec.options.contains(v)).cloned().collect::<BTreeSet<_>>();
+        // The single checkbox (Save / Do not ask again) prefill
+        // (SecretDialog's `initialSave`, dialogs.tsx:73).
+        let checkbox_checked = spec.options.is_empty() && spec.initial_checked.first().is_some();
         cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
         cx.subscribe(&area, |_, _, _: &InputEvent, cx| cx.notify()).detach();
         cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()).detach();
@@ -258,7 +262,7 @@ impl PromptDialog {
             filter,
             custom,
             checked,
-            custom_checked: false,
+            custom_checked: checkbox_checked,
             focus_handle: cx.focus_handle(),
             close_focus_handle: tabbable(cx),
             ok_focus_handle: tabbable(cx),
