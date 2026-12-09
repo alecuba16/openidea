@@ -4789,13 +4789,28 @@ impl Shell {
                     build.update(cx, |pane, cx| pane.start_dotnet_format(file, arm == "formatVerify", cx));
                 }
             }
-            // dotnet.reload/cancel/publish/audit/packages/checkUpdates/
-            // discover/test/installTrx: the NuGet window model, the
-            // publish dialog and the test discovery have no shell
-            // surface yet, the notice names the op.
+            // dotnet.publish (dotnet/index.ts:188): `dotnet publish` of the
+            // focused project/solution in the Build pane over the host's
+            // build_dotnet_publish (the Publish dialog's options stay out,
+            // the plan's doc comment names the gap).
+            "publish" => {
+                let Some(file) = dotnet_target else {
+                    self.build_tool_notice("dotnet: no .NET project or solution in focus", window, cx);
+                    return;
+                };
+                if let ShellState::Ready { build, .. } = &self.state {
+                    self.bottom_window = Some(BottomWindow::Build);
+                    cx.notify();
+                    let build = build.clone();
+                    build.update(cx, |pane, cx| pane.start_dotnet_publish(file, cx));
+                }
+            }
+            // dotnet.reload/cancel/audit/packages/checkUpdates/
+            // discover/test/installTrx: the NuGet window model and the
+            // test discovery have no shell surface yet, the notice names
+            // the op.
             "reload" => self.build_tool_notice("dotnet.reload", window, cx),
             "cancel" => self.build_tool_notice("dotnet.cancel", window, cx),
-            "publish" => self.build_tool_notice("dotnet.publish", window, cx),
             "audit" => self.build_tool_notice("dotnet.audit", window, cx),
             "packages" => self.build_tool_notice("dotnet.packages", window, cx),
             "checkUpdates" => self.build_tool_notice("dotnet.checkUpdates", window, cx),

@@ -1870,6 +1870,30 @@ fn install_dotnet(cx: &App) {
             ShellAction::BuildToolAction { id: "dotnet.installTrx".into() },
         ),
     );
+    // The EF Core rows (dotnet/index.ts:195-201, EF_ACTIONS at :54-59): the
+    // TS flow asks for startup project / DbContext / migration name, builds
+    // the startup project, then runs `dotnet ef` in the Build window; the
+    // port host has no dotnet ef plan or op (ide-build compile/mod.rs has
+    // command/publish/format plans only) and no workspace model to pick
+    // the projects from, so the gap is declared here.
+    register(cx, hidden_spec_when("dotnet.ef.add", "Add EF Core Migration…", "projectOpen && !build.running"));
+    register(
+        cx,
+        hidden_spec_when("dotnet.ef.remove", "Remove Last EF Core Migration…", "projectOpen && !build.running"),
+    );
+    register(cx, hidden_spec_when("dotnet.ef.list", "List EF Core Migrations", "projectOpen && !build.running"));
+    register(cx, hidden_spec_when("dotnet.ef.update", "Update Database (EF Core)…", "projectOpen && !build.running"));
+    // dotnet.userSecrets (dotnet/index.ts:203): the TS flow opens the
+    // secrets file through sdkDotnetUserSecrets; the port host has no
+    // such op (ops/sdk.rs exposes sdk_dotnet_status/pin only), the gap
+    // is declared here.
+    register(cx, hidden_spec_when("dotnet.userSecrets", "Manage User Secrets", "projectOpen"));
+    // The Assembly view rows (assembly/actions.ts:36): Decompile and Show
+    // IL need the Assembly editor kind and the host's assemblyProbe /
+    // assemblyTypes / assemblyMembers / assemblyDecompile ops, none of
+    // which the port host carries, the gap is declared here.
+    register(cx, hidden_spec_when("dotnet.assembly.decompile", "Decompile", "assemblyViewFocus"));
+    register(cx, hidden_spec_when("dotnet.assembly.showIl", "Show IL", "assemblyViewFocus"));
 }
 
 /// The deployment surface's activation rows (deployment/index.ts:86-88):

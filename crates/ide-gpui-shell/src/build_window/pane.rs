@@ -64,10 +64,27 @@ impl EventQueue {
 /// What the last build was, for Rerun (store.ts rerunBuild).
 #[derive(Clone, Debug)]
 pub enum LastRun {
-    Build { kind: BuildKind, file: Option<String>, cmake: Option<String> },
-    CompileFile { file: String },
-    Dotnet { command: ide_build::compile::DotnetCommand, file: String },
-    DotnetFormat { verify: bool, file: String },
+    Build {
+        kind: BuildKind,
+        file: Option<String>,
+        cmake: Option<String>,
+    },
+    CompileFile {
+        file: String,
+    },
+    Dotnet {
+        command: ide_build::compile::DotnetCommand,
+        file: String,
+    },
+    DotnetFormat {
+        verify: bool,
+        file: String,
+    },
+    /// Publish .NET Project (dotnet/index.ts:188): `dotnet publish`, the
+    /// Rerun row the Publish dialog's run leaves behind.
+    DotnetPublish {
+        file: String,
+    },
 }
 
 impl LastRun {
@@ -88,6 +105,7 @@ impl LastRun {
             }
             LastRun::DotnetFormat { verify: false, .. } => t.tx("Run dotnet format", &[]),
             LastRun::DotnetFormat { verify: true, .. } => t.tx("Verify dotnet format (No Changes)", &[]),
+            LastRun::DotnetPublish { .. } => t.tx("Publish .NET Project…", &[]),
         }
     }
 }
@@ -391,6 +409,47 @@ impl BuildPane {
         );
     }
 
+    /// dotnet/index.ts:188 dotnet.publish (PublishDialog.tsx:41's
+    /// build.dotnetPublish): `dotnet publish` on the solution or project
+    /// `file`, streamed like a build. The TS dialog collects
+    /// configuration / framework / runtime options first (publishOptions);
+    /// the port runs the plan with `dotnet publish`'s own defaults until a
+    /// publish-options dialog exists.
+    pub fn start_dotnet_publish(&mut self, file: String, cx: &mut Context<Self>) {
+        if self.is_running() {
+            return;
+        }
+        let request = ipc::next_request_id();
+        let t = i18n::text_catalogs(cx);
+        let title = LastRun::DotnetPublish { file: file.clone() }.title(t);
+        self.last = Some(LastRun::DotnetPublish { file: file.clone() });
+        self.reset_for_run(request, title, cx);
+        let path = std::path::PathBuf::from(file);
+        let clear = Vec::new();
+        self.spawn_run(
+            cx,
+            request,
+            BuildKind::Build,
+            Some(path.clone()),
+            None,
+            clear,
+            move |host, _kind, _file, _cmake, request, clear, channel| {
+                Box::pin(async move {
+                    ide_host::ops::build::build_dotnet_publish(
+                        &host,
+                        WindowRegistry::MAIN,
+                        path,
+                        Vec::new(),
+                        request,
+                        clear,
+                        channel,
+                    )
+                    .await
+                })
+            },
+        );
+    }
+
     fn reset_for_run(&mut self, request: RequestId, title: String, cx: &mut Context<Self>) {
         self.request = Some(request);
         self.system = None;
@@ -536,6 +595,7 @@ impl BuildPane {
             Some(LastRun::CompileFile { file }) => self.start_compile_file(file, cx),
             Some(LastRun::Dotnet { command, file }) => self.start_dotnet(command, file, cx),
             Some(LastRun::DotnetFormat { verify, file }) => self.start_dotnet_format(file, verify, cx),
+            Some(LastRun::DotnetPublish { file }) => self.start_dotnet_publish(file, cx),
             None => self.start_build(BuildKind::Build, None, None, cx),
         }
     }

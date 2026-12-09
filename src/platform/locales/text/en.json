@@ -8939,5 +8939,12 @@
   "Open OpenIDEA on your phone and scan this code.": "Open OpenIDEA on your phone and scan this code.",
   "The phone works with this computer's projects, agents, databases and repositories.": "The phone works with this computer's projects, agents, databases and repositories.",
   "The code works once and expires in {time}.": "The code works once and expires in {time}.",
-  "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer.": "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer."
+  "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer.": "Shows a QR code to scan with OpenIDEA on a phone, and the phones paired with this computer.",
+  "Add EF Core Migration…": "Add EF Core Migration…",
+  "Remove Last EF Core Migration…": "Remove Last EF Core Migration…",
+  "List EF Core Migrations": "List EF Core Migrations",
+  "Update Database (EF Core)…": "Update Database (EF Core)…",
+  "Manage User Secrets": "Manage User Secrets",
+  "Show IL": "Show IL",
+  "Detecting installations": "Detecting installations"
 }

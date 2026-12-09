@@ -124,6 +124,8 @@ pub struct SettingsWindow {
     notifications_page: Option<gpui_kit::Entity<system_pages::NotificationsPage>>,
     /// The All Interpreters page entity (PythonInterpretersPage.tsx).
     interpreters_page: Option<gpui_kit::Entity<system_pages::InterpretersPage>>,
+    /// The .NET SDK page (DotnetPage.tsx), mounted on PageId::Dotnet.
+    dotnet_page: Option<gpui_kit::Entity<system_pages::DotnetPage>>,
     /// The Inspections profile page entity (InspectionsBody.tsx:114).
     inspections_page: Option<gpui_kit::Entity<system_pages::InspectionsPage>>,
     /// The Settings › Editor › TODO page entity (TodoSettingsPage.tsx).
@@ -217,6 +219,7 @@ impl SettingsWindow {
             settings_sync_page: None,
             notifications_page: None,
             interpreters_page: None,
+            dotnet_page: None,
             inspections_page: None,
             todo_page: None,
             color_scheme_page: None,
@@ -528,6 +531,16 @@ impl SettingsWindow {
         self.interpreters_page = if self.page == PageId::PythonInterpreters {
             let settings = self.settings.clone();
             let page = cx.new(|cx| system_pages::InterpretersPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &system_pages::SystemPageEvent, window, cx| {
+                this.commit_system_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.dotnet_page = if self.page == PageId::Dotnet {
+            let page = cx.new(|cx| system_pages::DotnetPage::new(window, cx));
             cx.subscribe_in(&page, window, |this, _, event: &system_pages::SystemPageEvent, window, cx| {
                 this.commit_system_page(event, window, cx);
             })
@@ -1365,6 +1378,52 @@ impl SettingsWindow {
             | system_pages::SystemPageEvent::ProfileNameConfirm => {
                 // Handled inside the page entities; nothing to do here.
             }
+            system_pages::SystemPageEvent::DotnetStatus => {
+                // DotnetPage.tsx load: sdk_dotnet_status; the page rebuilds
+                // its rows from the answer (its first `dotnet` run can take
+                // a while, so the op stays off the UI thread).
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result = runtime.spawn_blocking(move || {
+                    host.runtime.block_on(ide_host::ops::sdk::sdk_dotnet_status(&host, WindowRegistry::MAIN))
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let answer = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                        if let Some(page) = this.dotnet_page.clone() {
+                            let answer = answer.clone();
+                            page.update(cx, move |page, cx| {
+                                page.status_updated(answer, window, cx);
+                            });
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            system_pages::SystemPageEvent::DotnetPin(version) => {
+                // DotnetPage.tsx run(change): sdk_dotnet_pin, then the whole
+                // status reloads (pin_finished).
+                let version = version.clone();
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result = runtime.spawn_blocking(move || {
+                    host.runtime.block_on(ide_host::ops::sdk::sdk_dotnet_pin(&host, WindowRegistry::MAIN, version))
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let _outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _window, cx| {
+                        // Success or failure alike, DotnetPage.tsx's run(change)
+                        // reloads the whole status (the load's change path
+                        // shows the SDK the pin left behind).
+                        if let Some(page) = this.dotnet_page.clone() {
+                            page.update(cx, |page, cx| page.pin_finished(cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
         }
     }
 
@@ -2116,6 +2175,7 @@ impl Render for SettingsWindow {
                                     .children(self.settings_sync_page.iter().cloned())
                                     .children(self.notifications_page.iter().cloned())
                                     .children(self.interpreters_page.iter().cloned())
+                                    .children(self.dotnet_page.iter().cloned())
                                     .children(self.inspections_page.iter().cloned())
                                     .children(self.todo_page.iter().cloned())
                                     .children(self.color_scheme_page.iter().cloned())
