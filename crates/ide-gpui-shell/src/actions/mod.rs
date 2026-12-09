@@ -1316,7 +1316,13 @@ fn install_toolwindows(cx: &App) {
         cx,
         spec("toolwindow.maven", "Maven", None, None, ShellAction::BuildToolAction { id: "maven.show".into() }),
     );
+    // build-tools/index.ts:245-252's "gradle" tool window (anchor right).
+    register(
+        cx,
+        spec("toolwindow.gradle", "Gradle", None, None, ShellAction::BuildToolAction { id: "gradle.show".into() }),
+    );
     install_maven(cx);
+    install_gradle(cx);
 }
 
 /// The maven.* family (build-tools/index.ts:349-481): the real chains the
@@ -1444,6 +1450,27 @@ fn install_maven(cx: &App) {
             ShellAction::BuildToolAction { id: "maven.settings".into() },
         ),
     );
+}
+
+/// The gradle.* family (build-tools/index.ts:329-570): the ids the TS
+/// registers; the shell routes the same families maven.* uses and the
+/// ids whose ops have no shell surface yet register inert with the gap
+/// named.
+fn install_gradle(cx: &App) {
+    for (id, title) in [
+        ("gradle.linkProjects", "Link Gradle Projects"),
+        ("gradle.unlinkProjects", "Unlink Gradle Project"),
+        ("gradle.reload", "Reload All Gradle Projects"),
+        ("gradle.cancelReload", "Stop Reloading Gradle Projects"),
+        ("gradle.executeTask", "Execute Gradle Task…"),
+        ("gradle.analyzeDependencies", "Analyze Dependencies…"),
+        ("gradle.toggleOffline", "Toggle Offline Mode"),
+        ("gradle.toggleSkipTests", "Toggle 'Skip Tests' Mode"),
+        ("gradle.expandAll", "Expand All"),
+        ("gradle.collapseAll", "Collapse All"),
+    ] {
+        register(cx, spec(id, title, Some("projectOpen"), None, ShellAction::BuildToolAction { id: id.into() }));
+    }
 }
 
 /// The run.* family (run/index.ts:584-1266, runTabs.ts:41-71,

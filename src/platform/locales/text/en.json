@@ -7888,5 +7888,20 @@
   "Rename file '{current}' and its usages to:": "Rename file '{current}' and its usages to:",
   "Name cannot be empty": "Name cannot be empty",
   "Name contains an invalid character": "Name contains an invalid character",
-  "Name cannot contain '/'": "Name cannot contain '/'"
+  "Name cannot contain '/'": "Name cannot contain '/'",
+  "Syncing Maven projects": "Syncing Maven projects",
+  "Syncing Gradle projects": "Syncing Gradle projects",
+  "Gradle projects": "Gradle projects",
+  "No Gradle projects": "No Gradle projects",
+  "Gradle actions": "Gradle actions",
+  "Load Gradle Changes": "Load Gradle Changes",
+  "Reload All Gradle Projects": "Reload All Gradle Projects",
+  "Stop Reloading Gradle Projects": "Stop Reloading Gradle Projects",
+  "Link Gradle Projects": "Link Gradle Projects",
+  "Unlink Gradle Project": "Unlink Gradle Project",
+  "Reload Gradle Project": "Reload Gradle Project",
+  "Execute Gradle Task…": "Execute Gradle Task…",
+  "Run Gradle Task": "Run Gradle Task",
+  "Open build.gradle": "Open build.gradle",
+  "Open build.gradle.kts": "Open build.gradle.kts"
 }

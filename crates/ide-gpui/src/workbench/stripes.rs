@@ -72,6 +72,12 @@ pub fn maven_slot() -> StripeSlot {
     StripeSlot { id: "maven", label: "Maven" }
 }
 
+/// The right stripe's Gradle slot (build-tools/index.ts:245's "gradle"
+/// tool window, anchor right).
+pub fn gradle_slot() -> StripeSlot {
+    StripeSlot { id: "gradle", label: "Gradle" }
+}
+
 /// The right stripe's third real slot: the Endpoints tool window
 /// (EndpointsView.tsx:44 registerToolWindow id "endpoints", anchor right).
 pub fn endpoints_slot() -> StripeSlot {
@@ -370,6 +376,8 @@ pub fn right_stripe_with_notifications(
         on_endpoints_activate,
         false,
         |_window, _cx| {},
+        false,
+        |_window, _cx| {},
     )
 }
 
@@ -388,6 +396,8 @@ fn right_stripe_with_maven(
     on_endpoints_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
     maven_active: bool,
     on_maven_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    gradle_active: bool,
+    on_gradle_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     let spacing = Theme::SPACING;
     div()
@@ -409,6 +419,7 @@ fn right_stripe_with_maven(
             on_notifications_activate,
         ))
         .child(stripe_slot_button(maven_slot(), theme.clone(), focus, maven_active, None, on_maven_activate))
+        .child(stripe_slot_button(gradle_slot(), theme.clone(), focus, gradle_active, None, on_gradle_activate))
         .child(stripe_slot_button(endpoints_slot(), theme, focus, endpoints_active, None, on_endpoints_activate))
         .into_any_element()
 }
@@ -429,6 +440,8 @@ pub fn right_stripe_with_build_tools(
     on_endpoints_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
     maven_active: bool,
     on_maven_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    gradle_active: bool,
+    on_gradle_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     right_stripe_with_maven(
         theme,
@@ -443,6 +456,8 @@ pub fn right_stripe_with_build_tools(
         on_endpoints_activate,
         maven_active,
         on_maven_activate,
+        gradle_active,
+        on_gradle_activate,
     )
 }
 
