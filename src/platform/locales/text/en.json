@@ -645,6 +645,7 @@
   "Large": "Large",
   "Top center": "Top center",
   "Bottom center": "Bottom center",
+  "{key} to assign a shortcut": "{key} to assign a shortcut",
   "Show action names and shortcuts": "Show action names and shortcuts",
   "Each action you run shows its name and shortcut in a popup, for screencasts and demos.": "Each action you run shows its name and shortcut in a popup, for screencasts and demos.",
   "Popup size": "Popup size",
