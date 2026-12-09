@@ -5,7 +5,9 @@
 pub mod blame_column;
 pub mod breadcrumbs;
 pub mod code_actions;
+pub mod color_preview;
 pub mod completion;
+pub mod dependency_versions;
 pub mod diagnostics_render;
 pub mod doc_history;
 pub mod find_strip;
@@ -29,6 +31,7 @@ pub mod semantic;
 pub mod signature;
 pub mod snippet;
 pub mod sticky;
+pub mod todo_highlight;
 #[cfg(test)]
 pub mod undo;
 
@@ -966,6 +969,17 @@ pub struct EditorPane {
     /// The editor's text-decoration collection the wavy diagnostic
     /// underlines are set on (diagnostics_render.rs).
     diagnostics_collection: Option<TextDecorationCollection>,
+    /// todo.highlight: the collection the TODO-comment paints are set on
+    /// (highlight.ts's decorations), refreshed on open and every edit.
+    todo_collection: Option<TextDecorationCollection>,
+    /// The dependency-versions fetch (manifestCheck's request ticket; a
+    /// newer run replaces the Task and drops the older answer).
+    _dependency_fetch: Option<Task<()>>,
+    /// The color-swatch row marks the preview provider paints
+    /// (color_preview.rs), swapped in after every refresh.
+    color_marks: Rc<RefCell<Vec<color_preview::ColorRowMark>>>,
+    /// The color-swatch provider's collection (its own slot).
+    color_collection: Option<LineDecorationCollection>,
     /// The current file's highlighting level (highlighting_level.rs, IDEA's
     /// PopupHector). Per-editor state like TS's highlightingLevelField.
     highlighting_level: highlighting_level::HighlightingLevel,
@@ -1337,6 +1351,10 @@ impl EditorPane {
             gutter_collection: None,
             breakpoint_collection: None,
             diagnostics_collection: None,
+            todo_collection: None,
+            _dependency_fetch: None,
+            color_marks: Rc::new(RefCell::new(Vec::new())),
+            color_collection: None,
             highlighting_level: highlighting_level::HighlightingLevel::Inspections,
             fold_guard: folding::RefreshGuard::new(),
             _folding: None,
@@ -1530,6 +1548,15 @@ impl EditorPane {
                         cx,
                     )
                 });
+                // colorPreview.gutter (color-preview/index.ts:11): the
+                // swatch provider on its own slot, the entry provider's
+                // shape; marks come from the pane's refresh_color_marks.
+                let color_collection = editor.update(cx, |state, cx| {
+                    state.create_line_decorations_collection(
+                        Rc::new(color_preview::ColorPreviewLineDecorations::new(self.color_marks.clone())),
+                        cx,
+                    )
+                });
                 // Sticky scroll's pinned rows (C2): the kit asks the overlay
                 // renderer at prepaint with the frame's layout; the pane's
                 // sticky_lines reads decide what pins (the config's enabled
@@ -1593,6 +1620,10 @@ impl EditorPane {
                     editor.update(cx, |state, cx| state.create_overview_ruler_decorations_collection(Vec::new(), cx));
                 let doc_id = doc.id;
                 let merge_blocks = merge::parse_conflicts(&doc.text);
+                // todo.highlight (todo/index.ts:17): the collection the
+                // comment paints set on; the first scan paints now.
+                let todo_collection =
+                    editor.update(cx, |state, cx| state.create_decorations_collection(Vec::new(), cx));
                 self.state = PaneState::Ready { doc, editor };
                 self.merge_blocks = merge_blocks;
                 self.rainbow = rainbow_scanner;
@@ -1605,10 +1636,18 @@ impl EditorPane {
                 self.npm_script_collection = Some(npm_script_collection);
                 self.run_target_collection = Some(run_target_collection);
                 self.entry_collection = Some(entry_collection);
+                self.color_collection = Some(color_collection);
                 self.execution_washes = Some(execution_washes);
                 self.execution_frames = Some(execution_frames);
                 self.diagnostics_collection = Some(diagnostics_collection);
                 self.overview_collection = Some(overview_collection);
+                self.todo_collection = Some(todo_collection);
+                self.paint_todo_highlight(cx);
+                // colorPreview.gutter: the first scan of the loaded text.
+                self.refresh_color_marks(cx);
+                // dependency-versions (dependencies/index.ts:137): the
+                // first manifest inspection of a Cargo.toml.
+                self.refresh_dependency_versions(cx);
                 // codeLens.ts: the first lens fetch (the answer installs the
                 // spacer provider whole, later fetches replace it).
                 self.refresh_lenses(cx);
@@ -1719,6 +1758,12 @@ impl EditorPane {
         self.refresh_npm_script_marks(cx);
         self.refresh_run_target_marks(cx);
         self.refresh_entry_marks(cx);
+        // W11-H contributions: the color swatches, the TODO paints and the
+        // manifest inspection all follow every edit batch (highlight.ts /
+        // gutter.ts update, manifestCheck's docChanged schedule).
+        self.refresh_color_marks(cx);
+        self.paint_todo_highlight(cx);
+        self.refresh_dependency_versions(cx);
         // gutter.ts HunkFetcher.update: an edit re-asks after the debounce;
         // the shell re-fetches immediately (the fetch is async and the
         // generation guard drops stale answers).
@@ -2277,6 +2322,67 @@ impl EditorPane {
         };
         *self.entry_marks.borrow_mut() = marks;
         cx.notify();
+    }
+
+    /// colorPreview.gutter (gutter.ts's scan): the color literals of the
+    /// current text mapped to row marks, swapped into the provider's
+    /// vector (the entry provider's one-pass shape).
+    fn refresh_color_marks(&mut self, cx: &mut Context<Self>) {
+        let marks = self
+            .doc_text()
+            .map(|text| {
+                let swatches = color_preview::swatches(&text);
+                color_preview::row_marks(&text, &swatches)
+            })
+            .unwrap_or_default();
+        *self.color_marks.borrow_mut() = marks;
+        cx.notify();
+    }
+
+    /// todo.highlight (highlight.ts update): the comment paints of the
+    /// current text, set whole on the pane's collection (the rainbow
+    /// paint's shape).
+    fn paint_todo_highlight(&mut self, cx: &mut Context<Self>) {
+        let Some(collection) = &self.todo_collection else { return };
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
+        let decorations = self.doc_text().map(|text| todo_highlight::decorations(&text, &theme)).unwrap_or_default();
+        collection.set(decorations, cx);
+    }
+
+    /// dependency-versions (dependencies/index.ts manifestCheck): the
+    /// Cargo.toml inspection. The host op runs on the host runtime with a
+    /// fresh RequestId; the answer publishes through the pane's normal
+    /// diagnostics path under the TS producer id, so the marks, underlines
+    /// and Problems pane all pick it up. go.mod / package.json / Python
+    /// manifests stay the completion surface's slices (declared gap).
+    fn refresh_dependency_versions(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, .. } = &self.state else { return };
+        let doc_id = doc.id;
+        let is_cargo = self.path.file_name().is_some_and(|name| name == "Cargo.toml");
+        let request = ipc::next_request_id();
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let fetch = cx.spawn(async move |this, cx| {
+            if !is_cargo {
+                return;
+            }
+            let versions = runtime
+                .spawn(async move {
+                    ide_host::ops::dependencies::dependency_versions(&host, WindowRegistry::MAIN, doc_id, None, request)
+                        .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            if let Ok(versions) = versions {
+                let _ = this.update(cx, move |pane, cx| {
+                    let items = dependency_versions::diagnostics(&versions, |latest| {
+                        i18n::text_catalogs(cx).tx("Newer version available: {latest}", &[("latest", latest)])
+                    });
+                    pane.apply_diagnostics(dependency_versions::PRODUCER.to_string(), items, cx);
+                });
+            }
+        });
+        self._dependency_fetch = Some(fetch);
     }
 
     /// Re-fetches the line hunks and swaps the change-marker provider's

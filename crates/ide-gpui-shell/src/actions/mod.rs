@@ -1395,6 +1395,7 @@ pub fn install(cx: &mut App) {
     install_view(cx);
     install_app_chrome(cx);
     install_f1_registry(cx);
+    install_lane_h(cx);
 }
 
 /// The toolwindow.* family, the settings row and the run config chooser
@@ -6299,6 +6300,52 @@ fn install_app_chrome(cx: &App) {
     register(cx, hidden_spec_when("localHistory.recentChanges", "Recent Changes", "projectOpen"));
     register(cx, hidden_spec_when("vcs.compareWithBranch", "Compare with Branch or Revision…", "vcsAvailable"));
     register(cx, hidden_spec_when("vcs.localHistory", "Show Local History", "projectOpen"));
+}
+
+/// W11-H (census-w11-hatchling.md lane H, rows 128-147): the language
+/// and editor-support action ids the TS registers from features with no
+/// shell surface yet. Every row follows the f1_registry rule: `when`
+/// verbatim from the TS registration, hidden and inert when the shell
+/// lacks the surface, `// GAP:` naming the missing seam. Rows flagged
+/// DRAIN-ARM need a main.rs arm the lane may not add (exhaustive match,
+/// no catch-all); the coordinator decides the follow-up.
+fn install_lane_h(cx: &App) {
+    // todo.* (todo/index.ts:31-41): the paint itself is wired
+    // (editor/todo_highlight.rs, applied on open and every edit batch);
+    // the two Tools rows act on the Todo tool window's scan state, which
+    // lives in the tool-window entity the drain would have to reach.
+    // GAP: todo.refresh / todo.showCurrentFile need a drain arm to the
+    // todo tool window entity (scanProject / filter to the active file).
+    register(cx, hidden_spec_when("todo.refresh", "Refresh TODO Items", "projectOpen"));
+    register(cx, hidden_spec_when("todo.showCurrentFile", "Show TODO Items in Current File", "projectOpen"));
+    // libraries.reload (libraries/index.ts:369, hidden): the tree's
+    // external-libraries section refresh; tree/mod.rs owns the section,
+    // but the reload reaches the tree entity.
+    // GAP: needs a drain arm to the project tree entity's refresh.
+    register(cx, hidden_spec("libraries.reload", "Reload External Libraries"));
+    // django.runManageTask (django/index.ts:29): the Run Anything
+    // prefill plus the locateManage probe; Run Anything has no shell
+    // surface this round.
+    // GAP: runAnything.show is not a registered action in the shell.
+    register(cx, hidden_spec_when("django.runManageTask", "Run manage.py Task…", "projectOpen"));
+    // codeInsight.eslint (code-insight/index.ts:89): the editor popup's
+    // Fix ESLint / Stylelint Problems pair, gated on the linter's
+    // server coverage state the port does not track (linters live
+    // behind the host's diagnostics, no server-name registry).
+    // GAP: menu group needs the editor popup's contribution seam plus
+    // a linterCovers lookup; the fix itself needs the server op routed
+    // through a drain arm.
+    register(cx, hidden_spec_when("code.fixEslintProblems", "Fix ESLint Problems", EDITOR_WHEN));
+    register(cx, hidden_spec_when("code.fixStylelintProblems", "Fix Stylelint Problems", EDITOR_WHEN));
+    // Editor contributions with no action id at all (registered for the
+    // census, not the registry): cucumber.createStepDefinition quick-fix
+    // and undefinedSteps check, django.urlNames / django.lookups
+    // completions, jinja.templateNames, jni.navigation gutter,
+    // pytest-fixtures completion and nav, thymeleaf.unresolved, and the
+    // django.stubs editor banner. These need the editor's
+    // contribution/intention seams (code actions, completion extras,
+    // banner registry), which are single-mechanism gaps the coordinator
+    // tracks (census-w11-hatchling.md:179), not per-row ports.
 }
 
 /// The F1 census: 94 intellij-macos-bound ids that TS registers in src/
